@@ -4,8 +4,9 @@
  * env.mjs 一 import 就改 process.env（PATH、DSH_RUNTIME_NODE……），所以每次都在沙盒子进程里 import。
  */
 import assert from 'node:assert/strict'
-import { chmodSync, mkdirSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import test from 'node:test'
 import { appDirSandbox, importInSandbox, platformAppDir } from './app-dir-fixture.mjs'
 
@@ -61,6 +62,33 @@ test('settings.json 跟着 APP_DIR 读：覆盖目录里的系统 Node 生效，
     const isolated = loadShellEnv(box, elsewhere)
     assert.equal(isolated.appDir, elsewhere)
     assert.notEqual(isolated.runtime, defaultNode, '测试副本不能拿正式版的设置')
+  } finally {
+    box.cleanup()
+  }
+})
+
+test('Linux 打包外壳默认选随包 Node；系统配置和显式覆盖仍优先', { skip: process.platform !== 'linux' }, () => {
+  const box = appDirSandbox()
+  try {
+    const shell = join(box.root, 'packaged resources', 'app', 'shell')
+    const bin = join(shell, '..', 'node')
+    const appDir = join(box.root, 'settings')
+    const local = join(bin, 'node')
+    const userNode = join(box.root, 'system node')
+    mkdirSync(shell, { recursive: true })
+    mkdirSync(bin, { recursive: true })
+    const copy = join(shell, 'env.mjs')
+    copyFileSync(new URL(ENV_MODULE), copy)
+    writeFileSync(local, '#!/bin/sh\n', { mode: 0o755 })
+    const load = (extra = {}) => importInSandbox(box, pathToFileURL(copy).href,
+      '{ runtime: process.env.DSH_RUNTIME_NODE ?? null, bundled: process.env.DSH_BUNDLED_NODE }', appDir, extra)
+    const bundledResult = { runtime: null, bundled: local }
+    assert.deepEqual(load(), bundledResult)
+    writeSettings(appDir, userNode)
+    assert.deepEqual(load(), { runtime: userNode, bundled: local })
+    assert.deepEqual(load({ DSH_RUNTIME_NODE: '/explicit/node' }), { runtime: '/explicit/node', bundled: local })
+    writeFileSync(join(appDir, 'settings.json'), JSON.stringify({ nodeRuntime: 'system', systemNodePath: '/not-installed' }))
+    assert.deepEqual(load(), bundledResult)
   } finally {
     box.cleanup()
   }

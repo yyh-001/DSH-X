@@ -5242,7 +5242,7 @@ function nodeRequirementForInstalled() {
 /**
  * 设置页「运行 dsh 的 Node」要显示的一切：配置值、现在生效的那个、系统里找到的那个。
  *
- * 「生效」在 Electron 里看 RUNTIME_NODE_ENV：只有落到 Electron 本体时才带 ELECTRON_RUN_AS_NODE。
+ * Linux 安装包带独立 Node：不能再用 ELECTRON_RUN_AS_NODE 来判断是否选了「启动器自带」。
  * 源码运行（node start.js）时 dsh 就是用启动它的那个 node，这个设置没有意义（selectable=false）。
  */
 export function nodeRuntimeView(stored) {
@@ -5250,12 +5250,16 @@ export function nodeRuntimeView(stored) {
   const configuredPath = safeSystemNodePath(stored.systemNodePath)
   const systemPath = findSystemNode(configuredPath)
   const system = systemPath ? { path: systemPath, version: nodeVersionOf(systemPath) } : null
-  const bundled = { path: process.execPath, version: process.versions.node }
-  const bundledActive = IN_ELECTRON && Boolean(RUNTIME_NODE_ENV.ELECTRON_RUN_AS_NODE)
+  const bundledPath = (IN_ELECTRON && process.env.DSH_BUNDLED_NODE) || process.execPath
+  const bundled = {
+    path: bundledPath,
+    version: fileManager.samePath(bundledPath, process.execPath) ? process.versions.node : nodeVersionOf(bundledPath),
+  }
+  const bundledActive = IN_ELECTRON && fileManager.samePath(RUNTIME_NODE, bundledPath)
   const effective = !IN_ELECTRON
     ? { kind: 'system', path: process.execPath, version: process.versions.node }
     : bundledActive
-      ? { kind: 'bundled', path: process.execPath, version: process.versions.node }
+      ? { kind: 'bundled', ...bundled }
       : { kind: 'system', path: RUNTIME_NODE, version: nodeVersionOf(RUNTIME_NODE) }
   const requirement = nodeRequirementForInstalled()
   const pending = IN_ELECTRON && (configured !== effective.kind

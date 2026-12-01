@@ -61,8 +61,8 @@ const PRELOAD = join(HERE, 'preload.cjs')
 const BROWSER_PRELOAD = join(HERE, 'preload-browser.cjs')
 const IS_MAC = process.platform === 'darwin'
 const IS_WINDOWS = process.platform === 'win32'
-/** 拉 dsh 子进程用的 node：Electron 本体（源码运行可用 DSH_RUNTIME_NODE 覆盖）。 */
-const RUNTIME_NODE = process.env.DSH_RUNTIME_NODE || process.execPath
+/** 跟核心 platform.js 同一优先级：明确覆盖/系统 Node、Linux 随包 Node、Electron 本体。 */
+const RUNTIME_NODE = process.env.DSH_RUNTIME_NODE || process.env.DSH_BUNDLED_NODE || process.execPath
 /** 用户目录里的活动核心（npm 核心更新换的就是这个目录）。 */
 const ACTIVE_CORE = join(APP_DIR, 'core', 'current')
 /** 上一份核心：新核心起不来时 recoverCore 会把它换回来，成功启动后删掉。 */
@@ -526,7 +526,7 @@ async function start() {
     shellLog(`系统唤醒；管理页窗口：${!mainWindow ? '不存在' : mainWindow.isDestroyed() ? '已销毁' : '还在'}`)
   })
 
-  // 默认是 Electron 本体（process.execPath）；设置里选了系统 Node 或显式 DSH_RUNTIME_NODE 时可能落空。
+  // 用户指定的 Node 路径可能无效；Linux 的独立 Node 则由外壳安装包提供。
   if (!RUNTIME_NODE || (app.isPackaged && !existsSync(RUNTIME_NODE))) {
     showStartupError('找不到运行 dsh 的 node', `这个路径不存在：${RUNTIME_NODE || '（空）'}`, '在启动器设置里改回「启动器自带」，或重新安装一次 DSH-X。')
     return

@@ -28,9 +28,9 @@ export const PACKAGED = (IN_ELECTRON && !process.defaultApp) || process.env.DSH_
 /**
  * 拉子进程（dsh、npm、pnpm）用的 node。
  *
- * 普通情况下就是正在跑的这个 node（源码运行 = 系统 node）。Electron 外壳里没有单独的 node
- * 可执行文件：Electron 本体就带着 Node（Electron 44 是 24.21，满足 dsh 的 engines >=24.9），
- * 子进程设 ELECTRON_RUN_AS_NODE=1 后按 node 跑，所以这里固定把 Electron 本体当 node 返回。
+ * 普通情况下就是正在跑的这个 node（源码运行 = 系统 node）。Linux 安装版的外壳会通过
+ * DSH_BUNDLED_NODE 指定独立 Node，以隔离 Electron/GTK；其他外壳默认用 Electron 本体，
+ * 子进程设 ELECTRON_RUN_AS_NODE=1 后按 node 跑。
  *
  * 安装包里的 node/ 只有 npm/pnpm 和命令行 shim（node.cmd 转调 Electron），**不发 node.exe**。
  * ≤0.1.19 的旧安装可能在 core 目录里留下 node.exe（v22.19，低于 dsh 的要求），就地升级后
@@ -39,8 +39,7 @@ export const PACKAGED = (IN_ELECTRON && !process.defaultApp) || process.env.DSH_
  */
 export function runtimeNode(env = process.env, _root = ROOT, inElectron = IN_ELECTRON) {
   if (!inElectron) return process.execPath
-  if (env.DSH_RUNTIME_NODE) return env.DSH_RUNTIME_NODE
-  return process.execPath
+  return env.DSH_RUNTIME_NODE || env.DSH_BUNDLED_NODE || process.execPath
 }
 
 /** 进程启动时定一次；server.js / registry.js / settings.js 都从这里取，别再各自读 process.execPath。 */

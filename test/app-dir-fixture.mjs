@@ -34,7 +34,7 @@ export function platformAppDir(home) {
  * 在沙盒里起一个 node 子进程 import moduleUrl（模块记作 m），把 expression 的值（可以是 Promise）按 JSON 读回来。
  * override 为 undefined 时不设 DSH_APP_DIR。
  */
-export function importInSandbox({ root, home }, moduleUrl, expression, override) {
+export function importInSandbox({ root, home }, moduleUrl, expression, override, extraEnv) {
   // 本机跑着的 DSH-X 可能留下 DSH_* 变量（比如 DSH_RUNTIME_NODE 已设就不会再读设置），一律不继承
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => {
     const name = key.toUpperCase()
@@ -42,6 +42,7 @@ export function importInSandbox({ root, home }, moduleUrl, expression, override)
   }))
   Object.assign(env, { HOME: home, USERPROFILE: home, APPDATA: join(home, 'AppData', 'Roaming'), XDG_CONFIG_HOME: join(home, '.config') })
   if (override !== undefined) env.DSH_APP_DIR = override
+  Object.assign(env, extraEnv)
   const script = `const m = await import(${JSON.stringify(moduleUrl)})
 console.log(${JSON.stringify(RESULT)} + JSON.stringify(await (${expression})))`
   // cwd 放进沙盒：相对路径要是被误当成目录解析，也只会落在临时目录里

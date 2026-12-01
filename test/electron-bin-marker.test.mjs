@@ -144,3 +144,33 @@ test('Windows 包装脚本：标记里是中文路径也能转调，且不改调
     cleanup()
   }
 })
+
+test('Linux 包装脚本从外壳路径或持久标记选择独立 Node；旧外壳仍转调 Electron', { skip: process.platform !== 'linux' }, () => {
+  const { root, cleanup } = scratch()
+  try {
+    const install = join(root, '安装 目录')
+    const bundledDir = join(install, 'resources', 'app', 'node')
+    const core = join(root, 'data', 'core', 'current')
+    const shim = join(core, 'node', 'node')
+    const electron = join(install, 'DSH')
+    const bundled = join(bundledDir, 'node')
+    mkdirSync(bundledDir, { recursive: true })
+    mkdirSync(join(core, 'node'), { recursive: true })
+    writeFileSync(shim, nodeShimPosix(), { mode: 0o755 })
+    writeFileSync(electron, '#!/bin/sh\nprintf "electron:%s:%s\\n" "$ELECTRON_RUN_AS_NODE" "$1"\nexit 5\n', { mode: 0o755 })
+    writeFileSync(bundled, '#!/bin/sh\nprintf "native:%s:%s\\n" "${ELECTRON_RUN_AS_NODE-unset}" "$1"\nexit 7\n', { mode: 0o755 })
+    writeElectronBinMarker({ coreDir: core, execPath: electron, inElectron: true })
+    const run = (env) => spawnSync(shim, ['arg with spaces'], { encoding: 'utf8', env: { PATH: '/usr/bin:/bin', ...env } })
+    for (const env of [{ DSH_ELECTRON_BIN: electron }, {}]) {
+      const result = run(env)
+      assert.equal(result.status, 7, result.stderr)
+      assert.equal(result.stdout.trim(), 'native:unset:arg with spaces')
+    }
+    rmSync(bundled)
+    const result = run({})
+    assert.equal(result.status, 5, result.stderr)
+    assert.equal(result.stdout.trim(), 'electron:1:arg with spaces')
+  } finally {
+    cleanup()
+  }
+})
