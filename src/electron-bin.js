@@ -91,7 +91,17 @@ export function nodeShimWindows() {
   ].join('\r\n')
 }
 
-/** POSIX（mac / Linux）的 node 包装，回退顺序和 Windows 一样。 */
+/**
+ * POSIX（mac / Linux）的 node 包装，回退顺序和 Windows 一样。
+ *
+ * 最后两级回退是给没有 Electron 的远端用的（SSH / WSL 上的核心由外壳之外的进程拉起，
+ * `writeElectronBinMarker` 不会执行，标记文件也就不存在）：先试着在 PATH 里找一个能用的
+ * node，找不到再报错退出。找不到时不能自己去 exec 那个不存在的安装根目录下的 `DSH`，
+ * 否则报的是 `exec: …/DSH: not found`，看不出真正原因。
+ *
+ * 搜索 PATH 时跳过本目录：`node/` 本身就在子进程的 PATH 末尾（`withRuntimeNode`），
+ * 直接 `command -v node` 会解析回这个包装脚本、递归调自己。
+ */
 export function nodeShimPosix() {
   return [
     '#!/bin/sh',
@@ -103,7 +113,18 @@ export function nodeShimPosix() {
     'fi',
     'if [ -x "$dir/../../../DSH.exe" ]; then ELECTRON_RUN_AS_NODE=1 exec "$dir/../../../DSH.exe" "$@"; fi',
     'if [ -x "$dir/../../../MacOS/DSH" ]; then ELECTRON_RUN_AS_NODE=1 exec "$dir/../../../MacOS/DSH" "$@"; fi',
-    'ELECTRON_RUN_AS_NODE=1 exec "$dir/../../../DSH" "$@"',
+    'if [ -x "$dir/../../../DSH" ]; then ELECTRON_RUN_AS_NODE=1 exec "$dir/../../../DSH" "$@"; fi',
+    'saved_ifs="$IFS"',
+    'IFS=:',
+    'for search_dir in $PATH; do',
+    '  if [ -n "$search_dir" ] && [ "$search_dir" != "$dir" ] && [ -x "$search_dir/node" ]; then',
+    '    IFS="$saved_ifs"',
+    '    exec "$search_dir/node" "$@"',
+    '  fi',
+    'done',
+    'IFS="$saved_ifs"',
+    'echo "node: no Electron install and no node in PATH" >&2',
+    'exit 127',
     '',
   ].join('\n')
 }

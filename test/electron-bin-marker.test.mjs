@@ -73,6 +73,10 @@ test('node 包装：先认 DSH_ELECTRON_BIN，再认标记，最后回退旧安�
   assert.match(posix, /\$DSH_ELECTRON_BIN/)
   assert.match(posix, /\$dir\/\.\.\/\.\.\/electron-bin/)
   assert.match(posix, /\$dir\/\.\.\/\.\.\/\.\.\/MacOS\/DSH/)
+  // 没有 Electron 的远端（SSH / WSL）：退回 PATH 里的 node，且跳过本目录避免递归调自己
+  assert.match(posix, /exec "\$search_dir\/node"/)
+  assert.match(posix, /"\$search_dir" != "\$dir"/)
+  assert.match(posix, /exit 127/)
 })
 
 test('Windows 包装：只在读标记那一行前后切 65001，并在转调前切回原代码页', () => {
