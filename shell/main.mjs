@@ -16,7 +16,7 @@ import { createCoreBootstrap } from './core-bootstrap.mjs'
 import { createUpdater } from './updater.mjs'
 import { readPrefs } from './prefs.mjs'
 import { shellRelaunchOptions } from './relaunch.mjs'
-import { dataUrl, errorPage, resolveDark, tabBaseColor, tabWindowFallbackPage, tabDragPreviewPage } from './pages.mjs'
+import { dataUrl, errorPage, nativeThemeSource, resolveDark, tabBaseColor, tabWindowFallbackPage, tabDragPreviewPage } from './pages.mjs'
 import { clickTarget, dialogOptions, notificationDecision, notifyThrottled } from './desktop.mjs'
 import { COMPUTER_USE_SHORTCUT, createComputerUseHost } from './computer-use.mjs'
 import {
@@ -1446,11 +1446,30 @@ async function pollTray() {
 
 function applyState(next) {
   state = next
+  syncNativeTheme()
   syncTrayMenu()
   instanceViews?.preferences(state.lang, resolveDark(state.theme, nativeTheme.shouldUseDarkColors))
   instanceViews?.follow(state.instances, state.launches)
   tabs?.preferences(internalMode(state), state.lang, state.theme)
   for (const host of tabHosts()) if (host !== tabs) host.preferences(true, state.lang, state.theme)
+}
+
+/**
+ * 主题设置要一起管到托盘右键菜单这类 Chromium 自绘的控件。
+ *
+ * 菜单是 Chromium 画的（Windows 上也不是 Win32 原生菜单），配色只认 nativeTheme.themeSource，
+ * 外壳自己的 theme 设置它看不见：不设置的话菜单永远跟操作系统走，主窗口深色、菜单浅色，
+ * 而 Windows 10 的系统菜单又改不了颜色。
+ *
+ * themeSource 是进程级的，Electron 没有按窗口设的接口，所以跟着变的是整个外壳，
+ * 内嵌的 dsh 页面里 prefers-color-scheme 也一起变（dsh 自己把主题钉成固定深/浅色的不受影响，
+ * 只有它选「跟随系统」的会跟着走）。设置里选「跟随系统」时这里也保持 system：
+ * 菜单跟系统走，主窗口的深浅色也跟着系统，两边还是一致。
+ */
+function syncNativeTheme() {
+  const source = nativeThemeSource(state.theme)
+  if (nativeTheme.themeSource === source) return
+  nativeTheme.themeSource = source
 }
 
 /** 托盘的启动项操作：后台请求，失败就把管理页叫出来、用页面自己的提示说明原因。 */
