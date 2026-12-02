@@ -279,13 +279,20 @@ export function createSshBackend(connection, { password = '', passphrase = '' } 
       const server = createServer((socket) => {
         sockets.add(socket)
         socket.once('close', () => sockets.delete(socket))
-        client.forwardOut('127.0.0.1', 0, '127.0.0.1', target, (error, stream) => {
-          if (error) { socket.destroy(); return }
-          socket.pipe(stream).pipe(socket)
-          stream.once('close', () => socket.destroy())
-          stream.once('error', () => socket.destroy())
-          socket.once('error', () => stream.destroy())
-        })
+        // ssh2 在连接已经断掉时 forwardOut 是**同步抛出** `Not connected`，不走错误回调；
+        // 这里是隧道服务的连接回调，赶不上 try/catch 就变成主进程未捕获异常 —— Electron
+        // 会弹「A JavaScript error occurred in the main process」然后退出。
+        try {
+          client.forwardOut('127.0.0.1', 0, '127.0.0.1', target, (error, stream) => {
+            if (error) { socket.destroy(); return }
+            socket.pipe(stream).pipe(socket)
+            stream.once('close', () => socket.destroy())
+            stream.once('error', () => socket.destroy())
+            socket.once('error', () => stream.destroy())
+          })
+        } catch {
+          socket.destroy()
+        }
       })
       const port = await new Promise((resolve, reject) => {
         server.once('error', reject)
@@ -300,6 +307,16 @@ export function createSshBackend(connection, { password = '', passphrase = '' } 
         },
       }
       state.tunnels.set(target, tunnel)
+      // 连接断了隧道要跟着关：否则本地端口继续 accept，每一次连接都在死掉的 client 上
+      // forwardOut（上面虽然接住了，但页面会一直拿到失败）。关掉之后 state.tunnels 里没有
+      // 这一项，下一次 openTunnel 会重新 connect()、重建隧道。
+      const drop = () => {
+        client.off('close', drop)
+        client.off('end', drop)
+        tunnel.close()
+      }
+      client.once('close', drop)
+      client.once('end', drop)
       return tunnel
     })()
     tunnelPending.set(target, opening)
