@@ -76,6 +76,9 @@ test('node 包装：先认 DSH_ELECTRON_BIN，再认标记，最后回退旧安�
   // 没有 Electron 的远端（SSH / WSL）：退回 PATH 里的 node，且跳过本目录避免递归调自己
   assert.match(posix, /exec "\$search_dir\/node"/)
   assert.match(posix, /"\$search_dir" != "\$dir"/)
+  assert.match(posix, /-f "\$search_dir\/node"/)
+  assert.match(posix, /\$\{search_dir%\/\}/)
+  assert.match(posix, /set -f/)
   assert.match(posix, /exit 127/)
 })
 
@@ -174,6 +177,29 @@ test('Linux 包装脚本从外壳路径或持久标记选择独立 Node；旧外
     const result = run({})
     assert.equal(result.status, 5, result.stderr)
     assert.equal(result.stdout.trim(), 'electron:1:arg with spaces')
+  } finally {
+    cleanup()
+  }
+})
+
+test('Linux 无 Electron 且 PATH 含带尾斜杠的包装目录时，跳过自身并回退到系统 node', { skip: process.platform !== 'linux' }, () => {
+  const { root, cleanup } = scratch()
+  try {
+    const core = join(root, 'ssh-core', '0.2.0')
+    const shimDir = join(core, 'node')
+    const shim = join(shimDir, 'node')
+    const sysDir = join(root, 'sys-bin')
+    const sysNode = join(sysDir, 'node')
+    mkdirSync(shimDir, { recursive: true })
+    mkdirSync(sysDir, { recursive: true })
+    writeFileSync(shim, nodeShimPosix(), { mode: 0o755 })
+    writeFileSync(sysNode, '#!/bin/sh\nprintf "sys:%s\\n" "$1"\nexit 9\n', { mode: 0o755 })
+    const result = spawnSync(shim, ['hello world'], {
+      encoding: 'utf8',
+      env: { PATH: `${shimDir}/:${sysDir}:/usr/bin:/bin` },
+    })
+    assert.equal(result.status, 9, result.stderr)
+    assert.equal(result.stdout.trim(), 'sys:hello world')
   } finally {
     cleanup()
   }

@@ -7,7 +7,7 @@
  */
 import { existsSync, readFileSync } from 'node:fs'
 import { request as httpRequest } from 'node:http'
-import { join } from 'node:path'
+import { join, posix } from 'node:path'
 import { tmpdir } from 'node:os'
 import { downloadCoreTarball, fetchCoreMetadata } from './core-npm.js'
 import { buildExportsScript, remoteError, REMOTE_REASON, shellQuote } from './remote.js'
@@ -103,6 +103,21 @@ async function ensureRemoteNode(backend) {
   return { node: nodeBin, version: REMOTE_NODE_VERSION, downloaded: true }
 }
 
+/**
+ * 拼远端启动 `dsh-x-core` 的 shell 脚本。
+ * 自动下载到 `~/.dsh-x/node/.../bin/node` 时把该 `bin` 目录插到 `PATH` 最前，
+ * 让 core 里的 `node/node` shim 在 `DSH_*` 被剥掉时仍能找到它，而不是找不到 node 或命中老版本。
+ */
+export function buildSshCoreStartScript({ root, configRoot, port, node, env = {} }) {
+  const nodeBinDir = node?.downloaded && String(node.node || '').includes('/') ? posix.dirname(node.node) : ''
+  return [
+    buildExportsScript(env),
+    nodeBinDir ? `export PATH=${shellQuote(nodeBinDir)}:"$PATH"` : '',
+    `cd ${shellQuote(root)}`,
+    `XDG_CONFIG_HOME=${shellQuote(configRoot)} PORT=${port} DSH_NO_OPEN=1 exec ${shellQuote(node.node)} start.js`,
+  ].filter(Boolean).join('\n')
+}
+
 export class SshRemoteCore {
   constructor(options = {}) {
     this.connection = options.connection
@@ -195,11 +210,7 @@ export class SshRemoteCore {
       const env = proxy.via === 'unreachable' || proxy.via === 'none'
         ? {}
         : { ...proxyEnv({ url: proxy.url, bypass: [] }), NODE_USE_ENV_PROXY: '1' }
-      const script = [
-        buildExportsScript(env),
-        `cd ${shellQuote(root)}`,
-        `XDG_CONFIG_HOME=${shellQuote(configRoot)} PORT=${port} DSH_NO_OPEN=1 exec ${shellQuote(node.node)} start.js`,
-      ].filter(Boolean).join('\n')
+      const script = buildSshCoreStartScript({ root, configRoot, port, node, env })
       const child = await this.backend.stream(script)
       this.child = child
       this.output = ''

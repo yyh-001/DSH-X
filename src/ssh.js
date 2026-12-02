@@ -298,23 +298,30 @@ export function createSshBackend(connection, { password = '', passphrase = '' } 
         server.once('error', reject)
         server.listen(0, '127.0.0.1', () => resolve(server.address().port))
       })
+      let drop = null
       const tunnel = {
         port,
         close: () => {
+          if (drop) {
+            client.off('close', drop)
+            client.off('end', drop)
+            drop = null
+          }
           for (const socket of sockets) { try { socket.destroy() } catch { /* 已关闭 */ } }
           try { server.close() } catch { /* 已关闭 */ }
-          state.tunnels.delete(target)
+          if (state.tunnels.get(target) === tunnel) state.tunnels.delete(target)
         },
+      }
+      // 建隧道期间如果连接已经断了，close/end 不会再触发：立刻清理并报错，避免挂起一条死隧道。
+      if (state.client !== client) {
+        tunnel.close()
+        throw remoteError(REMOTE_REASON.sshFailed, 'SSH 连接在建立隧道期间已断开')
       }
       state.tunnels.set(target, tunnel)
       // 连接断了隧道要跟着关：否则本地端口继续 accept，每一次连接都在死掉的 client 上
       // forwardOut（上面虽然接住了，但页面会一直拿到失败）。关掉之后 state.tunnels 里没有
       // 这一项，下一次 openTunnel 会重新 connect()、重建隧道。
-      const drop = () => {
-        client.off('close', drop)
-        client.off('end', drop)
-        tunnel.close()
-      }
+      drop = () => tunnel.close()
       client.once('close', drop)
       client.once('end', drop)
       return tunnel

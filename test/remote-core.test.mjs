@@ -8,6 +8,7 @@ import {
   resolveWslInstallRoot,
   WslRemoteCore,
 } from '../src/remote-core.js'
+import { buildSshCoreStartScript } from '../src/ssh-core.js'
 
 test('远端 core 安装脚本：默认目录保留 $HOME 展开，版本号校验', () => {
   const script = buildRemoteCoreInstallScript({ version: '0.1.27-rc.1' })
@@ -76,4 +77,25 @@ test('安装时把进度和日志回调交给连接准备弹窗', async () => {
   assert.equal(events.at(-1)?.percent, 100)
   assert.ok(events.some((item) => item.label === '正在安装依赖…'))
   assert.ok(logs.some((line) => line.includes('安装完成')))
+})
+
+test('SSH core 启动脚本：自动下载的 Node 会把 bin 目录放进 PATH 最前，系统 node 不多加 PATH', () => {
+  const withDownloaded = buildSshCoreStartScript({
+    root: '/home/dev/.dsh-x/ssh-core/0.2.0',
+    configRoot: '/home/dev/.dsh-x/core-config',
+    port: 39001,
+    node: { node: '/home/dev/.dsh-x/node/node-v24.22.3-linux-x64/bin/node', downloaded: true },
+    env: { HTTP_PROXY: 'http://127.0.0.1:7890' },
+  })
+  assert.match(withDownloaded, /export PATH='\/home\/dev\/\.dsh-x\/node\/node-v24\.22\.3-linux-x64\/bin':"\$PATH"/)
+  assert.match(withDownloaded, /exec '\/home\/dev\/\.dsh-x\/node\/node-v24\.22\.3-linux-x64\/bin\/node' start\.js/)
+
+  const withSystem = buildSshCoreStartScript({
+    root: '/home/dev/.dsh-x/ssh-core/0.2.0',
+    configRoot: '/home/dev/.dsh-x/core-config',
+    port: 39002,
+    node: { node: 'node', downloaded: false },
+  })
+  assert.doesNotMatch(withSystem, /export PATH=/)
+  assert.match(withSystem, /exec 'node' start\.js/)
 })
