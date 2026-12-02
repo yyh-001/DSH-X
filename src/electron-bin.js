@@ -95,15 +95,22 @@ export function nodeShimWindows() {
 export function nodeShimPosix() {
   return [
     '#!/bin/sh',
-    'if [ -n "$DSH_ELECTRON_BIN" ]; then ELECTRON_RUN_AS_NODE=1 exec "$DSH_ELECTRON_BIN" "$@"; fi',
+    // 去掉外壳环境变量的插件命令仍从 Electron 标记定位独立 Node。
+    'run_dsh_node() {',
+    '  bundled="$(dirname "$1")/resources/app/node/node"',
+    '  electron="$1"; shift',
+    '  if [ -f "$bundled" ] && [ -x "$bundled" ] && [ "$(uname -s)" = Linux ]; then exec "$bundled" "$@"; fi',
+    '  ELECTRON_RUN_AS_NODE=1 exec "$electron" "$@"',
+    '}',
+    'if [ -n "$DSH_ELECTRON_BIN" ]; then run_dsh_node "$DSH_ELECTRON_BIN" "$@"; fi',
     'dir="$(cd "$(dirname "$0")" && pwd)"',
     `if [ -f "$dir/../../${ELECTRON_BIN_FILE}" ]; then`,
     `  electron="$(cat "$dir/../../${ELECTRON_BIN_FILE}")"`,
-    '  if [ -n "$electron" ] && [ -x "$electron" ]; then ELECTRON_RUN_AS_NODE=1 exec "$electron" "$@"; fi',
+    '  if [ -n "$electron" ] && [ -x "$electron" ]; then run_dsh_node "$electron" "$@"; fi',
     'fi',
     'if [ -x "$dir/../../../DSH.exe" ]; then ELECTRON_RUN_AS_NODE=1 exec "$dir/../../../DSH.exe" "$@"; fi',
     'if [ -x "$dir/../../../MacOS/DSH" ]; then ELECTRON_RUN_AS_NODE=1 exec "$dir/../../../MacOS/DSH" "$@"; fi',
-    'ELECTRON_RUN_AS_NODE=1 exec "$dir/../../../DSH" "$@"',
+    'run_dsh_node "$dir/../../../DSH" "$@"',
     '',
   ].join('\n')
 }

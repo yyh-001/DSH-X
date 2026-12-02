@@ -167,13 +167,15 @@ test('托盘启动项：操作可用性跟着各自的状态和地址走', () =>
   assert.ok(!launchActionEnabled(external, 'open'))
 })
 
-test('Electron 外壳里，dsh 子进程固定用 Electron 自带的 Node（旧包残留的 node.exe 不参与）', () => {
+test('Electron 外壳按覆盖、独立 Node、Electron 本体的顺序选择运行时（旧 node.exe 不参与）', () => {
   const root = mkdtempSync(join(tmpdir(), 'dsh-runtime-node-'))
   try {
     // 不在 Electron 里：就是正在跑的 node
     assert.equal(runtimeNode({}, root, false), process.execPath)
     // 显式指定优先
     assert.equal(runtimeNode({ DSH_RUNTIME_NODE: '/custom/node' }, root, true), '/custom/node')
+    assert.equal(runtimeNode({ DSH_BUNDLED_NODE: '/bundle/node' }, root, true), '/bundle/node')
+    assert.equal(runtimeNode({ DSH_BUNDLED_NODE: '/bundle/node', DSH_RUNTIME_NODE: '/custom/node' }, root, true), '/custom/node')
     // 打包后没有自带 node：就是 Electron 本体（加 ELECTRON_RUN_AS_NODE 环境变量）
     assert.equal(runtimeNode({ PATH: '' }, root, true), process.execPath)
     // ≤0.1.19 的安装包会在 core 目录留下 node/node.exe（v22.19）：它低于 dsh 的 engines，

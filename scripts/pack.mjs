@@ -8,11 +8,12 @@
 // 核心层（release/core-stage）只在打 npm 核心包时才组装，见 --stage-only：
 //   node scripts/pack.mjs --stage-only && node scripts/pack-core.mjs
 //
-// electron-builder 直接打包 shell-stage。
+// --shell-stage-only 只组装外壳以检查文件布局；默认用 electron-builder 打包 shell-stage。
 
+import { createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
-import { chmod, cp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { chmod, cp, mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
   NODE_VERSION,
@@ -22,6 +23,7 @@ import {
   copyAppFiles,
   copyNpmModules,
   copyPnpm as copyPnpmModule,
+  download,
   downloadNodeFile,
   run,
 } from './pack-common.mjs'
@@ -40,6 +42,40 @@ const SHELL_DIR = join(ROOT, 'shell')
 const ELECTRON_BUILDER = join(ROOT, 'node_modules', 'electron-builder', 'cli.js')
 const SHELL_PKG = JSON.parse(readFileSync(join(SHELL_DIR, 'package.json'), 'utf8'))
 const ELECTRON_VERSION = JSON.parse(readFileSync(join(ROOT, 'node_modules', 'electron', 'package.json'), 'utf8')).version
+
+// Linux 的 dsh 子进程不能用 Electron 自带的 Node：其 GTK 会先载入系统 GLib，
+// 与 sharp 随包的 GLib 冲突。独立 Node 随平台外壳发，不进入跨平台的核心包。
+const LINUX_NODE_VERSION = '24.22.3'
+const LINUX_NODE_SHA256 = {
+  x64: '4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb',
+  arm64: '6e51a2ada00f0011cc266f65d98922b403d7ad88f809ca2aa615a5fe1ce6e86c',
+}
+
+async function copyLinuxHostNode() {
+  if (!IS_LINUX) return
+  const dist = `node-v${LINUX_NODE_VERSION}-linux-${process.arch}`
+  const sha256 = LINUX_NODE_SHA256[process.arch]
+  if (!sha256) throw new Error(`不支持的 Linux Node 架构：${process.arch}`)
+  const name = `${dist}.tar.xz`
+  const archive = join(VENDOR, name)
+  await mkdir(VENDOR, { recursive: true })
+  if (!existsSync(archive)) {
+    const pending = `${archive}.${process.pid}.tmp`
+    try {
+      await download(`https://nodejs.org/dist/v${LINUX_NODE_VERSION}/${name}`, pending)
+      await rename(pending, archive)
+    } finally {
+      await rm(pending, { force: true })
+    }
+  }
+  if (createHash('sha256').update(readFileSync(archive)).digest('hex') !== sha256) {
+    throw new Error(`Linux Node SHA-256 不匹配，请删掉缓存后重试：${archive}`)
+  }
+  const dir = join(SHELL_STAGE, 'node')
+  await mkdir(dir, { recursive: true })
+  run('tar', ['-xJf', archive, '-C', dir, '--strip-components=2', `${dist}/bin/node`])
+  run('tar', ['-xJf', archive, '-C', dir, '--strip-components=1', `${dist}/LICENSE`])
+}
 
 async function ensureNode() {
   await mkdir(VENDOR, { recursive: true })
@@ -132,6 +168,7 @@ async function buildShellStage() {
   await rm(SHELL_STAGE, { recursive: true, force: true })
   await mkdir(SHELL_STAGE, { recursive: true })
   await cp(SHELL_DIR, join(SHELL_STAGE, 'shell'), { recursive: true })
+  await copyLinuxHostNode()
   // 托盘 / 窗口图标（shell/main.mjs 的 ICON_FILE 指向 app 根目录的 assets）
   await cp(join(ROOT, 'src', 'assets'), join(SHELL_STAGE, 'assets'), { recursive: true })
   await writeFile(join(SHELL_STAGE, 'package.json'), `${JSON.stringify({
@@ -172,5 +209,5 @@ if (process.argv.includes('--stage-only')) {
   console.log('--stage-only：只组装核心层，不出安装包')
 } else {
   await buildShellStage()
-  buildInstaller()
+  if (!process.argv.includes('--shell-stage-only')) buildInstaller()
 }

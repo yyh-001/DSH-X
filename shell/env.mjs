@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs'
+import { accessSync, constants, existsSync, readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { delimiter, dirname, isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -15,13 +15,23 @@ const IS_MAC = process.platform === 'darwin'
 /** 从 Finder / 程序坞打开的应用只拿到 launchd 的精简 PATH；插件的构建脚本会用到 git 之类，补上常见位置。 */
 const EXTRA_PATHS = ['/opt/homebrew/bin', '/usr/local/bin']
 
-// 用户自己的 PATH 要在改动之前留一份：下面会把自带运行时塞到最前面，而那里面的 node
-// 是转调 Electron 的包装脚本，在它里面找到的「系统 node」其实是 Electron 自己。
+// Linux 打包版用独立 Node，避开 Electron/GTK 与 sharp/libvips 的 GLib 符号冲突。
+const bundled = join(ROOT, 'node')
+const linuxHostNode = join(bundled, 'node')
+let nativeBundled = ''
+if (process.platform === 'linux') {
+  try {
+    accessSync(linuxHostNode, constants.X_OK)
+    if (statSync(linuxHostNode).isFile()) nativeBundled = linuxHostNode
+  } catch { /* 旧外壳和源码树没有独立 Node */ }
+}
+if (nativeBundled) process.env.DSH_BUNDLED_NODE = nativeBundled
+else delete process.env.DSH_BUNDLED_NODE
+
+// 系统 Node 只能在原 PATH 里找，不能把自己打包的 Node 或转调 Electron 的包装脚本认成系统版本。
 const userDirs = String(process.env.PATH || '').split(delimiter).filter(Boolean)
 const dirs = [...userDirs]
-// 自带运行时目录排最前：现在里面是 npm / pnpm 和 node.cmd（转调 Electron，见 scripts/pack.mjs）
-const bundled = join(ROOT, 'node')
-if (existsSync(bundled)) dirs.unshift(bundled)
+if (!nativeBundled && existsSync(bundled)) dirs.unshift(bundled)
 for (const extra of EXTRA_PATHS) if (!dirs.includes(extra)) dirs.push(extra)
 process.env.PATH = [...new Set(dirs)].join(delimiter)
 
@@ -75,9 +85,9 @@ function findSystemNode(explicit = '') {
 }
 
 /**
- * 设置里选了「系统 node」就在这里定下 RUNTIME_NODE：platform.js 加载时只认 DSH_RUNTIME_NODE，
- * 之后 server.js / registry.js / dsh shim 全跟着它走。找不到就什么都不设 —— 回落到 Electron
- * 自带的 Node，管理页按「设置值 ≠ 生效值」提示没找到 / 重启后生效。
+ * 设置里选了「系统 node」就在这里定下 RUNTIME_NODE：platform.js 加载时优先用 DSH_RUNTIME_NODE，
+ * 之后 server.js / registry.js / dsh shim 全跟着它走。找不到就回落到当前平台随包提供的 Node，
+ * 管理页按「设置值 ≠ 生效值」提示没找到 / 重启后生效。
  * 用户环境里显式设了 DSH_RUNTIME_NODE（开发用）时以它为准，设置不覆盖。
  */
 if (!process.env.DSH_RUNTIME_NODE) {

@@ -14,7 +14,7 @@ Node 服务  src/start.js → src/server.js   管理页后端 + 版本 / 插件 
 注入钩子   src/compat/  src/perf/         被注入 dsh 进程，修补运行时行为（见下）
 ```
 
-**零第三方运行时依赖**：服务与页面的 import 都是 `node:` 内置或相对路径，没有构建步骤。安装包不依赖用户机器环境：dsh 子进程默认用 Electron 自带的 Node（打包时只把 npm / pnpm 抄进 `node/`），旧安装包里的 `node/node.exe` 继续兼容；设置里可以改成系统装的 Node（`settings.json` 的 `nodeRuntime` / `systemNodePath`，`shell/env.mjs` 在 `platform.js` 求值前定好 `DSH_RUNTIME_NODE`，换档要重启启动器）。
+**零第三方运行时依赖**：服务与页面的 import 都是 `node:` 内置或相对路径，没有构建步骤。安装包不依赖用户机器环境：dsh 子进程在 Linux 安装版默认用外壳随包的独立 Node（避免 Electron/GTK 与 sharp 的 GLib 冲突），Windows/macOS 默认用 Electron 自带的 Node，旧安装包里的 `node/node.exe` 继续兼容；设置里可以改成系统装的 Node（`settings.json` 的 `nodeRuntime` / `systemNodePath`，`shell/env.mjs` 在 `platform.js` 求值前定好 `DSH_RUNTIME_NODE`，换档要重启启动器）。
 唯一的例外在**打包期**：三个平台的外壳都要 `electron` 与 `electron-builder`（`devDependencies`，打安装包前先 `npm install`）。`shell/` 之外的代码别 import 它们；`npm start` / `npm test` 不需要装。
 
 ## 怎么跑、怎么验
@@ -182,11 +182,11 @@ dsh 的环境隔离单位。模板名（web / headless / acp / sdk / …）会�
 
 - 文件管理的实现类不在 `APP_FILES` 里，`copyAppFiles` 把三套都拷进核心包（`FILE_MANAGERS`）；运行时 `filemanager.js` 按平台动态 import 只加载一套。核心包跨平台，所以不能再按平台只带一套；外壳才按平台分开。
 - `APP_FILES`（`scripts/pack-common.mjs`）= 核心源码清单；`copyAppFiles` 把它们平铺拷进 `release/core-stage`（npm 核心包的内容），**不打 asar**：dsh 子进程要按真实路径读 `compat/`、`perf/`。核心的 `package.json` 的 `main` 是 `server.js`，由外壳动态 import。
-- 核心目录里还有 `node/`（运行时目录：只有 npm / pnpm 的 JS 包和 `node` / `node.cmd` 包装，**没有 node.exe**——dsh 子进程用 Electron 自带的 Node）、`public/`、`assets/`、`compat/`、`perf/`、`packs/`。
+- 核心目录里还有 `node/`（只有 npm / pnpm 的 JS 包和 `node` / `node.cmd` 包装；独立 Node 只放 Linux 的平台外壳）、`public/`、`assets/`、`compat/`、`perf/`、`packs/`。
 - **Windows / macOS / Linux 外壳都是 Electron**：`npm run dist` 只组装 `release/shell-stage`（`shell/` + 图标 + `electron-updater` 依赖，版本 = `shell/package.json`）再交给 electron-builder（`electron-builder.config.mjs`）出 NSIS/dmg/AppImage/deb；安装包里没有核心。`npm run stage:core` 单独组装 `release/core-stage`（`APP_FILES` + `node/`，版本 = 根 `package.json`）给 `pack-core.mjs` 打 npm 包。`asar: false` 保持真实文件路径。早先的 Rust 安装引擎与 Inno 安装脚本已删，三个平台的安装包全由 electron-builder 出。
 - **Electron 版本钉死 44.7.0，别随手升**：dsh 的 `node-addon-require-builtin` 只给几个 Electron 版本留了预编译（43.0.0 / 44.0.0 / 44.7.0 / 45.0.0-alpha.6），版本对不上时 dsh 一启动就报 `unsupported Electron runtime fingerprint`（见 `dsh: host preparation failed`）。升级 Electron 前先看 dsh 那边的支持列表，`test/electron-native-compat.test.mjs` 会拦住不在表里的版本，改完在打包版里真启动一个实例验证。44.7.1 因此不可用（#115）：Linux 跨窗迁移想要的视图重挂载修复拿不到，`tabMigrationSupported()` 在 Linux 上整体关掉迁移能力位。
 - 三个平台和服务同进程（Electron 外壳），用 `setHost({ onWake, openTab, openWindow, exit, relaunch, shellUpdate })` 直接接管；`relaunch` 供核心更新后重启外壳（`app.relaunch()`，避免单实例锁把新进程顶掉）。旧 Rust 外壳读 stdout 标记行的路径已经退役。
-- dsh / npm / pnpm 子进程一律用 `platform.js` 的 `RUNTIME_NODE`，**别用 `process.execPath` 自己拼**：Electron 里 `RUNTIME_NODE` 就是 Electron 本体，拉子进程时必须同时展开 `RUNTIME_NODE_ENV`（里面是 `ELECTRON_RUN_AS_NODE=1`），否则会当 GUI 打开；`withBundledRuntime` / `orderRuntimePaths` 负责把 `node/` 里的 `node` / `node.cmd` 包装放进 PATH。
+- dsh / npm / pnpm 子进程一律用 `platform.js` 的 `RUNTIME_NODE`，**别用 `process.execPath` 自己拼**：拉子进程时必须同时展开 `RUNTIME_NODE_ENV`（选到 Electron 本体时带 `ELECTRON_RUN_AS_NODE=1`，否则会当 GUI 打开）；`withBundledRuntime` / `orderRuntimePaths` 负责把 `node/` 里的 `node` / `node.cmd` 包装放进 PATH。
 - 自更新（Windows）：electron-updater 下载 NSIS 安装包 → 静默安装 → 由安装程序拉起新版；Linux 用 `latest-linux.yml` + AppImage（从 AppImage 启动时 `APPIMAGE` 环境变量存在，electron-updater 才能替换）。macOS 目前不提供外壳自更新：临时签名装不上 zip 更新包，发布页只发 dmg 供手动安装。electron-builder 的 `latest.yml` / `latest-linux.yml` 和 `.blockmap` 必须一起上传，否则差分/更新取不到包。
 - 发版产物要一起传：有外壳改动的版本才传 Windows 的 `DSH-X-<外壳版本>-win-x64.exe` + `.blockmap` + `latest.yml`、mac 的 dmg（外壳自更新暂不提供，所以不发 zip/latest-mac.yml）、Linux 的 AppImage + deb + `latest-linux.yml`（deb 不进这个 yml）；核心 npm 包（`<核心版本>`）每次都由 `core-package` job 单独发。纯核心发版没有安装包资产，`latest*.yml` 和「Latest」都停在上一次外壳发版。命名统一为 `DSH-X-<版本>-<平台>-<架构>.<扩展名>`，架构一律 x64 / arm64；唯一的例外是给 0.1.18 旧更新器的兼容桥 `DSH-Setup.exe`。
 
