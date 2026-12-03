@@ -183,6 +183,22 @@ export function resolveDark(theme, systemDark) {
 }
 
 /**
+ * 启动器的主题设置 → Electron 的 nativeTheme.themeSource。
+ *
+ * 托盘右键菜单、菜单栏这类控件是 Chromium 自己画的，配色只认 nativeTheme.themeSource，
+ * 外壳自己的设置管不到它们：设置里选了深色，主窗口深了，托盘菜单还是系统浅色
+ * （Windows 10 的系统菜单又改不了颜色，只能靠 Chromium 自绘这条路）。
+ *
+ * themeSource 是进程级的，没有"只影响菜单"的开关，所以只能整个进程一起切：
+ * 「跟随系统」还是跟系统走，显式深/浅色时内嵌的 dsh 页面也跟着变
+ * （dsh 自己把主题钉成固定深/浅色的不受影响，只影响它选「跟随系统」的那些）。
+ */
+export function nativeThemeSource(theme) {
+  if (theme === 'dark' || theme === 'light') return theme
+  return 'system'
+}
+
+/**
  * 标签页原生视图（WebContentsView）自己的底色：页面还没画出第一帧时露出的就是它，
  * 不设就是纯白——深色模式下打开标签页那一下白屏就是它。取 launcher.css / theme.css 的 --bg，
  * 和页面 body 同色，画出第一帧时看不出接缝。
