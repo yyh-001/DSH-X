@@ -3,10 +3,11 @@
  * （已随旧外壳一起删除）：两个外壳对管理服务说的是同一套协议，规则必须一致。
  */
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync, chmodSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync, chmodSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
 import {
   isExternalWebUrl,
   isBootingUrl,
@@ -26,7 +27,9 @@ import {
   surfaceInk,
 } from '../shell/model.mjs'
 import { runtimeNode, runtimeNodeEnv } from '../src/platform.js'
-import { resolveDark, stoppedPage, tabBaseColor } from '../shell/pages.mjs'
+import { nativeThemeSource, resolveDark, stoppedPage, tabBaseColor } from '../shell/pages.mjs'
+
+const read = (path) => readFileSync(fileURLToPath(new URL(`../${path}`, import.meta.url)), 'utf8')
 
 test('停止页跟随主题与系统深浅色（#58，和 tabs.rs 的同名用例一致）', () => {
   assert.ok(resolveDark('dark', false) && resolveDark('dark', true))
@@ -38,6 +41,23 @@ test('停止页跟随主题与系统深浅色（#58，和 tabs.rs 的同名用�
   assert.ok(dark.includes('background:#15171c') && !dark.includes('#f5f8ff'), '深色停止页不能带浅色底')
   const en = stoppedPage('en', true)
   assert.ok(en.includes('This DSH instance has stopped.') && !en.includes('此 DSH'), '英文界面不能冒出中文')
+})
+
+test('托盘菜单的配色跟设置里的主题走：菜单是 Chromium 画的，只认 nativeTheme.themeSource', () => {
+  assert.equal(nativeThemeSource('dark'), 'dark')
+  assert.equal(nativeThemeSource('light'), 'light')
+  // 「跟随系统」时不能钉死深浅色：钉死了系统的切换就不生效了
+  assert.equal(nativeThemeSource('system'), 'system')
+  // 缺 theme 行 / 认不出的值都当跟随系统，和 resolveDark 的口径一致
+  assert.equal(nativeThemeSource(''), 'system')
+  assert.equal(nativeThemeSource('sepia'), 'system')
+})
+
+test('外壳真的把主题喂给了 nativeTheme（规则对了但主进程没接上，等于没修）', () => {
+  const main = read('shell/main.mjs')
+  assert.match(main, /function syncNativeTheme\(\)/)
+  assert.match(main, /nativeTheme\.themeSource = source/, '要落到 themeSource 上，菜单才跟着变')
+  assert.match(main, /function applyState\(next\) \{[\s\S]{0,200}?syncNativeTheme\(\)/, '每次刷新状态都同步一次')
 })
 
 test('标签页视图的底色跟页面 body 一致：默认白色会在深色下闪一下白屏', () => {
