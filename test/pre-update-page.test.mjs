@@ -5,6 +5,7 @@ import vm from 'node:vm'
 
 // 页面保持原生脚本；与现有页面测试一样，只取公开交互入口，不复制被测逻辑。
 const page = readFileSync(new URL('../src/public/index.html', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
+const vmJs = readFileSync(new URL('../src/public/version-manager.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
 const css = readFileSync(new URL('../src/public/launcher.css', import.meta.url), 'utf8')
 const TARGET = '0.2.1-rc.3'
 const DRAFT = '/draft/未保存目录'
@@ -13,13 +14,13 @@ const FUNCTIONS = ['compatibilityTarget', 'compatibilityKey', 'resetLaunchCompat
 const plain = (value) => JSON.parse(JSON.stringify(value))
 
 function functionSource(name) {
-  const pattern = new RegExp('^    (?:async )?function ' + name + '\\(', 'm')
-  const match = pattern.exec(page)
+  const pattern = new RegExp('^  (?:async )?function ' + name + '\\(', 'm')
+  const match = pattern.exec(vmJs)
   assert.ok(match, '公开页面函数存在: ' + name)
   let depth = 0
-  for (let index = page.indexOf('{', match.index); index < page.length; index += 1) {
-    if (page[index] === '{') depth += 1
-    if (page[index] === '}' && --depth === 0) return page.slice(match.index, index + 1)
+  for (let index = vmJs.indexOf('{', match.index); index < vmJs.length; index += 1) {
+    if (vmJs[index] === '{') depth += 1
+    if (vmJs[index] === '}' && --depth === 0) return vmJs.slice(match.index, index + 1)
   }
   assert.fail('函数未结束: ' + name)
 }

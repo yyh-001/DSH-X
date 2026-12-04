@@ -6,7 +6,8 @@ import vm from 'node:vm'
 
 const script = readFileSync(new URL('../skills/dsh-x-selfcheck/scripts/selfcheck.mjs', import.meta.url), 'utf8')
 const server = readFileSync(new URL('../src/server.js', import.meta.url), 'utf8')
-const html = readFileSync(new URL('../src/public/index.html', import.meta.url), 'utf8')
+const diagJs = readFileSync(new URL('../src/public/diagnostics-repair.js', import.meta.url), 'utf8')
+const logModalJs = readFileSync(new URL('../src/public/launch-log-modal.js', import.meta.url), 'utf8')
 
 function functionText(source, name) {
   const start = source.search(new RegExp(`(?:async )?function ${name}\\(`))
@@ -133,11 +134,11 @@ test('running waiting-only report stays neutral in producer, dialog and launch l
       assert.match(proc.diagnosticWarning.message, /等待/)
     }
   }
-  const dialog = html.slice(html.indexOf('    function showFailure('), html.indexOf('    function cardLine('))
+  const dialog = diagJs.slice(diagJs.indexOf('  function showFailure('), diagJs.indexOf('  function cardLine('))
   assert.doesNotMatch(dialog, /running \? t\('实例仍在运行，但日志报告插件异常'\)/)
   // 顶部聚合横幅已随「诊断进启动项日志」删掉，等待类问题不应在日志诊断里冒出问题行。
-  const rowsStart = html.indexOf('    function diagnosisIssueRows')
-  const rowsFn = html.slice(rowsStart, html.indexOf('    /** 启动项当前实例的插件诊断', rowsStart))
+  const rowsStart = logModalJs.indexOf('  function diagnosisIssueRows')
+  const rowsFn = logModalJs.slice(rowsStart, logModalJs.indexOf('  /** 启动项当前实例的插件诊断', rowsStart))
   const context = vm.createContext({ t: value => value })
   vm.runInContext(rowsFn, context)
   const report = { failed: [], rejected: [], waiting: [{ id: 'connection' }], skipped: { entries: [] }, advice: [] }

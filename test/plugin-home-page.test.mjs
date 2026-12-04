@@ -3,8 +3,18 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import vm from 'node:vm'
 
-const page = readFileSync(new URL('../src/public/index.html', import.meta.url), 'utf8')
-const section = (from, to) => page.slice(page.indexOf(from), page.indexOf(to, page.indexOf(from)))
+const read = (name) => readFileSync(new URL(`../src/public/${name}`, import.meta.url), 'utf8').replace(/\r\n/g, '\n')
+const page = `${read('index.html')}\n${read('profile-picker.js')}`
+const findMark = (mark, after = 0) => {
+  const direct = page.indexOf(mark, after)
+  if (direct >= 0) return direct
+  const dedented = mark.split('\n').map((line) => (line.startsWith('  ') ? line.slice(2) : line)).join('\n')
+  return dedented !== mark ? page.indexOf(dedented, after) : -1
+}
+const section = (from, to) => {
+  const start = findMark(from)
+  return page.slice(start, findMark(to, start))
+}
 
 function panel() {
   const nodes = { pluginHome: {}, pluginHomesDialog: { hidden: true }, pluginHomesList: { querySelectorAll: () => [] }, pluginHomesAdd: {}, pluginHomesError: {}, pluginHomesClose: {} }

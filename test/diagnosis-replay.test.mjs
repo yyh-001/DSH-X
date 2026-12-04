@@ -10,7 +10,7 @@ import vm from 'node:vm'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
 const fixture = readFileSync(new URL('./fixtures/startup-desktop-sanitized.txt', import.meta.url), 'utf8')
-const html = readFileSync(join(ROOT, 'src', 'public/index.html'), 'utf8')
+const html = readFileSync(join(ROOT, 'src', 'public/diagnostics-repair.js'), 'utf8')
 
 function write(file, content) {
   mkdirSync(join(file, '..'), { recursive: true })
@@ -115,8 +115,8 @@ export async function runProfile() {
     assert.deepEqual(state.failure.diagnosis, report)
     let shown
     let structured = null
-    const begin = html.indexOf('    function failureText(')
-    const end = html.indexOf('    function cardLine(', begin)
+    const begin = html.indexOf('  function failureText(')
+    const end = html.indexOf('  function cardLine(', begin)
     const context = {
       t: (text, values = {}) => text.replace(/\{(\w+)\}/g, (_, name) => values[name] ?? name),
       notify: (...args) => { shown = args },

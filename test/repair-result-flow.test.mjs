@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import vm from 'node:vm'
 
-const html = readFileSync(new URL('../src/public/index.html', import.meta.url), 'utf8')
+const html = readFileSync(new URL('../src/public/diagnostics-repair.js', import.meta.url), 'utf8')
 
 function element(tag) {
   return {
@@ -58,11 +58,11 @@ function fixture() {
     executeRepair() {
     },
   }
-  const start = html.indexOf('    function repairCard(')
-  const end = html.indexOf('    async function showRepairCards', start)
+  const start = html.indexOf('  function repairCard(')
+  const end = html.indexOf('  async function showRepairCards', start)
   vm.runInNewContext(html.slice(start, end), context)
-  const historyStart = html.indexOf('    function verificationText(')
-  const historyEnd = html.indexOf('    /** 启动这条线', historyStart)
+  const historyStart = html.indexOf('  function verificationText(')
+  const historyEnd = html.indexOf('  Object.assign(globalThis,', historyStart)
   vm.runInNewContext(html.slice(historyStart, historyEnd), context)
   return { context, cards }
 }
@@ -112,8 +112,8 @@ test('execute failure displays its persisted record instead of leaving the stale
   context.showRepairHistory = records => {
     displayed = records
   }
-  const start = html.indexOf('    async function executeRepair(')
-  const end = html.indexOf('    function verificationText(', start)
+  const start = html.indexOf('  async function executeRepair(')
+  const end = html.indexOf('  function verificationText(', start)
   vm.runInNewContext(html.slice(start, end), context)
   await context.executeRepair({ id: 'preview', target: {} }, { id: 'action', kind: 'uninstall-introducer' }, 1, button)
   assert.equal(displayed?.[0], record)
@@ -225,8 +225,8 @@ test('ordinary waiting is collapsed after actions while confirmed required block
   }
   context.post = async () => preview
   context.noticeDetailEl = { textContent: 'original log' }
-  const start = html.indexOf('    async function showRepairCards(')
-  const end = html.indexOf('    async function executeRepair(', start)
+  const start = html.indexOf('  async function showRepairCards(')
+  const end = html.indexOf('  async function executeRepair(', start)
   vm.runInNewContext(html.slice(start, end), context)
   await context.showRepairCards({ binding: {}, diagnosis: {} })
   const actionIndex = cards.children.findIndex(card => descendants(card).some(node => node.tag === 'h3' && node.textContent === 'fault-plugin'))

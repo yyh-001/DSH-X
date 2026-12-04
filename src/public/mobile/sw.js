@@ -2,7 +2,7 @@
 // 只负责缓存 /_dshx/m/ 移动端静态壳资源与对 /_dshx/api/* 做网络优先兜底；
 // 严禁拦截或缓存 / 及上游 dsh 实例路径，避免影响 dsh 实时会话、SSE 与 WebSocket。
 
-const SHELL_CACHE = 'dshx-mobile-shell-v2'
+const SHELL_CACHE = 'dshx-mobile-shell-v3'
 const API_CACHE = 'dshx-mobile-api-v1'
 
 const SHELL_CORE_URLS = [
@@ -10,6 +10,9 @@ const SHELL_CORE_URLS = [
   '/_dshx/m/index.html',
   '/_dshx/m/style.css',
   '/_dshx/m/app.js',
+  '/_dshx/m/i18n.js',
+  '/_dshx/m/routes.js',
+  '/_dshx/m/pwa-guide.js',
   '/_dshx/m/manifest.json',
 ]
 
@@ -27,11 +30,12 @@ function isCacheableApiPath(pathname) {
 self.addEventListener('install', (event) => {
   event.waitUntil((async () => {
     const cache = await caches.open(SHELL_CACHE)
-    await cache.addAll(SHELL_CORE_URLS)
+    // 绕过浏览器 HTTP 缓存，确保核心升级后的新静态壳立即可用
+    await cache.addAll(SHELL_CORE_URLS.map((url) => new Request(url, { cache: 'reload' })))
     await Promise.all(
       SHELL_OPTIONAL_URLS.map(async (url) => {
         try {
-          const res = await fetch(url)
+          const res = await fetch(new Request(url, { cache: 'reload' }))
           if (res.ok) await cache.put(url, res)
         } catch {
           // 忽略可选图标拉取失败
@@ -40,6 +44,13 @@ self.addEventListener('install', (event) => {
     )
     await self.skipWaiting()
   })())
+})
+
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'CLEAR_API_CACHE') {
+    const task = caches.delete(API_CACHE).catch(() => {})
+    if (typeof event.waitUntil === 'function') event.waitUntil(task)
+  }
 })
 
 self.addEventListener('activate', (event) => {
@@ -80,7 +91,10 @@ self.addEventListener('fetch', (event) => {
     event.respondWith((async () => {
       try {
         const res = await fetch(request)
-        if (res.ok && isCacheableApiPath(pathname)) {
+        if (res.status === 401) {
+          // 凭据被吊销或失效时立即清掉离线 API 缓存，避免断网回放旧会话进入已鉴权控制台
+          await caches.delete(API_CACHE).catch(() => {})
+        } else if (res.ok && isCacheableApiPath(pathname)) {
           const cache = await caches.open(API_CACHE)
           cache.put(request, res.clone()).catch(() => {})
         }

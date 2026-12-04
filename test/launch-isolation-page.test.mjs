@@ -11,20 +11,28 @@ import test from 'node:test'
 import vm from 'node:vm'
 
 const read = (name) => readFileSync(new URL(`../src/public/${name}`, import.meta.url), 'utf8').replace(/\r\n/g, '\n')
-const page = read('index.html')
+const page = [read('index.html'), read('version-manager.js'), read('connections-remote.js'), read('guided-launch.js'), read('profile-picker.js')].join('\n')
 const css = read('launcher.css')
 
+// 拆分到外链 IIFE 脚本的函数缩进从 4 空格变为 2 空格，查找边界时同时兼容两种缩进。
+function findMark(mark, after = 0) {
+  const direct = page.indexOf(mark, after)
+  if (direct >= 0) return direct
+  const dedented = mark.split('\n').map((line) => (line.startsWith('  ') ? line.slice(2) : line)).join('\n')
+  return dedented !== mark ? page.indexOf(dedented, after) : -1
+}
+
 function section(from, to) {
-  const start = page.indexOf(from)
+  const start = findMark(from)
   assert.ok(start >= 0, `页面里找不到「${from}」`)
-  const end = page.indexOf(to, start + from.length)
+  const end = findMark(to, start + from.length)
   assert.ok(end > start, `「${from}」后面找不到「${to}」`)
   return page.slice(start, end)
 }
 
 /** 抠一个具名函数的源码（数花括号配平），给 vm 单独跑；sync / async 都认。 */
 function functionSource(name) {
-  const start = [`    function ${name}(`, `    async function ${name}(`]
+  const start = [`    function ${name}(`, `    async function ${name}(`, `  function ${name}(`, `  async function ${name}(`]
     .map((mark) => page.indexOf(mark)).find((index) => index >= 0)
   assert.ok(start >= 0, `页面里找不到函数 ${name}()`)
   let depth = 0
@@ -38,8 +46,8 @@ function functionSource(name) {
   throw new Error(`函数 ${name}() 的花括号没有配平`)
 }
 
-/** 两个路径比较的小工具（页面里就是这两行 const）。 */
-const pathHelpers = page.slice(page.indexOf('    const normalizeHomePath ='), page.indexOf('    /** 会话隔离的默认目录'))
+/** 两个路径比较的小工具与保留名集合（页面里就是这三行 const）。 */
+const pathHelpers = section('    const normalizeHomePath =', '    let launchSourceMode =')
 
 const EN_REQUIRED = [
   '隔离方式', '插件隔离', '会话隔离', '自定义',
@@ -491,7 +499,7 @@ test('两档 tab 只换来源面板：浮块按 data-active 平移，选中态�
   const copy = section('    function selectedCopy() {', '    /**')
   assert.match(copy, /if \(launchSourceMode !== 'copy' \|\| !launchCopySource\) return null/, '切回自己起名那档就不再复制')
   assert.match(copy, /profile: launchCopySource\.profile, home: launchCopySource\.home/, '来源是选择窗写回的状态，不再读下拉')
-  const prepare = section('    async function prepareGuidedLaunch() {', '    /**\n     * 版本比较')
+  const prepare = functionSource('prepareGuidedLaunch')
   assert.match(prepare, /const typed = String\(guidedProfileNameEl\(\)\?\.value \|\| ''\)\.trim\(\)/, '名字两档都读')
   assert.match(prepare, /typed \|\| \(copy \? suggestCopyProfile\(copy\.profile\) : ''\) \|\| suggestIsolatedProfile\(\)/, '复制档建议「来源-copy」')
   assert.match(prepare, /if \(launchSourceMode === 'copy' && !copy\) throw new Error\(t\('先选一份要复制的配置'\)\)/, '停在复制那档却没来源就不许保存')

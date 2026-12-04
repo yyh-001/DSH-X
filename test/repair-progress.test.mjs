@@ -4,9 +4,9 @@ import { readFileSync } from 'node:fs'
 import vm from 'node:vm'
 import { setImmediate } from 'node:timers/promises'
 
-const html = readFileSync(new URL('../src/public/index.html', import.meta.url), 'utf8')
-const start = html.indexOf('    async function executeRepair(')
-const end = html.indexOf('    function verificationText(', start)
+const html = readFileSync(new URL('../src/public/diagnostics-repair.js', import.meta.url), 'utf8')
+const start = html.indexOf('  async function executeRepair(')
+const end = html.indexOf('  function verificationText(', start)
 
 function fixture(approved = true, kind = 'disable-optional') {
   let resolvePost

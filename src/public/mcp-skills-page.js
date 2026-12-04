@@ -1,3 +1,5 @@
+// 收进 IIFE 避免把局部状态与 DOM 引用泄漏到全局；仅暴露 index.html / paneLoaders 需要的入口
+(() => {
 // ---- MCP 服务器：写进 profile 补丁层里的 dsh-mcp-client 条目 ----
 let instanceToolScope = { profile: '', home: '' }
 let instanceToolMountKey = ''
@@ -66,7 +68,7 @@ function mcpRow(server) {
   row.className = `toggle plugin-row pack-row plugin-market-card plugin-installed-card mcp-card${server.disabled ? ' off' : ''}`
   const isHttp = server.transport === 'streamable-http'
   const timeoutText = !server.broken && server.toolCallTimeoutMs ? `${server.toolCallTimeoutMs}ms` : ''
-  const summary = server.broken ? (server.error || '补丁层里这行读不出来，删掉重加一次即可') : (server.command || server.url || '')
+  const summary = server.broken ? (server.error || t('补丁层里这行读不出来，删掉重加一次即可')) : (server.command || server.url || '')
   row.title = [server.serverName, server.transport, summary, timeoutText].filter(Boolean).join(' · ')
 
   const head = document.createElement('div')
@@ -1287,5 +1289,8 @@ globalThis.syncEnvironmentToolTab = (tab = 'plugins', env = null, pluginSubTab =
 }
 
 
+globalThis.renderMcp = renderMcp
+globalThis.renderSkillList = renderSkillList
 paneLoaders.mcp = loadMcp
 paneLoaders.skills = loadSkills
+})()

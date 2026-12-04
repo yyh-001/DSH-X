@@ -50,7 +50,7 @@ test('identical continuation reasons remain attached to each different package',
 })
 
 test('sanitized error log replay renders multiline uninstall history as text, without executing a command', () => {
-  const html = readFileSync(new URL('../src/public/index.html', import.meta.url), 'utf8')
+  const html = readFileSync(new URL('../src/public/diagnostics-repair.js', import.meta.url), 'utf8')
   function element(tag) {
     return {
       tag,
@@ -83,10 +83,10 @@ test('sanitized error log replay renders multiline uninstall history as text, wi
       createTextNode: value => ({ tag: '#text', textContent: value }),
     },
   }
-  const lineStart = html.indexOf('    function cardLine(')
-  const lineEnd = html.indexOf('    function evidenceDetails(', lineStart)
-  const historyStart = html.indexOf('    function verificationText(')
-  const historyEnd = html.indexOf('    /** 启动这条线', historyStart)
+  const lineStart = html.indexOf('  function cardLine(')
+  const lineEnd = html.indexOf('  function evidenceDetails(', lineStart)
+  const historyStart = html.indexOf('  function verificationText(')
+  const historyEnd = html.indexOf('  Object.assign(globalThis,', historyStart)
   vm.runInNewContext(html.slice(lineStart, lineEnd) + html.slice(historyStart, historyEnd), context)
   for (const sample of [samples.minAge, samples.store, 'Error: <img src=x onerror=alert(1)>']) {
     cards.children = []

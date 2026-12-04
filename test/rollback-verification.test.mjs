@@ -4,10 +4,10 @@ import { readFileSync } from 'node:fs'
 import vm from 'node:vm'
 
 test('verification status distinguishes active, completed and missing evidence', () => {
-  const html = readFileSync(new URL('../src/public/index.html', import.meta.url), 'utf8')
-  const start = html.indexOf('    function verificationText(')
+  const html = readFileSync(new URL('../src/public/diagnostics-repair.js', import.meta.url), 'utf8')
+  const start = html.indexOf('  function verificationText(')
   assert.notEqual(start, -1)
-  const end = html.indexOf('    function showRepairHistory', start)
+  const end = html.indexOf('  function showRepairHistory', start)
   const context = { t: value => value }
   vm.runInNewContext(html.slice(start, end) + '\nthis.label = verificationText', context)
   assert.match(context.label({}, true), /复验中/)

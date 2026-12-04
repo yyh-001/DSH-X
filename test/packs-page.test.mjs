@@ -583,7 +583,9 @@ test('「实例」只指装好插件的 DSH、「配置」指 dsh profile：旧�
     assert.ok(!html.includes(old) && !envPage.includes(old) && !server.includes(old), `旧叫法「${old}」不该再出现`)
   }
   // 新对象一度叫「环境」、profile 一度叫「Profile」时的中文标签：只看界面上显示的文字
-  const shown = [['index.html', uiSource(html)], ['environments-page.js', uiSource(envPage)], ['server.js', uiSource(server)]]
+  const readPub = (name) => readFileSync(fileURLToPath(new URL(`../src/public/${name}`, import.meta.url)), 'utf8')
+  const extraUi = ['connections-remote.js', 'guided-launch.js', 'profile-picker.js'].map((name) => [name, uiSource(readPub(name))])
+  const shown = [['index.html', uiSource(html)], ['environments-page.js', uiSource(envPage)], ...extraUi, ['server.js', uiSource(server)]]
   for (const old of [
     '新建环境', '复制环境', '删除环境', '导入环境', '导出环境', '更新环境', '环境名称', '新环境名称', '环境详情', '社区环境',
     '搜索环境', '环境排序', '用哪个环境', '{n} 个环境', '[环境]', '这个环境已不存在',
@@ -594,7 +596,7 @@ test('「实例」只指装好插件的 DSH、「配置」指 dsh profile：旧�
     for (const [where, text] of shown) assert.ok(!text.includes(old), `${where} 里不该再显示旧叫法「${old}」`)
   }
   const dict = enDict()
-  const page = uiSource(html) + uiSource(envPage)
+  const page = uiSource(html) + uiSource(envPage) + extraUi.map(([, text]) => text).join('\n')
   // 「新实例名称」随顶栏常驻输入框一起撤了：新建弹窗里的名字框用的就是「实例名称」
   for (const text of [
     '新建实例', '复制实例', '删除实例', '导入镜像', '导出镜像', '更新实例', '实例名称', '用哪个实例', '返回实例列表',

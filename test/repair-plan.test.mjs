@@ -103,9 +103,9 @@ test('新证据未emit也使方案失效；stopping和runtime路径变化拒绝�
 })
 
 test('方案轮询标记过期，旧异步响应不能覆盖新诊断，关闭清理timer', async () => {
-  const html = readFileSync(new URL('../src/public/index.html', import.meta.url), 'utf8')
-  const begin = html.indexOf('    const REPAIR_PLAN_CHECK_DELAY')
-  const end = html.indexOf('    function notify(', begin)
+  const html = readFileSync(new URL('../src/public/diagnostics-repair.js', import.meta.url), 'utf8')
+  const begin = html.indexOf('  const REPAIR_PLAN_CHECK_DELAY')
+  const end = html.indexOf('  function notify(', begin)
   let response
   const pending = new Promise(resolve => { response = resolve })
   let checks = 0

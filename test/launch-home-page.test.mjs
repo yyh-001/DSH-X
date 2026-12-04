@@ -4,8 +4,18 @@ import test from 'node:test'
 import { readEnSource } from './helpers/frontend-source.mjs'
 import vm from 'node:vm'
 
-const page = readFileSync(new URL('../src/public/index.html', import.meta.url), 'utf8')
-const section = (from, to) => page.slice(page.indexOf(from), page.indexOf(to, page.indexOf(from)))
+const read = (name) => readFileSync(new URL(`../src/public/${name}`, import.meta.url), 'utf8').replace(/\r\n/g, '\n')
+const page = [read('index.html'), read('version-manager.js'), read('connections-remote.js'), read('guided-launch.js'), read('profile-picker.js')].join('\n')
+const findMark = (mark, after = 0) => {
+  const direct = page.indexOf(mark, after)
+  if (direct >= 0) return direct
+  const dedented = mark.split('\n').map((line) => (line.startsWith('  ') ? line.slice(2) : line)).join('\n')
+  return dedented !== mark ? page.indexOf(dedented, after) : -1
+}
+const section = (from, to) => {
+  const start = findMark(from)
+  return page.slice(start, findMark(to, start))
+}
 const homes = section('    function paintLaunchHomePath()', '    // ---- 连接管理')
 // 目录下拉的候选列表和「环境」页共用一份实现，一起装进沙箱。
 const homeList = section('    function homeOptions(current)', '    function paintPluginHomes()')

@@ -8,7 +8,7 @@ import { createInterface } from 'node:readline'
 import { createStartupDiagnosis } from '../src/startup-diagnosis.js'
 import { bindDiagnosis } from '../src/repair-plan.js'
 
-const html = readFileSync(new URL('../src/public/index.html', import.meta.url), 'utf8')
+const html = readFileSync(new URL('../src/public/diagnostics-repair.js', import.meta.url), 'utf8')
 const server = readFileSync(new URL('../src/server.js', import.meta.url), 'utf8')
 
 test('运行中兼容拒绝只显示为rejected，不把报告外文本伪造为失败', () => {
@@ -134,8 +134,8 @@ test('诊断弹窗打开从顶部，普通通知仍从输出底部', () => {
     noticeEl: { classList: { toggle() {} } }, showDialog() {},
     resetRepairPlan() {},
   }
-  const begin = html.indexOf('    function notify(')
-  const end = html.indexOf('    noticeCopyEl.onclick', begin)
+  const begin = html.indexOf('  function notify(')
+  const end = html.indexOf('  noticeCopyEl.onclick', begin)
   vm.runInNewContext(html.slice(begin, end) + '\nthis.notify = notify', context)
   context.notify('message', 'title', 'detail', true)
   assert.equal(detail.scrollTop, 0)
