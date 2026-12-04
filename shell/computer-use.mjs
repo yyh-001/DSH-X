@@ -12,6 +12,7 @@
  * 外壳与核心拆包独立更新，单测也通过注入假 driver 在纯 Node 里覆盖全部协议与急停路径。
  */
 import { createHash, randomUUID } from 'node:crypto'
+import { isAbsolute } from 'node:path'
 
 // Windows 上 Ctrl+Shift+Esc 被任务管理器内核保留无法注册；用 Ctrl/Cmd+Alt+Backspace 当跨平台急停键。
 export const COMPUTER_USE_SHORTCUT = process.platform === 'darwin'
@@ -20,6 +21,19 @@ export const COMPUTER_USE_SHORTCUT = process.platform === 'darwin'
 
 const MAX_AUDIT_ENTRIES = 200
 const MAX_SNAPSHOTS = 32
+const MAX_APP_HANDLES = 64
+const MAX_ACTIVE_OPS = 32
+const MAX_ICON_PATHS = 64
+const MAX_ICON_PATH_LENGTH = 4096
+const MAX_TEXT_LENGTH = 10_000
+const MAX_SELECTOR_LENGTH = 512
+const MAX_KEY_LENGTH = 64
+const MAX_MODIFIERS = 8
+const MAX_WAIT_MS = 30_000
+const MAX_DRAG_STEPS = 200
+const MAX_CLICK_COUNT = 10
+const MAX_COORDINATE = 100_000
+const ALLOWED_MOUSE_BUTTONS = new Set(['left', 'right', 'middle'])
 const SHUTDOWN_WAIT_MS = 400
 
 /** 供测试与插件对照的能力错误码。 */
@@ -38,6 +52,39 @@ function sha256Hex(text) {
 function finiteNumber(value, fallback = 0) {
   const num = Number(value)
   return Number.isFinite(num) ? num : fallback
+}
+
+/** 校验必填数值坐标或时长，避免 NaN / Infinity / 字符串脏值被静默当成 0 注入误点击。 */
+function requireFiniteNumber(value, name, { min = -MAX_COORDINATE, max = MAX_COORDINATE } = {}) {
+  if (value === undefined || value === null || value === '' || typeof value === 'boolean') {
+    throw new ComputerUseError('INVALID_PARAMS', `参数 ${name} 必须是有效数值`)
+  }
+  const num = Number(value)
+  if (!Number.isFinite(num) || num < min || num > max) {
+    throw new ComputerUseError('INVALID_PARAMS', `参数 ${name} 超出允许范围（${min}..${max}）`)
+  }
+  return num
+}
+
+function optionalFiniteNumber(value, name, fallback, range) {
+  if (value === undefined || value === null || value === '') return fallback
+  return requireFiniteNumber(value, name, range)
+}
+
+function requireWindowId(value) {
+  const id = Number(value)
+  if (!Number.isInteger(id) || id <= 0) {
+    throw new ComputerUseError('INVALID_PARAMS', '缺少有效的窗口编号（windowId）')
+  }
+  return id
+}
+
+function requireBoundedText(value, name, max = MAX_TEXT_LENGTH) {
+  const text = String(value ?? '')
+  if (text.length > max) {
+    throw new ComputerUseError('INVALID_PARAMS', `${name} 长度超出上限（最多 ${max} 字符）`)
+  }
+  return text
 }
 
 function parseJsonSafe(raw) {
@@ -462,9 +509,10 @@ export function createComputerUseHost(options = {}) {
   }
 
   async function resolveCoordinates(activeDriver, app, params, signal) {
-    const windowId = Number(params.windowId)
-    const x = finiteNumber(params.x)
-    const y = finiteNumber(params.y)
+    const windowId = requireWindowId(params.windowId)
+    const range = params.relative === true ? { min: 0, max: 1000 } : { min: -MAX_COORDINATE, max: MAX_COORDINATE }
+    const x = requireFiniteNumber(params.x, 'x', range)
+    const y = requireFiniteNumber(params.y, 'y', range)
     if (params.relative !== true) return { windowId, x, y, targetWindow: null }
     const windows = await resolveWindowsForApp(activeDriver, app, signal)
     const target = windows.find((w) => w.windowId === windowId)
@@ -478,7 +526,14 @@ export function createComputerUseHost(options = {}) {
   }
 
   function mapModifiers(modifiers) {
-    if (!Array.isArray(modifiers) || !modifiers.length) return []
+    if (modifiers === undefined || modifiers === null) return []
+    if (!Array.isArray(modifiers)) {
+      throw new ComputerUseError('INVALID_PARAMS', 'modifiers 必须是数组')
+    }
+    if (modifiers.length > MAX_MODIFIERS) {
+      throw new ComputerUseError('INVALID_PARAMS', `修饰键数量超出上限（最多 ${MAX_MODIFIERS} 个）`)
+    }
+    if (!modifiers.length) return []
     const superKey = platform === 'darwin' ? 'cmd' : 'win'
     const table = {
       command: superKey,
@@ -491,7 +546,41 @@ export function createComputerUseHost(options = {}) {
       win: 'win',
       meta: superKey,
     }
-    return modifiers.map((item) => table[String(item).toLowerCase()] || String(item).toLowerCase()).filter(Boolean)
+    return modifiers.map((item) => {
+      if (typeof item !== 'string' || !item.trim() || item.length > MAX_KEY_LENGTH) {
+        throw new ComputerUseError('INVALID_PARAMS', '修饰键名称无效或过长')
+      }
+      const key = item.trim().toLowerCase()
+      return table[key] || key
+    }).filter(Boolean)
+  }
+
+  function requireKeyName(value) {
+    if (typeof value !== 'string') throw new ComputerUseError('INVALID_PARAMS', '按键名必须是字符串')
+    const key = value.trim()
+    if (!key || key.length > MAX_KEY_LENGTH) {
+      throw new ComputerUseError('INVALID_PARAMS', `按键名无效或过长（上限 ${MAX_KEY_LENGTH} 字符）`)
+    }
+    return key
+  }
+
+  function sleepAbortable(ms, signal) {
+    if (ms <= 0) return Promise.resolve()
+    return new Promise((resolve, reject) => {
+      if (signal?.aborted) {
+        reject(new ComputerUseError('NATIVE_CANCELLED', '操作已取消'))
+        return
+      }
+      const onAbort = () => {
+        clearTimeout(timer)
+        reject(new ComputerUseError('NATIVE_CANCELLED', '操作已取消'))
+      }
+      const timer = setTimeout(() => {
+        signal?.removeEventListener('abort', onAbort)
+        resolve()
+      }, ms)
+      signal?.addEventListener('abort', onAbort, { once: true })
+    })
   }
 
   async function executeMethod(activeDriver, method, params, sessionId, signal) {
@@ -544,7 +633,7 @@ export function createComputerUseHost(options = {}) {
       }
 
       case 'findApps': {
-        const query = String(params.query || '').trim().toLowerCase()
+        const query = requireBoundedText(params.query ?? '', 'query', MAX_SELECTOR_LENGTH).trim().toLowerCase()
         const limit = Math.max(1, Math.min(1000, Number(params.maxAppMatches) || 20))
         const parsed = await callDriverTool(activeDriver, 'list_apps', {}, signal)
         const { running, installed } = collectAppsFromPayload(parsed.structuredContent)
@@ -565,7 +654,7 @@ export function createComputerUseHost(options = {}) {
       }
 
       case 'getApp': {
-        const selector = String(params.selector || '').trim()
+        const selector = requireBoundedText(params.selector ?? '', 'selector', MAX_SELECTOR_LENGTH).trim()
         if (!selector) throw new ComputerUseError('APP_NOT_FOUND', '应用标识不能为空')
         const parsed = await callDriverTool(activeDriver, 'list_apps', {}, signal)
         const { running, installed } = collectAppsFromPayload(parsed.structuredContent)
@@ -621,11 +710,14 @@ export function createComputerUseHost(options = {}) {
           idHash: authId,
           running: chosen.running && chosen.pid > 0,
         })
-        // 限制已绑定句柄上限，防止长时间运行的会话持续积累泄漏内存
-        while (apps.size > 64) {
+        // 限制已绑定句柄上限，防止长时间运行的会话持续积累泄漏内存（淘汰旧句柄时顺手清其快照）
+        while (apps.size > MAX_APP_HANDLES) {
           const oldest = apps.keys().next().value
-          if (oldest === appHandle) break
+          if (oldest === undefined || oldest === appHandle) break
           apps.delete(oldest)
+          for (const [snapId, snap] of snapshots) {
+            if (snap.appHandle === oldest) snapshots.delete(snapId)
+          }
         }
         currentApp = chosen.name
         return {
@@ -664,10 +756,12 @@ export function createComputerUseHost(options = {}) {
       }
 
       case 'applicationIcons': {
-        const paths = Array.isArray(params.paths) ? params.paths : []
+        // 限制批量取图标的条目数和路径格式：避免异常请求把主进程磁盘探针打满，
+        // 同时拒掉相对路径（防止依赖外壳 cwd 探测到意外文件）。
+        const paths = Array.isArray(params.paths) ? params.paths.slice(0, MAX_ICON_PATHS) : []
         const out = {}
         for (const p of paths) {
-          if (typeof p !== 'string' || !p) continue
+          if (typeof p !== 'string' || !p || p.length > MAX_ICON_PATH_LENGTH || p.includes('\0') || !isAbsolute(p)) continue
           const icon = await getFileIcon(p).catch(() => '')
           if (typeof icon === 'string' && /^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/.test(icon) && icon.length <= 65536) {
             out[p] = icon
@@ -710,14 +804,20 @@ export function createComputerUseHost(options = {}) {
         if (!windowId) {
           throw new ComputerUseError('WINDOW_CHANGED', `应用「${app.name}」当前没有可见窗口`)
         }
+        const maxElements = params.maxElements !== undefined
+          ? Math.max(1, Math.min(5000, Math.round(requireFiniteNumber(params.maxElements, 'maxElements', { min: 1, max: 5000 }))))
+          : undefined
+        const maxDepth = params.maxDepth !== undefined
+          ? Math.max(1, Math.min(64, Math.round(requireFiniteNumber(params.maxDepth, 'maxDepth', { min: 1, max: 64 }))))
+          : undefined
         const parsed = await callDriverTool(activeDriver, 'get_window_state', {
           pid: app.pid,
           window_id: windowId,
           include_accessibility_tree: true,
           include_screenshot: false,
           tree_format: 'markdown',
-          ...(params.maxElements ? { max_elements: Number(params.maxElements) } : {}),
-          ...(params.maxDepth ? { max_depth: Number(params.maxDepth) } : {}),
+          ...(maxElements !== undefined ? { max_elements: maxElements } : {}),
+          ...(maxDepth !== undefined ? { max_depth: maxDepth } : {}),
         }, signal)
         const sc = parsed.structuredContent || {}
         const tree = String(sc.tree_markdown || '')
@@ -748,7 +848,7 @@ export function createComputerUseHost(options = {}) {
       case 'screenshot': {
         const app = requireApp(params.appHandle)
         currentApp = app.name
-        const windowId = Number(params.windowId)
+        const windowId = requireWindowId(params.windowId)
         const windows = await resolveWindowsForApp(activeDriver, app, signal)
         const target = windows.find((w) => w.windowId === windowId)
         const parsed = await callDriverTool(activeDriver, 'get_window_state', {
@@ -810,7 +910,7 @@ export function createComputerUseHost(options = {}) {
             pid: snap.pid,
             window_id: snap.windowId,
             element_token: token,
-            value: String(params.argument ?? ''),
+            value: requireBoundedText(params.argument, 'argument'),
           }, signal)
           return { dispatched: true }
         }
@@ -832,7 +932,7 @@ export function createComputerUseHost(options = {}) {
           pid: snap.pid,
           window_id: snap.windowId,
           element_token: token,
-          value: String(params.value ?? ''),
+          value: requireBoundedText(params.value, 'value'),
         }, signal)
         return { dispatched: true }
       }
@@ -871,8 +971,14 @@ export function createComputerUseHost(options = {}) {
       case 'click': {
         const app = requireApp(params.appHandle)
         currentApp = app.name
-        const button = params.mouseButton || 'left'
-        const count = params.clickCount || 1
+        const button = params.mouseButton === undefined ? 'left' : String(params.mouseButton)
+        if (!ALLOWED_MOUSE_BUTTONS.has(button)) {
+          throw new ComputerUseError('INVALID_PARAMS', `不支持的鼠标按键：${button}`)
+        }
+        const count = Math.round(optionalFiniteNumber(params.clickCount, 'clickCount', 1, { min: 1, max: MAX_CLICK_COUNT }))
+        if (params.holdMs !== undefined) {
+          requireFiniteNumber(params.holdMs, 'holdMs', { min: 0, max: MAX_WAIT_MS })
+        }
         const modifier = mapModifiers(params.modifiers)
         if (params.elementId) {
           const { snap, token } = resolveSnapshotElement(params)
@@ -904,8 +1010,8 @@ export function createComputerUseHost(options = {}) {
         const app = requireApp(params.appHandle)
         currentApp = app.name
         const coords = await resolveCoordinates(activeDriver, app, params, signal)
-        const dy = finiteNumber(params.deltaLinesY)
-        const dx = finiteNumber(params.deltaLinesX)
+        const dy = optionalFiniteNumber(params.deltaLinesY, 'deltaLinesY', 0, { min: -1000, max: 1000 })
+        const dx = optionalFiniteNumber(params.deltaLinesX, 'deltaLinesX', 0, { min: -1000, max: 1000 })
         if (dy !== 0) {
           await callInputTool(activeDriver, 'scroll', {
             pid: app.pid,
@@ -934,11 +1040,22 @@ export function createComputerUseHost(options = {}) {
       case 'drag': {
         const app = requireApp(params.appHandle)
         currentApp = app.name
-        const windowId = Number(params.windowId)
-        let fromX = finiteNumber(params.fromX)
-        let fromY = finiteNumber(params.fromY)
-        let toX = finiteNumber(params.toX)
-        let toY = finiteNumber(params.toY)
+        const windowId = requireWindowId(params.windowId)
+        const button = params.mouseButton === undefined ? 'left' : String(params.mouseButton)
+        if (!ALLOWED_MOUSE_BUTTONS.has(button)) {
+          throw new ComputerUseError('INVALID_PARAMS', `不支持的鼠标按键：${button}`)
+        }
+        const coordRange = params.relative === true ? { min: 0, max: 1000 } : { min: -MAX_COORDINATE, max: MAX_COORDINATE }
+        let fromX = requireFiniteNumber(params.fromX, 'fromX', coordRange)
+        let fromY = requireFiniteNumber(params.fromY, 'fromY', coordRange)
+        let toX = requireFiniteNumber(params.toX, 'toX', coordRange)
+        let toY = requireFiniteNumber(params.toY, 'toY', coordRange)
+        const durationMs = params.durationMs !== undefined
+          ? Math.round(requireFiniteNumber(params.durationMs, 'durationMs', { min: 0, max: MAX_WAIT_MS }))
+          : undefined
+        const steps = params.steps !== undefined
+          ? Math.round(requireFiniteNumber(params.steps, 'steps', { min: 1, max: MAX_DRAG_STEPS }))
+          : undefined
         if (params.relative === true) {
           const windows = await resolveWindowsForApp(activeDriver, app, signal)
           const target = windows.find((w) => w.windowId === windowId)
@@ -955,9 +1072,9 @@ export function createComputerUseHost(options = {}) {
           from_y: fromY,
           to_x: toX,
           to_y: toY,
-          button: params.mouseButton || 'left',
-          ...(params.durationMs ? { duration_ms: Number(params.durationMs) } : {}),
-          ...(params.steps ? { steps: Number(params.steps) } : {}),
+          button,
+          ...(durationMs !== undefined ? { duration_ms: durationMs } : {}),
+          ...(steps !== undefined ? { steps } : {}),
         }, signal)
         return { dispatched: true }
       }
@@ -965,10 +1082,11 @@ export function createComputerUseHost(options = {}) {
       case 'typeText': {
         const app = requireApp(params.appHandle)
         currentApp = app.name
+        const text = requireBoundedText(params.text, 'text')
         await callInputTool(activeDriver, 'type_text', {
           pid: app.pid,
-          ...(params.windowId ? { window_id: Number(params.windowId) } : {}),
-          text: String(params.text ?? ''),
+          ...(params.windowId ? { window_id: requireWindowId(params.windowId) } : {}),
+          text,
         }, signal)
         return { dispatched: true }
       }
@@ -976,10 +1094,11 @@ export function createComputerUseHost(options = {}) {
       case 'paste': {
         const app = requireApp(params.appHandle)
         currentApp = app.name
-        await callDriverTool(activeDriver, 'clipboard_write', { text: String(params.text ?? '') }, signal)
+        const text = requireBoundedText(params.text, 'text')
+        await callDriverTool(activeDriver, 'clipboard_write', { text }, signal)
         await callInputTool(activeDriver, 'hotkey', {
           pid: app.pid,
-          ...(params.windowId ? { window_id: Number(params.windowId) } : {}),
+          ...(params.windowId ? { window_id: requireWindowId(params.windowId) } : {}),
           keys: [platform === 'darwin' ? 'cmd' : 'ctrl', 'v'],
         }, signal)
         return { dispatched: true }
@@ -988,11 +1107,12 @@ export function createComputerUseHost(options = {}) {
       case 'pressKey': {
         const app = requireApp(params.appHandle)
         currentApp = app.name
+        const key = requireKeyName(params.key)
         const modifiers = mapModifiers(params.modifiers)
         await callInputTool(activeDriver, 'press_key', {
           pid: app.pid,
-          ...(params.windowId ? { window_id: Number(params.windowId) } : {}),
-          key: String(params.key || ''),
+          ...(params.windowId ? { window_id: requireWindowId(params.windowId) } : {}),
+          key,
           ...(modifiers.length ? { modifiers } : {}),
         }, signal)
         return { dispatched: true }
@@ -1001,14 +1121,21 @@ export function createComputerUseHost(options = {}) {
       case 'sendKeyEvent': {
         const app = requireApp(params.appHandle)
         currentApp = app.name
+        const key = requireKeyName(params.key)
         if (params.direction === 'down') {
           await callInputTool(activeDriver, 'press_key', {
             pid: app.pid,
-            ...(params.windowId ? { window_id: Number(params.windowId) } : {}),
-            key: String(params.key || ''),
+            ...(params.windowId ? { window_id: requireWindowId(params.windowId) } : {}),
+            key,
           }, signal)
         }
         return { dispatched: true }
+      }
+
+      case 'wait': {
+        const durationMs = Math.round(requireFiniteNumber(params.durationMs ?? params.ms, 'durationMs', { min: 0, max: MAX_WAIT_MS }))
+        await sleepAbortable(durationMs, signal)
+        return { waitedMs: durationMs }
       }
 
       case 'selectText':
@@ -1026,22 +1153,32 @@ export function createComputerUseHost(options = {}) {
     if (halted) {
       return { error: { code: 'COMPUTER_USE_STOPPED', message: '电脑操作已被用户停止，请在 DSH-X 中恢复后再试' } }
     }
-    const opKey = `${sessionId}:${id || randomUUID()}`
+    if (params !== undefined && params !== null && (typeof params !== 'object' || Array.isArray(params))) {
+      return { error: { code: 'INVALID_PARAMS', message: 'params 必须是对象' } }
+    }
+    // 限制并发在途操作数，防止异常客户端把主进程队列和句柄表打满
+    if (activeOps.size >= MAX_ACTIVE_OPS) {
+      return { error: { code: 'TOO_MANY_REQUESTS', message: `并发电脑操作过多（上限 ${MAX_ACTIVE_OPS}），请等待在途操作完成` } }
+    }
+    const safeSessionId = String(sessionId || '').slice(0, 256)
+    const safeId = String(id || '').slice(0, 128)
+    const opKey = `${safeSessionId}:${safeId || randomUUID()}`
     const controller = new AbortController()
-    activeOps.set(opKey, { sessionId, id, controller })
+    activeOps.set(opKey, { sessionId: safeSessionId, id: safeId, controller })
     if (instance) currentInstance = String(instance)
     lastAction = String(method || '')
     lastActionAt = Date.now()
     onStateChanged()
 
     const startedAt = Date.now()
-    const detail = summarizeAuditDetail(method, params)
-    const appAtStart = params?.appHandle ? (apps.get(String(params.appHandle))?.name || currentApp) : currentApp
+    const safeParams = params || {}
+    const detail = summarizeAuditDetail(method, safeParams)
+    const appAtStart = safeParams.appHandle ? (apps.get(String(safeParams.appHandle))?.name || currentApp) : currentApp
 
     try {
       const activeDriver = await ensureDriver()
-      const result = await executeMethod(activeDriver, method, params || {}, sessionId, controller.signal)
-      const appName = params?.appHandle ? (apps.get(String(params.appHandle))?.name || currentApp) : (result?.name || appAtStart)
+      const result = await executeMethod(activeDriver, method, safeParams, safeSessionId, controller.signal)
+      const appName = safeParams.appHandle ? (apps.get(String(safeParams.appHandle))?.name || currentApp) : (result?.name || appAtStart)
       // 只读状态探测不必把审计日志刷满，动作和关键观察才记一条
       if (method !== 'permissionStatus' && method !== 'applicationIcons') {
         recordAudit({

@@ -14,6 +14,7 @@ const read = (path) => readFileSync(fileURLToPath(new URL(`../${path}`, import.m
 
 const server = read('src/server.js')
 const main = read('shell/main.mjs')
+const permissions = read('shell/permissions.mjs')
 const guests = read('shell/browser-guests.mjs')
 
 test('启动补丁只放开侧栏 Browser：不碰插件行，desktop profile 不写补丁', () => {
@@ -43,8 +44,8 @@ test('外壳：证书策略在分区创建时套一次、清理只扫内置浏�
   assert.doesNotMatch(main, /disabled by settings/, '侧栏 Browser 不因开关被拦')
   assert.doesNotMatch(main, /syncCertificatePolicy/, '证书策略不跟外壳轮询：改设置后重启启动器生效')
   assert.match(main, /ignoreCertificateErrors: \(\) => prefs\.browserIgnoreCertificate === true/, '证书策略读设置')
-  assert.match(main, /entry\.name\.startsWith\('dsh-sidebar-browser-'\)/, '磁盘上以前跑过的分区也算')
-  assert.match(main, /clearStorageData\(\{ storages: \['cachestorage', 'serviceworkers'\] \}\)/, '清缓存保留 Cookie 和站点数据')
+  assert.match(permissions, /entry\.name\.startsWith\('dsh-sidebar-browser-'\)/, '磁盘上以前跑过的分区也算')
+  assert.match(permissions, /clearStorageData\(\{ storages: \['cachestorage', 'serviceworkers'\] \}\)/, '清缓存保留 Cookie 和站点数据')
   assert.match(main, /browser: \{[\s\S]{0,160}?clearCache: \(\) => clearBrowserData\('cache'\)[\s\S]{0,120}?clearAll: \(\) => clearBrowserData\('all'\)/)
 })
 

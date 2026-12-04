@@ -23,7 +23,7 @@ test('默认值两端一致（settings.js 的 DEFAULTS 与 shell/prefs.mjs 的 P
   }
 })
 
-test('七个开关能存能读，保存后的值原样回来', async () => {
+test('全部系统开关能存能读，保存后的值原样回来', async () => {
   const patch = {
     hardwareAcceleration: false,
     autoUpdate: true,
@@ -31,8 +31,11 @@ test('七个开关能存能读，保存后的值原样回来', async () => {
     notificationSound: false,
     closeToTray: false,
     keepAwake: true,
+    reduceMotion: true,
     browserIgnoreCertificate: true,
+    computerUse: false,
   }
+  assert.deepEqual(Object.keys(patch).sort(), [...KEYS].sort(), '往返测试需覆盖 PREF_DEFAULTS 中的全部键')
   const saved = await saveSettings(patch)
   for (const [key, value] of Object.entries(patch)) assert.equal(saved[key], value)
   const loaded = await loadSettings()
@@ -40,21 +43,28 @@ test('七个开关能存能读，保存后的值原样回来', async () => {
 })
 
 test('脏值回默认：true 型只认 true，false 型只认 false', async () => {
-  const saved = await saveSettings({
+  const dirty = {
     hardwareAcceleration: 'no',
     autoUpdate: 'true',
     taskNotifications: 0,
     notificationSound: 'false',
     closeToTray: null,
     keepAwake: {},
+    reduceMotion: 'true',
     browserIgnoreCertificate: 'yes',
-  })
+    computerUse: 'no',
+  }
+  assert.deepEqual(Object.keys(dirty).sort(), [...KEYS].sort(), '脏值测试需覆盖 PREF_DEFAULTS 中的全部键')
+  const saved = await saveSettings(dirty)
   assert.equal(saved.hardwareAcceleration, true)
   assert.equal(saved.autoUpdate, false)
   assert.equal(saved.taskNotifications, true)
   assert.equal(saved.notificationSound, true)
   assert.equal(saved.closeToTray, true)
   assert.equal(saved.keepAwake, false)
+  assert.equal(saved.reduceMotion, false)
   // 忽略证书默认关（脏值当关）
   assert.equal(saved.browserIgnoreCertificate, false)
+  // 电脑操作默认开（非 false 脏值当开）
+  assert.equal(saved.computerUse, true)
 })

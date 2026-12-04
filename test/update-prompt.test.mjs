@@ -8,6 +8,7 @@ const html = readFileSync(fileURLToPath(new URL('../src/public/index.html', impo
 const css = readFileSync(fileURLToPath(new URL('../src/public/launcher.css', import.meta.url)), 'utf8')
 const start = readFileSync(fileURLToPath(new URL('../src/start.js', import.meta.url)), 'utf8')
 const shellMain = readFileSync(fileURLToPath(new URL('../shell/main.mjs', import.meta.url)), 'utf8')
+const shellAutoUpdate = readFileSync(fileURLToPath(new URL('../shell/auto-update.mjs', import.meta.url)), 'utf8')
 
 // dsh 是第三方插件的宿主：新版本可能让插件失效（插件市场就出过），所以升级必须先确认。
 const RISK = '升级会停掉 dsh 再安装新版本。插件可能不兼容而失效、甚至页面打不开；旧版本会保留，随时可切回。'
@@ -83,12 +84,14 @@ test('升级正在运行的实例后要收掉「正在安装」', () => {
 
 test('自动更新只下载，安装留给用户', () => {
   // 自动下载的是 DSH-X 外壳/核心，不是 dsh 版本；装不装、什么时候重启由用户点首页「更新」决定
-  const tick = shellMain.match(/async function autoUpdateTick\(\)[\s\S]*?\n\}/)
-  assert.ok(tick, 'autoUpdateTick 还在')
+  const tick = shellAutoUpdate.match(/async function autoUpdateTick\(\)[\s\S]*?\n  \}/)
+  assert.ok(tick, 'autoUpdateTick 还在 shell/auto-update.mjs')
   assert.match(tick[0], /api\/self\/app-download/, '核心更新照常自动下载')
   assert.doesNotMatch(tick[0], /app-apply/, '自动路径不应用核心更新')
   assert.doesNotMatch(shellMain, /maybeInstallShellUpdate/, '没有自动安装外壳的路径')
-  assert.match(shellMain, /snapshot\.status === 'ready'\) notifyUpdateReady/, '外壳下完只提醒，不自动安装')
+  assert.doesNotMatch(shellAutoUpdate, /maybeInstallShellUpdate/, '自动更新模块没有自动安装外壳的路径')
+  assert.match(shellAutoUpdate, /snapshot\.status === 'ready'\) notifyUpdateReady/, '外壳下完只提醒，不自动安装')
+  assert.match(shellMain, /updater\.subscribe\(\(snapshot\) => autoUpdate\.handleShellUpdateSnapshot\(snapshot\)\)/, '外壳把 updater 推送交给自动更新控制器')
 })
 
 test('左上角更新提示只露图标：状态和版本放 title，不往按钮里写文字', () => {

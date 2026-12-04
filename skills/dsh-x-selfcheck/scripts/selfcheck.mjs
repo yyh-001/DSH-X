@@ -336,9 +336,17 @@ function parseArgs(argv) {
 
 const IS_WINDOWS = process.platform === 'win32'
 
-function userAppDir() {
-  if (process.platform === 'darwin') return join(homedir(), 'Library', 'Application Support', 'DSH')
-  if (process.env.APPDATA) return join(process.env.APPDATA, 'DSH')
+export function userAppDir({ platform = process.platform, env = process.env, home = homedir() } = {}) {
+  // 与核心 FileManager.effectiveUserAppDir / shell/env.mjs 同口径：
+  // 显式绝对路径的 DSH_APP_DIR 优先（测试实例或隔离环境用它与正式版分开）。
+  const override = String(env.DSH_APP_DIR || '').trim()
+  if (override && isAbsolute(override)) return override
+  if (platform === 'darwin') return join(home, 'Library', 'Application Support', 'DSH')
+  if (platform === 'win32') return env.APPDATA ? join(env.APPDATA, 'DSH') : ''
+  if (platform === 'linux') {
+    const xdg = String(env.XDG_CONFIG_HOME || '').trim()
+    return join(xdg || join(home, '.config'), 'DSH')
+  }
   return ''
 }
 
@@ -657,8 +665,8 @@ function checkEnvironment(report, ctx) {
       'app-dir',
       'warn',
       '找不到启动器的每用户目录',
-      '当前不是 Windows（没有 APPDATA）也不是 macOS，无法定位 settings.json 与 manager.log',
-      '确认在 Windows 或 macOS 上运行；源码运行时启动器会把数据放在安装目录的 data/ 下',
+      '当前平台或环境变量不足以定位 settings.json 与 manager.log（Windows 缺 APPDATA 或不受支持的平台）',
+      '可设置绝对路径的 DSH_APP_DIR，或确认当前系统环境；源码运行时启动器会把数据放在安装目录的 data/ 下',
     )
   } else if (!isDir(ctx.appDir)) {
     report.add(
@@ -1353,10 +1361,14 @@ function checkPlugins(report, ctx) {
 /* 检查：技能                                                          */
 /* ------------------------------------------------------------------ */
 
-function skillRoots(home) {
+export function skillRoots(home, profile = '') {
   const agentsHome = process.env.DSH_AGENTS_HOME ? resolve(process.env.DSH_AGENTS_HOME) : join(homedir(), '.agents')
+  const profileDir = home && profile ? join(home, 'profiles', profile, 'skills') : ''
+  // 与 src/skills.js 的 profileSkillsDir 同口径，但自检保持严格只读、不创建目录：
+  // 该 profile 已有独立技能子目录时优先扫它，否则退回全局 <DSH_HOME>/skills。
+  const dshDir = profileDir && isDir(profileDir) ? profileDir : join(home, 'skills')
   return [
-    { key: 'dsh', dir: join(home, 'skills') },
+    { key: 'dsh', dir: dshDir },
     { key: 'agents', dir: join(agentsHome, 'skills') },
   ]
 }
@@ -1459,7 +1471,7 @@ function checkSkills(report, ctx) {
     report.add('skill', 'skill-roots', 'warn', '目标技能目录未核实', ctx.skillsResult?.error || '指定管理页未提供技能目录；未扫描当前终端的技能目录')
     return
   }
-  const roots = ctx.opts.port ? payload.roots : payload?.roots?.length ? payload.roots : skillRoots(ctx.dshHome.dir)
+  const roots = ctx.opts.port ? payload.roots : payload?.roots?.length ? payload.roots : skillRoots(ctx.dshHome.dir, ctx.profile)
   const scans = roots.map((root) => scanSkillRoot(root))
 
   const missingRoots = roots.filter((root) => !isDir(root.dir))

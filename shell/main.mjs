@@ -1,13 +1,13 @@
 // 必须是第一个 import：它在核心（server.js）求值之前补好 PATH 和外壳标记（见 env.mjs）
 import { APP_DIR } from './env.mjs'
 import { BrowserWindow, Menu, Notification, Tray, WebContentsView, app, clipboard, dialog, globalShortcut, ipcMain, nativeImage, nativeTheme, net, powerMonitor, powerSaveBlocker, screen, session, shell, systemPreferences } from 'electron'
-import { appendFileSync, existsSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { BrowserTabs } from './tabs.mjs'
-import { InstanceViews, instanceWindowTitle, launchForView, legacyWindowTarget } from './instance-views.mjs'
+import { InstanceViews, instanceWindowTitle, legacyWindowTarget } from './instance-views.mjs'
 import { InstanceWindow } from './instance-window.mjs'
-import { TabDetacher, TabDragFeedback, detachedBounds, draggedBounds, managerTabSender, tabDragSupported, tabDropTarget, tabMigrationSupported, outsideTabStrip } from './tab-detach.mjs'
+import { TabDetacher, TabDragFeedback, detachedBounds, draggedBounds, tabDragSupported, tabDropTarget, tabMigrationSupported, outsideTabStrip } from './tab-detach.mjs'
 import { TabDragSession } from './tab-drag-session.mjs'
 import { WindowFade } from './window-fade.mjs'
 import { BROWSER_IPC, DesktopBrowserGuests } from './browser-guests.mjs'
@@ -17,19 +17,22 @@ import { createUpdater } from './updater.mjs'
 import { readPrefs } from './prefs.mjs'
 import { shellRelaunchOptions } from './relaunch.mjs'
 import { dataUrl, errorPage, resolveDark, tabBaseColor, tabWindowFallbackPage, tabDragPreviewPage } from './pages.mjs'
-import { clickTarget, dialogOptions, notificationDecision, notifyThrottled } from './desktop.mjs'
+import { createAutoUpdateController } from './auto-update.mjs'
+import {
+  clearBrowserData as clearBrowserPartitionData,
+  createDesktopBridge,
+  installBrowserGuestIpc as bindBrowserGuestIpc,
+  installDownloadHandler as bindDownloadHandler,
+  installPermissionHandlers as bindPermissionHandlers,
+} from './permissions.mjs'
+import { TRAY_REQUEST_TIMEOUT_MS, createTrayController } from './tray.mjs'
+import { createWindowIpc, shortcutAction } from './window-ipc.mjs'
 import { COMPUTER_USE_SHORTCUT, createComputerUseHost } from './computer-use.mjs'
 import {
-  LAUNCH_ACTIONS,
   internalMode,
   isExternalWebUrl,
-  isLoopbackUrl,
   isWebUrl,
-  launchActionEnabled,
-  launchActionRequest,
-  launchLabel,
   liveInstances,
-  parseTabAction,
   parseTrayState,
   recenterBounds,
   sameOrigin,
@@ -82,11 +85,6 @@ const WINDOW_QUERY = '1'
 const MAIN_WINDOW = { width: 1100, height: 760, minWidth: 720, minHeight: 520 }
 const DSH_WINDOW = { width: 1180, height: 820, minWidth: 720, minHeight: 520 }
 const ERROR_WINDOW = { width: 560, height: 300, logHeight: 420 }
-/** 托盘轮询 /api/tray 的间隔：和 Rust 外壳一致。 */
-const TRAY_POLL_MS = 1500
-const TRAY_REQUEST_TIMEOUT_MS = 2000
-/** 托盘里的启动 / 修复可能很慢，后台等它，不卡菜单。 */
-const TRAY_ACTION_TIMEOUT_MS = 120_000
 /**
  * 退出前询问「还有实例在运行」等回答的上限：页面卡死时不能把退出永远吊住，
  * 超时按「取消」处理（窗口还留着，用户还能继续用）。
@@ -104,8 +102,6 @@ const ICON_FILE = join(ASSET_DIR, 'icon.png')
 const TRAY_ICON_FILE = IS_WINDOWS ? join(ASSET_DIR, 'tray.ico') : join(ASSET_DIR, 'tray.png')
 /** 页面进程崩溃时 Chromium 报的原因：这几种是正常结束，不用重装。 */
 const CLEAN_EXITS = new Set(['clean-exit', 'killed'])
-/** dsh 页面能申请的权限：只放行本机地址的麦克风 / 摄像头（询问用户），其余一律拒绝。 */
-const MEDIA_PERMISSION = 'media'
 
 let server = null
 /** 管理页的根地址（http://127.0.0.1:<端口>/）：端口被占时服务会顺延，以 startServer 返回的为准。 */
@@ -116,8 +112,6 @@ let instanceViews = null
 let tabDetacher = null
 let tabDrag = null
 let windowFocusSerial = 0
-let tray = null
-let trayMenuKey = ''
 let state = parseTrayState('')
 let quitting = false
 /** 正在等管理页回答「还有实例在运行，要退出吗」：{ promise, settle }；没有就是 null。 */
@@ -137,8 +131,8 @@ const browserGuests = new DesktopBrowserGuests(() => {
   }
   return origins
 }, {
-  // 证书策略与开关都读 settings.json（见 refreshPrefs）：这里给的是取值函数，每次现读，
-  // 设置改完 1.5 秒内作用到已有分区，新分区在创建时就用上新值
+  // 证书策略只在分区首次创建时套用一次（见 browser-guests.mjs 的 applyCertificatePolicy），
+  // 不随外壳轮询改写已有分区；修改设置后重启启动器对所有分区生效
   ignoreCertificateErrors: () => prefs.browserIgnoreCertificate === true,
 })
 
@@ -209,6 +203,7 @@ function shellLog(line) {
 let powerBlocker = null
 
 function syncKeepAwake() {
+  if (quitting) return
   if (prefs.keepAwake && powerBlocker === null) {
     try { powerBlocker = powerSaveBlocker.start('prevent-app-suspension') } catch { powerBlocker = null }
   } else if (!prefs.keepAwake && powerBlocker !== null) {
@@ -217,8 +212,7 @@ function syncKeepAwake() {
   }
 }
 
-/** settings.json 变了才重读：轮询每 1.5s 跑一次，不能每次都解析一遍文件。 */
-/** 电脑操作（Computer Use）：外壳持有桌面权限与急停开关；默认关闭。 */
+/** 电脑操作（Computer Use）：外壳持有桌面权限与急停开关；默认开启（与 PREF_DEFAULTS / DEFAULTS 一致）。 */
 let computerUseShortcutActive = false
 const computerUse = createComputerUseHost({
   getFileIcon: async (filePath) => {
@@ -231,9 +225,39 @@ const computerUse = createComputerUseHost({
   },
   onStateChanged: () => {
     syncComputerUseShortcut()
-    syncTrayMenu()
+    trayController.syncTrayMenu()
   },
 })
+
+const desktopBridge = createDesktopBridge({
+  Notification,
+  dialog,
+  getPrefs: () => prefs,
+  getState: () => state,
+  getMainWindow: () => mainWindow,
+  showManager,
+  openLink,
+})
+
+const trayController = createTrayController({
+  Tray,
+  Menu,
+  isWindows: IS_WINDOWS,
+  trayImage,
+  computerUse,
+  computerUseShortcut: COMPUTER_USE_SHORTCUT,
+  getState: () => state,
+  getServer: () => server,
+  getManagerUrl: managerUrl,
+  isQuitting: () => quitting,
+  refreshPrefs,
+  applyState,
+  showManager,
+  getMainWindow: () => mainWindow,
+  quit,
+})
+
+// 放在 trayController 创建之后再启用：默认开启时会同步触发 onStateChanged -> syncTrayMenu
 computerUse.setEnabled(prefs.computerUse === true)
 
 function syncComputerUseShortcut() {
@@ -244,7 +268,7 @@ function syncComputerUseShortcut() {
       computerUseShortcutActive = globalShortcut.register(COMPUTER_USE_SHORTCUT, () => {
         void computerUse.stop('shortcut')
         const en = state.lang === 'en'
-        showNotification({
+        desktopBridge.showNotification({
           title: en ? 'Computer Use stopped' : '电脑操作已停止',
           body: en ? 'Stopped by global shortcut.' : '已通过全局快捷键停止桌面操作。',
           taskSwitch: false,
@@ -259,6 +283,7 @@ function syncComputerUseShortcut() {
   }
 }
 
+/** settings.json 变了才重读：轮询每 1.5s 跑一次，不能每次都解析一遍文件。 */
 function refreshPrefs() {
   let stamp
   try { stamp = statSync(PREFS_FILE).mtimeMs } catch { return }
@@ -273,62 +298,7 @@ function refreshPrefs() {
     computerUse.setEnabled(prefs.computerUse === true)
     syncComputerUseShortcut()
   }
-  if (changed.includes('autoUpdate') && prefs.autoUpdate) void autoUpdateTick()
-}
-
-/**
- * 桌面通知（任务失败 / 意外退出 / 更新就绪 / 插件请求）。`taskSwitch` 只管外壳自己的
- * 任务提醒：插件通知不受「任务通知」开关控制（插件装不装、开不开归 dsh 插件页）。
- * notificationSound 关掉只是静音，不影响通知本身。
- *
- * 返回是否真的弹出来了：插件那条路由要把「系统没有通知服务」告诉调用方。
- */
-function showNotification({ title, body, silent = !prefs.notificationSound, onClick = null, taskSwitch = true }) {
-  if ((taskSwitch && !prefs.taskNotifications) || !Notification.isSupported()) return false
-  try {
-    // 不传 icon：Windows 会把 icon 画成正文里一大块方图，和系统通知的标题栏图标重复。
-    // 应用图标只在通知标题栏出现（由 AUMID / 快捷方式决定），正文留给文字。
-    const notification = new Notification({ title, body, silent })
-    if (onClick) notification.on('click', onClick)
-    notification.show()
-    return true
-  } catch {
-    // 系统没有通知服务（Linux 缺后端等）时安静跳过
-    return false
-  }
-}
-
-/** 外壳自己的任务通知：点一下回到管理页。 */
-function notifyUser(title, body) {
-  showNotification({ title, body, onClick: () => showManager() })
-}
-
-/** 上一条插件通知的时间戳；500ms 内的重复请求直接丢掉（见 shell/desktop.mjs）。 */
-let pluginNotifyAt = 0
-
-/**
- * 插件通过 /api/desktop/notify 发来的通知。开关、声音、节流都在这里定：
- * 插件只能把通知关小（silent），不能打开用户关掉的提示音。
- * 返回结构直接拼进 HTTP 响应，不能抛——一条通知失败不该变成插件的 500。
- */
-function desktopNotify(payload) {
-  const decision = notificationDecision(payload, prefs)
-  if (!decision.enabled) return { shown: false, reason: 'disabled' }
-  if (!Notification.isSupported()) return { shown: false, reason: 'unsupported' }
-  const now = Date.now()
-  if (notifyThrottled(pluginNotifyAt, now)) return { shown: false, reason: 'throttled' }
-  const url = clickTarget(payload.url)
-  const shown = showNotification({
-    title: payload.title,
-    body: payload.body,
-    silent: decision.silent,
-    // 插件通知不跟「任务通知」开关走：那个开关只管外壳自己的实例提醒
-    taskSwitch: false,
-    // 点击通知：有地址就去那个地址（本机地址仍按设置进标签 / 独立窗口），没有就回管理页
-    onClick: url ? () => openLink(url) : () => showManager(),
-  })
-  if (shown) pluginNotifyAt = now
-  return shown ? { shown: true } : { shown: false, reason: 'unsupported' }
+  if (changed.includes('autoUpdate') && prefs.autoUpdate) void autoUpdate.tick()
 }
 
 /** GET /api/desktop 里外壳负责的那部分：主题、版本和电脑操作状态。 */
@@ -340,80 +310,16 @@ function desktopInfo() {
   }
 }
 
-/**
- * 插件的系统对话框。父窗口只在管理页真的可见时挂——窗口藏在托盘后面时，
- * macOS 的 sheet 会挂在一个看不见的窗口上，用户只会觉得「没反应」。
- */
-async function desktopDialog(request) {
-  const options = dialogOptions(request)
-  if (!options) throw new Error('不认识的对话框类型')
-  if (request.kind === 'message' && !options.message) throw new Error('对话框要有 message')
-  const owner = mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() ? mainWindow : null
-  if (request.kind === 'open') {
-    const result = await (owner ? dialog.showOpenDialog(owner, options) : dialog.showOpenDialog(options))
-    return { canceled: result.canceled === true, paths: result.filePaths || [] }
-  }
-  if (request.kind === 'save') {
-    const result = await (owner ? dialog.showSaveDialog(owner, options) : dialog.showSaveDialog(options))
-    return { canceled: result.canceled === true, path: result.filePath || '' }
-  }
-  const result = await (owner ? dialog.showMessageBox(owner, options) : dialog.showMessageBox(options))
-  return { response: result.response }
-}
-
-/**
- * 核心（server.js）在实例启动失败 / 意外退出时调过来；文案在这里按界面语言拼。
- *
- * 正常启动不发通知：用户点了「启动」就会看到进度页和窗口，再弹一条「已就绪」只是噪音。
- * 只有失败和意外退出——用户不在看的时候——才值得打断。
- */
-function notifyInstance(event) {
-  const en = state.lang === 'en'
-  const label = event.name || [event.profile, event.version].filter(Boolean).join(' · ') || 'DSH'
-  const code = event.code === undefined || event.code === null ? '' : ` (code ${event.code})`
-  if (event.kind === 'failed') {
-    notifyUser(en ? 'DSH failed to start' : 'DSH 启动失败', en ? `${label} exited during startup${code}.` : `${label} 在启动阶段退出${code}。`)
-    return
-  }
-  if (event.kind === 'exited') {
-    notifyUser(en ? 'DSH exited' : 'DSH 已退出', en ? `${label} stopped unexpectedly${code}.` : `${label} 意外退出${code}。`)
-  }
-}
-
-// ---- 自动更新（只下载） ----
-// 两层各自更新：核心走 npm（server.js 的 /api/self/app-download|app-apply），外壳走 electron-updater。
-// 自动更新只做下载：安装要重启启动器，这一步留给用户在首页「更新」里手动确认。
-
-const AUTO_UPDATE_INTERVAL_MS = 60 * 1000
-/** 同一个版本的下载完成提醒只发一次。 */
-const autoUpdateNotified = new Set()
-let coreAutoBusy = false
-let coreAutoLastAt = 0
-let shellAutoDownloading = false
-
-function notifyUpdateReady(version, layer) {
-  const key = `${layer}:${version}`
-  if (autoUpdateNotified.has(key)) return
-  autoUpdateNotified.add(key)
-  const en = state.lang === 'en'
-  notifyUser(
-    en ? 'Update downloaded' : '更新已下载',
-    en ? `${version || 'The new version'} is downloaded. Install it from the Update button on the home page.`
-      : `${version || '新版本'} 已下载，点首页的「更新」按钮完成安装。`,
-  )
-}
-
-/** 管理服务的本机请求：自动更新用，超时按下载量给。 */
-async function managerRequest(path, { method = 'GET', timeout = 30_000 } = {}) {
-  const res = await fetch(`${managerUrl()}${path}`, {
-    method,
-    body: method === 'POST' ? '{}' : undefined,
-    signal: AbortSignal.timeout(timeout),
-  })
-  const data = await res.json().catch(() => ({}))
-  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`)
-  return data
-}
+// ---- 双层自动更新（只下载，实现收拢在 auto-update.mjs） ----
+const autoUpdate = createAutoUpdateController({
+  getPrefs: () => prefs,
+  getState: () => state,
+  getServer: () => server,
+  getUpdater: () => updater,
+  getManagerUrl: managerUrl,
+  isQuitting: () => quitting,
+  notifyUser: desktopBridge.notifyUser,
+})
 
 // ---- 首次启动取核心（实现收拢在 core-bootstrap.mjs） ----
 const { setupCore } = createCoreBootstrap({
@@ -429,39 +335,6 @@ const { setupCore } = createCoreBootstrap({
   failedCoreVersions,
   showStartupError,
 })
-
-/** 核心（npm）自动更新：有更新就下（下载不打扰用户）；安装交给用户，不自动替换核心。 */
-async function autoUpdateTick() {
-  if (!prefs.autoUpdate || !server || quitting || coreAutoBusy) return
-  if (!managerBase) return
-  if (Date.now() - coreAutoLastAt < AUTO_UPDATE_INTERVAL_MS - 5000) return
-  coreAutoLastAt = Date.now()
-  coreAutoBusy = true
-  try {
-    const self = await managerRequest('api/self')
-    const target = self.appStaged || (self.app?.available ? self.app.latest : '')
-    if (!target) return
-    if (!self.appStaged) await managerRequest('api/self/app-download', { method: 'POST', timeout: 180_000 })
-    notifyUpdateReady(target, 'core')
-  } catch (error) {
-    console.log(`自动更新下载失败：${error?.message || error}`)
-  } finally {
-    coreAutoBusy = false
-  }
-}
-
-/** 外壳（electron-updater）自动更新：只下载，安装由用户在首页「更新」里确认。下载由 updater 的订阅触发。 */
-async function downloadShellUpdate() {
-  if (!prefs.autoUpdate || !updater || shellAutoDownloading) return
-  shellAutoDownloading = true
-  try {
-    await updater.download()
-  } catch (error) {
-    console.log(`外壳自动更新下载失败：${error?.message || error}`)
-  } finally {
-    shellAutoDownloading = false
-  }
-}
 
 // 浏览器数据（cookie、站点权限、缓存）放在每用户目录下，和 Rust 外壳的 DSH/webview 并排；
 // 不用 Electron 默认的 ~/Library/Application Support/<应用名>——源码运行时那个名字是「Electron」。
@@ -511,9 +384,9 @@ async function start() {
   // 没有「窗口菜单」这回事，干脆不要菜单栏（Rust 外壳也没有）。
   if (IS_MAC) Menu.setApplicationMenu(appMenu())
   else Menu.setApplicationMenu(null)
-  installPermissionHandlers()
-  installDownloadHandler()
-  installBrowserGuestIpc()
+  bindPermissionHandlers({ session, BrowserWindow, dialog, getPrefs: () => prefs, getState: () => state, getMainWindow: () => mainWindow })
+  bindDownloadHandler({ session, app, getState: () => state, getMainWindow: () => mainWindow })
+  bindBrowserGuestIpc({ ipcMain, browserGuests, browserGuestOwners, browserIpc: BROWSER_IPC })
   // 系统深浅色在运行中变了（控制中心切换）：停止页跟着重画（#58）
   nativeTheme.on('updated', () => {
     tabs?.systemThemeChanged()
@@ -579,11 +452,7 @@ async function start() {
   })
   // 预览版通道由 updater 按当前外壳版本自己判断：预发布版继续收预发布，正式版只收正式版
   // 自动更新只下载；下好了提醒一次，安装留在用户在首页「更新」里点
-  updater.subscribe((snapshot) => {
-    if (!prefs.autoUpdate) return
-    if (snapshot.status === 'available') void downloadShellUpdate()
-    else if (snapshot.status === 'ready') notifyUpdateReady(snapshot.latest || snapshot.current, 'shell')
-  })
+  updater.subscribe((snapshot) => autoUpdate.handleShellUpdateSnapshot(snapshot))
   server.setHost({
     onWake: async () => showManager(),
     openTab: (target) => openInternalTab(target),
@@ -601,18 +470,18 @@ async function start() {
     },
     onShellUpdateState: (listener) => updater.subscribe(listener),
     // 实例启动完成 / 失败 / 意外退出：核心把事实交给外壳，通知文案和提示音由这里决定
-    notify: (event) => notifyInstance(event),
+    notify: (event) => desktopBridge.notifyInstance(event),
     // 插件桌面 API（/api/desktop/*）：插件跑在 dsh 子进程里，通过核心转到外壳来执行。
     // 这里只做 Electron 动作；请求清洗在核心的 desktop.js，开关 / 节流在 shell/desktop.mjs。
     desktop: {
       info: desktopInfo,
-      notify: desktopNotify,
+      notify: desktopBridge.desktopNotify,
       // 本机地址进标签页 / 独立窗口、外部链接交给系统浏览器：和页面里点链接走同一条路
       open: ({ url }) => openLink(url),
       // 只定位不打开：插件导出文件后「在文件夹中显示」是它最需要的那一步
       reveal: ({ path }) => shell.showItemInFolder(path),
       clipboard: ({ text }) => { clipboard.writeText(text) },
-      dialog: desktopDialog,
+      dialog: desktopBridge.desktopDialog,
       computer: (request) => computerUse.dispatch(request),
     },
     // 设置页「浏览器控制」的清理按钮：guest 分区只有外壳碰得到（核心没有 Electron）。
@@ -627,12 +496,11 @@ async function start() {
   syncKeepAwake()
   syncComputerUseShortcut()
   // 自动更新（核心 npm 层）：文件顶部没有实例时会立刻检查/安装；之后每分钟看一眼
-  setTimeout(() => void autoUpdateTick(), 15_000)
-  setInterval(() => void autoUpdateTick(), AUTO_UPDATE_INTERVAL_MS)
+  autoUpdate.start()
 
   createMainWindow()
-  createTray()
-  pollTray()
+  trayController.createTray()
+  void trayController.startPolling()
 }
 
 /** 启动失败：在自己的小窗口里把原因说清楚，关掉就退出（不留一个没人管的托盘）。 */
@@ -667,7 +535,7 @@ function createMainWindow() {
     // 设置里关掉「关闭窗口时隐藏到托盘」、或者托盘根本没建起来时，关窗口就是真退出。
     if (quitting) return
     event.preventDefault()
-    if (prefs.closeToTray && tray) window.hide()
+    if (prefs.closeToTray && trayController.hasTray()) window.hide()
     else void quit()
   })
   window.on('resize', () => tabs?.layout())
@@ -767,36 +635,6 @@ function syncTabDetachMenu() {
   item.label = state.lang === 'en' ? 'Move Tab to New Window' : '移到新窗口'
   const host = tabHosts().find((host) => host.window.isFocused())
   item.enabled = !!host?.detacher?.canCreateWindow(host.selected)
-}
-
-function showTabMenu({ id, request = null }, activeLabel = false, host = tabs) {
-  if (!host?.detacher?.available(id)) {
-    if (host && request !== null) {
-      host.detachResult = { id, request, status: 'cancelled' }
-      host.render(false)
-    }
-    return
-  }
-  let chosen = false
-  const en = state.lang === 'en'
-  const move = (destination) => {
-    chosen = true
-    host.detacher.detach({ id, request, source: 'menu', destination })
-  }
-  const destinations = tabHosts().filter((target) => target !== host)
-  Menu.buildFromTemplate([{
-    label: activeLabel ? (en ? 'Move Active Tab to New Window' : '将当前标签移到新窗口') : (en ? 'Move to New Window' : '移到新窗口'),
-    enabled: host.detacher.canCreateWindow(id),
-    click: () => move(),
-  }, ...destinations.map((destination) => ({
-    label: destination === tabs ? (en ? 'Move to Launcher Window' : '移到启动器窗口')
-      : `${en ? 'Move to' : '移到'} ${destination.window.getTitle()}`,
-    click: () => move(destination),
-  }))]).popup({ window: host.window, callback: () => {
-    if (chosen || request === null) return
-    host.detachResult = { id, request, status: 'cancelled' }
-    host.render(false)
-  } })
 }
 
 /** 轻量标题卡不进入页面登记器，不抢焦点，也不挡住投放目标。 */
@@ -985,7 +823,7 @@ function guardManager(contents, getHost = () => tabs) {
   // 旧核心没有菜单按钮：在顶栏右键仍能移动当前标签；新核心会 preventDefault 并传准确 id。
   contents.on('context-menu', (_event, params) => {
     const host = getHost()
-    if (params.y < host?.headerHeight && !params.isEditable) showTabMenu({ id: host.selected }, true, host)
+    if (params.y < host?.headerHeight && !params.isEditable) windowIpc.showTabMenu({ id: host.selected }, true, host)
   })
   contents.setWindowOpenHandler(({ url }) => {
     openLink(url)
@@ -1011,20 +849,6 @@ function guardManager(contents, getHost = () => tabs) {
   contents.on('render-process-gone', (_event, details) => {
     if (!CLEAN_EXITS.has(details.reason)) contents.reload()
   })
-}
-
-/**
- * 标签页 / 管理页的快捷键 → 标签操作。在主进程的 before-input-event 里判，不往远端页面注入脚本：
- * 远端页面不该能伪造这些操作，也不该因为我们的脚本吞掉它自己的按键。
- * ⌘R 只在标签页里接管（管理页的 ⌘R 由应用菜单的 Reload 处理）。
- */
-function shortcutAction(input, inTab) {
-  if (input.type !== 'keyDown' || !(input.meta || input.control)) return null
-  const key = input.key.toLowerCase()
-  if (key === 'tab') return input.shift ? 'previous' : 'next'
-  if (key === 'w') return 'close-active'
-  if (key === 'r' && inTab) return 'reload'
-  return null
 }
 
 function createTabView(id, target = null) {
@@ -1074,84 +898,26 @@ function createTabView(id, target = null) {
   return view
 }
 
-/** 管理页和本地页发来的消息（window.ipc.postMessage）。按发送方分派，别的 webContents 发的一律不认。 */
-ipcMain.on(IPC_CHANNEL, (event, message) => {
-  if (typeof message !== 'string' || message.length > 64 * 1024) return
-  // 移空源窗口和退出时仍可能收到已排队的呈现回执；销毁后的原生对象连 getter 也会抛错。
-  if (quitting || event.sender.isDestroyed() || !event.senderFrame) return
-  const manager = mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null
-  if (managerTabSender(event, manager, managerUrl())) return handleManagerMessage(message)
-  const host = tabHosts().find((host) => host !== tabs && host.manager === event.sender
-    && event.senderFrame === event.sender.mainFrame && event.senderFrame.url === host.chromeUrl)
-  if (host) return handleTabMessage(host, message)
-  const record = instanceViews?.localSender(event)
-  if (record) return handleIdleMessage(record, message)
+/** 管理页和本地页发来的消息（window.ipc.postMessage）：由 shell/window-ipc.mjs 按发送方核验后分派。 */
+const windowIpc = createWindowIpc({
+  ipcMain,
+  Menu,
+  channel: IPC_CHANNEL,
+  isQuitting: () => quitting,
+  getMainWindow: () => mainWindow,
+  getTabs: () => tabs,
+  getTabDrag: () => tabDrag,
+  getState: () => state,
+  getManagerUrl: managerUrl,
+  getInstanceViews: () => instanceViews,
+  tabHosts,
+  startTabDrag,
+  stopTabDrag,
+  showManager,
+  settleQuitConfirm,
+  trayAction: (body) => trayController.trayAction(body),
 })
-
-function handleManagerMessage(message) {
-  // 退出前确认框的回答（JSON）：和标签页操作共用这条通道，靠 action 区分
-  if (message.startsWith('{')) {
-    let value = null
-    try { value = JSON.parse(message) } catch { /* 不是 JSON 就按原来的短命令走 */ }
-    if (value?.action === 'quit-confirm') {
-      settleQuitConfirm(value.ok === true)
-      return
-    }
-  }
-  switch (message) {
-    // 三个平台的自绘窗口按钮共用原生窗口操作。
-    case 'minimize': mainWindow.minimize(); return
-    case 'maximize': toggleMaximize(mainWindow); return
-    // 走 close() 让窗口的 close 处理决定「隐藏到托盘还是退出」（Windows 的自绘关闭按钮也走这里）
-    case 'close': mainWindow.close(); return
-    // 拖窗口走 CSS 的 -webkit-app-region（public/launcher.css 的 .electron-window header）：Chromium 没有
-    // 「从页面里发起一次系统拖动」的接口，页面在 mousedown 时发的 drag 这里无事可做
-    case 'drag': return
-    default: return handleTabMessage(tabs, message)
-  }
-}
-
-function handleTabMessage(host, message) {
-  switch (message) {
-    case 'minimize': host.window.minimize(); return
-    case 'maximize': toggleMaximize(host.window); return
-    case 'close': host.window.close(); return
-    case 'manager': showManager(); return
-    case 'internal-tabs-ready':
-      if (tabDrag?.host === host) stopTabDrag()
-      host.detacher.lastRequest = -1
-      host.detachResult = null
-      host.render(true)
-      return
-  }
-  const action = parseTabAction(message)
-  if (action?.action === 'tab-drag') {
-    if (action.active) startTabDrag(host, action.id, action.deferred === true, action.grab, action.point)
-    else if (tabDrag?.host === host && tabDrag.id === action.id) {
-      // 旧非实时顶栏只有 detach-tab 表示肯定松手；普通 end 也可能是 Escape。
-      if (!tabDrag.deferred && !action.live) { stopTabDrag(); return }
-      if (action.cancel !== true) tabDrag.update(action.point)
-      stopTabDrag(action.cancel === true, action)
-    }
-  } else if (action?.action === 'tab-drag-move') {
-    if (tabDrag?.host === host && tabDrag.id === action.id) tabDrag.update(action.point)
-  } else if (action?.action === 'detach-tab') {
-    if (action.source === 'drag' && tabDrag?.host === host && tabDrag.id === action.id) {
-      tabDrag.update()
-      stopTabDrag(false, action)
-    } else { host.detacher.detach(action); stopTabDrag() }
-  } else if (action?.action === 'tab-menu') showTabMenu(action, false, host)
-  else if (action) {
-    if (tabDrag?.host === host && (action.action === 'overlay' && action.open
-      || action.action === 'close-tab' && action.id === tabDrag.id)) stopTabDrag()
-    host.action(action)
-  }
-}
-
-function toggleMaximize(window) {
-  if (window.isMaximized()) window.unmaximize()
-  else window.maximize()
-}
+windowIpc.register()
 
 /**
  * 把窗口叫到前面。两步都不能省：最小化的窗口直接 show() 会停在最小化状态；摆位跑出屏幕时
@@ -1245,7 +1011,7 @@ function createDshWindow(bounds) {
     detach: () => ({ supported: canMigrateTabs(), drag: canDragTabs(), merge: canMigrateTabs(), deferred: canDragTabs() }),
     reducedMotion: () => prefs.reduceMotion,
     hidden: () => {
-      if (!tray && !tabHosts().some((item) => item.window.isVisible())) showManager()
+      if (!trayController.hasTray() && !tabHosts().some((item) => item.window.isVisible())) showManager()
     },
   })
   host.detacher = createTabDetacher(host)
@@ -1280,19 +1046,6 @@ function syncInstanceTitles() {
     const suffix = duplicates && !record.target.homeName ? ` · ${record.viewId.split('-').at(-1)}` : ''
     record.host.window.setTitle(title + suffix)
   }
-}
-
-function handleIdleMessage(record, message) {
-  if (message === 'manager') {
-    showManager()
-    return
-  }
-  if (message !== 'launch') return
-  const row = launchForView(record, state.launches)
-  const request = row && launchActionRequest(row, 'start')
-  if (request) void trayAction(request)
-  // 入口已被删除或改指其他实例时，不能误启动另一项。
-  else showManager()
 }
 
 /**
@@ -1359,245 +1112,17 @@ function trayImage() {
   return image
 }
 
-function createTray() {
-  const image = trayImage()
-  // Linux 缺 appindicator / 桌面环境没有托盘时 Tray 会抛：别让整个外壳起不来，
-  // 记成没有托盘（关窗口就真退出，见 createMainWindow 的 close）
-  try {
-    tray = new Tray(image)
-  } catch (error) {
-    tray = null
-    console.log(`系统托盘不可用，关窗口将直接退出：${error?.message || error}`)
-    return
-  }
-  tray.setToolTip('DSH-X')
-  // Windows 托盘点左键叫回管理页（右键才是菜单）；macOS 点菜单栏图标默认弹菜单，不抢。
-  if (IS_WINDOWS) tray.on('click', () => showManager())
-  syncTrayMenu()
-}
-
-/** 菜单只在内容变化时重建，轮询不会把用户正展开的子菜单拆掉。 */
-function syncTrayMenu() {
-  if (!tray) return
-  const en = state.lang === 'en'
-  const cu = computerUse.status()
-  const showCu = cu.enabled || cu.running || cu.halted
-  const cuLabel = cu.running
-    ? (en ? `Computer Use: Active${cu.currentApp ? ` (${cu.currentApp})` : ''}` : `电脑操作：运行中${cu.currentApp ? `（${cu.currentApp}）` : ''}`)
-    : cu.halted
-      ? (en ? 'Computer Use: Stopped' : '电脑操作：已停止')
-      : (en ? 'Computer Use: Ready' : '电脑操作：已就绪')
-  const key = JSON.stringify([
-    en,
-    showCu,
-    cuLabel,
-    cu.halted,
-    cu.enabled,
-    state.launches.map((row) => [row.id, launchLabel(row, en), LAUNCH_ACTIONS.map(({ action }) => launchActionEnabled(row, action))]),
-  ])
-  if (key === trayMenuKey) return
-  trayMenuKey = key
-  tray.setToolTip(cu.running
-    ? (en ? `DSH-X · Computer Use active${cu.currentApp ? ` (${cu.currentApp})` : ''}` : `DSH-X · 正在电脑操作${cu.currentApp ? `（${cu.currentApp}）` : ''}`)
-    : 'DSH-X')
-  const cuMenuItems = showCu ? [
-    { label: cuLabel, enabled: false },
-    ...(cu.halted && cu.enabled
-      ? [{ label: en ? 'Resume Computer Use' : '恢复电脑操作', click: () => { try { computerUse.resume() } catch { /* ignore */ } } }]
-      : cu.enabled
-        ? [{ label: en ? 'Stop Computer Use' : '停止电脑操作', accelerator: COMPUTER_USE_SHORTCUT, click: () => void computerUse.stop('tray') }]
-        : []),
-    { type: 'separator' },
-  ] : []
-  tray.setContextMenu(Menu.buildFromTemplate([
-    { label: en ? 'Open DSH-X' : '打开启动器', click: () => showManager() },
-    { type: 'separator' },
-    ...cuMenuItems,
-    ...state.launches.map((row) => ({
-      label: launchLabel(row, en),
-      submenu: LAUNCH_ACTIONS.map(({ action, zh, en: english }) => ({
-        label: en ? english : zh,
-        enabled: launchActionEnabled(row, action),
-        click: () => {
-          const body = launchActionRequest(row, action)
-          if (body) trayAction(body)
-        },
-      })),
-    })),
-    { type: 'separator' },
-    { label: en ? 'Quit' : '退出', click: () => quit() },
-  ]))
-}
-
-/** 每隔一会儿取一次状态：托盘文案、标签页、独立窗口都跟着它走。 */
-async function pollTray() {
-  // 设置页改完就落盘：文件变了才重读，硬件加速之外的开关都实时生效
-  refreshPrefs()
-  try {
-    // 核心就在本进程里：优先直接取，省掉每 1.5s 一次的本机 HTTP + JSON 解析。
-    // 旧核心没有这个导出时退回原接口，核心仍然可以独立于外壳更新。
-    const text = typeof server?.trayStateText === 'function'
-      ? server.trayStateText()
-      : await (await fetch(`${managerUrl()}api/tray`, { signal: AbortSignal.timeout(TRAY_REQUEST_TIMEOUT_MS) })).text()
-    applyState(parseTrayState(text))
-  } catch { /* 下一轮再问 */ }
-  if (!quitting) setTimeout(pollTray, TRAY_POLL_MS)
-}
-
 function applyState(next) {
   state = next
-  syncTrayMenu()
+  trayController.syncTrayMenu()
   instanceViews?.preferences(state.lang, resolveDark(state.theme, nativeTheme.shouldUseDarkColors))
   instanceViews?.follow(state.instances, state.launches)
   tabs?.preferences(internalMode(state), state.lang, state.theme)
   for (const host of tabHosts()) if (host !== tabs) host.preferences(true, state.lang, state.theme)
 }
 
-/** 托盘的启动项操作：后台请求，失败就把管理页叫出来、用页面自己的提示说明原因。 */
-async function trayAction(body) {
-  const en = state.lang === 'en'
-  let error = ''
-  try {
-    const res = await fetch(`${managerUrl()}api/tray/action`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(TRAY_ACTION_TIMEOUT_MS),
-    })
-    if (!res.ok) error = (await res.json().catch(() => ({}))).error || (en ? 'Tray action failed. Check the logs.' : '托盘操作失败，请查看日志')
-  } catch {
-    error = en ? 'Unable to reach DSH-X. Check the logs.' : '无法连接启动器，请查看日志'
-  }
-  if (!error) return
-  showManager()
-  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.executeJavaScript(`notify(${JSON.stringify(error)})`).catch(() => {})
-}
-
-/**
- * 权限：dsh 的语音输入要麦克风。只放行本机地址的 media 请求，并用原生对话框问一次；
- * 通知按设置里的「任务通知」开关放行；其余权限（地理位置……）一律拒绝——这些页面都是本机工具，不需要。
- */
-function installPermissionHandlers() {
-  const ses = session.defaultSession
-  ses.setPermissionRequestHandler((contents, permission, callback, details) => {
-    const origin = details.requestingUrl || contents.getURL()
-    // 复制按钮（诊断信息等）走异步剪贴板 API，Chromium 会请求这个权限；
-    // 一律拒绝的话 writeText 直接失败，页面只能退回「选中再复制」那条死路
-    if (permission === 'clipboard-sanitized-write' && isLoopbackUrl(origin)) {
-      callback(true)
-      return
-    }
-    // 通知：dsh 页面 / 插件要发桌面通知时按「任务通知」开关放行。
-    // 关掉时一律拒绝，页面会退回它自己的页面内提示——和浏览器里「不允许通知」一个效果。
-    if (permission === 'notifications' && isLoopbackUrl(origin)) {
-      callback(prefs.taskNotifications)
-      return
-    }
-    if (permission !== MEDIA_PERMISSION || !isLoopbackUrl(origin)) {
-      callback(false)
-      return
-    }
-    const camera = details.mediaTypes?.includes('video')
-    const en = state.lang === 'en'
-    const device = en ? (camera ? 'camera' : 'microphone') : (camera ? '摄像头' : '麦克风')
-    const host = new URL(origin).origin
-    const owner = BrowserWindow.fromWebContents(contents) || (mainWindow && !mainWindow.isDestroyed() ? mainWindow : null)
-    const boxOptions = {
-      type: 'question',
-      buttons: en ? ['Allow', 'Deny'] : ['允许', '拒绝'],
-      defaultId: 1,
-      cancelId: 1,
-      message: en ? `${host} wants to use your ${device}.` : `${host} 请求使用${device}。`,
-      detail: en ? 'Allow access?' : '是否允许？',
-    }
-    ;(owner ? dialog.showMessageBox(owner, boxOptions) : dialog.showMessageBox(boxOptions))
-      .then(({ response }) => callback(response === 0), () => callback(false))
-  })
-}
-
-/**
- * 页面里的下载（导出日志等）：Electron 不会自己存文件，没人接管 will-download 时下载会被
- * 静默丢掉（浏览器版没这问题）。
- *
- * 只保留 Electron 自己那一次保存框：这里不弹 showSaveDialog，只给它设置建议路径——
- * 自己弹一个的同时，Electron 看到没设 savePath 还会再弹默认框，结果一次导出两个框。
- * 完成/失败在页面上给个提示。
- */
-function installDownloadHandler() {
-  session.defaultSession.on('will-download', (event, item, contents) => {
-    const en = state.lang === 'en'
-    const filename = item.getFilename() || 'dsh-x-download'
-    try {
-      item.setSaveDialogOptions({
-        title: en ? 'Save file' : '另存为',
-        defaultPath: join(app.getPath('downloads'), filename),
-      })
-    } catch { /* 设置建议路径失败不影响默认保存框 */ }
-    item.once('done', (_event, status) => {
-      const target = mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null
-      if (!target) return
-      const filePath = item.getSavePath()
-      const message = status === 'completed' ? (en ? `Saved to ${filePath}` : `已保存到 ${filePath}`)
-        : status === 'cancelled' ? '' : (en ? 'Download failed' : '下载失败')
-      // 只往管理页发 notify，避免在 dsh 标签页里调用不存在或重名的全局 notify
-      if (message) target.executeJavaScript(`typeof notify === 'function' && notify(${JSON.stringify(message)})`).catch(() => {})
-    })
-  })
-}
-
-/**
- * 右侧栏浏览器：只接受已绑定的 dsh 标签页发来的 acquire/release。
- * 页面侧拿不到原始 IPC——preload-browser.cjs 只代理这三个操作，租约和 partition 都在主进程核。
- *
- * 这里不按「启用内置浏览器控制」拦：那个开关关掉的是 agent 工具（dsh-x-sidebar-browser），
- * 侧栏 Browser 本身还在，用户手动看网页照常。证书策略和浏览数据才走设置（见下面两个函数）。
- */
-function installBrowserGuestIpc() {
-  ipcMain.handle(BROWSER_IPC.acquire, (event, workspace) => {
-    if (!browserGuestOwners.has(event.sender)) throw new Error('desktop browser: unknown owner')
-    return browserGuests.acquire(event.sender, workspace)
-  })
-  ipcMain.handle(BROWSER_IPC.release, (event, lease) => {
-    if (!browserGuestOwners.has(event.sender)) return
-    return browserGuests.release(event.sender, lease)
-  })
-}
-
-/**
- * 内置浏览器的分区名。分区按 workspace 哈希活到进程退出，进程里只装得下这次用过的；
- * 以前跑过、这次还没开的分区只在磁盘上（userData/Partitions），清理时两边都要算上。
- */
-function browserPartitionNames() {
-  const names = new Set()
-  for (const partition of browserGuests.partitions.values()) {
-    names.add(partition.replace(/^persist:/, ''))
-  }
-  try {
-    for (const entry of readdirSync(join(app.getPath('userData'), 'Partitions'), { withFileTypes: true })) {
-      if (entry.isDirectory() && entry.name.startsWith('dsh-sidebar-browser-')) names.add(entry.name)
-    }
-  } catch { /* 还没建过任何浏览器分区 */ }
-  return [...names]
-}
-
-/**
- * 清理内置浏览器的数据（设置页「浏览器数据」两个按钮）。
- * - cache：HTTP 缓存 + Cache Storage / Service Worker，Cookie 和站点数据留着（登录态不丢）
- * - all：连 Cookie、localStorage、IndexedDB 一起清（页面写着的会再写回，说明里写「不可撤销」）
- */
-async function clearBrowserData(scope) {
-  const names = browserPartitionNames()
-  for (const name of names) {
-    const browserSession = session.fromPartition(`persist:${name}`)
-    if (scope === 'all') {
-      await browserSession.clearStorageData()
-      await browserSession.clearAuthCache()
-    } else {
-      await browserSession.clearStorageData({ storages: ['cachestorage', 'serviceworkers'] })
-    }
-    await browserSession.clearCache()
-  }
-  return { partitions: names.length }
+function clearBrowserData(scope) {
+  return clearBrowserPartitionData(scope, { session, browserGuests, app })
 }
 
 /** 托盘「退出」/ ⌘Q：还有 dsh 在跑时先问一句，确认后交给管理服务收尾，它收完调 host.exit（见 exitApp）。 */
@@ -1668,13 +1193,38 @@ function liveInstanceCount() {
   return liveInstances(state.instances).length
 }
 
-/** 管理服务收尾之后（退出 / 自更新）真正退出：先放行窗口的 close，再让 Electron 退。 */
-function exitApp(code = 0) {
+/** 退出时给原生 Computer Use 驱动的收尾上限：超时直接退，不让卡住的驱动把进程吊死。 */
+const COMPUTER_USE_DISPOSE_TIMEOUT_MS = 600
+let exiting = false
+
+/** 释放外壳侧常驻定时器与系统防休眠句柄：exitApp 与 will-quit 共用，幂等可重入。 */
+function cleanupShellResources() {
+  autoUpdate.stop()
+  trayController.stop()
+  if (powerBlocker !== null) {
+    try { powerSaveBlocker.stop(powerBlocker) } catch { /* 已经停了 */ }
+    powerBlocker = null
+  }
+}
+
+/** 管理服务收尾之后（退出 / 自更新）真正退出：先放行窗口的 close、清定时器与防休眠，再限时等原生驱动收尾后退出。 */
+async function exitApp(code = 0) {
+  if (exiting) return
+  exiting = true
   quitting = true
+  cleanupShellResources()
   try { globalShortcut.unregisterAll() } catch { /* ignore */ }
-  void computerUse.dispose()
   stopTabDrag()
   instanceViews?.dispose()
+  let disposeTimer = null
+  try {
+    await Promise.race([
+      Promise.resolve().then(() => computerUse.dispose()).catch(() => {}),
+      new Promise((resolve) => { disposeTimer = setTimeout(resolve, COMPUTER_USE_DISPOSE_TIMEOUT_MS) }),
+    ])
+  } finally {
+    if (disposeTimer !== null) clearTimeout(disposeTimer)
+  }
   app.exit(code)
 }
 
@@ -1694,8 +1244,10 @@ app.on('before-quit', (event) => {
 // 窗口全关了也不退：托盘还在（默认行为在 macOS 上本来就不退，这里写明白）
 app.on('window-all-closed', () => {})
 app.on('will-quit', () => {
+  quitting = true
+  cleanupShellResources()
   try { globalShortcut.unregisterAll() } catch { /* ignore */ }
-  void computerUse.dispose()
+  void Promise.resolve().then(() => computerUse.dispose()).catch(() => {})
   stopTabDrag()
   instanceViews?.dispose()
 })
