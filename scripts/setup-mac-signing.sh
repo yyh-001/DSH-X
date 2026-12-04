@@ -30,6 +30,17 @@ security unlock-keychain -p "$keychain_password" "$keychain"
 security import "$p12" -k "$keychain" -P "$DSH_MAC_CERT_PASSWORD" -T /usr/bin/codesign
 security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain"
 
+# 把临时钥匙串加入用户搜索列表，electron-builder / codesign 才能在 $RUNNER_TEMP 里发现签名身份
+# （keychains 至少含 $keychain 本身，避免 macOS bash 3.2 + set -u 展开空数组报错）
+keychains=("$keychain")
+while IFS= read -r line; do
+  kc="$(printf '%s' "$line" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^"//' -e 's/"$//')"
+  if [[ -n "$kc" && "$kc" != "$keychain" ]]; then
+    keychains+=("$kc")
+  fi
+done < <(security list-keychains -d user || true)
+security list-keychains -d user -s "${keychains[@]}"
+
 expected="$(printf '%s' "$DSH_MAC_EXPECTED_SHA1" | tr '[:lower:]' '[:upper:]')"
 identity_present() {
   security find-identity -v -p codesigning "$keychain" | grep -Eiq "^[[:space:]]*[0-9]+\) $expected[[:space:]]"
@@ -49,5 +60,6 @@ if ! identity_present; then
   echo '钥匙串中没有与固定 SHA-1 指纹匹配的有效代码签名身份' >&2
   exit 1
 fi
-printf 'DSH_MAC_SIGNING_IDENTITY=%s\nDSH_MAC_KEYCHAIN=%s\n' "$expected" "$keychain" >> "$GITHUB_ENV"
+# 同时导出 DSH_MAC_IDENTITY（electron-builder.config.mjs 读取）和 DSH_MAC_SIGNING_IDENTITY（兼容 scripts/mac-signing.mjs）
+printf 'DSH_MAC_IDENTITY=%s\nDSH_MAC_SIGNING_IDENTITY=%s\nDSH_MAC_KEYCHAIN=%s\n' "$expected" "$expected" "$keychain" >> "$GITHUB_ENV"
 echo "已载入固定 macOS 签名身份 $expected"

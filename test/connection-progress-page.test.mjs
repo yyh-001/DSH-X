@@ -2,8 +2,9 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 
-const page = readFileSync(new URL('../src/public/index.html', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
-const css = readFileSync(new URL('../src/public/launcher.css', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
+const read = (name) => readFileSync(new URL(`../src/public/${name}`, import.meta.url), 'utf8').replace(/\r\n/g, '\n')
+const page = [read('index.html'), read('connections-remote.js'), read('profile-picker.js')].join('\n')
+const css = read('launcher.css')
 
 test('连接远端：步骤、安装确认、日志和后台/取消都在一个弹窗里', () => {
   assert.match(page, /id="connectionProgressDialog"/)

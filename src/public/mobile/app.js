@@ -1,6 +1,31 @@
 // DSH-X 手机版 PWA 主逻辑（纯原生 ESM，零第三方依赖）
 // 负责扫码/手工配对、多主机与多链路并发测速选路、实例启停、日志查看与设备管理。
 
+import { detectInitialLang as detectMobileLang, linkTypeLabel as formatLinkTypeLabel, translate } from './i18n.js'
+import {
+  buildCandidateEndpoints as buildHostCandidates,
+  canAutoRedirectNow,
+  classifyEndpointType,
+  hostContainsOrigin,
+  isEphemeralTunnelHost,
+  normalizeOrigin,
+  parsePairingText,
+  parseUrlPairing,
+  probeSingleEndpoint as probeRouteEndpoint,
+  redirectToEndpoint as navigateToEndpoint,
+  selectSmartRoute,
+  upsertSavedHost as upsertHostRecord,
+} from './routes.js'
+import {
+  buildHttpsSwitchUrl,
+  buildPwaScenarioDescriptor as makePwaScenarioDescriptor,
+  detectPwaScenario as resolvePwaScenario,
+  findStableHttpsEndpoint as findHostStableHttps,
+  isSecurePwaOrigin,
+  isStandalonePwa,
+  renderPwaBannerSlot as paintPwaBannerSlot,
+} from './pwa-guide.js'
+
 const STORAGE = {
   deviceKey: 'dshx_mobile_device_key',
   hosts: 'dshx_mobile_hosts_v1',
@@ -15,504 +40,8 @@ const STORAGE = {
   nativeOverlayPending: 'dshx_mobile_native_overlay_pending',
 }
 
-const REDIRECT_GUARD_KEY = 'dshx_mobile_route_redirected'
-const PROBE_TIMEOUT_MS = 2500
 const INSTANCES_POLL_MS = 6000
 const LOGS_POLL_MS = 2500
-
-// 中英文双语文案：保持简洁直白，贴合移动端小屏排版
-const I18N = {
-  zh: {
-    connecting: '连接中',
-    online: '在线',
-    offline: '离线',
-    linkLan: '局域网',
-    linkTunnel: '公网隧道',
-    linkCustom: '自定义',
-    addNewHostOption: '+ 配对新主机…',
-    tabInstances: '实例',
-    tabLogs: '日志',
-    tabSettings: '设置',
-    runningInstances: '运行中',
-    configuredLaunches: '可启动',
-    enterDsh: '进入',
-    stop: '停止',
-    start: '启动',
-    starting: '启动中…',
-    stopping: '停止中…',
-    statusRunning: '运行中',
-    statusStarting: '启动中',
-    statusActive: '当前',
-    viewLogs: '查看日志',
-    noRunningTitle: '暂无运行中的实例',
-    noRunningDesc: '可从下方启动项一键启动，或在电脑端 DSH-X 中启动实例。',
-    noLaunchesTitle: '暂无已配置的启动项',
-    noLaunchesDesc: '请在电脑端 DSH-X 中先添加环境与启动项。',
-    loadFailedTitle: '加载失败',
-    retry: '重试',
-    uptimePrefix: '已运行',
-    justNow: '刚刚',
-    minutesAgo: '{n} 分钟',
-    hoursAgo: '{n} 小时',
-    daysAgo: '{n} 天',
-    autoRefresh: '自动刷新',
-    autoScroll: '自动滚动',
-    copyLogs: '复制',
-    logsCopied: '日志已复制',
-    logsCopyFailed: '复制失败，请手动选中复制',
-    noLogsInstance: '当前没有运行中的实例可查看日志',
-    logsEmpty: '（暂无日志输出）',
-    linesCount: '{n} 行',
-    routesSection: '连接链路',
-    probeRoutes: '测速',
-    probing: '测速中…',
-    probeDone: '测速完成',
-    currentRoute: '当前',
-    fastestRoute: '最快',
-    switchTo: '切换',
-    openDirect: '直接访问',
-    routeUnreachable: '不可达',
-    routeTimeout: '超时',
-    routeMixedContent: '受 HTTPS 混合内容限制，无法后台测速',
-    routeMixedBannerTitle: '局域网地址需直接跳转',
-    routeMixedBannerSub: '当前为 HTTPS 公网隧道，浏览器禁止后台探测 HTTP 局域网，回到同一 Wi-Fi 时可直接点击切换。',
-    fasterRouteTitle: '检测到更快的{type}链路',
-    fasterRouteSub: '{bestRtt}ms（当前 {curRtt}ms），点击立即切换',
-    offlineFallbackTitle: '当前链路不可达，已发现可用备用链路',
-    offlineFallbackSub: '{type} {rtt}ms：{url}',
-    dismiss: '忽略',
-    customEndpointLabel: '自定义地址（Tailscale / 自建反代）',
-    customEndpointHint: '保存后会参与当前主机的并发测速选路，留空可清除',
-    save: '保存',
-    saved: '已保存',
-    invalidUrl: '请输入以 http:// 或 https:// 开头的有效地址',
-    autoSwitchRoute: '自动切换更快链路',
-    autoSwitchRouteDesc: '检测到更低延迟的同主机链路时自动跳转',
-    pairedDevices: '已配对设备',
-    thisDevice: '当前设备',
-    revoke: '吊销',
-    revoking: '吊销中…',
-    revokeConfirmTitle: '吊销设备？',
-    revokeConfirmBody: '吊销「{name}」后，该设备的登录会话与实时连接将立即失效。',
-    revokeSelfConfirmBody: '将吊销当前手机的配对凭证并退出控制台，需要重新扫码才能进入。',
-    deviceRevoked: '已吊销设备',
-    noDevices: '暂无已配对设备记录',
-    lastActive: '最近活跃',
-    pairedAt: '配对于',
-    hostsSection: '已保存主机',
-    addHost: '配对主机',
-    removeHost: '移除',
-    removeHostTitle: '移除本地主机记录？',
-    removeHostBody: '仅从本机列表移除「{name}」，不会影响电脑端设置。',
-    hostRemoved: '已移除主机记录',
-    noSavedHosts: '当前主机配对后会自动保存在这里',
-    preferencesSection: '偏好设置',
-    themeLabel: '外观',
-    themeAuto: '自动',
-    themeLight: '浅色',
-    themeDark: '深色',
-    languageLabel: '语言',
-    unpairTitle: '退出当前设备',
-    unpairDesc: '吊销本机在此主机上的会话并返回配对页',
-    unpairBtn: '退出当前设备配对',
-    pairTitle: '连接电脑端 DSH-X',
-    pairAddTitle: '配对新主机',
-    pairSubtitle: '在电脑端「远程 → 手机访问」扫描二维码',
-    manualPairToggle: '手动输入配对码',
-    pairAutoRecognized: '已自动识别扫码配对信息，确认设备名后点击配对',
-    pairAutoRecognizedHost: '已识别主机「{host}」的配对信息，点击下方即可配对',
-    pairCodeLabel: '配对码',
-    pairCodePlaceholder: '输入 5 分钟有效的一次性配对码',
-    deviceNameLabel: '设备名称',
-    serverUrlLabel: '服务器地址（可选）',
-    serverUrlPlaceholder: '留空使用当前地址：{origin}',
-    serverUrlHintCurrent: '当前网关：{origin}',
-    serverUrlHintCross: '填写其他主机地址后，提交时将跳转到该地址完成安全配对',
-    pairSubmit: '立即配对',
-    pairing: '正在配对…',
-    pairSuccess: '配对成功',
-    pairFailed: '配对失败，请检查配对码是否有效或已过期',
-    rateLimited: '操作过于频繁，请 {s} 秒后再试',
-    sessionExpired: '设备会话已失效或已被吊销，请重新配对',
-    switchSavedHost: '或切换到已保存的主机',
-    stopConfirmTitle: '停止运行中的实例？',
-    stopConfirmBody: '确定要停止实例「{name}」吗？正在进行的任务会中断。',
-    cancel: '取消',
-    confirm: '确定',
-    instanceStarted: '实例启动请求已发送',
-    instanceStopped: '实例已停止',
-    actionFailed: '操作失败：{msg}',
-    targetLocal: '本机',
-    targetWsl: 'WSL',
-    targetSsh: 'SSH',
-    footerVersion: 'DSH-X 网关 {version}',
-    footerPwaHint: '提示：可通过下方「安装为手机 App」或浏览器菜单添加到主屏幕',
-    pwaInstallTitle: '安装为手机 App（PWA）',
-    pwaInstalledToast: '已添加到主屏幕',
-    pwaDismiss: '关闭提示',
-    pwaClose: '知道了',
-    pwaBannerTitleNative: '安装 DSH-X 手机版',
-    pwaBannerSubNative: '添加到主屏幕后可全屏独立运行，打开更快',
-    pwaBannerBtnNative: '立即安装',
-    pwaSettingsDescNative: '支持一键添加到手机桌面，全屏独立运行',
-    pwaBannerTitleInApp: '请改用系统浏览器打开',
-    pwaBannerSubInApp: '微信、QQ 等内置浏览器不支持安装 PWA，点右上角菜单切换',
-    pwaBannerBtnInApp: '查看引导',
-    pwaSettingsDescInApp: '当前在应用内浏览器中，需改用 Safari 或 Chrome 安装',
-    pwaGuideTitleInApp: '切换系统浏览器以安装 PWA',
-    pwaGuideIntroInApp: '内置浏览器不支持安装独立 PWA 应用，请先切换到系统浏览器：',
-    pwaGuideInAppStep1: '点击右上角「⋯」或「⋮」菜单按钮',
-    pwaGuideInAppStep2: '选择「在 Safari 中打开」或「在默认浏览器打开」',
-    pwaGuideInAppStep3: '在系统浏览器打开后，再按「添加到主屏幕」安装',
-    pwaGuideInAppNote: '注：长期固定 PWA 建议通过固定 HTTPS 域名访问（可在电脑端「高级设置」配置自建 Worker / Tunnel / 反代）。',
-    pwaBannerTitleEphemeral: '临时体验域名不建议安装 PWA',
-    pwaBannerSubEphemeralHttps: '*.trycloudflare.com 每次重启都会换新地址，检测到已配置固定 HTTPS，切换后再安装。',
-    pwaBannerBtnEphemeralHttps: '切换固定 HTTPS',
-    pwaSettingsDescEphemeralHttps: '当前为临时域名；点击切换到固定 HTTPS 地址后可安装 PWA',
-    pwaBannerSubEphemeralNoHttps: '*.trycloudflare.com 每次重启都会换新地址，装到桌面的图标下次会打不开；配置固定 HTTPS 域名后再安装。',
-    pwaBannerBtnEphemeralNoHttps: '配置说明',
-    pwaSettingsDescEphemeralNoHttps: '临时随机域名重启后失效，配置固定 HTTPS 域名后再安装',
-    pwaGuideTitleEphemeral: '如何用固定域名安装为手机 PWA',
-    pwaGuideIntroEphemeral: 'Cloudflare 临时体验隧道（*.trycloudflare.com）每次重启都会生成新域名；PWA 图标绑定创建时的域名，下次重启就会打不开。配置固定公网域名后即可长期使用：',
-    pwaGuideEphemeralStep1: '在电脑端 DSH-X 打开「远程 → 手机访问」，展开「高级设置」',
-    pwaGuideEphemeralStep2: '选择「自建 Worker」或「已有 Tunnel」绑定永久域名，或在「自定义公网 HTTPS 地址」填入 Tailscale / 自建反代域名',
-    pwaGuideEphemeralStep3: '用手机打开该固定 https:// 地址后，再添加到主屏幕即可长期生效',
-    pwaGuideEphemeralNote: '临时体验适合快速扫码试用；需要常驻手机桌面图标时请先固定公网域名。',
-    pwaBannerTitleInsecureHttps: '局域网 HTTP 无法安装 PWA',
-    pwaBannerSubInsecureHttps: '检测到已配置固定 HTTPS，切换后即可安装为独立 App',
-    pwaBannerBtnInsecureHttps: '切换固定 HTTPS',
-    pwaSettingsDescInsecureHttps: '手机浏览器要求固定 HTTPS；点击可切换后安装',
-    pwaBannerTitleInsecureNoHttps: '为什么没看到 PWA？需要固定 HTTPS',
-    pwaBannerSubInsecureNoHttps: '手机浏览器仅在 HTTPS 下启用 PWA，局域网可先添加到浏览器书签',
-    pwaBannerBtnInsecureNoHttps: '查看原因',
-    pwaSettingsDescInsecureNoHttps: '当前为局域网 HTTP，浏览器已禁用 PWA 安装',
-    pwaGuideTitleInsecure: '局域网 HTTP 无法安装 PWA',
-    pwaGuideIntroInsecure: '受手机浏览器安全限制，http://192.168.x.x 等局域网 HTTP 地址不会激活 Service Worker 与 PWA 安装（局域网推荐直接收藏书签；如需独立 PWA 请使用固定 HTTPS）：',
-    pwaGuideInsecureStep1: '在电脑端 DSH-X 打开「远程 → 手机访问 → 高级设置」',
-    pwaGuideInsecureStep2: '配置「自建 Worker」「已有 Tunnel」或固定公网 HTTPS 域名（临时 *.trycloudflare.com 重启会变，不建议用来装 PWA）',
-    pwaGuideInsecureStep3: '用手机打开该固定 https:// 链接，即可安装为长期有效的桌面 App',
-    pwaGuideInsecureNoteHttps: '检测到可用固定 HTTPS 地址：{url}',
-    pwaGuideInsecureExtraBtn: '立即切换固定 HTTPS',
-    pwaBannerTitleIosSafari: '添加到主屏幕（PWA）',
-    pwaBannerSubIosSafari: '添加到主屏幕后可像原生 App 一样全屏运行',
-    pwaBannerBtnIosSafari: '查看步骤',
-    pwaSettingsDescIosSafari: '点 Safari 底部「分享」→「添加到主屏幕」即可安装',
-    pwaGuideTitleIosSafari: '在 iPhone / iPad 上安装 DSH-X',
-    pwaGuideIntroIosSafari: '在 Safari 浏览器中按以下步骤即可安装到主屏幕：',
-    pwaGuideIosSafariStep1: '点击浏览器底部的「分享」图标（方框带向上箭头）',
-    pwaGuideIosSafariStep2: '在弹出菜单中向下滑，点击「添加到主屏幕」',
-    pwaGuideIosSafariStep3: '确认名称后点击右上角「添加」即可完成',
-    pwaGuideIosSafariNote: '从主屏幕图标启动后将全屏独立运行，不显示浏览器地址栏。',
-    pwaBannerTitleIosOther: '使用 Safari 添加到主屏幕',
-    pwaBannerSubIosOther: '在 iOS 上通过分享菜单或 Safari 可安装为独立 App',
-    pwaBannerBtnIosOther: '查看步骤',
-    pwaSettingsDescIosOther: '点「分享 → 添加到主屏幕」，或改用 Safari 打开',
-    pwaGuideTitleIosOther: '在 iOS 浏览器安装 DSH-X',
-    pwaGuideIntroIosOther: 'iOS 设备需通过分享菜单或 Safari 将应用安装到主屏幕：',
-    pwaGuideIosOtherStep1: '点击地址栏旁或右上角的「分享」按钮',
-    pwaGuideIosOtherStep2: '在列表中找到并点击「添加到主屏幕」',
-    pwaGuideIosOtherStep3: '若当前浏览器无此选项，请复制地址改用 Safari 打开后重复上述步骤',
-    pwaGuideIosOtherNote: '请确保当前使用以 https:// 开头的安全地址访问。',
-    pwaBannerTitleManual: '安装 DSH-X 到桌面 / 主屏幕',
-    pwaBannerSubManual: '通过浏览器菜单「安装应用 / 添加到主屏幕」即可独立使用',
-    pwaBannerBtnManual: '查看步骤',
-    pwaSettingsDescManual: '点浏览器右上角菜单选择「安装应用 / 添加到主屏幕」',
-    pwaGuideTitleManual: '手动安装 DSH-X PWA',
-    pwaGuideIntroManual: '若浏览器未自动弹出安装窗口，可通过菜单手动添加：',
-    pwaGuideManualStep1: '点击浏览器右上角菜单图标（⋮ 或 ⋯）',
-    pwaGuideManualStep2: '选择「安装应用」或「添加到主屏幕」',
-    pwaGuideManualStep3: '在确认框中点击「安装 / 添加」即可在桌面打开',
-    pwaGuideManualNote: 'Android 设备建议使用 Chrome 或 Edge，可获得完整独立窗口体验。',
-    defaultHostName: 'DSH-X 主机',
-    noEndpoints: '暂未获取到链路地址',
-    scanQrBtn: '扫码配对',
-    scanQrFailed: '扫码失败或未识别到有效配对码',
-    scanQrCancelled: '已取消扫码',
-    routeSwitched: '已切换至{type}链路',
-    nativeOpeningDsh: '正在打开 DSH…',
-    nativeOpenFailed: '打开 DSH 失败：{msg}',
-    pairServerRequired: '请先扫码或填写主机服务器地址',
-    nativeNotifyTitle: '系统通知',
-    nativeNotifyDesc: '后台接收任务完成与审批确认提醒',
-    nativeNotifyTest: '测试',
-    nativeNotifyTestSent: '已发送测试通知，稍后将在通知栏弹出',
-    nativeNotifyEnabled: '已开启后台原生通知',
-    nativeNotifyDisabled: '已关闭后台原生通知',
-    nativeNotifyPermDenied: '未授予系统通知权限，请在系统设置中允许通知',
-    nativeBgTitle: '后台运行',
-    nativeBgDescOn: '已允许后台常驻，锁屏后仍能收到通知',
-    nativeBgDescOff: '未允许，系统可能清理后台通知连接',
-    nativeBgBtn: '去开启',
-    nativeBgRequested: '请在系统弹窗中允许后台运行',
-    nativeBgGranted: '已允许后台运行',
-    nativePillTitle: '悬浮窗',
-    nativePillDesc: 'App 切到后台后仍显示的悬浮球，点按回到 DSH',
-    nativePillOn: '已开启悬浮窗',
-    nativePillOff: '已关闭悬浮窗',
-    nativePillNeedPermission: '请允许「显示在其他应用上层」权限',
-    nativePillGrantedLater: '已允许悬浮窗权限，正在开启',
-    nativePillFailed: '悬浮窗启动失败，请检查系统权限后重试',
-    appUpdateTitle: '应用版本',
-    appUpdateCurrent: '当前 {ver}（已是最新）',
-    appUpdateUnknown: '当前版本 {ver}',
-    appUpdateChecking: '正在检查新版本…',
-    appUpdateCheckBtn: '检查更新',
-    appUpdateAvailableTitle: '发现新版本 {ver}',
-    appUpdateAvailableSub: '安装包 {size}，点击即可下载覆盖升级（保留已有配对）',
-    appUpdateDownloadBtn: '立即更新',
-    appUpdateDownloading: '下载中 {pct}%',
-    appUpdateVerifying: '校验中…',
-    appUpdateNeedsPermission: '请在系统设置中允许“安装未知应用”，返回后再点一次即可安装',
-    appUpdateCheckFailed: '检查更新失败：{msg}',
-    appUpdateFailed: '下载更新失败：{msg}',
-    appUpdateOpenRelease: '去发布页',
-  },
-  en: {
-    connecting: 'Connecting',
-    online: 'Online',
-    offline: 'Offline',
-    linkLan: 'LAN',
-    linkTunnel: 'Tunnel',
-    linkCustom: 'Custom',
-    addNewHostOption: '+ Pair New Host…',
-    tabInstances: 'Instances',
-    tabLogs: 'Logs',
-    tabSettings: 'Settings',
-    runningInstances: 'Running Instances',
-    configuredLaunches: 'Launches',
-    enterDsh: 'Open DSH',
-    stop: 'Stop',
-    start: 'Start',
-    starting: 'Starting…',
-    stopping: 'Stopping…',
-    statusRunning: 'Running',
-    statusStarting: 'Starting',
-    statusActive: 'Active',
-    viewLogs: 'View Logs',
-    noRunningTitle: 'No running instances',
-    noRunningDesc: 'Start one from Launches below, or launch an instance from DSH-X on desktop.',
-    noLaunchesTitle: 'No launches configured',
-    noLaunchesDesc: 'Add environments and launch profiles in DSH-X desktop first.',
-    loadFailedTitle: 'Failed to load',
-    retry: 'Retry',
-    uptimePrefix: 'Up',
-    justNow: 'just now',
-    minutesAgo: '{n}m',
-    hoursAgo: '{n}h',
-    daysAgo: '{n}d',
-    autoRefresh: 'Auto-refresh',
-    autoScroll: 'Auto-scroll',
-    copyLogs: 'Copy',
-    logsCopied: 'Logs copied',
-    logsCopyFailed: 'Copy failed; please select and copy manually',
-    noLogsInstance: 'No running instance available for logs',
-    logsEmpty: '(No log output yet)',
-    linesCount: '{n} lines',
-    routesSection: 'Routes & Latency',
-    probeRoutes: 'Probe Routes',
-    probing: 'Probing…',
-    probeDone: 'Route probe finished',
-    currentRoute: 'Current',
-    fastestRoute: 'Fastest',
-    switchTo: 'Switch',
-    openDirect: 'Open',
-    routeUnreachable: 'Unreachable',
-    routeTimeout: 'Timeout',
-    routeMixedContent: 'Blocked by HTTPS mixed-content policy',
-    routeMixedBannerTitle: 'LAN link requires direct navigation',
-    routeMixedBannerSub: 'HTTPS pages cannot background-probe HTTP LAN endpoints. Tap Open when on the same Wi-Fi.',
-    fasterRouteTitle: 'Faster {type} route available',
-    fasterRouteSub: '{bestRtt}ms vs current {curRtt}ms. Tap to switch.',
-    offlineFallbackTitle: 'Current route offline; reachable route found',
-    offlineFallbackSub: '{type} {rtt}ms: {url}',
-    dismiss: 'Dismiss',
-    customEndpointLabel: 'Custom URL (Tailscale / Reverse Proxy)',
-    customEndpointHint: 'Included in concurrent route probing for this host. Leave empty to clear.',
-    save: 'Save',
-    saved: 'Saved',
-    invalidUrl: 'Enter a valid http:// or https:// URL',
-    autoSwitchRoute: 'Auto-switch to faster route',
-    autoSwitchRouteDesc: 'Automatically redirect when a lower-latency link is detected',
-    pairedDevices: 'Paired Devices',
-    thisDevice: 'This device',
-    revoke: 'Revoke',
-    revoking: 'Revoking…',
-    revokeConfirmTitle: 'Revoke device?',
-    revokeConfirmBody: 'Revoking "{name}" immediately ends its session and active connections.',
-    revokeSelfConfirmBody: 'This revokes the current device and returns to the pairing screen.',
-    deviceRevoked: 'Device revoked',
-    noDevices: 'No paired devices',
-    lastActive: 'Last active',
-    pairedAt: 'Paired',
-    hostsSection: 'Saved Hosts',
-    addHost: 'Pair Host',
-    removeHost: 'Remove',
-    removeHostTitle: 'Remove saved host?',
-    removeHostBody: 'Removes "{name}" from this device only; desktop settings are unchanged.',
-    hostRemoved: 'Host removed',
-    noSavedHosts: 'Paired hosts appear here automatically',
-    preferencesSection: 'Appearance & Language',
-    themeLabel: 'Theme',
-    themeAuto: 'Auto',
-    themeLight: 'Light',
-    themeDark: 'Dark',
-    languageLabel: 'Language',
-    unpairTitle: 'Unpair this device',
-    unpairDesc: 'Revoke this device session on the host and return to pairing',
-    unpairBtn: 'Unpair',
-    pairTitle: 'Pair This Device',
-    pairAddTitle: 'Pair New Host',
-    pairSubtitle: 'Generate a pairing QR code or code in DSH-X desktop under Remote Access',
-    pairAutoRecognized: 'QR pairing code detected. Review device name and tap Pair.',
-    pairAutoRecognizedHost: 'Detected pairing info for "{host}". Tap Pair to connect.',
-    pairCodeLabel: 'Pairing Code',
-    pairCodePlaceholder: 'Enter one-time 5-min pairing code',
-    deviceNameLabel: 'Device Name',
-    serverUrlLabel: 'Server URL (optional)',
-    serverUrlPlaceholder: 'Default: {origin}',
-    serverUrlHintCurrent: 'Current gateway: {origin}',
-    serverUrlHintCross: 'Entering another host URL will navigate there to complete pairing securely',
-    pairSubmit: 'Pair Now',
-    pairing: 'Pairing…',
-    pairSuccess: 'Paired successfully',
-    pairFailed: 'Pairing failed. Check that the code is valid and not expired.',
-    rateLimited: 'Too many attempts. Retry in {s}s.',
-    sessionExpired: 'Session expired or device was revoked. Please pair again.',
-    switchSavedHost: 'Or switch to a saved host',
-    stopConfirmTitle: 'Stop running instance?',
-    stopConfirmBody: 'Stop instance "{name}"? Any running tasks will be interrupted.',
-    cancel: 'Cancel',
-    confirm: 'Confirm',
-    instanceStarted: 'Instance start requested',
-    instanceStopped: 'Instance stopped',
-    actionFailed: 'Action failed: {msg}',
-    targetLocal: 'Local',
-    targetWsl: 'WSL',
-    targetSsh: 'SSH',
-    footerVersion: 'DSH-X Gateway {version}',
-    footerPwaHint: 'Tip: Use "Install as Mobile App" below or your browser menu for standalone mode',
-    pwaInstallTitle: 'Install as Mobile App (PWA)',
-    pwaInstalledToast: 'Added to Home Screen',
-    pwaDismiss: 'Dismiss',
-    pwaClose: 'Got it',
-    pwaBannerTitleNative: 'Install DSH-X App',
-    pwaBannerSubNative: 'Add to Home Screen for full-screen standalone launch',
-    pwaBannerBtnNative: 'Install',
-    pwaSettingsDescNative: 'Ready to install to your Home Screen as a standalone app',
-    pwaBannerTitleInApp: 'Open in System Browser',
-    pwaBannerSubInApp: 'In-app browsers (WeChat/QQ) cannot install PWAs. Use top-right menu.',
-    pwaBannerBtnInApp: 'How to Open',
-    pwaSettingsDescInApp: 'Opened inside an in-app browser; switch to Safari or Chrome to install',
-    pwaGuideTitleInApp: 'Open in System Browser to Install PWA',
-    pwaGuideIntroInApp: 'This in-app browser disables PWA installation. Switch to your system browser first:',
-    pwaGuideInAppStep1: 'Tap the "⋯" or "⋮" menu button in the top-right corner',
-    pwaGuideInAppStep2: 'Choose "Open in Safari" or "Open in Browser"',
-    pwaGuideInAppStep3: 'Once opened there, add the page to your Home Screen',
-    pwaGuideInAppNote: 'Note: Installing a lasting PWA also requires a stable HTTPS URL (configure Worker / Tunnel / custom HTTPS in desktop Advanced Settings).',
-    pwaBannerTitleEphemeral: 'Temporary URL — Not Recommended for PWA',
-    pwaBannerSubEphemeralHttps: '*.trycloudflare.com changes on every restart. Switch to your stable HTTPS URL to install.',
-    pwaBannerBtnEphemeralHttps: 'Switch Stable HTTPS',
-    pwaSettingsDescEphemeralHttps: 'Temporary domain active; switch to your stable HTTPS URL to install PWA',
-    pwaBannerSubEphemeralNoHttps: '*.trycloudflare.com changes on every restart, breaking Home Screen icons. Configure a stable HTTPS domain first.',
-    pwaBannerBtnEphemeralNoHttps: 'Setup Guide',
-    pwaSettingsDescEphemeralNoHttps: 'Random tunnel domain expires on restart; configure a stable HTTPS domain first',
-    pwaGuideTitleEphemeral: 'Use a Stable HTTPS Domain for PWA',
-    pwaGuideIntroEphemeral: 'Cloudflare Quick Tunnels (*.trycloudflare.com) generate a new URL on every restart. Because a PWA icon stays bound to its creation origin, it stops working after a restart:',
-    pwaGuideEphemeralStep1: 'On DSH-X desktop, open Remote → Mobile Access and expand Advanced Settings',
-    pwaGuideEphemeralStep2: 'Use a Custom Worker or Named Tunnel for a permanent domain, or enter a Tailscale / reverse-proxy URL under Custom Public HTTPS URL',
-    pwaGuideEphemeralStep3: 'Open that fixed https:// URL on your phone and add it to your Home Screen',
-    pwaGuideEphemeralNote: 'Quick Tunnels work well for one-off scanning; bind a permanent domain if you want a lasting Home Screen app.',
-    pwaBannerTitleInsecureHttps: 'LAN HTTP cannot install PWA',
-    pwaBannerSubInsecureHttps: 'Stable HTTPS URL detected — switch over to install as a standalone app',
-    pwaBannerBtnInsecureHttps: 'Switch Stable HTTPS',
-    pwaSettingsDescInsecureHttps: 'Mobile browsers require stable HTTPS; switch to install PWA',
-    pwaBannerTitleInsecureNoHttps: 'Why no PWA? Stable HTTPS required',
-    pwaBannerSubInsecureNoHttps: 'Mobile browsers disable PWA over LAN HTTP. Bookmark it, or configure a fixed HTTPS URL.',
-    pwaBannerBtnInsecureNoHttps: 'See Why',
-    pwaSettingsDescInsecureNoHttps: 'Connected over LAN HTTP; mobile browsers disable PWA install',
-    pwaGuideTitleInsecure: 'LAN HTTP Cannot Install PWA',
-    pwaGuideIntroInsecure: 'Mobile browsers disable Service Workers and PWA installation on plain LAN HTTP URLs (such as http://192.168.x.x). Add a browser bookmark for LAN access, or set up a stable HTTPS domain for PWA:',
-    pwaGuideInsecureStep1: 'On DSH-X desktop, open Remote → Mobile Access → Advanced Settings',
-    pwaGuideInsecureStep2: 'Configure a Custom Worker, Named Tunnel, or stable HTTPS domain (avoid installing random *.trycloudflare.com URLs as they expire on restart)',
-    pwaGuideInsecureStep3: 'Open that fixed https:// link on your phone to install a permanent PWA',
-    pwaGuideInsecureNoteHttps: 'Stable HTTPS URL detected: {url}',
-    pwaGuideInsecureExtraBtn: 'Switch to Stable HTTPS',
-    pwaBannerTitleIosSafari: 'Add to Home Screen',
-    pwaBannerSubIosSafari: 'Install for full-screen native-like experience',
-    pwaBannerBtnIosSafari: 'Show Steps',
-    pwaSettingsDescIosSafari: 'Tap Share at the bottom of Safari and choose "Add to Home Screen"',
-    pwaGuideTitleIosSafari: 'Install DSH-X on iPhone / iPad',
-    pwaGuideIntroIosSafari: 'Follow these steps in Safari to install a standalone app icon:',
-    pwaGuideIosSafariStep1: 'Tap the Share icon (square with an upward arrow) at the bottom bar',
-    pwaGuideIosSafariStep2: 'Scroll down and tap "Add to Home Screen"',
-    pwaGuideIosSafariStep3: 'Confirm the name and tap "Add" in the top-right corner',
-    pwaGuideIosSafariNote: 'Opening from the Home Screen launches in full-screen standalone mode.',
-    pwaBannerTitleIosOther: 'Use Safari to Add to Home Screen',
-    pwaBannerSubIosOther: 'Install via the Share menu or reopen this page in Safari',
-    pwaBannerBtnIosOther: 'Show Steps',
-    pwaSettingsDescIosOther: 'Tap Share → "Add to Home Screen", or open in Safari',
-    pwaGuideTitleIosOther: 'Install DSH-X on iOS Browsers',
-    pwaGuideIntroIosOther: 'On iOS, installing to Home Screen requires the Share sheet or Safari:',
-    pwaGuideIosOtherStep1: 'Tap the Share icon next to the address bar or top bar',
-    pwaGuideIosOtherStep2: 'Find and tap "Add to Home Screen" in the sheet',
-    pwaGuideIosOtherStep3: 'If the option is missing, copy this link, open it in Safari, and repeat above',
-    pwaGuideIosOtherNote: 'Make sure the page URL begins with https://.',
-    pwaBannerTitleManual: 'Install DSH-X App',
-    pwaBannerSubManual: 'Open your browser menu and select Install App / Add to Home Screen',
-    pwaBannerBtnManual: 'Show Steps',
-    pwaSettingsDescManual: 'Open browser menu (⋮) and choose "Install app" or "Add to Home Screen"',
-    pwaGuideTitleManual: 'Install DSH-X PWA Manually',
-    pwaGuideIntroManual: 'If no install prompt popped up automatically, install from the browser menu:',
-    pwaGuideManualStep1: 'Tap the browser menu button (⋮ or ⋯) in the top right',
-    pwaGuideManualStep2: 'Tap "Install app" or "Add to Home Screen"',
-    pwaGuideManualStep3: 'Confirm "Install" or "Add" in the system dialog',
-    pwaGuideManualNote: 'Chrome or Edge on Android provides the best standalone PWA experience.',
-    defaultHostName: 'DSH-X Host',
-    noEndpoints: 'No route URLs configured yet',
-    scanQrBtn: 'Scan QR Code',
-    scanQrFailed: 'Scan failed or no valid pairing code found',
-    scanQrCancelled: 'Scan cancelled',
-    routeSwitched: 'Switched to {type} route',
-    nativeOpeningDsh: 'Opening DSH…',
-    nativeOpenFailed: 'Failed to open DSH: {msg}',
-    pairServerRequired: 'Scan a QR code or enter a host server URL first',
-    nativeNotifyTitle: 'Native Notifications',
-    nativeNotifyDesc: 'Receive task completion and approval alerts in the background (linked with dsh-x-desktop-notify)',
-    nativeNotifyTest: 'Test',
-    nativeNotifyTestSent: 'Test notification queued',
-    nativeNotifyEnabled: 'Background native notifications enabled',
-    nativeNotifyDisabled: 'Background native notifications disabled',
-    nativeNotifyPermDenied: 'Notification permission denied in system settings',
-    nativeBgTitle: 'Background running',
-    nativeBgDescOn: 'Allowed to run in background; notifications arrive while locked',
-    nativeBgDescOff: 'Not allowed; the system may stop background notification sync',
-    nativeBgBtn: 'Enable',
-    nativeBgRequested: 'Choose "Allow" in the system dialog',
-    nativeBgGranted: 'Background running allowed',
-    nativePillTitle: 'Floating window',
-    nativePillDesc: 'A small floating ball that stays visible when the app is in the background',
-    nativePillOn: 'Floating window enabled',
-    nativePillOff: 'Floating window disabled',
-    nativePillNeedPermission: 'Allow "Display over other apps" to use the floating window',
-    nativePillGrantedLater: 'Overlay permission granted, turning it on',
-    nativePillFailed: 'Could not start the floating window; check the system permission and retry',
-    manualPairToggle: 'Enter pairing code manually',
-    appUpdateTitle: 'App Version',
-    appUpdateCurrent: 'v{ver} (up to date)',
-    appUpdateUnknown: 'Version {ver}',
-    appUpdateChecking: 'Checking for updates…',
-    appUpdateCheckBtn: 'Check',
-    appUpdateAvailableTitle: 'Update available: {ver}',
-    appUpdateAvailableSub: 'APK {size}. Tap to download and install in place.',
-    appUpdateDownloadBtn: 'Update',
-    appUpdateDownloading: 'Downloading {pct}%',
-    appUpdateVerifying: 'Verifying…',
-    appUpdateNeedsPermission: 'Allow "Install unknown apps" in Settings, then tap Update again',
-    appUpdateCheckFailed: 'Update check failed: {msg}',
-    appUpdateFailed: 'Update download failed: {msg}',
-    appUpdateOpenRelease: 'Releases',
-  },
-}
 
 // ===== 本地存储与工具函数 =====
 
@@ -534,10 +63,7 @@ function lsSet(key, value) {
 }
 
 function detectInitialLang() {
-  const saved = lsGet(STORAGE.lang)
-  if (saved === 'zh' || saved === 'en') return saved
-  const nav = (navigator.language || 'zh').toLowerCase()
-  return nav.startsWith('zh') ? 'zh' : 'en'
+  return detectMobileLang(lsGet(STORAGE.lang))
 }
 
 function getOrCreateDeviceKey() {
@@ -607,214 +133,6 @@ function getActiveOrigin() {
   return isNativeApp() ? normalizeOrigin(state.activeOrigin) : normalizeOrigin(window.location.origin)
 }
 
-function normalizeOrigin(raw) {
-  if (!raw || typeof raw !== 'string') return ''
-  const trimmed = raw.trim()
-  if (!trimmed) return ''
-  try {
-    const u = new URL(trimmed)
-    if (u.protocol !== 'http:' && u.protocol !== 'https:') return ''
-    return u.origin
-  } catch {
-    return ''
-  }
-}
-
-function isPrivateLanHost(hostname) {
-  const h = (hostname || '').toLowerCase()
-  if (!h) return false
-  if (h === 'localhost' || h === '::1' || h.endsWith('.local') || h.endsWith('.lan') || h === '[::1]') return true
-  const m = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/)
-  if (!m) return false
-  const a = Number(m[1])
-  const b = Number(m[2])
-  if (a === 10 || a === 127) return true
-  if (a === 192 && b === 168) return true
-  if (a === 172 && b >= 16 && b <= 31) return true
-  return false
-}
-
-function isStandalonePwa() {
-  return Boolean(
-    (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) ||
-    window.navigator.standalone === true
-  )
-}
-
-function isEphemeralTunnelHost(hostname) {
-  return /\.trycloudflare\.com$/i.test(String(hostname || '').toLowerCase())
-}
-
-function isSecurePwaOrigin() {
-  return (
-    window.location.protocol === 'https:' ||
-    /^(localhost|127\.0\.0\.1|\[::1\]|::1)$/i.test(window.location.hostname || '')
-  )
-}
-
-function isTailscaleHost(hostname) {
-  const h = (hostname || '').toLowerCase()
-  if (h.endsWith('.ts.net')) return true
-  const m = h.match(/^100\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/)
-  if (!m) return false
-  const b = Number(m[1])
-  return b >= 64 && b <= 127
-}
-
-function classifyEndpointType(origin, endpoints = {}) {
-  const norm = normalizeOrigin(origin)
-  if (!norm) return 'custom'
-  if (normalizeOrigin(endpoints.lan) === norm) return 'lan'
-  if (normalizeOrigin(endpoints.tunnel) === norm) return 'tunnel'
-  if (normalizeOrigin(endpoints.custom) === norm) return 'custom'
-  try {
-    const { hostname } = new URL(norm)
-    if (isPrivateLanHost(hostname)) return 'lan'
-    if (isTailscaleHost(hostname)) return 'custom'
-    return 'tunnel'
-  } catch {
-    return 'custom'
-  }
-}
-
-function isMixedContentUrl(targetOrigin) {
-  return window.location.protocol === 'https:' && targetOrigin.startsWith('http:')
-}
-
-function decodeBase64UrlJson(input) {
-  if (!input || typeof input !== 'string') return null
-  const trimmed = input.trim()
-  // 先尝试直接当 JSON 解析（兼容未编码的 JSON 字符串）
-  if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
-    try { return JSON.parse(trimmed) } catch { return null }
-  }
-  if (!/^[A-Za-z0-9_-]+={0,2}$/.test(trimmed)) return null
-  try {
-    const b64 = trimmed.replace(/-/g, '+').replace(/_/g, '/')
-    const pad = b64.length % 4 ? '='.repeat(4 - (b64.length % 4)) : ''
-    const bin = atob(b64 + pad)
-    const bytes = Uint8Array.from(bin, (ch) => ch.charCodeAt(0))
-    const text = new TextDecoder().decode(bytes)
-    const parsed = JSON.parse(text)
-    return parsed && typeof parsed === 'object' ? parsed : null
-  } catch {
-    return null
-  }
-}
-
-function parsePairingParams(hashParams, searchParams, fallbackOrigin = '') {
-  const getParam = (key) => hashParams.get(key) ?? searchParams.get(key)
-  const rawPair = getParam('pair') || getParam('code')
-  if (!rawPair) return null
-
-  const result = {
-    code: '',
-    hostId: '',
-    hostName: getParam('hostName') || getParam('host') || '',
-    deviceName: getParam('name') || '',
-    endpoints: {
-      lan: normalizeOrigin(getParam('lan') || ''),
-      tunnel: normalizeOrigin(getParam('tunnel') || ''),
-      custom: normalizeOrigin(getParam('custom') || ''),
-    },
-    serverUrl: normalizeOrigin(getParam('server') || fallbackOrigin),
-  }
-
-  const decoded = decodeBase64UrlJson(rawPair)
-  if (decoded && (decoded.code || decoded.c || decoded.pairCode)) {
-    result.code = String(decoded.code || decoded.c || decoded.pairCode || '').trim()
-    result.hostId = String(decoded.hostId || decoded.id || '').trim()
-    result.hostName = String(decoded.hostName || decoded.name || decoded.n || result.hostName || '').trim()
-    const ep = decoded.endpoints || decoded.e || {}
-    result.endpoints = {
-      lan: normalizeOrigin(ep.lan || decoded.lan || result.endpoints.lan),
-      tunnel: normalizeOrigin(ep.tunnel || decoded.tunnel || result.endpoints.tunnel),
-      custom: normalizeOrigin(ep.custom || decoded.custom || result.endpoints.custom),
-    }
-    if (decoded.url || decoded.server) {
-      result.serverUrl = normalizeOrigin(decoded.url || decoded.server)
-    }
-  } else {
-    result.code = rawPair.trim()
-  }
-
-  return result.code ? result : null
-}
-
-function parsePairingText(rawText) {
-  const input = String(rawText || '').trim()
-  if (!input) return null
-
-  if (/^https?:\/\//i.test(input)) {
-    try {
-      const parsed = new URL(input)
-      const hashParams = new URLSearchParams(parsed.hash.replace(/^#/, ''))
-      const searchParams = new URLSearchParams(parsed.search)
-      return parsePairingParams(hashParams, searchParams, parsed.origin)
-    } catch {
-      return null
-    }
-  }
-
-  const decoded = decodeBase64UrlJson(input)
-  if (decoded && (decoded.code || decoded.c || decoded.pairCode)) {
-    const ep = decoded.endpoints || decoded.e || {}
-    return {
-      code: String(decoded.code || decoded.c || decoded.pairCode || '').trim(),
-      hostId: String(decoded.hostId || decoded.id || '').trim(),
-      hostName: String(decoded.hostName || decoded.name || decoded.n || '').trim(),
-      deviceName: '',
-      endpoints: {
-        lan: normalizeOrigin(ep.lan || decoded.lan || ''),
-        tunnel: normalizeOrigin(ep.tunnel || decoded.tunnel || ''),
-        custom: normalizeOrigin(ep.custom || decoded.custom || ''),
-      },
-      serverUrl: normalizeOrigin(decoded.url || decoded.server || ''),
-    }
-  }
-
-  return {
-    code: input,
-    hostId: '',
-    hostName: '',
-    deviceName: '',
-    endpoints: { lan: '', tunnel: '', custom: '' },
-    serverUrl: '',
-  }
-}
-
-function parseUrlPairing(rawHref = window.location.href) {
-  let parsedUrl
-  try {
-    parsedUrl = new URL(rawHref)
-  } catch {
-    return null
-  }
-  const hashParams = new URLSearchParams(parsedUrl.hash.replace(/^#/, ''))
-  const searchParams = new URLSearchParams(parsedUrl.search)
-  const result = parsePairingParams(hashParams, searchParams)
-  if (!result) return null
-
-  // 解析完成后立刻从地址栏移除一次性配对码，防止刷新重复提交或留在浏览器历史记录中
-  if (rawHref === window.location.href) {
-    try {
-      const cleanUrl = new URL(window.location.href)
-      const keys = ['pair', 'name', 'host', 'hostName', 'lan', 'tunnel', 'custom', 'server']
-      for (const k of keys) {
-        cleanUrl.searchParams.delete(k)
-        hashParams.delete(k)
-      }
-      const nextHash = hashParams.toString()
-      cleanUrl.hash = nextHash ? `#${nextHash}` : ''
-      window.history.replaceState(null, '', cleanUrl.pathname + cleanUrl.search + cleanUrl.hash)
-    } catch {
-      // 忽略 history API 受限场景
-    }
-  }
-
-  return result
-}
-
 function loadSavedHosts() {
   try {
     const raw = lsGet(STORAGE.hosts, '[]')
@@ -841,67 +159,8 @@ function saveHosts(hosts) {
   lsSet(STORAGE.hosts, JSON.stringify(hosts))
 }
 
-function hostContainsOrigin(host, origin) {
-  const norm = normalizeOrigin(origin)
-  if (!norm || !host) return false
-  return (
-    normalizeOrigin(host.activeEndpoint) === norm ||
-    normalizeOrigin(host.endpoints?.lan) === norm ||
-    normalizeOrigin(host.endpoints?.tunnel) === norm ||
-    normalizeOrigin(host.endpoints?.custom) === norm
-  )
-}
-
 function upsertSavedHost(hosts, incoming) {
-  const origin = normalizeOrigin(incoming.origin || getActiveOrigin())
-  const incomingId = String(incoming.hostId || '').trim()
-  const nextEndpoints = {
-    lan: normalizeOrigin(incoming.endpoints?.lan || ''),
-    tunnel: normalizeOrigin(incoming.endpoints?.tunnel || ''),
-    custom: normalizeOrigin(incoming.endpoints?.custom || ''),
-  }
-  const idx = hosts.findIndex((h) => {
-    if (incomingId && h.hostId && h.hostId === incomingId) return true
-    return origin ? hostContainsOrigin(h, origin) : false
-  })
-
-  if (idx >= 0) {
-    const prev = hosts[idx]
-    const mergedEndpoints = {
-      lan: nextEndpoints.lan || prev.endpoints?.lan || '',
-      tunnel: nextEndpoints.tunnel || prev.endpoints?.tunnel || '',
-      custom: incoming.overwriteCustom
-        ? nextEndpoints.custom
-        : (nextEndpoints.custom || prev.endpoints?.custom || ''),
-    }
-    // 将当前访问来源自动补录到对应类型槽位，避免用户从局域网打开时丢掉局域网地址
-    if (origin) {
-      const curType = classifyEndpointType(origin, mergedEndpoints)
-      if (!mergedEndpoints[curType]) mergedEndpoints[curType] = origin
-    }
-
-    hosts[idx] = {
-      hostId: incomingId || prev.hostId || origin,
-      hostName: String(incoming.hostName || prev.hostName || '').trim(),
-      endpoints: mergedEndpoints,
-      activeEndpoint: origin || prev.activeEndpoint || '',
-    }
-    return hosts[idx]
-  }
-
-  if (origin) {
-    const curType = classifyEndpointType(origin, nextEndpoints)
-    if (!nextEndpoints[curType]) nextEndpoints[curType] = origin
-  }
-
-  const entry = {
-    hostId: incomingId || origin,
-    hostName: String(incoming.hostName || '').trim(),
-    endpoints: nextEndpoints,
-    activeEndpoint: origin || nextEndpoints.lan || nextEndpoints.custom || nextEndpoints.tunnel || '',
-  }
-  hosts.unshift(entry)
-  return entry
+  return upsertHostRecord(hosts, incoming, getActiveOrigin())
 }
 
 // ===== 应用全局状态 =====
@@ -1073,18 +332,11 @@ const el = {
 // ===== 国际化与主题 =====
 
 function t(key, vars = {}) {
-  const dict = I18N[state.lang] || I18N.zh
-  let text = dict[key] ?? I18N.zh[key] ?? key
-  for (const [k, v] of Object.entries(vars)) {
-    text = text.replaceAll(`{${k}}`, String(v))
-  }
-  return text
+  return translate(state.lang, key, vars)
 }
 
 function linkTypeLabel(type) {
-  if (type === 'lan') return t('linkLan')
-  if (type === 'tunnel') return t('linkTunnel')
-  return t('linkCustom')
+  return formatLinkTypeLabel(state.lang, type)
 }
 
 function applyTheme(mode) {
@@ -1308,7 +560,24 @@ async function apiFetch(path, { method = 'GET', body, timeoutMs = 10000, skipAut
   }
 }
 
+function clearMobileApiCache() {
+  // 退出或鉴权失效时同时删 CacheStorage 并通知 SW，防止离线回放 /_dshx/api/me 或 instances
+  try {
+    if (typeof caches !== 'undefined' && typeof caches.delete === 'function') {
+      caches.delete('dshx-mobile-api-v1').catch(() => {})
+    }
+  } catch {
+    // 忽略非安全上下文或 CacheStorage 受限场景
+  }
+  try {
+    navigator.serviceWorker?.controller?.postMessage?.({ type: 'CLEAR_API_CACHE' })
+  } catch {
+    // 忽略 SW 未激活场景
+  }
+}
+
 function handleSessionUnauthorized() {
+  clearMobileApiCache()
   if (!state.authenticated) return
   state.authenticated = false
   state.me = null
@@ -1338,96 +607,11 @@ function getCurrentHostRecord() {
 }
 
 function buildCandidateEndpoints(host) {
-  const origin = getActiveOrigin()
-  const ep = host?.endpoints || {}
-  const list = []
-  const seen = new Set()
-
-  const add = (raw, explicitType) => {
-    const url = normalizeOrigin(raw)
-    if (!url || seen.has(url)) return
-    seen.add(url)
-    list.push({
-      url,
-      type: explicitType || classifyEndpointType(url, ep),
-      isCurrent: Boolean(origin && url === origin),
-    })
-  }
-
-  add(ep.lan, 'lan')
-  add(ep.tunnel, 'tunnel')
-  add(ep.custom, 'custom')
-  // 确保当前正在访问的入口也在候选列表中
-  add(origin, classifyEndpointType(origin, ep))
-  return list
+  return buildHostCandidates(host, getActiveOrigin())
 }
 
 async function probeSingleEndpoint(candidate) {
-  const native = getNativeBridge()
-  if (native) {
-    const res = await native.probeHealth(candidate.url, PROBE_TIMEOUT_MS)
-    return {
-      ...candidate,
-      status: res.status || (res.ok ? 'ok' : 'error'),
-      rttMs: res.ok ? res.rttMs : null,
-      data: res.ok ? res.data : null,
-    }
-  }
-
-  if (!candidate.isCurrent && isMixedContentUrl(candidate.url)) {
-    return {
-      ...candidate,
-      status: 'mixed-content',
-      rttMs: null,
-      data: null,
-    }
-  }
-
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS)
-  const startedAt = performance.now()
-  try {
-    const res = await fetch(`${candidate.url}/_dshx/api/health`, {
-      method: 'GET',
-      cache: 'no-store',
-      mode: candidate.isCurrent ? 'same-origin' : 'cors',
-      credentials: 'omit',
-      signal: controller.signal,
-    })
-    const rttMs = Math.max(1, Math.round(performance.now() - startedAt))
-    if (!res.ok) {
-      return { ...candidate, status: 'error', rttMs: null, data: null }
-    }
-    const data = await res.json().catch(() => null)
-    if (!data || data.ok !== true) {
-      return { ...candidate, status: 'error', rttMs: null, data: null }
-    }
-    return { ...candidate, status: 'ok', rttMs, data }
-  } catch (err) {
-    const isTimeout = err && err.name === 'AbortError'
-    return {
-      ...candidate,
-      status: isTimeout ? 'timeout' : 'error',
-      rttMs: null,
-      data: null,
-    }
-  } finally {
-    clearTimeout(timer)
-  }
-}
-
-function canAutoRedirectNow(targetUrl) {
-  try {
-    const raw = sessionStorage.getItem(REDIRECT_GUARD_KEY)
-    if (!raw) return true
-    const prev = JSON.parse(raw)
-    // 30 秒内不对同一目标重复跳转，避免双链路互相来回重定向形成死循环
-    if (Date.now() - Number(prev.ts || 0) < 30000) return false
-    if (prev.from === targetUrl && Date.now() - Number(prev.ts || 0) < 120000) return false
-  } catch {
-    return true
-  }
-  return true
+  return probeRouteEndpoint(candidate, { nativeBridge: getNativeBridge() })
 }
 
 function redirectToEndpoint(targetOrigin) {
@@ -1456,15 +640,7 @@ function redirectToEndpoint(targetOrigin) {
     ])
     return
   }
-  try {
-    sessionStorage.setItem(
-      REDIRECT_GUARD_KEY,
-      JSON.stringify({ from: window.location.origin, to: clean, ts: Date.now() })
-    )
-  } catch {
-    // 忽略
-  }
-  window.location.href = `${clean}/_dshx/m/`
+  navigateToEndpoint(clean)
 }
 
 async function probeHostRoutes({ allowAutoSwitch = false, manual = false } = {}) {
@@ -1475,7 +651,7 @@ async function probeHostRoutes({ allowAutoSwitch = false, manual = false } = {})
 
   const host = getCurrentHostRecord()
   const candidates = buildCandidateEndpoints(host)
-  const results = await Promise.all(candidates.map(probeSingleEndpoint))
+  const results = await Promise.all(candidates.map((candidate) => probeSingleEndpoint(candidate)))
 
   // 用当前端点的健康检查结果顺手刷新 host 元信息与隧道公网地址
   const curRes = results.find((r) => r.isCurrent)
@@ -1511,15 +687,9 @@ function evaluateSmartRouteBanner({ allowAutoSwitch = false } = {}) {
     return
   }
 
-  const results = state.probeResults
-  const current = results.find((r) => r.isCurrent)
-  const reachable = results
-    .filter((r) => r.status === 'ok' && Number.isFinite(r.rttMs))
-    .sort((a, b) => a.rttMs - b.rttMs)
-  const best = reachable[0] || null
-
-  // 情况 1：当前链路不可达，但其他链路可用 -> 立即提示切换（允许自动切换时自动跳转）
-  if (current && current.status !== 'ok' && best && !best.isCurrent) {
+  const decision = selectSmartRoute(state.probeResults)
+  if (decision.kind === 'offline-fallback') {
+    const { best } = decision
     if (allowAutoSwitch && canAutoRedirectNow(best.url)) {
       redirectToEndpoint(best.url)
       return
@@ -1538,25 +708,21 @@ function evaluateSmartRouteBanner({ allowAutoSwitch = false } = {}) {
     return
   }
 
-  // 情况 2：当前可达，但发现了显著更快的另一条链路（尤其是从公网隧道回到局域网）
-  if (current && current.status === 'ok' && best && !best.isCurrent) {
-    const isLanUpgrade = best.type === 'lan' && current.type !== 'lan' && best.rttMs < current.rttMs
-    const isMuchFaster = current.rttMs - best.rttMs >= 30 && best.rttMs < current.rttMs * 0.7
-    if (isLanUpgrade || isMuchFaster) {
-      if (allowAutoSwitch && state.autoSwitch && canAutoRedirectNow(best.url)) {
-        redirectToEndpoint(best.url)
-        return
-      }
-      if (state.bannerDismissedUrl !== best.url) {
-        showRouteBanner({
-          warn: false,
-          title: t('fasterRouteTitle', { type: linkTypeLabel(best.type) }),
-          sub: t('fasterRouteSub', { bestRtt: best.rttMs, curRtt: current.rttMs }),
-          targetUrl: best.url,
-          actionLabel: t('switchTo'),
-        })
-        return
-      }
+  if (decision.kind === 'faster-route') {
+    const { current, best } = decision
+    if (allowAutoSwitch && state.autoSwitch && canAutoRedirectNow(best.url)) {
+      redirectToEndpoint(best.url)
+      return
+    }
+    if (state.bannerDismissedUrl !== best.url) {
+      showRouteBanner({
+        warn: false,
+        title: t('fasterRouteTitle', { type: linkTypeLabel(best.type) }),
+        sub: t('fasterRouteSub', { bestRtt: best.rttMs, curRtt: current.rttMs }),
+        targetUrl: best.url,
+        actionLabel: t('switchTo'),
+      })
+      return
     }
   }
 
@@ -1787,6 +953,7 @@ async function revokeDevice(dev) {
         await getNativeBridge().configureNotifications?.({ enabled: false }).catch(() => {})
         await getNativeBridge().deleteHostToken(state.activeHostId).catch(() => {})
       }
+      clearMobileApiCache()
       state.authenticated = false
       state.me = null
       state.activeToken = ''
@@ -1812,6 +979,7 @@ async function unpairSelf() {
     await getNativeBridge().configureNotifications?.({ enabled: false }).catch(() => {})
     await getNativeBridge().deleteHostToken(state.activeHostId).catch(() => {})
   }
+  clearMobileApiCache()
   state.authenticated = false
   state.me = null
   state.activeToken = ''
@@ -1966,7 +1134,8 @@ async function submitPairNow() {
       el.pairError.hidden = false
       return false
     }
-    // 跨主机配对必须跳转到目标源发起同源 POST，否则浏览器不会为目标域种下 SameSite=Lax HttpOnly Cookie
+    // 跨主机配对必须跳转到目标源发起同源 POST，否则浏览器不会为目标域种下 SameSite=Lax HttpOnly Cookie；
+    // 改用 URL hash 传递一次性配对码，避免进入 HTTP 请求行、代理日志或 Referer
     if (!isNativeApp() && targetServerOrigin !== window.location.origin) {
       const target = new URL('/_dshx/m/', targetServerOrigin)
       const hashParams = new URLSearchParams()
@@ -2709,185 +1878,43 @@ async function switchToSavedHost(host) {
 }
 
 function findStableHttpsEndpoint() {
-  const host = state.authenticated ? getCurrentHostRecord() : null
-  const candidates = [
-    host?.endpoints?.custom,
-    host?.endpoints?.tunnel,
-    state.health?.tunnel?.publicUrl,
-    state.pendingUrlPair?.endpoints?.custom,
-    state.pendingUrlPair?.endpoints?.tunnel,
-    state.pendingUrlPair?.serverUrl,
-  ]
-  for (const raw of candidates) {
-    const origin = normalizeOrigin(raw)
-    if (!origin || !origin.startsWith('https://')) continue
-    try {
-      const { hostname } = new URL(origin)
-      if (!isEphemeralTunnelHost(hostname)) return origin
-    } catch {
-      // 忽略无效 URL
-    }
-  }
-  return ''
+  return findHostStableHttps({
+    host: state.authenticated ? getCurrentHostRecord() : null,
+    health: state.health,
+    pendingUrlPair: state.pendingUrlPair,
+  })
 }
 
 function switchToHttpsOrigin(httpsOrigin) {
-  const clean = normalizeOrigin(httpsOrigin)
-  if (!clean) return
-  const target = new URL('/_dshx/m/', clean)
-  const pendingCode = (el.pairCodeInput?.value || state.pendingUrlPair?.code || '').trim()
-  if (pendingCode) {
-    const hashParams = new URLSearchParams()
-    hashParams.set('pair', pendingCode)
-    const devName = (el.pairDeviceNameInput?.value || state.pendingUrlPair?.deviceName || '').trim()
-    if (devName) hashParams.set('name', devName)
-    target.hash = hashParams.toString()
-  } else if (window.location.hash) {
-    target.hash = window.location.hash
-  } else if (window.location.search) {
-    target.search = window.location.search
-  }
-  window.location.href = target.toString()
+  const nextUrl = buildHttpsSwitchUrl(httpsOrigin, {
+    pendingCode: el.pairCodeInput?.value || state.pendingUrlPair?.code || '',
+    deviceName: el.pairDeviceNameInput?.value || state.pendingUrlPair?.deviceName || '',
+    fallbackHash: window.location.hash,
+    fallbackSearch: window.location.search,
+  })
+  if (nextUrl) window.location.href = nextUrl
 }
 
 function detectPwaScenario() {
-  if (isNativeApp()) return 'installed'
-  if (state.pwaInstalled) return 'installed'
-  const ua = navigator.userAgent || ''
-  if (/MicroMessenger|QQ\/|DingTalk|Weibo|AlipayClient/i.test(ua)) return 'inApp'
-  if (isEphemeralTunnelHost(window.location.hostname)) return 'ephemeral'
-  if (!isSecurePwaOrigin()) return 'insecure'
-  if (state.deferredInstallPrompt) return 'native'
-  const isIos = deviceProfile.platform === 'ios' || /iPhone|iPad|iPod/i.test(ua)
-  if (isIos) {
-    const isSafari = /Safari/i.test(ua) && !/CriOS|FxiOS|EdgiOS|OPiOS|DuckDuckGo/i.test(ua)
-    return isSafari ? 'iosSafari' : 'iosOther'
-  }
-  return 'manual'
+  return resolvePwaScenario({
+    isNativeApp: isNativeApp(),
+    pwaInstalled: state.pwaInstalled,
+    userAgent: navigator.userAgent || '',
+    hostname: window.location.hostname || '',
+    secureOrigin: isSecurePwaOrigin(),
+    hasDeferredPrompt: Boolean(state.deferredInstallPrompt),
+    platform: deviceProfile.platform,
+  })
 }
 
 function buildPwaScenarioDescriptor(scenario) {
-  const stableHttps = findStableHttpsEndpoint()
-
-  if (scenario === 'native') {
-    return {
-      warn: false,
-      title: t('pwaBannerTitleNative'),
-      sub: t('pwaBannerSubNative'),
-      primaryLabel: t('pwaBannerBtnNative'),
-      settingsDesc: t('pwaSettingsDescNative'),
-      onPrimaryAction: () => triggerNativeInstall(),
-      dialog: null,
-    }
-  }
-
-  if (scenario === 'inApp') {
-    return {
-      warn: true,
-      title: t('pwaBannerTitleInApp'),
-      sub: t('pwaBannerSubInApp'),
-      primaryLabel: t('pwaBannerBtnInApp'),
-      settingsDesc: t('pwaSettingsDescInApp'),
-      onPrimaryAction: () => openPwaGuideDialog('inApp'),
-      dialog: {
-        title: t('pwaGuideTitleInApp'),
-        intro: t('pwaGuideIntroInApp'),
-        steps: [t('pwaGuideInAppStep1'), t('pwaGuideInAppStep2'), t('pwaGuideInAppStep3')],
-        note: t('pwaGuideInAppNote'),
-      },
-    }
-  }
-
-  if (scenario === 'ephemeral') {
-    return {
-      warn: true,
-      title: t('pwaBannerTitleEphemeral'),
-      sub: stableHttps ? t('pwaBannerSubEphemeralHttps') : t('pwaBannerSubEphemeralNoHttps'),
-      primaryLabel: stableHttps ? t('pwaBannerBtnEphemeralHttps') : t('pwaBannerBtnEphemeralNoHttps'),
-      settingsDesc: stableHttps ? t('pwaSettingsDescEphemeralHttps') : t('pwaSettingsDescEphemeralNoHttps'),
-      onPrimaryAction: stableHttps
-        ? () => switchToHttpsOrigin(stableHttps)
-        : () => openPwaGuideDialog('ephemeral'),
-      dialog: {
-        title: t('pwaGuideTitleEphemeral'),
-        intro: t('pwaGuideIntroEphemeral'),
-        steps: [t('pwaGuideEphemeralStep1'), t('pwaGuideEphemeralStep2'), t('pwaGuideEphemeralStep3')],
-        note: stableHttps ? t('pwaGuideInsecureNoteHttps', { url: stableHttps }) : t('pwaGuideEphemeralNote'),
-        extraLabel: stableHttps ? t('pwaGuideInsecureExtraBtn') : '',
-        onExtraAction: stableHttps ? () => switchToHttpsOrigin(stableHttps) : null,
-      },
-    }
-  }
-
-  if (scenario === 'insecure') {
-    return {
-      warn: true,
-      title: stableHttps ? t('pwaBannerTitleInsecureHttps') : t('pwaBannerTitleInsecureNoHttps'),
-      sub: stableHttps ? t('pwaBannerSubInsecureHttps') : t('pwaBannerSubInsecureNoHttps'),
-      primaryLabel: stableHttps ? t('pwaBannerBtnInsecureHttps') : t('pwaBannerBtnInsecureNoHttps'),
-      settingsDesc: stableHttps ? t('pwaSettingsDescInsecureHttps') : t('pwaSettingsDescInsecureNoHttps'),
-      onPrimaryAction: stableHttps
-        ? () => switchToHttpsOrigin(stableHttps)
-        : () => openPwaGuideDialog('insecure'),
-      dialog: {
-        title: t('pwaGuideTitleInsecure'),
-        intro: t('pwaGuideIntroInsecure'),
-        steps: [t('pwaGuideInsecureStep1'), t('pwaGuideInsecureStep2'), t('pwaGuideInsecureStep3')],
-        note: stableHttps ? t('pwaGuideInsecureNoteHttps', { url: stableHttps }) : '',
-        extraLabel: stableHttps ? t('pwaGuideInsecureExtraBtn') : '',
-        onExtraAction: stableHttps ? () => switchToHttpsOrigin(stableHttps) : null,
-      },
-    }
-  }
-
-  if (scenario === 'iosSafari') {
-    return {
-      warn: false,
-      title: t('pwaBannerTitleIosSafari'),
-      sub: t('pwaBannerSubIosSafari'),
-      primaryLabel: t('pwaBannerBtnIosSafari'),
-      settingsDesc: t('pwaSettingsDescIosSafari'),
-      onPrimaryAction: () => openPwaGuideDialog('iosSafari'),
-      dialog: {
-        title: t('pwaGuideTitleIosSafari'),
-        intro: t('pwaGuideIntroIosSafari'),
-        steps: [t('pwaGuideIosSafariStep1'), t('pwaGuideIosSafariStep2'), t('pwaGuideIosSafariStep3')],
-        note: t('pwaGuideIosSafariNote'),
-      },
-    }
-  }
-
-  if (scenario === 'iosOther') {
-    return {
-      warn: false,
-      title: t('pwaBannerTitleIosOther'),
-      sub: t('pwaBannerSubIosOther'),
-      primaryLabel: t('pwaBannerBtnIosOther'),
-      settingsDesc: t('pwaSettingsDescIosOther'),
-      onPrimaryAction: () => openPwaGuideDialog('iosOther'),
-      dialog: {
-        title: t('pwaGuideTitleIosOther'),
-        intro: t('pwaGuideIntroIosOther'),
-        steps: [t('pwaGuideIosOtherStep1'), t('pwaGuideIosOtherStep2'), t('pwaGuideIosOtherStep3')],
-        note: t('pwaGuideIosOtherNote'),
-      },
-    }
-  }
-
-  return {
-    warn: false,
-    title: t('pwaBannerTitleManual'),
-    sub: t('pwaBannerSubManual'),
-    primaryLabel: t('pwaBannerBtnManual'),
-    settingsDesc: t('pwaSettingsDescManual'),
-    onPrimaryAction: () => openPwaGuideDialog('manual'),
-    dialog: {
-      title: t('pwaGuideTitleManual'),
-      intro: t('pwaGuideIntroManual'),
-      steps: [t('pwaGuideManualStep1'), t('pwaGuideManualStep2'), t('pwaGuideManualStep3')],
-      note: t('pwaGuideManualNote'),
-    },
-  }
+  return makePwaScenarioDescriptor(scenario, {
+    t,
+    stableHttps: findStableHttpsEndpoint(),
+    onTriggerNative: () => triggerNativeInstall(),
+    onSwitchHttps: (origin) => switchToHttpsOrigin(origin),
+    onOpenGuide: (targetScenario) => openPwaGuideDialog(targetScenario),
+  })
 }
 
 async function triggerNativeInstall() {
@@ -2957,33 +1984,14 @@ function dismissPwaBanner() {
   renderPwaGuideUI()
 }
 
-function renderPwaBannerSlot({ bannerEl, titleEl, subEl, actionsEl, descriptor, allowDismiss }) {
-  bannerEl.hidden = false
-  bannerEl.classList.toggle('warn', Boolean(descriptor.warn))
-  titleEl.textContent = descriptor.title
-  subEl.textContent = descriptor.sub
-  const buttons = [
-    createEl('button', {
-      type: 'button',
-      class: 'btn btn-sm btn-primary',
-      text: descriptor.primaryLabel,
-      onClick: descriptor.onPrimaryAction,
-    }),
-  ]
-  if (allowDismiss) {
-    buttons.push(
-      createEl('button', {
-        type: 'button',
-        class: 'pwa-close-btn',
-        'aria-label': t('pwaDismiss'),
-        title: t('pwaDismiss'),
-        onClick: dismissPwaBanner,
-      }, [
-        createSvgIcon(['M18 6 6 18', 'm6 6 12 12'], 'icon-sm'),
-      ])
-    )
-  }
-  actionsEl.replaceChildren(...buttons)
+function renderPwaBannerSlot(slot) {
+  paintPwaBannerSlot({
+    ...slot,
+    t,
+    createEl,
+    createSvgIcon,
+    onDismiss: dismissPwaBanner,
+  })
 }
 
 const APP_RELEASES_API = 'https://api.github.com/repos/yyh-001/DSH-X/releases?per_page=15'

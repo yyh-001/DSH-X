@@ -1,0 +1,711 @@
+// 版本管理弹窗、插件兼容性检查与启动项编辑器（从 index.html 拆出，收进 IIFE）
+(() => {
+  let versionManageReturnToEditor = false
+  let versionManageOrigin = null
+  let versionManageRevision = 0
+  let versionManageMarkup = ''
+  // 版本目录大小：打开版本管理时按需向服务端要（服务端有缓存），不跟着状态推送反复扫盘
+  let versionSizes = null
+  let versionSizesTotal = 0
+  let versionSizesLoading = false
+  let versionInstallOptions = ''
+
+  function versionTargetIsRemote() {
+    if (typeof launchBackendIsRemote !== 'function') return false
+    if (typeof launchDialogEl === 'undefined' || !launchDialogEl) return false
+    return launchBackendIsRemote() === true && launchDialogEl.hidden !== true
+  }
+
+  /** 旧名字保留：页面里原有的「WSL 作用域」判断现在统一指远端（WSL / SSH）。 */
+  function versionTargetIsWsl() {
+    return versionTargetIsRemote()
+  }
+
+  /** 草稿里当前远端目录的合成键；还没选连接/发行版时为空。 */
+  function draftRemoteHomeKey() {
+    const connection = connectionById(launchConnectionIdEl?.value || '')
+    if (connection) {
+      return connectionHomeKey(connection, launchRemoteHomeEl?.value.trim() || launchWslHomeEl.value.trim() || '~/.dsh')
+    }
+    const distro = draftWslDistroValue()
+    if (!distro) return ''
+    return wslHomeKeyOf(distro, draftWslHomeValue() || '~/.dsh')
+  }
+
+  function draftWslHomeKey() {
+    return draftRemoteHomeKey()
+  }
+
+  function versionScopeOptions() {
+    if (!versionTargetIsRemote()) return {}
+    // 新建项还没有启动项 ID：直接按草稿的连接/目录定位远端 core，别再落回本机作用域。
+    const home = draftRemoteHomeKey()
+    const user = launchBackendIsWsl() ? draftWslUserValue() : ''
+    if (home) return { home, launchId: '', ...(user ? { wslUser: user } : {}) }
+    const id = typeof editingLaunchId === 'string' ? editingLaunchId : ''
+    return id ? { launchId: id } : {}
+  }
+
+  async function loadVersionScopeState() {
+    if (!versionTargetIsRemote()) {
+      versionScopeState = null
+      return null
+    }
+    try {
+      versionScopeState = await getJson('/api/state', versionScopeOptions())
+    } catch {
+      versionScopeState = null
+    }
+    return versionScopeState
+  }
+
+  let versionManageUnderlayEl = null
+  function openVersionManager() {
+    if (!versionManageDialogEl.hidden && !versionManageDialogEl.dataset.dialogClosing) return
+    ++versionManageRevision
+    versionManageOrigin = document.activeElement
+    versionManageUnderlayEl = !launchDialogEl.hidden
+      ? launchDialogEl
+      : (!launchPluginsDialogEl.hidden ? launchPluginsDialogEl : null)
+    versionManageReturnToEditor = Boolean(versionManageUnderlayEl)
+    closeVersionPanel()
+    closeUiSelect()
+    if (versionManageUnderlayEl === launchDialogEl) launchFormEl.inert = true
+    else if (versionManageUnderlayEl === launchPluginsDialogEl) launchPluginsCardEl.inert = true
+    versionManageUnderlayEl?.classList.add('is-underlay')
+    versionManageDialogEl.classList.toggle('is-child-dialog', versionManageReturnToEditor)
+    paintVersionManager()
+    if (versionTargetIsWsl()) {
+      versionScopeState = null
+      void loadVersionScopeState().then(() => {
+        if (!versionManageDialogEl.hidden) {
+          paintVersionManager()
+          render()
+        }
+      })
+    }
+    void loadVersionSizes()
+    showDialog(versionManageDialogEl)
+    document.getElementById('versionManageClose').focus()
+    // 打开就顺手静默刷新一次远程列表（服务端 60 秒内走缓存，不会每次都打网络）：
+    // 新版本在版本管理里就能看到，不用等到下次重启。
+    void checkVersions({ force: false, quiet: true })
+  }
+
+  async function closeVersionManager() {
+    if (versionManageDialogEl.hidden || versionManageDialogEl.dataset.dialogClosing) return
+    const revision = ++versionManageRevision
+    closeUiSelect()
+    const underlay = versionManageUnderlayEl
+    if (underlay) underlay.classList.remove('is-underlay')
+    if (!(await hideDialog(versionManageDialogEl)) || revision !== versionManageRevision) return
+    versionManageDialogEl.classList.remove('is-child-dialog')
+    if (underlay === launchDialogEl) launchFormEl.inert = false
+    else if (underlay === launchPluginsDialogEl) {
+      launchPluginsCardEl.inert = false
+      void environmentState.reload?.()
+    } else void environmentState.reload?.()
+    versionManageUnderlayEl = null
+    versionManageReturnToEditor = false
+    const origin = versionManageOrigin
+    versionManageOrigin = null
+    if (origin?.isConnected) origin.focus({ preventScroll: true })
+    else launchAddEl.focus()
+  }
+
+  /**
+   * 「检测版本」的状态：busy 时按钮转圈；message/error 画在提示行里。
+   * 页面只在打开时读一次 /api/remote，不点这个长开着的标签页永远看不到新版本。
+   */
+  let versionCheck = { busy: false, message: '', error: '' }
+  // 打开弹窗的静默刷新和按钮的强制检测可能先后脚发出：只认最后发起那一次的结果，
+  // 避免先发的旧结果把强制刷新拉回来的新版本又盖回去。
+  let versionCheckSeq = 0
+
+  /** 安装状态改变后，旧请求的版本结论已经过期，连同启动器检查一起作废。 */
+  function resetVersionCheck() {
+    ++versionCheckSeq
+    versionCheck = { busy: false, message: '', error: '' }
+  }
+
+  /** 检测结果说人话：新版本 / 已是最新 / 还没装过，外加启动器自己有没有新版。 */
+  function describeVersionCheck(data) {
+    const latest = String(data?.updateLatest ?? data?.latest ?? '')
+    const current = String(data?.current || '')
+    const parts = []
+    if (!latest) parts.push(t('没读到远程版本，检查网络或下载源后重试。'))
+    else if (!current) parts.push(t('当前版本类型尚未安装，最新版本是 {version}。', { version: latest }))
+    else if (data.update) parts.push(t('发现新版本 {version}（本机最新已装 {current}），可在上方选择安装。', { version: latest, current }))
+    // 拿本机版本说「已是最新」：镜像源可能比官方慢一拍，远程列表里的 latest 反而更旧
+    else parts.push(t('已是最新版本（{version}）。', { version: current }))
+    if (data?.self?.update && data.self.latest) {
+      parts.push(t('启动器也有新版本 {version}，可在首页更新。', { version: data.self.latest }))
+    }
+    return parts.join(' ')
+  }
+
+  /**
+   * 问服务端要一次最新版本列表（force 时绕过服务端缓存），并同步本地的 remote 与首页
+   * 的启动器更新按钮。quiet=true 是打开版本管理时的静默刷新：不装作在检测，也不写
+   * 「已是最新」这种每次都出现的废话，只有真发现新版本才留一句话。
+   */
+  async function checkVersions({ force = true, quiet = false } = {}) {
+    // 强制检测正在跑时让静默刷新让路：按钮那次的反馈和结果更完整
+    if (quiet && versionCheck.busy) return
+    const seq = ++versionCheckSeq
+    if (!quiet) {
+      versionCheck = { busy: true, message: '', error: '' }
+      paintVersionManager()
+    }
+    try {
+      const data = await getJson(`/api/versions/check${force ? '?refresh=1' : ''}`)
+      if (seq !== versionCheckSeq) return
+      // 新列表直接换给 remote：安装下拉、「最新」标记和首页启动项的「新版本」提示一起跟上
+      remote = { ...remote, tags: data.tags || {}, versions: data.versions || [], latest: data.latest || '' }
+      const quietMessage = quiet && !data.update && !data.self?.update ? '' : describeVersionCheck(data)
+      versionCheck = { busy: false, message: quietMessage, error: '' }
+      // 启动器那侧查不到时不要抹掉首页已有的更新按钮，只在拿到版本号时同步
+      if (data.self && data.self.latest) applySelfUpdate(data.self)
+      // 启动器检查单独返回：GitHub 的超时不能锁住 dsh 安装；静默打开只用服务端已有缓存。
+      if (!quiet) void getJson('/api/self?refresh=1').then((self) => {
+        if (seq !== versionCheckSeq || !self?.latest) return
+        applySelfUpdate(self)
+        versionCheck.message = describeVersionCheck({ ...data, self })
+        render()
+      }).catch(() => {})
+    } catch (error) {
+      if (seq !== versionCheckSeq) return
+      versionCheck = { busy: false, message: '', error: quiet ? '' : t('检测版本失败：{message}', { message: error.message }) }
+    }
+    render()
+  }
+
+  async function manualInstallVersion(version) {
+    if (!version || action || state.installing || installedList().includes(version)) return
+    // 手动安装只增添运行时，不停实例、不启动页面，也不改启动项版本或编辑器草稿。
+    action = 'install'
+    // 安装开始后「发现新版本」那行就过期了：进度优先，别两者叠着显示
+    resetVersionCheck()
+    render()
+    try {
+      await post('/api/install', { version }, versionScopeOptions())
+      if (versionTargetIsWsl()) {
+        await loadVersionScopeState()
+        render()
+        if (!versionManageDialogEl.hidden) paintVersionManager()
+      } else {
+        applyState(await getJson('/api/state'))
+        void loadVersionSizes()
+      }
+    } catch (error) { notify(error.message) }
+    finally { action = ''; render() }
+  }
+
+  async function optimizeVersion(version) {
+    if (!version || action || state.installing || runningInfo(version)) return
+    action = 'optimize'
+    resetVersionCheck()
+    render()
+    try {
+      await post('/api/versions/optimize', { version }, versionScopeOptions())
+      if (versionTargetIsWsl()) {
+        await loadVersionScopeState()
+        render()
+        if (!versionManageDialogEl.hidden) paintVersionManager()
+      } else {
+        applyState(await getJson('/api/state'))
+        void loadVersionSizes()
+      }
+      notify(t('依赖优化完成'), t('优化依赖'))
+    } catch (error) { notify(error.message) }
+    finally { action = ''; render() }
+  }
+
+  /** 目录大小的显示单位：B / KB / MB / GB。 */
+  function formatBytes(bytes) {
+    const value = Number(bytes) || 0
+    if (value < 1024) return `${value} B`
+    if (value < 1024 * 1024) return `${Math.round(value / 1024)} KB`
+    if (value < 1024 * 1024 * 1024) return `${(value / (1024 * 1024)).toFixed(1)} MB`
+    return `${(value / (1024 * 1024 * 1024)).toFixed(2)} GB`
+  }
+
+  /** 打开版本管理时算一次每个版本的磁盘占用；服务端有 5 分钟缓存。 */
+  async function loadVersionSizes() {
+    if (typeof versionManageDialogEl === 'undefined' || versionSizesLoading) return
+    versionSizesLoading = true
+    if (!versionManageDialogEl.hidden) paintVersionManager()
+    try {
+      const data = await getJson('/api/versions/sizes', versionScopeOptions())
+      versionSizes = data?.versions && typeof data.versions === 'object' ? data.versions : null
+      versionSizesTotal = Number(data?.total) || 0
+    } catch { /* 算不出来不影响版本管理 */ }
+    finally {
+      versionSizesLoading = false
+      if (!versionManageDialogEl.hidden) paintVersionManager()
+    }
+  }
+
+  function paintVersionManager() {
+    const installed = [...installedList()].sort((a, b) => compareVersion(b, a))
+    const totalEl = document.getElementById('versionManageTotal')
+    if (totalEl) {
+      totalEl.textContent = versionSizesLoading && !versionSizes
+        ? t('正在计算占用…')
+        : versionSizesTotal ? t('共 {size}', { size: formatBytes(versionSizesTotal) }) : ''
+    }
+    const latest = latestRemoteVersion()
+    const available = [...new Set([latest, ...allVersionList()])].filter((version) => version && !installed.includes(version))
+      .sort((a, b) => compareVersion(b, a))
+    const previous = versionInstallSelectEl.value
+    const options = available.map((version) => `<option value="${escapeHtml(version)}">${escapeHtml(version)}${version === latest ? ` · ${escapeHtml(t('最新'))}` : ''}</option>`).join('')
+      || `<option value="">${escapeHtml(t('没有可安装的版本'))}</option>`
+    if (versionInstallOptions !== options) {
+      versionInstallOptions = options
+      versionInstallSelectEl.innerHTML = options
+      versionInstallSelectEl.value = available.includes(previous) ? previous : (available.includes(latest) ? latest : available[0] || '')
+    }
+    const checkButton = document.getElementById('versionManageCheck')
+    // 检测期间也锁住安装：列表可能正在换，同时点会装到旧列表里的版本
+    const scopeLoading = versionTargetIsWsl() && !versionScopeState
+    const busy = Boolean(action) || Boolean(state.installing) || versionCheck.busy || scopeLoading
+    versionInstallSelectEl.disabled = busy || !available.length
+    document.getElementById('versionManageInstall').disabled = busy || !versionInstallSelectEl.value
+    checkButton.disabled = busy
+    checkButton.classList.toggle('loading', versionCheck.busy)
+    checkButton.setAttribute('aria-busy', versionCheck.busy ? 'true' : 'false')
+    syncUiSelect(versionInstallSelectEl)
+    const installing = Boolean(state.installing) || action === 'install' || action === 'update' || action === 'optimize'
+    // 检测结果排在最后：安装 / 卸载 / 优化进行中时，进度比「刚检测到什么」更重要
+    const checkNote = versionCheck.error || versionCheck.message
+    document.getElementById('versionManageHint').textContent = scopeLoading ? t('正在读取远端版本…')
+      : versionCheck.busy ? t('正在检测版本…')
+      : action === 'optimize' || installProgress?.phase === 'optimize' ? t('正在优化依赖…') : installing ? progressHint(t('正在安装'))
+      : action === 'uninstall' ? t('正在卸载…')
+      : checkNote || (!available.length && !versionNames(remote.versions).length ? t('读不到远程版本。') : '')
+    paintProgress(document.getElementById('versionManageProgress'), document.getElementById('versionManageProgressBar'), installProgress, installing)
+    const list = document.getElementById('versionManageList')
+    const markup = installed.map((version) => {
+      const live = (state.instances || []).find((item) => item.version === version && ['running', 'starting', 'stopping'].includes(item.status)) || runningInfo(version)
+      const status = live ? live.status === 'starting' ? t('启动中') : live.status === 'stopping' ? t('停止中')
+        : t('正在运行 · {profile}', { profile: live.profile || t('运行中') }) : t('未运行')
+      const label = t('卸载版本')
+      const optimize = t('优化依赖')
+      const size = versionSizes?.[version] ? formatBytes(versionSizes[version]) : ''
+      return `<div class="version-manage-row" role="listitem"><div class="version-manage-info"><strong>${escapeHtml(version)}</strong>${size ? `<span class="version-manage-size">${escapeHtml(size)}</span>` : ''}${live ? `<span title="${escapeHtml(status)}">${escapeHtml(status)}</span>` : ''}</div><button class="ghost version-optimize" type="button" data-optimize-version="${escapeHtml(version)}" title="${escapeHtml(t('整理重复依赖，减少内存和磁盘占用'))}" ${busy || live ? 'disabled' : ''}>${escapeHtml(optimize)}</button><button class="ghost icon-btn version-remove" type="button" data-remove-version="${escapeHtml(version)}" title="${escapeHtml(label)}" aria-label="${escapeHtml(label)}" ${busy || live ? 'disabled' : ''}><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-trash-2"/></svg></button></div>`
+    }).join('') || `<p class="hint version-manage-empty">${escapeHtml(t('尚未安装任何版本'))}</p>`
+    // 状态推送和安装进度频繁变化，保留相同的行以免键盘焦点被重建打断。
+    if (versionManageMarkup !== markup) {
+      versionManageMarkup = markup
+      list.innerHTML = markup
+      list.querySelectorAll('[data-remove-version]').forEach((button) => {
+        button.onclick = () => { void uninstallVersion(button.dataset.removeVersion) }
+      })
+      list.querySelectorAll('[data-optimize-version]').forEach((button) => {
+        button.onclick = () => { void optimizeVersion(button.dataset.optimizeVersion) }
+      })
+    }
+  }
+
+  manageVersionsEl.onclick = openVersionManager
+  document.getElementById('versionManageClose').onclick = closeVersionManager
+  document.getElementById('versionManageCheck').onclick = () => { void checkVersions({ force: true }) }
+  document.getElementById('versionInstallForm').onsubmit = (event) => {
+    event.preventDefault()
+    void manualInstallVersion(versionInstallSelectEl.value)
+  }
+  versionInstallSelectEl.onchange = paintVersionManager
+  versionManageDialogEl.onclick = (event) => { if (event.target === versionManageDialogEl) void closeVersionManager() }
+  versionManageDialogEl.onkeydown = (event) => {
+    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); void closeVersionManager(); return }
+    if (event.key !== 'Tab') return
+    const controls = [...versionManageDialogEl.querySelectorAll('button')].filter((el) => !el.disabled && el.getClientRects().length)
+    const first = controls[0], last = controls.at(-1)
+    if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus() }
+    else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus() }
+  }
+
+  const compatibilityCheckEl = document.getElementById('launchCheckCompatibility')
+  const compatibilityEl = document.getElementById('launchCompatibility')
+  const compatibilityStatusEl = document.getElementById('launchCompatibilityStatus')
+  const compatibilityIssuesEl = document.getElementById('launchCompatibilityIssues')
+  const compatibilityAgentEl = document.getElementById('launchCompatibilityAgent')
+  const compatibilityPromptEl = document.getElementById('launchCompatibilityPrompt')
+  const compatibilityCopyEl = document.getElementById('launchCopyCompatibilityPrompt')
+  const launchCompatibility = { request: 0, key: '', busy: false }
+
+  function compatibilityTarget() {
+    // Staging 的启动项已经没有 workdir 字段，目录只来自「dsh 用户目录」这一栏。
+    // WSL 的目录是合成键，远端 core 靠它定位发行版里的实际 HOME。
+    const home = versionTargetIsWsl() ? draftWslHomeKey() : (launchDshHomeEl.value.trim() || state.dshHome)
+    // 自动版本也必须按草稿目录解析；全局目录正在运行的旧版不代表这个启动项会启动的版本。
+    const version = versionValue === 'auto' ? recommendedVersion(launchProfile, home, draftLaunchChannel()) : selected()
+    return { version, profile: launchProfile, home }
+  }
+
+  function compatibilityKey(target) {
+    return JSON.stringify([launchDialogRevision, versionValue, draftLaunchChannel(), target])
+  }
+
+  function resetLaunchCompatibility() {
+    ++launchCompatibility.request
+    launchCompatibility.key = ''
+    launchCompatibility.busy = false
+    compatibilityEl.hidden = true
+    compatibilityIssuesEl.replaceChildren()
+    compatibilityIssuesEl.hidden = true
+    compatibilityAgentEl.hidden = true
+    compatibilityPromptEl.value = ''
+    compatibilityCheckEl.disabled = false
+    compatibilityCheckEl.setAttribute('aria-busy', 'false')
+    compatibilityCopyEl.textContent = t('复制提示词')
+  }
+
+  function syncLaunchCompatibility() {
+    if (launchCompatibility.key && launchCompatibility.key !== compatibilityKey(compatibilityTarget())) resetLaunchCompatibility()
+    compatibilityCheckEl.disabled = launchCompatibility.busy || !selected() || !launchProfile
+  }
+
+  function formatCompatibilityPlugin(plugin) {
+    const requirements = Object.entries(plugin.requirements).map(([field, range]) => field + ': ' + JSON.stringify(range)).join('; ')
+    return plugin.name + ' — ' + t('已安装 {version}；要求 {requirements}', { version: plugin.version, requirements })
+  }
+
+  /**
+   * 把一次兼容性检查的结果画进「状态一行 + 问题列表」：启动项编辑框和实例页共用一套说法与配色。
+   * 返回是否全部兼容（没有不兼容、也没有没查完的）。
+   */
+  function paintCompatibilityResult(box, statusEl, issuesEl, result, version) {
+    const { incompatible, errors } = result
+    const complete = !errors.length && !incompatible.length
+    box.classList.toggle('is-compatible', complete)
+    box.classList.toggle('is-incompatible', !complete)
+    statusEl.textContent = t(incompatible.length ? '以下插件与 dsh {version} 不兼容：' : errors.length ? '兼容性检查未完成' : '所有插件均兼容', { version })
+    issuesEl.replaceChildren(...[...incompatible.map(formatCompatibilityPlugin), ...errors.map(item => item.name + ': ' + t(item.error))].map((text) => {
+      const row = document.createElement('li')
+      row.textContent = text
+      return row
+    }))
+    issuesEl.hidden = complete
+    return complete
+  }
+
+  function buildCompatibilityPrompt(result, target) {
+    const wsl = typeof parseWslHomeKey === 'function' ? parseWslHomeKey(target.home) : null
+    const homeLabel = wsl ? `WSL · ${wsl.distro} · ${wsl.home}` : target.home
+    return [t('请让以下插件兼容 dsh {version}。检查源码和 API，修复兼容性并运行测试；不要只放宽版本要求或绕过检查。', { version: target.version }),
+      t('目标目录：{home}；配置：{profile}', { home: homeLabel, profile: target.profile }),
+      ...result.incompatible.map(plugin => '- ' + formatCompatibilityPlugin(plugin))].join('\n')
+  }
+
+  async function checkLaunchCompatibility() {
+    if (launchCompatibility.busy) return
+    resetLaunchCompatibility()
+    const target = compatibilityTarget()
+    if (!target.version || !target.profile) return
+    const key = compatibilityKey(target)
+    const request = ++launchCompatibility.request
+    launchCompatibility.key = key
+    launchCompatibility.busy = true
+    compatibilityCheckEl.disabled = true
+    compatibilityCheckEl.setAttribute('aria-busy', 'true')
+    compatibilityEl.hidden = false
+    compatibilityEl.classList.remove('is-compatible', 'is-incompatible')
+    compatibilityStatusEl.textContent = t('正在检查兼容性…')
+    const current = () => request === launchCompatibility.request && key === compatibilityKey(compatibilityTarget()) && !launchDialogEl.hidden && !launchDialogClosing
+    try {
+      // 草稿可能已改目录，不能沿用已保存的启动项或插件设置页的作用域。
+      const scope = { launchId: '', home: target.home }
+      if (versionTargetIsWsl()) scope.wslUser = draftWslUserValue()
+      const result = await post('/api/plugins/check-compatibility', { version: target.version, profile: target.profile }, scope)
+      if (!current()) return
+      paintCompatibilityResult(compatibilityEl, compatibilityStatusEl, compatibilityIssuesEl, result, target.version)
+      compatibilityAgentEl.hidden = !result.incompatible.length
+      if (result.incompatible.length) compatibilityPromptEl.value = buildCompatibilityPrompt(result, target)
+    } catch (error) {
+      if (!current()) return
+      compatibilityEl.classList.add('is-incompatible')
+      compatibilityStatusEl.textContent = t('兼容性检查未完成') + ': ' + t(error.message)
+    } finally {
+      if (request === launchCompatibility.request) {
+        launchCompatibility.busy = false
+        compatibilityCheckEl.setAttribute('aria-busy', 'false')
+        syncLaunchCompatibility()
+      }
+    }
+  }
+
+  async function copyCompatibilityPrompt() {
+    const payload = compatibilityPromptEl.value
+    if (!payload) return
+    try {
+      try { await navigator.clipboard.writeText(payload) }
+      catch {
+        compatibilityPromptEl.focus()
+        compatibilityPromptEl.select()
+        if (!document.execCommand('copy')) throw new Error(t('复制失败，请手动复制提示词。'))
+      }
+      compatibilityCopyEl.textContent = t('已复制')
+    } catch { compatibilityCopyEl.textContent = t('复制失败，请手动复制提示词。') }
+  }
+
+  compatibilityCheckEl.onclick = checkLaunchCompatibility
+  compatibilityCopyEl.onclick = copyCompatibilityPrompt
+  // 同值来回切换也废弃旧响应，避免检查 A 时改到 B 再改回 A 而误用旧扫描。
+  for (const control of [launchDshHomeEl, launchProfileEl, launchUpdateChannelEl]) {
+    control.addEventListener('input', resetLaunchCompatibility)
+    control.addEventListener('change', resetLaunchCompatibility)
+  }
+
+  async function uninstallVersion(version) {
+    if (!version || action || state.installing || runningInfo(version)) return
+    const system = !isManagedVersion(version)
+    const ok = await appConfirm(versionTargetIsWsl()
+      ? t('卸载 WSL 里的 {version}？插件和数据会保留。', { version })
+      : system
+        ? t('卸载 {version}？这是系统里的 DSH，会从本机移除。插件和数据会保留。', { version })
+        : t('卸载 {version}？插件和数据会保留。', { version }))
+    if (!ok) return
+    action = 'uninstall'
+    resetVersionCheck()
+    render()
+    try {
+      await post('/api/uninstall', { version }, versionScopeOptions())
+      if (versionTargetIsWsl()) {
+        await loadVersionScopeState()
+        render()
+        if (!versionManageDialogEl.hidden) paintVersionManager()
+      } else {
+        applyState(await getJson('/api/state'))
+        void loadVersionSizes()
+      }
+    }
+    catch (error) { notify(error.message) }
+    finally { action = ''; render() }
+  }
+
+  function openLaunchEditor(entry) {
+    if (action || state.installing) return
+    ++launchDialogRevision
+    resetLaunchCompatibility()
+    ++launchHomeRevision
+    launchDialogClosing = false
+    launchFormEl.inert = false
+    editingLaunchId = entry?.id || ''
+    launchNameEl.value = entry?.name || ''
+    launchIcon = entry?.icon || 'terminal'
+    closeLaunchIcons(true)
+    document.getElementById('launchIconHint').textContent = ''
+    paintLaunchIcons()
+    picked = entry?.version || 'auto'
+    versionValue = picked
+    userPicked = true
+    launchProfile = entry?.profile || 'web'
+    launchBackend = entry?.backend === 'ssh' ? 'ssh' : entry?.backend === 'wsl' ? 'wsl' : 'local'
+    launchConnectionIdEl.value = entry?.connectionId || ''
+    launchRemoteHomeEl.value = entry?.remoteHome || entry?.wslHome || ''
+    launchWslHomeEl.value = entry?.remoteHome || entry?.wslHome || ''
+    launchWslWorkdirEl.value = entry?.workdir || entry?.wslWorkdir || ''
+    paintLaunchHomes(entry?.dshHome || '')
+    // 引导里上次填的内容不能带进下一次新建（编辑时也藏起来了，清掉免得不小心读旧值）
+    launchProfileCustomEl.value = ''
+    launchHomeCustomEl.value = ''
+    launchHomeProfileEl.value = ''
+    // 复制来源也跟着清：新建每次从「还没选」开始，编辑时这块本来就藏着
+    launchCopySource = null
+    // 复制档代填过的名字也要忘掉，否则下一次打开会把旧名字当成「用户手填的」留着
+    launchCopyNameAuto.profile = ''
+    launchCopyNameAuto.home = ''
+    if (typeof paintLaunchCopy === 'function') paintLaunchCopy()
+    // 第二排 tab 回到「新建 Profile」：新建每次从自己起名开始；编辑时引导块整个藏着，顺手复位
+    launchSourceMode = 'name'
+    if (typeof paintLaunchSource === 'function') paintLaunchSource()
+    // 设备每次新建从本机开始；引导里的用户目录输入也跟着清。
+    launchGuideBackend = 'local'
+    launchGuideConnectionId = ''
+    if (launchGuideWslHomeEl) launchGuideWslHomeEl.value = ''
+    // 编辑老启动项只走自定义档（它的目录/Profile 组合可能本来就不在引导范围里），新建才从引导开始。
+    setLaunchIsolation(entry ? 'custom' : launchIsolationSaved, !entry)
+    setLaunchBackend(launchBackend, entry)
+    launchPortEl.value = entry?.port ? String(entry.port) : ''
+    if (typeof syncLaunchAutoLaunch === 'function') syncLaunchAutoLaunch(entry?.autoLaunch === true)
+    launchUpdateChannelEl.value = String(UPDATE_CHANNELS.indexOf(launchChannel(entry)))
+    paintLaunchChannel()
+    launchDeleteEl.hidden = !entry || entry.id === DEFAULT_LAUNCH_ID
+    document.getElementById('launchDialogTitle').textContent = t(entry ? '编辑实例' : '添加实例')
+    showDialog(launchDialogEl)
+    paintLaunchProfiles()
+    if (!launchBackendIsWsl() && entry?.dshHome) void refreshLaunchHomeProfiles()
+    render()
+    if (launchBackendIsWsl()) void loadVersionScopeState().then(() => { render(); if (!versionManageDialogEl.hidden) paintVersionManager() })
+    if (!launchBackendIsWsl()) void loadRecovery(launchProfile)
+    // 环境下拉在 environments-page.js 里填（它挂上这个钩子；钩子不在时就是没有环境页）
+    globalThis.onLaunchEditorOpen?.(entry || null)
+    if (typeof paintLaunchEnvironmentPick === 'function') paintLaunchEnvironmentPick()
+    launchNameEl.focus()
+  }
+
+  /**
+   * 编辑框里换了环境：版本选择换成那个环境的版本（服务端换环境时也按环境的版本存，页面上看到的
+   * 和存下来的才一致）。给 environments-page.js 用，它不直接改这里的 picked / versionValue。
+   */
+  function setLaunchVersion(version, channel) {
+    picked = version
+    versionValue = version
+    launchUpdateChannelEl.value = String(Math.max(0, UPDATE_CHANNELS.indexOf(channel)))
+    paintLaunchChannel()
+    render()
+  }
+
+  /** 编辑框里换了实例：把配置（dsh profile）一并切到实例关联的那份（切回初始项时恢复）。 */
+  function setLaunchProfile(profile) {
+    if (!profile) return
+    launchProfile = profile
+    if (launchProfileEl) {
+      if (![...launchProfileEl.options].some((opt) => opt.value === profile)) {
+        launchProfileEl.insertAdjacentHTML('beforeend', `<option value="${escapeHtml(profile)}">${escapeHtml(profile)}</option>`)
+      }
+      launchProfileEl.value = profile
+      syncUiSelect(launchProfileEl)
+    }
+    void loadRecovery(launchProfile)
+    paintLaunchEnvironmentPick()
+    render()
+  }
+
+  async function closeLaunchEditor() {
+    if (launchSaveEl.disabled || launchDialogEl.hidden || launchDialogClosing) return
+    const revision = ++launchDialogRevision
+    resetLaunchCompatibility()
+    ++launchHomeRevision
+    launchDialogClosing = true
+    closeVersionPanel()
+    closeLaunchGuideDirPanel()
+    closeLaunchCopyPanel()
+    launchFormEl.inert = true
+    const closed = await hideDialog(launchDialogEl)
+    // 连续开关时，较早的关闭动画不能把新打开的编辑窗口隐藏。
+    if (!closed || revision !== launchDialogRevision) return
+    launchDialogClosing = false
+    launchFormEl.inert = false
+    editingLaunchId = ''
+    launchAddEl.focus()
+    render()
+  }
+  launchAddEl.onclick = () => openLaunchEditor()
+  // render 在弹窗开着时会重画开关的档名与说明，也会按新类型重算「自动最新版本」落到的版本
+  launchUpdateChannelEl.oninput = render
+  document.getElementById('launchDialogClose').onclick = closeLaunchEditor
+  launchDialogEl.onclick = (event) => { if (event.target === launchDialogEl) closeLaunchEditor() }
+  launchDialogEl.onkeydown = (event) => {
+    if (event.key !== 'Tab') return
+    const controls = [...launchFormEl.querySelectorAll('button, input, select, textarea, summary')].filter((el) => !el.disabled && el.getClientRects().length)
+    const first = controls[0], last = controls.at(-1)
+    if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus() }
+    else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus() }
+  }
+  launchFormEl.onsubmit = async (event) => {
+    event.preventDefault()
+    if (launchSaveEl.disabled) return
+    launchSaveEl.disabled = true
+    try {
+      // 远端启动项保存：连接 + 远端目录走新字段；旧 WSL 字段继续带着，服务端兼容。
+      const remote = typeof launchBackendIsRemote === 'function' && launchBackendIsRemote()
+      if (remote) {
+        const guided = !editingLaunchId && launchIsolation !== 'custom'
+        const target = guided ? await prepareGuidedLaunch() : null
+        if (!guided) {
+          const ok = launchConnectionIdEl.value ? await refreshRemoteProfiles(true) : await refreshWslProfiles(true)
+          if (!ok) return
+        }
+        const connectionId = target?.connectionId || launchConnectionIdEl.value || ''
+        const remoteHome = target?.remoteHome || target?.wslHome || launchRemoteHomeEl.value.trim() || launchWslHomeEl.value.trim()
+        const data = await post('/api/launch-presets', {
+          id: editingLaunchId || undefined, name: guided ? target.name : launchNameEl.value, icon: launchIcon,
+          version: versionValue || 'auto', profile: guided ? target.profile : launchProfile, port: launchPortEl.value.trim(),
+          backend: launchBackendKind(),
+          ...(connectionId ? { connectionId } : {}),
+          remoteHome,
+          workdir: launchWslWorkdirEl.value.trim(),
+          // 旧 WSL 启动项/dmigrate 前的兼容字段
+          wslDistro: target?.wslDistro || launchWslDistroEl.value,
+          wslHome: remoteHome,
+          wslWorkdir: launchWslWorkdirEl.value.trim(),
+          wslUser: target?.wslUser || launchWslUserEl.value.trim(),
+          updateChannel: draftLaunchChannel(),
+          autoLaunch: launchAutoLaunchEl.checked,
+        })
+        updateLaunchEntry(data.entry)
+        // closeLaunchEditor 会拒绝在保存按钮仍禁用时关窗；远端分支没有下面本机分支的
+        // launchSaveEl.disabled = false，忘了这一步弹窗就会保存成功却一直停在原地。
+        launchSaveEl.disabled = false
+        await closeLaunchEditor()
+        render()
+        return
+      }
+      // 新建按隔离引导走时，目录和 Profile 由 prepareGuidedLaunch 算；编辑和「自定义」档还是
+      // 原来的下拉值。引导模式不再刷新下拉——它已经把新目录/新 Profile 交给服务端处理了。
+      const guided = !editingLaunchId && launchIsolation !== 'custom'
+      const target = guided ? await prepareGuidedLaunch() : null
+      // 手填目录后直接按回车也要先刷新 Profile，不能沿用上一份目录的环境列表。
+      if (!guided && !await refreshLaunchHomeProfiles(true)) return
+      const data = await post('/api/launch-presets', {
+        id: editingLaunchId || undefined, name: guided ? target.name : launchNameEl.value, icon: launchIcon,
+        version: versionValue || 'auto',
+        // 环境下拉（由 environments-page.js 填）：换了环境，服务端就用那个环境的版本；
+        // 引导档不带这个字段，按新建的 Profile 自动生成环境。经表单取值，不多引一个全局。
+        ...(!guided && launchFormEl.elements?.launchEnvironment ? { environment: launchFormEl.elements.launchEnvironment.value } : {}),
+        profile: guided ? target.profile : launchProfile,
+        port: launchPortEl.value.trim(),
+        dshHome: guided ? target.dshHome : launchDshHomeEl.value.trim(),
+        ...(guided && target.copyFrom ? { copyFrom: target.copyFrom } : {}),
+        autoLaunch: launchAutoLaunchEl.checked,
+        updateChannel: draftLaunchChannel(),
+        // 让服务端保存前补建缺失的 Profile（要复制就先复制）：一次请求就落定，
+        // 不会出现「Profile 建了、启动项没存上」。
+        ...(guided ? { ensureProfile: true } : {}),
+      })
+      updateLaunchEntry(data.entry)
+      launchSaveEl.disabled = false
+      await closeLaunchEditor()
+      render()
+    } catch (error) { notify(error.message) }
+    finally { launchSaveEl.disabled = false; render() }
+  }
+  launchDeleteEl.onclick = async () => {
+    if (!editingLaunchId || editingLaunchId === DEFAULT_LAUNCH_ID) return
+    // 删除没有后悔药，弹窗确认一下；版本和数据不动，说清楚打消顾虑。
+    const entry = launchEntries().find((item) => item.id === editingLaunchId)
+    const ok = await appConfirm(t('删除启动项「{name}」？已装的版本和数据不受影响。', { name: entry?.name || '' }))
+    if (!ok) return
+    launchDeleteEl.disabled = true
+    try {
+      const id = editingLaunchId
+      await post('/api/launch-presets/remove', { id })
+      state.launchPresets = launchEntries().filter((entry) => entry.id !== id)
+      await closeLaunchEditor()
+      render()
+    } catch (error) { notify(error.message) }
+    finally { launchDeleteEl.disabled = false; render() }
+  }
+
+  Object.assign(globalThis, {
+    versionTargetIsRemote,
+    versionTargetIsWsl,
+    versionScopeOptions,
+    loadVersionScopeState,
+    openVersionManager,
+    closeVersionManager,
+    formatBytes,
+    paintVersionManager,
+    compatibilityTarget,
+    resetLaunchCompatibility,
+    syncLaunchCompatibility,
+    paintCompatibilityResult,
+    uninstallVersion,
+    openLaunchEditor,
+    setLaunchVersion,
+    setLaunchProfile,
+    closeLaunchEditor,
+  })
+})()

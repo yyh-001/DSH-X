@@ -313,11 +313,23 @@ export class WslRemoteCore {
     return response
   }
 
-  async json(path, options = {}) {
+  /** 统一响应格式（与 SshRemoteCore.requestPayload 对齐），避免调用方再做 response.text 鸭子类型判断。 */
+  async requestPayload(path, options = {}) {
     const response = await this.request(path, options)
     const text = await response.text()
-    if (!response.ok) throw new Error(`远端 core ${path} 返回 ${response.status}：${text.slice(0, 400)}`)
-    return text ? JSON.parse(text) : {}
+    return {
+      status: response.status,
+      ok: response.ok,
+      contentType: response.headers.get('content-type') || '',
+      headers: Object.fromEntries(response.headers.entries()),
+      text,
+    }
+  }
+
+  async json(path, options = {}) {
+    const response = await this.requestPayload(path, options)
+    if (!response.ok) throw new Error(`远端 core ${path} 返回 ${response.status}：${response.text.slice(0, 400)}`)
+    return response.text ? JSON.parse(response.text) : {}
   }
 
   async stop() {

@@ -4,11 +4,12 @@ import test from 'node:test'
 import vm from 'node:vm'
 
 const html = readFileSync(new URL('../src/public/index.html', import.meta.url), 'utf8')
-const installCode = html.slice(html.indexOf('    async function manualInstallVersion('), html.indexOf('    function paintVersionManager('))
-const paintCode = html.slice(html.indexOf('    function paintVersionManager('), html.indexOf('    manageVersionsEl.onclick ='))
+const vmJs = readFileSync(new URL('../src/public/version-manager.js', import.meta.url), 'utf8')
+const installCode = vmJs.slice(vmJs.indexOf('  async function manualInstallVersion('), vmJs.indexOf('  function paintVersionManager('))
+const paintCode = vmJs.slice(vmJs.indexOf('  function paintVersionManager('), vmJs.indexOf('  manageVersionsEl.onclick ='))
 
-const resetCode = html.slice(html.indexOf('    function resetVersionCheck('), html.indexOf('    /** 检测结果说人话'))
-const uninstallCode = html.slice(html.indexOf('    async function uninstallVersion('), html.indexOf('    function openLaunchEditor('))
+const resetCode = vmJs.slice(vmJs.indexOf('  function resetVersionCheck('), vmJs.indexOf('  /** 检测结果说人话'))
+const uninstallCode = vmJs.slice(vmJs.indexOf('  async function uninstallVersion('), vmJs.indexOf('  function openLaunchEditor('))
 const translate = (text, vars = {}) => Object.entries(vars).reduce((out, [key, value]) => out.split(`{${key}}`).join(String(value)), text)
 
 function installer(overrides = {}) {
@@ -121,7 +122,7 @@ test('运行中或停止中的任一实例都会锁住对应版本的卸载，�
 })
 
 test('版本占用格式化：B / KB / MB / GB 与计算中的提示', () => {
-  const formatCode = html.slice(html.indexOf('    function formatBytes('), html.indexOf('    async function loadVersionSizes('))
+  const formatCode = vmJs.slice(vmJs.indexOf('  function formatBytes('), vmJs.indexOf('  async function loadVersionSizes('))
   const sandbox = {}
   vm.createContext(sandbox)
   vm.runInContext(formatCode, sandbox)
@@ -135,16 +136,16 @@ test('版本占用格式化：B / KB / MB / GB 与计算中的提示', () => {
 test('检测版本的入口、结果提示与缓存绕过都在版本管理里', () => {
   // 用户要的是「不用重启也能发现新版本」，所以入口得在版本管理里、结果要看得见
   assert.match(html, /id="versionManageCheck"[^>]*data-i18n-title="检测版本"/, '版本管理标题栏里有检测按钮')
-  assert.match(html, /document\.getElementById\('versionManageCheck'\)\.onclick = \(\) => \{ void checkVersions\(\{ force: true \}\) \}/, '点检测强制绕缓存')
-  assert.match(html, /versionCheck\.busy \? t\('正在检测版本…'\)/, '检测中提示行有反馈')
-  assert.match(html, /versionCheck\.error \|\| versionCheck\.message/, '检测结果画在提示行里')
-  assert.match(html, /void checkVersions\(\{ force: false, quiet: true \}\)/, '打开版本管理时静默刷新一次')
+  assert.match(vmJs, /document\.getElementById\('versionManageCheck'\)\.onclick = \(\) => \{ void checkVersions\(\{ force: true \}\) \}/, '点检测强制绕缓存')
+  assert.match(vmJs, /versionCheck\.busy \? t\('正在检测版本…'\)/, '检测中提示行有反馈')
+  assert.match(vmJs, /versionCheck\.error \|\| versionCheck\.message/, '检测结果画在提示行里')
+  assert.match(vmJs, /void checkVersions\(\{ force: false, quiet: true \}\)/, '打开版本管理时静默刷新一次')
 })
 
 function checkCode() {
   // 从 describeVersionCheck 开始切，不含 `let versionCheck`：这样测试里的赋值落到沙箱属性上，
   // 能直接断言检测结果（与页面里它是个模块级变量等价）
-  return html.slice(html.indexOf('    function describeVersionCheck('), html.indexOf('    async function manualInstallVersion('))
+  return vmJs.slice(vmJs.indexOf('  function describeVersionCheck('), vmJs.indexOf('  async function manualInstallVersion('))
 }
 
 test('检测版本：强制绕缓存、更新本地版本列表并给出结果', async () => {

@@ -84,21 +84,23 @@ test('远端用户目录：登记 / 归并 / 重命名 / 移除与批量操作�
   assert.equal(unknown.response.status, 400)
   assert.match(unknown.data.error, /未登记/)
 
-  // 一批操作只能落在一个目录上：本机 + 远端、或两台设备混批都整批拒绝
+  // 混合本机与远端 / 多远端设备批量操作：按目标主机拆组独立路由并合并结果，不把本机路径误发给远端
   const mixed = await call('/api/sessions/state', 'POST', {
     action: 'archive',
     items: [{ home: localHome, sessionId: 'x' }, { home: sshKey, sessionId: 'y', remoteRawHome: '/srv/dsh' }],
   })
-  assert.equal(mixed.response.status, 400, JSON.stringify(mixed.data))
-  assert.match(mixed.data.error, /一次只能操作一个用户目录/)
+  assert.equal(mixed.response.status, 200, JSON.stringify(mixed.data))
+  assert.ok(mixed.data.succeeded.some((item) => item.home === localHome && item.sessionId === 'x'), '本机条目由本机引擎独立处理')
+  assert.ok(mixed.data.failed.some((item) => item.home === sshKey && item.sessionId === 'y' && item.reason === 'remote_error'), '不可达远端记为 remote_error 而不阻断本机分组')
   const twoDevices = await call('/api/sessions/delete-preview', 'POST', {
     items: [
       { home: 'wsl://Ubuntu/~%2F.dsh', sessionId: 'y', remoteRawHome: '~/.dsh' },
       { home: sshKey, sessionId: 'z', remoteRawHome: '/srv/dsh' },
     ],
   })
-  assert.equal(twoDevices.response.status, 400, JSON.stringify(twoDevices.data))
-  assert.match(twoDevices.data.error, /一次只能操作一个用户目录/)
+  assert.equal(twoDevices.response.status, 200, JSON.stringify(twoDevices.data))
+  assert.equal(twoDevices.data.blocked.length, 2, '两台不可达远端各自拆组记录 blocked')
+  assert.ok(twoDevices.data.blocked.every((item) => item.reason === 'remote_error'))
 
   // 本机批照旧交给本地引擎（未知会话只会被跳过）
   const localBatch = await call('/api/sessions/state', 'POST', { action: 'archive', items: [{ home: localHome, sessionId: 'not-a-real-session' }] })

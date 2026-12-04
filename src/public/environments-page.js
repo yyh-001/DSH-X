@@ -230,9 +230,11 @@
   }
 
   const exactVersionSpec = (spec) => /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(String(spec || '').trim())
-  const ICON_TONES = ['blue', 'indigo', 'cyan', 'purple', 'emerald', 'amber', 'pink']
+  // 优先委托给 ui-helpers.js，单测仅加载本文件时保留同口径兜底，避免重复维护
+  const ICON_TONES = typeof CARD_ICON_TONES !== 'undefined' ? CARD_ICON_TONES : ['blue', 'indigo', 'cyan', 'purple', 'emerald', 'amber', 'pink']
 
   function toneForPluginName(name) {
+    if (typeof toneForCardName === 'function') return toneForCardName(name)
     let hash = 0
     for (const ch of String(name || '')) hash = ((hash * 31) + ch.charCodeAt(0)) >>> 0
     return ICON_TONES[hash % ICON_TONES.length]
@@ -261,8 +263,13 @@
     return { icon: 'lucide-package', tone: toneForPluginName(name), title: '' }
   }
 
-  const isAvatarIconUrl = (value) => /^https:\/\/(?:avatars\.githubusercontent\.com|github\.com)\//i.test(String(value || '').trim())
-  const safeIconUrl = (value) => {
+  const resolveAvatarIconUrl = (value) => (
+    typeof isAvatarIconUrl === 'function'
+      ? isAvatarIconUrl(value)
+      : /^https:\/\/(?:avatars\.githubusercontent\.com|github\.com)\//i.test(String(value || '').trim())
+  )
+  const resolveSafeIconUrl = (value) => {
+    if (typeof safeIconUrl === 'function') return safeIconUrl(value)
     const raw = String(value || '').trim()
     return /^(?:https?:\/\/|data:image\/(?:png|jpeg|webp|gif|svg\+xml);base64,)/i.test(raw) ? raw : ''
   }
@@ -270,9 +277,9 @@
   function renderPluginIconHtml({ realIcon = '', fallbackIcon = 'lucide-package', tone = 'blue' } = {}) {
     const cleanFallback = typeof fallbackIcon === 'string' && fallbackIcon.startsWith('lucide-') ? fallbackIcon : 'lucide-package'
     const cleanTone = ICON_TONES.includes(tone) ? tone : 'blue'
-    const safeReal = safeIconUrl(realIcon)
+    const safeReal = resolveSafeIconUrl(realIcon)
     if (safeReal) {
-      const avatarClass = isAvatarIconUrl(safeReal) ? ' has-avatar' : ''
+      const avatarClass = resolveAvatarIconUrl(safeReal) ? ' has-avatar' : ''
       return `<div class="plugin-market-icon has-image${avatarClass}"><img src="${escapeHtml(safeReal)}" alt="" loading="lazy" referrerPolicy="no-referrer" data-fallback-icon="${escapeHtml(cleanFallback)}" data-fallback-tone="${escapeHtml(cleanTone)}" /></div>`
     }
     return `<div class="plugin-market-icon tone-${escapeHtml(cleanTone)}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#${escapeHtml(cleanFallback)}"/></svg></div>`
@@ -300,9 +307,12 @@
     const hasUpdate = Boolean(upgradable && updateInfo?.available && updateInfo.latest)
     const visual = typeof pluginVisualMeta === 'function' ? pluginVisualMeta(plugin.name) : { icon: 'lucide-package', tone: 'blue' }
     const realIcon = plugin.icon || (typeof marketState !== 'undefined' ? marketState.marketIcons?.[plugin.name] : '') || ''
+    const safeRealIcon = typeof resolveSafeIconUrl === 'function'
+      ? resolveSafeIconUrl(realIcon)
+      : (typeof safeIconUrl === 'function' ? safeIconUrl(realIcon) : '')
     const iconHtml = typeof renderPluginIconHtml === 'function'
-      ? renderPluginIconHtml({ realIcon, fallbackIcon: visual.icon, tone: visual.tone })
-      : `<div class="plugin-market-icon tone-blue">${realIcon ? `<img src="${escapeHtml(realIcon)}" alt="" loading="lazy" referrerPolicy="no-referrer" />` : '<svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-package"/></svg>'}</div>`
+      ? renderPluginIconHtml({ realIcon: safeRealIcon, fallbackIcon: visual.icon, tone: visual.tone })
+      : `<div class="plugin-market-icon tone-blue">${safeRealIcon ? `<img src="${escapeHtml(safeRealIcon)}" alt="" loading="lazy" referrerPolicy="no-referrer" />` : '<svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-package"/></svg>'}</div>`
     const versionBadge = !plugin.local && plugin.spec
       ? `<span class="plugin-version plugin-market-sub">${escapeHtml(plugin.spec)}</span>`
       : ''

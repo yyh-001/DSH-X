@@ -4,9 +4,9 @@ import { readFileSync } from 'node:fs'
 import vm from 'node:vm'
 
 test('verification precedes collapsed changes and every recorded change remains available', () => {
-  const html = readFileSync(new URL('../src/public/index.html', import.meta.url), 'utf8')
-  const start = html.indexOf('    function verificationText(')
-  const end = html.indexOf('    /** 启动这条线', start)
+  const html = readFileSync(new URL('../src/public/diagnostics-repair.js', import.meta.url), 'utf8')
+  const start = html.indexOf('  function verificationText(')
+  const end = html.indexOf('  Object.assign(globalThis,', start)
   function element(tag) {
     return {
       tag,

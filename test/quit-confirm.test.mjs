@@ -26,11 +26,12 @@ test('退出前只把 running / starting 的实例算作「在跑」', () => {
 
 test('还有实例在跑时，退出先让管理页确认，不再直接把它们杀掉', () => {
   const main = read('shell/main.mjs')
+  const windowIpc = read('shell/window-ipc.mjs')
   // 1.5s 轮询到的状态可能慢一拍，能同步问核心时取最新的
   assert.match(main, /liveInstances\(parseTrayState\(server\.trayStateText\(\)\)\.instances\)/, '实例数取核心的最新状态')
   assert.match(main, /async function quit\(\)[\s\S]{0,400}?await confirmQuitWithInstances\(\)/, 'quit 先问再收尾')
   assert.match(main, /action: 'confirm-quit'/, '发到管理页的询问带着实例数')
-  assert.match(main, /value\?\.action === 'quit-confirm'/, '管理页的回答走同一条 IPC 通道')
+  assert.match(windowIpc, /value\?\.action === 'quit-confirm'/, '管理页的回答走同一条 IPC 通道')
   assert.match(main, /showManager\(\)/, '窗口藏着或停在标签页上时先叫回管理页，确认框才看得见')
   assert.match(main, /QUIT_CONFIRM_TIMEOUT_MS/, '页面卡死不能把退出永远吊住')
 })

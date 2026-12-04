@@ -8,6 +8,7 @@ import { TabDragSession } from '../shell/tab-drag-session.mjs'
 import { TabDetacher, TabDragFeedback, tabDropTarget, draggedBounds, detachedBounds, outsideTabStrip } from '../shell/tab-detach.mjs'
 import { tabWindowFallbackPage } from '../shell/pages.mjs'
 import { parseTabAction } from '../shell/model.mjs'
+import { handleTabMessage as dispatchTabMessage, showTabMenu as openTabMenu } from '../shell/window-ipc.mjs'
 
 const ids = host => host.tabs.map(tab => tab.target.id)
 const main = readFileSync(new URL('../shell/main.mjs', import.meta.url), 'utf8')
@@ -36,7 +37,14 @@ function controller() {
     createTabPreview: () => { const preview = { updates: [], update(...args) { this.updates.push(args) }, destroy() { this.destroyed = true } }; previews.push(preview); return preview },
     setInterval: fn => { polls++; return fn }, clearInterval() {},
   })
-  vm.runInContext(take('stopTabDrag','managerPreferences') + take('handleTabMessage','toggleMaximize'), c)
+  vm.runInContext(take('stopTabDrag','managerPreferences'), c)
+  c.handleTabMessage = (host, message) => dispatchTabMessage(host, message, {
+    getTabDrag: () => c.tabDrag,
+    startTabDrag: c.startTabDrag,
+    stopTabDrag: c.stopTabDrag,
+    showManager: () => {},
+    showTabMenu: () => {},
+  })
   c.guardTabDrag(h.source)
   const start = (host = h.source, deferred = true) => c.startTabDrag(host, 'a', deferred,
     { x:50,y:15,width:200,height:30,clientX:150,clientY:25 }, { x:150,y:25 })
@@ -301,7 +309,13 @@ test('旧核心 fallback 数字菜单请求遭 overlay 拒绝时弹出可见错�
     dialog: { showMessageBox(window, options) { assert.equal(window, fallback.window); assert.match(options.message, /无法/); dialogs++ } },
     Menu: { buildFromTemplate: template => ({ popup() { popup = template } }) },
   })
-  vm.runInContext(take('createTabDetacher','canDragTabs') + take('showTabMenu','stopTabDrag'), context)
+  vm.runInContext(take('createTabDetacher','canDragTabs'), context)
+  context.showTabMenu = (req, active, host) => openTabMenu(req, active, host, {
+    Menu: context.Menu,
+    getState: () => context.state,
+    getTabs: () => context.tabs,
+    tabHosts: context.tabHosts,
+  })
   fallback.detacher = context.createTabDetacher(fallback)
   vm.runInContext("send({action:'tab-menu',id:active,request:++serial})", page)
   const request = parseTabAction(sent.at(-1))
@@ -327,7 +341,13 @@ test('Window 菜单与 popup 均禁止单标签重复开窗，指定目标合并
       getMenuItemById: id => template.flatMap(row => row.submenu || []).find(row => row.id === id) }),
     getApplicationMenu: () => applicationMenu },
   })
-  vm.runInContext(take('createTabDetacher','canDragTabs') + take('syncTabDetachMenu','stopTabDrag') + take('appMenu','closeWindow'), context)
+  vm.runInContext(take('createTabDetacher','canDragTabs') + take('syncTabDetachMenu','createTabPreview') + take('appMenu','closeWindow'), context)
+  context.showTabMenu = (req, active, host) => openTabMenu(req, active, host, {
+    Menu: context.Menu,
+    getState: () => context.state,
+    getTabs: () => context.tabs,
+    tabHosts: context.tabHosts,
+  })
   original.detacher = context.createTabDetacher(original)
   applicationMenu = context.appMenu(); context.syncTabDetachMenu()
   const item = applicationMenu.getMenuItemById('detach-tab')

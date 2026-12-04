@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto'
-import { existsSync, lstatSync, readFileSync } from 'node:fs'
+import { existsSync, lstatSync, readFileSync, statSync } from 'node:fs'
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
@@ -1321,14 +1321,40 @@ function sleepSyncMs(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
 }
 
+let settingsSyncCache = null
+
 export function loadSettingsSync() {
   for (let attempt = 0; ; attempt += 1) {
     try {
-      return mergeStoredSettings(JSON.parse(readFileSync(SETTINGS_FILE, 'utf8')))
+      // 先 stat 再读文件：若读取期间发生并发写入，下次 stat 必然不同，不会把旧内容缓存成新 stat。
+      const info = statSync(SETTINGS_FILE, { bigint: true })
+      if (
+        settingsSyncCache
+        && settingsSyncCache.file === SETTINGS_FILE
+        && settingsSyncCache.mtimeNs === info.mtimeNs
+        && settingsSyncCache.ctimeNs === info.ctimeNs
+        && settingsSyncCache.size === info.size
+        && settingsSyncCache.ino === info.ino
+      ) {
+        return structuredClone(settingsSyncCache.value)
+      }
+      const parsed = mergeStoredSettings(JSON.parse(readFileSync(SETTINGS_FILE, 'utf8')))
+      settingsSyncCache = {
+        file: SETTINGS_FILE,
+        mtimeNs: info.mtimeNs,
+        ctimeNs: info.ctimeNs,
+        size: info.size,
+        ino: info.ino,
+        value: parsed,
+      }
+      return structuredClone(parsed)
     } catch (error) {
       // 读失败但文件其实没坏（另一个进程正在替换）时重试；真坏了（没有错误码的 JSON 解析错、
       // 文件不存在）才回默认值。否则并行保存时随便一次读都会把设置“清空”。
-      if (!settingsReadContention(error) || attempt >= 10) return { ...DEFAULTS }
+      if (!settingsReadContention(error) || attempt >= 10) {
+        settingsSyncCache = null
+        return structuredClone(DEFAULTS)
+      }
       sleepSyncMs(10 * Math.min(attempt + 1, 5))
     }
   }
@@ -1490,6 +1516,8 @@ async function saveSettingsNow(patch) {
         await new Promise((resolve) => setTimeout(resolve, 15 * Math.min(attempt + 1, 6)))
       }
     }
+    // 写入完成后立即失效同步读缓存，避免同一文件系统时间刻度内连续写读命中旧快照
+    settingsSyncCache = null
   } finally {
     await rm(temporary, { force: true }).catch(() => {})
   }

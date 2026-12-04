@@ -822,13 +822,23 @@ test('手机端 PWA 清单图标拆分与区分临时/固定域名安装引导�
 
     const mApp = await rawHttpRequest(gwPort, { path: '/_dshx/m/app.js' })
     assert.equal(mApp.status, 200)
+    const mI18n = await rawHttpRequest(gwPort, { path: '/_dshx/m/i18n.js' })
+    assert.equal(mI18n.status, 200)
+    assert.match(mI18n.headers['content-type'], /javascript/i)
+    const mRoutes = await rawHttpRequest(gwPort, { path: '/_dshx/m/routes.js' })
+    assert.equal(mRoutes.status, 200)
+    assert.match(mRoutes.headers['content-type'], /javascript/i)
+    const mPwaGuide = await rawHttpRequest(gwPort, { path: '/_dshx/m/pwa-guide.js' })
+    assert.equal(mPwaGuide.status, 200)
+    assert.match(mPwaGuide.headers['content-type'], /javascript/i)
+    const mobileBundle = `${mApp.body}\n${mI18n.body}\n${mRoutes.body}\n${mPwaGuide.body}`
     for (const marker of ['beforeinstallprompt', 'appinstalled', 'trycloudflare.com', 'isEphemeralTunnelHost', 'findStableHttpsEndpoint', 'window.location.hash']) {
-      assert.ok(mApp.body.includes(marker), `/_dshx/m/app.js 应包含 ${marker}`)
+      assert.ok(mobileBundle.includes(marker), `移动端 ES 模块应包含 ${marker}`)
     }
 
     const mSw = await rawHttpRequest(gwPort, { path: '/_dshx/m/sw.js' })
     assert.equal(mSw.status, 200)
-    assert.ok(mSw.body.includes('dshx-mobile-shell-v2'))
+    assert.ok(mSw.body.includes('dshx-mobile-shell-v3'))
   } finally {
     await ctrl.stop()
     rmSync(appDir, { recursive: true, force: true })

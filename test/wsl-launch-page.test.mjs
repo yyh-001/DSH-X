@@ -3,8 +3,9 @@ import { readEnSource } from './helpers/frontend-source.mjs'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 
-const page = readFileSync(new URL('../src/public/index.html', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
-const css = readFileSync(new URL('../src/public/launcher.css', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
+const read = (name) => readFileSync(new URL(`../src/public/${name}`, import.meta.url), 'utf8').replace(/\r\n/g, '\n')
+const page = [read('index.html'), read('version-manager.js'), read('connections-remote.js'), read('guided-launch.js'), read('profile-picker.js')].join('\n')
+const css = read('launcher.css')
 
 const at = (needle) => {
   const index = page.indexOf(needle)
@@ -86,7 +87,7 @@ test('远端启动项不接环境：切到 WSL / SSH 藏起环境下拉，远端
   const body = page.slice(backend, page.indexOf('\n    }\n', backend))
   assert.match(body, /document\.getElementById\('launchEnvironmentField'\)\.hidden = remote/, '切到远端藏起环境下拉，切回本机再露出来')
   const submit = at('launchFormEl.onsubmit = async')
-  const remoteBranch = page.slice(page.indexOf('if (remote) {', submit), page.indexOf('\n        const guided = !editingLaunchId', submit))
+  const remoteBranch = page.slice(page.indexOf('if (remote) {', submit), page.indexOf('\n      const guided = !editingLaunchId', submit))
   assert.match(remoteBranch, /backend: launchBackendKind\(\)/, '这一段是远端的保存路径')
   assert.doesNotMatch(remoteBranch, /environment/, '远端保存不带环境')
 })
@@ -256,7 +257,7 @@ test('复制档不选设备：目标环境跟着来源三级菜单走', () => {
 
 test('WSL Profile 摘要：晚回来的旧请求不能把别的 Profile 的插件写进右栏', () => {
   const start = at('async function loadPickerWslProfile()')
-  const body = page.slice(start, page.indexOf('\n    }\n', start))
+  const body = page.slice(start, page.indexOf('\n  }\n', start))
   assert.match(body, /const token = \+\+pickerWslProfileToken/, '每次请求换号')
   assert.match(body, /const profile = pickerProfile/, '请求前先记下要读的是哪个 Profile')
   assert.match(body, /if \(token !== pickerWslProfileToken \|\| home !== pickerHome \|\| profile !== pickerProfile\) return\n\s*pickerWslProfileInfo = info/,

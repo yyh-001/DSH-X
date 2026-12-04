@@ -9,6 +9,7 @@ import vm from 'node:vm'
 import { fileURLToPath } from 'node:url'
 
 const html = readFileSync(fileURLToPath(new URL('../src/public/index.html', import.meta.url)), 'utf8')
+const logModalJs = readFileSync(fileURLToPath(new URL('../src/public/launch-log-modal.js', import.meta.url)), 'utf8')
 const css = readFileSync(fileURLToPath(new URL('../src/public/launcher.css', import.meta.url)), 'utf8')
 const translate = (text, vars = {}) => Object.entries(vars).reduce((out, [key, value]) => out.split(`{${key}}`).join(String(value)), text)
 
@@ -17,16 +18,16 @@ test('启动项日志里有空间构成卡片，日志打开时按启动项拉�
   assert.match(html, /id="launchLogSpaceMeta"/)
   assert.match(html, /id="launchLogSpaceBody"/)
   assert.match(html, /data-i18n="空间构成">空间构成/)
-  assert.match(html, /if \(version\) void loadStorageBreakdown\(entry, version\)/, '打开日志时按版本 + profile 取空间构成')
-  assert.match(html, /\/api\/storage\/breakdown\?version=/, '走按启动项作用域的接口')
-  assert.match(html, /'x-dsh-launch-id'|launchId: entry\.id/, '自定义目录的启动项要带上 launchId')
+  assert.match(logModalJs, /if \(version\) void loadStorageBreakdown\(entry, version\)/, '打开日志时按版本 + profile 取空间构成')
+  assert.match(logModalJs, /\/api\/storage\/breakdown\?version=/, '走按启动项作用域的接口')
+  assert.match(logModalJs, /'x-dsh-launch-id'|launchId: entry\.id/, '自定义目录的启动项要带上 launchId')
   assert.match(css, /\.ledger-data \{[^}]*background:/, '配置与数据有自己的颜色')
 })
 
 test('空间构成：分类条、各插件占用、top5 和总计都画出来', () => {
-  const code = html.slice(
-    html.indexOf('    function renderStorageBreakdown('),
-    html.indexOf('    async function loadStorageBreakdown('),
+  const code = logModalJs.slice(
+    logModalJs.indexOf('  function renderStorageBreakdown('),
+    logModalJs.indexOf('  async function loadStorageBreakdown('),
   )
   const sandbox = {
     t: translate,

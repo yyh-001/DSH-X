@@ -24,6 +24,7 @@ import vm from 'node:vm'
 import { fileURLToPath } from 'node:url'
 
 const page = readFileSync(fileURLToPath(new URL('../src/public/index.html', import.meta.url)), 'utf8')
+  + '\n' + readFileSync(fileURLToPath(new URL('../src/public/launch-log-modal.js', import.meta.url)), 'utf8')
 
 const FAKE_DSH = `import { createServer } from 'node:http'
 import { existsSync, writeFileSync } from 'node:fs'

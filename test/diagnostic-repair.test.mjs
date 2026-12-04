@@ -232,9 +232,9 @@ test('ordinary launch no longer reads saved adapters', () => {
 })
 
 test('repair labels do not invent causes and proposals use supplied structured steps', () => {
-  const html = readFileSync(new URL('../src/public/index.html', import.meta.url), 'utf8')
-  const begin = html.indexOf('    function repairLabel(')
-  const end = html.indexOf('    async function showRepairCards', begin)
+  const html = readFileSync(new URL('../src/public/diagnostics-repair.js', import.meta.url), 'utf8')
+  const begin = html.indexOf('  function repairLabel(')
+  const end = html.indexOf('  async function showRepairCards', begin)
   const context = { t: value => value }
   vm.runInNewContext(html.slice(begin, end) + '\nthis.present = repairPresentation; this.waitingProvider = waitingProviderText', context)
   const action = { component: '@deepseek-ai/dsh-credentials-local', kind: 'package', cause: 'unverified story', solution: { steps: [{ operation: 'archive_package', beforeVersion: '1.0.0', afterVersion: '2.0.0' }] } }
@@ -416,7 +416,7 @@ test('optional patch rollback resumes after either rename boundary without overw
 })
 
 test('one component renders one fault card with two adjacent alternatives and unchanged action IDs', () => {
-  const html = readFileSync(new URL('../src/public/index.html', import.meta.url), 'utf8')
+  const html = readFileSync(new URL('../src/public/diagnostics-repair.js', import.meta.url), 'utf8')
   assert.match(html, /function renderRepairActionGroups/)
   class Element {
     constructor(tag) {
@@ -440,8 +440,8 @@ test('one component renders one fault card with two adjacent alternatives and un
       calls.push(action.id)
     },
   }
-  const begin = html.indexOf('    function cardLine(')
-  const end = html.indexOf('    async function showRepairCards', begin)
+  const begin = html.indexOf('  function cardLine(')
+  const end = html.indexOf('  async function showRepairCards', begin)
   vm.runInNewContext(html.slice(begin, end) + '\nthis.render = renderRepairActionGroups; this.observation = observationText; this.confirmation = confirmationText', context)
   assert.equal(context.observation({ field: 'serviceVersion', reason: 'ValidationError: raw details' }), '配置校验失败：serviceVersion 缺少必填值')
   assert.equal(context.observation({ field: 'path', validation: { kind: 'type', expected: 'string' }, reason: 'ValidationError: raw details' }), '配置校验失败：path 类型不符合要求（string）')

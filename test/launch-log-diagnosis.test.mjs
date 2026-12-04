@@ -11,8 +11,8 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import vm from 'node:vm'
 
-const page = readFileSync(new URL('../src/public/index.html', import.meta.url), 'utf8')
-const section = page.slice(page.indexOf('    function diagnosisIssueRows'), page.indexOf('/** 启动项当前实例的插件诊断', page.indexOf('    function diagnosisIssueRows')))
+const page = readFileSync(new URL('../src/public/launch-log-modal.js', import.meta.url), 'utf8')
+const section = page.slice(page.indexOf('  function diagnosisIssueRows'), page.indexOf('/** 启动项当前实例的插件诊断', page.indexOf('  function diagnosisIssueRows')))
 
 function rows(report) {
   const context = vm.createContext({ t: value => value })

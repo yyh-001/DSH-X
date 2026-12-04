@@ -9,6 +9,15 @@
 (() => {
   const SVG_NS = 'http://www.w3.org/2000/svg'
   const tr = (zh, vars) => (typeof t === 'function' ? t(zh, vars) : zh)
+  // 兜底 HTML 转义：即使全局 escapeHtml 未注入也不退化为原样拼 HTML
+  const escHtml = (value) => (typeof escapeHtml === 'function'
+    ? escapeHtml(value)
+    : String(value ?? '')
+      .replaceAll('&', '&amp;')
+      .replaceAll('<', '&lt;')
+      .replaceAll('>', '&gt;')
+      .replaceAll('"', '&quot;')
+      .replaceAll("'", '&#39;'))
   const byId = (id) => document.getElementById(id)
 
   const paneEl = byId('pane-sessions')
@@ -681,32 +690,30 @@
   }
 
   function homeCardMenuHtml(h) {
-    const esc = typeof escapeHtml === 'function' ? escapeHtml : (v) => String(v ?? '')
     const remote = isRemoteHome(h)
     const canRemove = remote
       ? (Boolean(h.registered) && h.presetCount === 0 && !h.running)
       : (!h.isDefault && h.presetCount === 0 && !h.running)
     const items = []
     if (!remote) {
-      items.push(`<button class="ghost" type="button" data-home-open="${esc(h.home)}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-folder"/></svg><span>${esc(tr('打开目录'))}</span></button>`)
+      items.push(`<button class="ghost" type="button" data-home-open="${escHtml(h.home)}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-folder"/></svg><span>${escHtml(tr('打开目录'))}</span></button>`)
     }
-    items.push(`<button class="ghost" type="button" data-home-rename="${esc(h.home)}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-pencil"/></svg><span>${esc(tr('重命名'))}</span></button>`)
-    items.push(`<button class="ghost" type="button" data-home-analytics="${esc(h.home)}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-sliders-horizontal"/></svg><span>${esc(tr('数据分析'))}</span></button>`)
+    items.push(`<button class="ghost" type="button" data-home-rename="${escHtml(h.home)}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-pencil"/></svg><span>${escHtml(tr('重命名'))}</span></button>`)
+    items.push(`<button class="ghost" type="button" data-home-analytics="${escHtml(h.home)}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-sliders-horizontal"/></svg><span>${escHtml(tr('数据分析'))}</span></button>`)
     if (!remote) {
-      items.push(`<button class="ghost" type="button" data-home-env="${esc(h.home)}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-terminal"/></svg><span>${esc(tr('设为全局 DSH_HOME'))}</span></button>`)
+      items.push(`<button class="ghost" type="button" data-home-env="${escHtml(h.home)}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-terminal"/></svg><span>${escHtml(tr('设为全局 DSH_HOME'))}</span></button>`)
     }
     if (canRemove) {
-      items.push(`<button class="ghost danger" type="button" data-home-remove="${esc(h.home)}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-trash-2"/></svg><span>${esc(tr('移除目录'))}</span></button>`)
+      items.push(`<button class="ghost danger" type="button" data-home-remove="${escHtml(h.home)}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-trash-2"/></svg><span>${escHtml(tr('移除目录'))}</span></button>`)
     }
     return items.join('')
   }
 
   function homeCardHtml(raw) {
     const h = mergeRemoteHomeMeta(raw)
-    const esc = typeof escapeHtml === 'function' ? escapeHtml : (v) => String(v ?? '')
     const tile = typeof packTileHtml === 'function'
       ? packTileHtml({ name: h.home, displayName: h.label })
-      : `<span class="pack-tile">${esc((h.label || 'D').slice(0, 1))}</span>`
+      : `<span class="pack-tile">${escHtml((h.label || 'D').slice(0, 1))}</span>`
     const statsCached = state.statsByHome.get(h.home)
     const remote = isRemoteHome(h)
     let summaryLine = ''
@@ -722,23 +729,23 @@
     }
     const displayPath = homeDisplayPath(h)
     const tagsHtml = homeCardTags(h)
-      .map((tag) => `<span class="sess-card-tag${tag.cls ? ` ${tag.cls}` : ''}">${esc(tag.text)}</span>`)
+      .map((tag) => `<span class="sess-card-tag${tag.cls ? ` ${tag.cls}` : ''}">${escHtml(tag.text)}</span>`)
       .join('')
     const menu = homeCardMenuHtml(h)
     return `<div class="profile-card sess-home-card">
-      <button class="pack-card sess-home-card-btn" type="button" data-home="${esc(h.home)}" aria-label="${esc(tr('查看用户目录 {name}', { name: h.label }))}" title="${esc(displayPath)}">
+      <button class="pack-card sess-home-card-btn" type="button" data-home="${escHtml(h.home)}" aria-label="${escHtml(tr('查看用户目录 {name}', { name: h.label }))}" title="${escHtml(displayPath)}">
         ${tile}
         <div class="pack-card-body sess-home-card-body">
           <div class="pack-card-head">
-            <span class="pack-card-name">${esc(h.label)}</span>
+            <span class="pack-card-name">${escHtml(h.label)}</span>
           </div>
-          <div class="sess-home-card-summary">${esc(summaryLine)}</div>
-          <div class="sess-home-card-path">${esc(displayPath)}</div>
+          <div class="sess-home-card-summary">${escHtml(summaryLine)}</div>
+          <div class="sess-home-card-path">${escHtml(displayPath)}</div>
           ${tagsHtml ? `<div class="sess-home-card-tags">${tagsHtml}</div>` : ''}
         </div>
       </button>
       <details class="pack-more profile-menu">
-        <summary title="${esc(tr('更多操作'))}" aria-label="${esc(tr('更多操作'))}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-ellipsis"/></svg></summary>
+        <summary title="${escHtml(tr('更多操作'))}" aria-label="${escHtml(tr('更多操作'))}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-ellipsis"/></svg></summary>
         <div class="pack-more-actions">${menu}</div>
       </details>
     </div>`
@@ -791,7 +798,6 @@
     }
 
     if (dom.overviewHint) dom.overviewHint.textContent = ''
-    const esc = typeof escapeHtml === 'function' ? escapeHtml : (v) => String(v ?? '')
     const groups = [
       { key: 'local', title: tr('本机（此电脑）'), iconName: 'app-window', items: visible.filter((h) => homeKind(h) === 'local') },
       { key: 'wsl', title: 'WSL', iconName: 'box', items: visible.filter((h) => homeKind(h) === 'wsl') },
@@ -802,7 +808,7 @@
       dom.homeGrid.innerHTML = groups.map((g) => `<section class="sess-device-section">
         <div class="sess-device-section-head">
           <svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-${g.iconName}"/></svg>
-          <span>${esc(g.title)}</span>
+          <span>${escHtml(g.title)}</span>
           <span class="sess-device-section-count">${g.items.length}</span>
         </div>
         <div class="pack-grid">${g.items.map(homeCardHtml).join('')}</div>
@@ -1561,7 +1567,6 @@
   }
 
   function paintAddDeviceOptions(selected = state.addDeviceValue || 'local') {
-    const esc = typeof escapeHtml === 'function' ? escapeHtml : (v) => String(v ?? '')
     const connections = typeof connectionsList === 'function' ? connectionsList() : []
     const valid = selected === 'local' || connections.some((item) => `conn:${item.id}` === selected)
     state.addDeviceValue = valid ? selected : 'local'
@@ -1570,7 +1575,7 @@
     const localIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-app-window"/></svg>'
     const check = '<svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-check"/></svg>'
     const rows = [
-      `<button class="project-device-option${!pickedConn ? ' is-selected' : ''}" type="button" role="option" aria-selected="${!pickedConn}" data-sess-device-value="local"><span class="project-device-option-icon">${localIcon}</span><span class="project-device-option-text"><strong>${esc(tr('此电脑'))}</strong></span>${!pickedConn ? `<span class="project-device-check">${check}</span>` : ''}</button>`,
+      `<button class="project-device-option${!pickedConn ? ' is-selected' : ''}" type="button" role="option" aria-selected="${!pickedConn}" data-sess-device-value="local"><span class="project-device-option-icon">${localIcon}</span><span class="project-device-option-text"><strong>${escHtml(tr('此电脑'))}</strong></span>${!pickedConn ? `<span class="project-device-check">${check}</span>` : ''}</button>`,
     ]
     for (const connection of connections) {
       const value = `conn:${connection.id}`
@@ -1584,10 +1589,10 @@
       const mark = typeof projectDeviceStatusMark === 'function' ? projectDeviceStatusMark(status) : ''
       const connIcon = `<svg viewBox="0 0 24 24" aria-hidden="true"><use href="${deviceIconHref(connection.kind)}"/></svg>`
       const kindTag = connection.kind === 'wsl' ? 'WSL' : 'SSH'
-      rows.push(`<button class="project-device-option${selectedRow ? ' is-selected' : ''}" type="button" role="option" aria-selected="${selectedRow}" data-sess-device-value="${esc(value)}"><span class="project-device-option-icon">${connIcon}</span><span class="project-device-option-text"><strong>${esc(label)}</strong><small>${esc(`${kindTag} · ${pathText}`)}</small></span><span class="project-device-option-state">${mark}${selectedRow ? `<span class="project-device-check">${check}</span>` : ''}</span></button>`)
+      rows.push(`<button class="project-device-option${selectedRow ? ' is-selected' : ''}" type="button" role="option" aria-selected="${selectedRow}" data-sess-device-value="${escHtml(value)}"><span class="project-device-option-icon">${connIcon}</span><span class="project-device-option-text"><strong>${escHtml(label)}</strong><small>${escHtml(`${kindTag} · ${pathText}`)}</small></span><span class="project-device-option-state">${mark}${selectedRow ? `<span class="project-device-check">${check}</span>` : ''}</span></button>`)
     }
-    rows.push(`<button class="project-device-option is-add" type="button" role="option" data-sess-device-value="${ADD_REMOTE_DEVICE_VAL}"><span class="project-device-option-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-plus"/></svg></span><span class="project-device-option-text"><strong>${esc(tr('添加远程设备…'))}</strong></span></button>`)
-    rows.push(`<button class="project-device-option is-manage" type="button" role="option" data-sess-device-value="${MANAGE_REMOTE_DEVICE_VAL}"><span class="project-device-option-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-settings"/></svg></span><span class="project-device-option-text"><strong>${esc(tr('管理连接…'))}</strong></span></button>`)
+    rows.push(`<button class="project-device-option is-add" type="button" role="option" data-sess-device-value="${ADD_REMOTE_DEVICE_VAL}"><span class="project-device-option-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-plus"/></svg></span><span class="project-device-option-text"><strong>${escHtml(tr('添加远程设备…'))}</strong></span></button>`)
+    rows.push(`<button class="project-device-option is-manage" type="button" role="option" data-sess-device-value="${MANAGE_REMOTE_DEVICE_VAL}"><span class="project-device-option-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-settings"/></svg></span><span class="project-device-option-text"><strong>${escHtml(tr('管理连接…'))}</strong></span></button>`)
     addDeviceList.innerHTML = rows.join('')
 
     if (dom.addDeviceLabel) {

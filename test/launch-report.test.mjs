@@ -7,11 +7,11 @@ import test from 'node:test'
 import vm from 'node:vm'
 import { fileURLToPath } from 'node:url'
 
-const html = readFileSync(fileURLToPath(new URL('../src/public/index.html', import.meta.url)), 'utf8')
+const logModalJs = readFileSync(fileURLToPath(new URL('../src/public/launch-log-modal.js', import.meta.url)), 'utf8')
 const css = readFileSync(fileURLToPath(new URL('../src/public/launcher.css', import.meta.url)), 'utf8')
-const code = html.slice(
-  html.indexOf('    function renderLaunchReport('),
-  html.indexOf('    async function loadLaunchReport('),
+const code = logModalJs.slice(
+  logModalJs.indexOf('  function renderLaunchReport('),
+  logModalJs.indexOf('  async function loadLaunchReport('),
 )
 
 function escapeHtml(value) {

@@ -32,7 +32,12 @@ import vm from 'node:vm'
 import { TYPES, expectedPlan, newestFirst } from './update-channel-fixture.mjs'
 
 // Windows checkout 会转成 CRLF；统一换行后再按行首缩进找顶层声明。
-const page = readFileSync(new URL('../src/public/index.html', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
+const vmJs = readFileSync(new URL('../src/public/version-manager.js', import.meta.url), 'utf8')
+  .replace(/\r\n/g, '\n')
+  .split('\n')
+  .map((line) => (line ? '  ' + line : line))
+  .join('\n')
+const page = readFileSync(new URL('../src/public/index.html', import.meta.url), 'utf8').replace(/\r\n/g, '\n') + '\n' + vmJs
 const CLOSERS = { '(': ')', '{': '}' }
 
 function parses(code) {

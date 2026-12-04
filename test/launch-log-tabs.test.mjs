@@ -9,10 +9,11 @@ import vm from 'node:vm'
 import { fileURLToPath } from 'node:url'
 
 const html = readFileSync(fileURLToPath(new URL('../src/public/index.html', import.meta.url)), 'utf8')
+const logModalJs = readFileSync(fileURLToPath(new URL('../src/public/launch-log-modal.js', import.meta.url)), 'utf8')
 const css = readFileSync(fileURLToPath(new URL('../src/public/launcher.css', import.meta.url)), 'utf8')
-const code = html.slice(
-  html.indexOf('    function paintLaunchLogTabs('),
-  html.indexOf('    function syncLaunchLogVisual('),
+const code = logModalJs.slice(
+  logModalJs.indexOf('  function paintLaunchLogTabs('),
+  logModalJs.indexOf('  function syncLaunchLogVisual('),
 )
 
 function button(key) {
@@ -55,9 +56,9 @@ test('日志弹窗结构：三个页签常驻，插件诊断跟着原始日志',
   for (const id of ['launchLogTimeEmpty', 'launchLogSpaceEmpty', 'launchLogRawEmpty']) {
     assert.match(html, new RegExp(`id="${id}"`), `缺少空状态 ${id}`)
   }
-  assert.match(html, /showLaunchLogEmpty\(launchLogTimeEmptyEl, t\('还没有耗时数据'\)\)/)
-  assert.match(html, /showLaunchLogEmpty\(launchLogSpaceEmptyEl, t\('还没有空间占用数据'\)\)/)
-  assert.match(html, /showLaunchLogEmpty\(launchLogRawEmptyEl, logText\.trim\(\) \? '' : t\('还没有日志'\)\)/)
+  assert.match(logModalJs, /showLaunchLogEmpty\(launchLogTimeEmptyEl, t\('还没有耗时数据'\)\)/)
+  assert.match(logModalJs, /showLaunchLogEmpty\(launchLogSpaceEmptyEl, t\('还没有空间占用数据'\)\)/)
+  assert.match(logModalJs, /showLaunchLogEmpty\(launchLogRawEmptyEl, logText\.trim\(\) \? '' : t\('还没有日志'\)\)/)
   assert.ok(html.indexOf('id="launchLogLoading"') > html.indexOf('id="launchLogCard"'), '加载行在原始日志卡片里，不再占页签和卡片之间的空位')
   assert.match(css, /#launchLogDialog \.launch-log-loading \{ flex: 1 1 auto; min-height: 0; \}/, '加载行撑满卡片并居中')
   assert.match(css, /\.launch-log-tabs \{[^}]*display: flex/)
@@ -138,7 +139,7 @@ test('日志弹窗：页签和卡片之间只留一道间距；加载中有转�
   assert.match(css, /#launchLogDialog \.launch-log-card \+ \.launch-log-card \{ margin-top: 0; \}/, '隐藏卡片不留下相邻 margin')
   assert.match(css, /#launchLogDialog \.launch-log-loading \{ flex: 1 1 auto;/, '无缓存时加载行撑满卡片')
   assert.match(html, /id="launchLogRefreshSpin"/, '有缓存时标题旁的小转圈')
-  assert.match(html, /launchLogRefreshSpinEl\.hidden = !cachedText/, '有缓存才显示小转圈')
-  assert.match(html, /launchLogRefreshSpinEl\.hidden = true/, '刷新完收起')
+  assert.match(logModalJs, /launchLogRefreshSpinEl\.hidden = !cachedText/, '有缓存才显示小转圈')
+  assert.match(logModalJs, /launchLogRefreshSpinEl\.hidden = true/, '刷新完收起')
   assert.match(css, /\.launch-log-refresh-spin:not\(\[hidden\]\) \{ display: inline-block; \}/)
 })

@@ -13,6 +13,7 @@ import { publicFailure } from '../src/server.js'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
 const html = readFileSync(join(ROOT, 'src', 'public', 'index.html'), 'utf8')
+  + '\n' + readFileSync(join(ROOT, 'src', 'public', 'diagnostics-repair.js'), 'utf8')
 
 test('没有失败记录时不往界面塞东西', () => {
   assert.equal(publicFailure(null), null)

@@ -14,8 +14,8 @@ Node 服务  src/start.js → src/server.js   管理页后端 + 版本 / 插件 
 注入钩子   src/compat/  src/perf/         被注入 dsh 进程，修补运行时行为（见下）
 ```
 
-**零第三方运行时依赖**：服务与页面的 import 都是 `node:` 内置或相对路径，没有构建步骤。安装包不依赖用户机器环境：dsh 子进程在 Linux 安装版默认用外壳随包的独立 Node（避免 Electron/GTK 与 sharp 的 GLib 冲突），Windows/macOS 默认用 Electron 自带的 Node，旧安装包里的 `node/node.exe` 继续兼容；设置里可以改成系统装的 Node（`settings.json` 的 `nodeRuntime` / `systemNodePath`，`shell/env.mjs` 在 `platform.js` 求值前定好 `DSH_RUNTIME_NODE`，换档要重启启动器）。
-唯一的例外在**打包期**：三个平台的外壳都要 `electron` 与 `electron-builder`（`devDependencies`，打安装包前先 `npm install`）。`shell/` 之外的代码别 import 它们；`npm start` / `npm test` 不需要装。
+**极简第三方运行时依赖、无构建步骤**：核心与页面几乎全是 `node:` 内置或相对路径，唯一的第三方运行时依赖是核心的 `ssh2`（纯 JS，SSH 远端后端按需加载，随 `dsh-x-core` 安装）以及外壳的 `electron-updater` 与可选原生依赖 `@trycua/cua-driver`（缺失时自动降级，不阻断构建与运行）。安装包不依赖用户机器环境：dsh 子进程在 Linux 安装版默认用外壳随包的独立 Node（避免 Electron/GTK 与 sharp 的 GLib 冲突），Windows/macOS 默认用 Electron 自带的 Node（打包时只把 npm / pnpm 抄进 `node/`），旧安装包里的 `node/node.exe` 继续兼容；设置里可以改成系统装的 Node（`settings.json` 的 `nodeRuntime` / `systemNodePath`，`shell/env.mjs` 在 `platform.js` 求值前定好 `DSH_RUNTIME_NODE`，换档要重启启动器）。
+**打包期依赖**：三个平台的外壳都要 `electron` 与 `electron-builder`（`devDependencies`，打安装包前先 `npm install`）。`shell/` 与 `scripts/` 之外的代码别 import 它们。
 
 ## 怎么跑、怎么验
 
@@ -53,6 +53,7 @@ Node 服务  src/start.js → src/server.js   管理页后端 + 版本 / 插件 
 | `src/` | 核心运行时，打成 npm 核心包 `dsh-x-core`（安装包里不带，第一次启动由外壳下载）；下面带 `src/` 前缀的行都在这里 |
 | `src/start.js` | 入口：端口与日志（`server.js` 在 Electron 外壳里被直接 import，不再经过它） |
 | `src/server.js` | 管理页后端 + 全部业务（最大文件）：HTTP 路由、版本管理、插件安装、整合包、启动失败自愈 |
+| `src/routes/` `src/services/` | 从 `server.js` 拆出的路由（`http.js`、`sessions.js`）与业务服务（`runtime-env.js`、`self-update.js`、`profiles.js` 等），由 `copyAppFiles` 整目录拷进核心包 |
 | `src/settings.js` | 设置读写；`safe*` 一族是校验函数（端口、路径、代理、语言……都从这过） |
 | `src/registry.js` / `src/version.js` | dsh 版本发现、pnpm 交互（进度解析）、版本号比较；装版本失败时把 npm 的收尾报错换成具体提示（`describeNpmFailure`：ETARGET 发版不齐 / 404 没有这个包） |
 | `src/plugins.js` | 插件开关：直接改 profile 的 `cordis.patch.yml`，不需要 dsh 在跑 |
@@ -72,14 +73,14 @@ Node 服务  src/start.js → src/server.js   管理页后端 + 版本 / 插件 
 | `src/assets/` | 图标 master（`icon.png` → `make-icons.py` 出全套） |
 | `src/packs/` | 随安装包发的整合包配方（插件页「内置整合包」就地安装） |
 | `plugins/` | 插件实现的源码与发布源（发 npm，不随安装包）；**别和 `src/packs/` 合并** |
-| `scripts/` | 打包（`pack.mjs` / `pack-mac.mjs` / `pack-common.mjs` / `electron-prune.mjs`）、图标（`make-icons.py`）、落地页素材、发版说明草稿（`release-notes.mjs`，按 commit 前缀拆块）、发版清单与 SBOM |
+| `scripts/` | 打包（`pack.mjs` / `pack-common.mjs` / `electron-prune.mjs`）、图标（`make-icons.py`）、落地页素材、发版说明草稿（`release-notes.mjs`，按 commit 前缀拆块）、发版清单与 SBOM |
 | `skills/` | 给 AI 用的技能源码（随仓库分发，不进安装包）：`dsh-x-selfcheck` 只读自检 DSH-X 环境（环境/管理页/数据目录/DSH_HOME/profile/实例/插件/技能/同步/日志），`node skills/dsh-x-selfcheck/scripts/selfcheck.mjs`，零依赖；用例见 `test/selfcheck-skill.test.mjs` |
-| `shell/` | Windows / macOS / Linux 的 Electron 外壳（`main.mjs` 窗口 / 托盘 / 菜单，`tabs.mjs` 内部标签页，`preload.cjs` 页面桥，`updater.mjs` electron-updater）；`package.json` 是外壳版本，核心版本在根 `package.json` |
+| `shell/` | Windows / macOS / Linux 的 Electron 外壳（`main.mjs` 窗口与生命周期，`tray.mjs` 托盘与菜单，`auto-update.mjs` 自动下载，`permissions.mjs` 权限与浏览器清理，`window-ipc.mjs` IPC 路由，`tabs.mjs` 内部标签页，`preload.cjs` 页面桥，`updater.mjs` electron-updater）；`package.json` 是外壳版本，核心版本在根 `package.json` |
 | `test/` | 用例与假服务器 |
 | `docs/` | GitHub Pages 落地页 + 看板娘设计稿（`mascot-design/`）+ `releases/`（入库的发版说明，格式见 `TEMPLATE.md`） |
 | `data/` `release/` `vendor/` | 运行时数据与产物，gitignored，可重建，**不用整理** |
 
-**运行时收在 `src/`，打包时摊平**：`scripts/pack-common.mjs` 的 `APP_FILES` 把 `src/` 里的文件拷到 `release/core-stage` 根，`public/` `assets/` `compat/` `perf/` `packs/` 同样从 `src/` 拷过去；`pack-core.mjs` 再把这一层打成 npm 的 `dsh-x-core`（npm tarball 里统一在 `package/` 下，解包时剥掉）。安装包只有外壳（`resources/app`），核心第一次启动下载到用户目录的 `core/current`。`package.json` 留在仓库根，打包时单独抄一份进核心；`src/server.js` 先找核心自己的 `package.json`，找不到再回退到 `../package.json`，源码运行不用复制。**新增运行时文件要同时放进 `src/` 和 `APP_FILES`，别只挪文件不改编排。**
+**运行时收在 `src/`，打包时摊平**：`scripts/pack-common.mjs` 的 `APP_FILES` 把 `src/` 里的顶层文件拷到 `release/core-stage` 根，`public/` `assets/` `compat/` `perf/` `routes/` `services/` `packs/` 同样从 `src/` 拷过去；`pack-core.mjs` 再把这一层打成 npm 的 `dsh-x-core`（npm tarball 里统一在 `package/` 下，解包时剥掉）。安装包只有外壳（`resources/app`），核心第一次启动下载到用户目录的 `core/current`。`package.json` 留在仓库根，打包时单独抄一份进核心；`src/server.js` 先找核心自己的 `package.json`，找不到再回退到 `../package.json`，源码运行不用复制。**新增顶层运行时文件要同时放进 `src/` 和 `APP_FILES`（拆分子模块放进 `src/routes/` 或 `src/services/` 会自动复制），别只挪文件不改编排。**
 
 ## 关键机制
 
@@ -133,11 +134,10 @@ dsh 的环境隔离单位。模板名（web / headless / acp / sdk / …）会�
 - 自动更新：**只下载，不安装**（`autoUpdate` 打开时）。外壳层走 electron-updater（预览版通道跟着当前外壳版本：预发布版继续收预发布，正式版只收正式版），核心层由外壳调 `/api/self/app-download`；下完发一次「点首页更新安装」提醒。安装是用户动作：首页「更新」→ 核心 `/api/self/app-apply` / 外壳 `host.shellUpdate.install`；安装会让启动器退出重启，正在跑的 dsh 会跟着停。两个下载/应用接口都做了并发护栏（`appDownloadInFlight` / `appApplyStarted`），连点或两个页面同时触发也只会执行一次。
 - 这组功能是**外壳**能力：只改核心不会到达用户，发包时要 bump `shell/package.json` 并重打安装包。
 
-### 内置浏览器控制（设置页「浏览器控制」）
+### 内置浏览器（设置页「常规 → 浏览器」）
 
-- 两个键（`browserControl` / `browserIgnoreCertificate`）同样是「核心写 `settings.json`、外壳直接读」，默认值在 `settings.js` 与 `shell/prefs.mjs` 两处**保持一致**。
-- `browserControl` 管的是 agent 那一半：开着时 `ensureDesktopPlugins` 会补装首方插件 `dsh-x-sidebar-browser`，关掉时不再补装、并在启动补丁里给已装的插件补一行 `disabled: true`（见 `server.js` 的 `sidebarBrowserPatchArgs`）。**侧栏 Browser 本身不受影响**——`ui-sidebar-browser` 始终放开，用户手动看网页照旧；改完要重启 dsh 实例才生效。
-- `browserIgnoreCertificate` 只作用于右侧栏浏览器的 guest 分区（`shell/browser-guests.mjs` 的 `applyCertificatePolicy`）：开着时 `callback(0)` 全放过，关掉时 `callback(-3)` 交回 Chromium 默认校验。**只在分区第一次创建时套一次，不跟外壳轮询**——改完重启启动器才生效。管理页和 dsh 页面始终正常校验。
+- 核心启动补丁始终放开官方侧栏 Browser（`ui-sidebar-browser`，`desktop` profile 除外），不再由总开关停用 agent 侧插件。
+- `browserIgnoreCertificate` 同样是「核心写 `settings.json`、外壳直接读」，默认值在 `settings.js` 与 `shell/prefs.mjs` 两处**保持一致**；它只作用于右侧栏浏览器的 guest 分区（`shell/browser-guests.mjs` 的 `applyCertificatePolicy`）：开着时 `callback(0)` 全放过，关掉时 `callback(-3)` 交回 Chromium 默认校验。**只在分区第一次创建时套一次，不跟外壳轮询**——改完重启启动器才生效。管理页和 dsh 页面始终正常校验。
 - 清理按钮（`POST /api/browser/clear-cache` / `clear-data`）由核心转给 `host.browser`（`shell/main.mjs` 的 `clearBrowserData`）：分区名是 `persist:dsh-sidebar-browser-*`，进程里和磁盘（`userData/Partitions`）上的都要扫；清缓存只动 Cache Storage / Service Worker / HTTP 缓存，清全部连 Cookie、站点数据一起删。`/api/settings` 的 `browserHost` 表示当前外壳有没有这层能力，页面据此禁用按钮。
 - 这是**外壳 + 核心**两层功能：发布时两个版本都要 bump。
 

@@ -63,13 +63,19 @@ jobs:
             echo "外壳层文件有改动："
             git diff --stat "$prev" "$tag" -- shell/ src/assets/icon.png src/assets/tray.ico src/assets/tray.png src/assets/dsh.ico electron-builder.config.mjs scripts/pack.mjs scripts/pack-common.mjs scripts/electron-prune.mjs | tail -1
           fi
-          # Electron 版本在根 package.json 的 devDependencies：换了运行时就必须重建安装包
-          prev_electron="$(git show "$prev:package.json" | node -p "JSON.parse(require('fs').readFileSync(0,'utf8')).devDependencies?.electron || ''" 2>/dev/null || true)"
-          cur_electron="$(node -p "require('./package.json').devDependencies?.electron || ''")"
-          if [ "$prev_electron" != "$cur_electron" ]; then
-            changed=1
-            echo "Electron $prev_electron → $cur_electron：需要新安装包"
-          fi
+          # 外壳层依赖的版本在根 package.json：Electron 本体、electron-updater 或可选的 @trycua/cua-driver
+          # 任一变化都要重建安装包（pack.mjs 会把后两者写进 release/shell-stage/package.json）
+          prev_pkg="$(git show "$prev:package.json" 2>/dev/null || true)"
+          for spec in "devDependencies:electron" "devDependencies:electron-updater" "optionalDependencies:@trycua/cua-driver"; do
+            section="${spec%%:*}"
+            dep="${spec#*:}"
+            prev_ver="$(printf '%s' "$prev_pkg" | node -e "const s=require('fs').readFileSync(0,'utf8'); console.log(s ? (JSON.parse(s)[process.argv[1]]?.[process.argv[2]] || '') : '')" "$section" "$dep" 2>/dev/null || true)"
+            cur_ver="$(node -e "console.log(require('./package.json')[process.argv[1]]?.[process.argv[2]] || '')" "$section" "$dep")"
+            if [ "$prev_ver" != "$cur_ver" ]; then
+              changed=1
+              echo "$dep $prev_ver → $cur_ver：需要新安装包"
+            fi
+          done
           echo "shell_changed=$changed" >> "$GITHUB_OUTPUT"
           if [ "$changed" = 0 ]; then
             echo "只改了核心：跳过安装包构建，核心包单独发 npm"
@@ -107,7 +113,7 @@ jobs:
           fi
           echo "外壳层有改动，版本已升到 $version"
 
-      - name: 建 Release（正文取 docs/releases/<tag>.md）
+      - name: 建草稿 Release（正文取 docs/releases/<tag>.md）
         if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
         env:
@@ -117,7 +123,8 @@ jobs:
           if gh release view "$tag" >/dev/null 2>&1; then echo "$tag 的 Release 已存在，跳过"; exit 0; fi
           notes="docs/releases/$tag.md"
           if [ ! -f "$notes" ]; then echo "::error::缺少 $notes，先把发版说明写进仓库再打 tag"; exit 1; fi
-          args=(--title "DSH-X $tag" --notes-file "$notes" --verify-tag)
+          # 先建 draft，避免测试或任一平台打包失败时把半成品 Release 暴露给用户；全部通过后由 publish-release 正式发布
+          args=(--draft --title "DSH-X $tag" --notes-file "$notes" --verify-tag)
           case "$tag" in
             *-*) args+=(--prerelease) ;;
             *)
@@ -160,7 +167,7 @@ jobs:
           for yml in latest.yml latest-linux.yml latest-linux-arm64.yml; do
             for t in $(git tag --sort=-v:refname | head -20); do
               [ "$t" = "$tag" ] && continue
-              assets="$(gh release view "$t" --json assets --jq '.assets[].name' 2>/dev/null || true)"
+              assets="$(gh release view "$t" --json isDraft,assets --jq 'if .isDraft then empty else .assets[].name end' 2>/dev/null || true)"
               grep -qxF "$yml" <<<"$assets" || continue
               dir="$RUNNER_TEMP/shell-feed/$t"
               mkdir -p "$dir"
@@ -196,7 +203,7 @@ jobs:
           node-version: '22'
           registry-url: 'https://registry.npmjs.org'
 
-      # 外壳换成 Electron 后打包要 devDependencies（@electron/packager + electron）
+      # 打包要 devDependencies（electron + electron-builder）
       - name: 安装打包依赖
         run: npm ci
 
@@ -260,8 +267,7 @@ jobs:
           # DSH-Setup.exe 是给 0.1.18 旧更新器的兼容桥
           gh release upload "$tag" release/eb/DSH-X-*-win-x64.exe release/eb/DSH-X-*-win-x64.exe.blockmap release/eb/DSH-Setup.exe release/eb/latest.yml --clobber
 
-  # mac 的打包能力在 PR #25（scripts/pack-mac.mjs）里，合并之后这里才真的会出包；
-  # 没合并时这一步只打个招呼就过，不至于把整个 workflow 挂红。
+  # macOS：electron-builder 出 arm64 / x64 两份 dmg（ad-hoc 或固定证书签名）。
   macos:
     needs: prepare
     # 纯核心发版没有 mac 安装包可出；mac 的测试由 Windows / Linux job 覆盖同一份 JS
@@ -289,20 +295,14 @@ jobs:
           node-version: '22'
           registry-url: 'https://registry.npmjs.org'
 
-      - name: 还没有 mac 打包支持就跳过
-        id: probe
-        run: |
-          if [ -f scripts/pack-mac.mjs ]; then echo "ready=yes" >> "$GITHUB_OUTPUT"; else echo "ready=no" >> "$GITHUB_OUTPUT"; echo "scripts/pack-mac.mjs 还不存在（PR #25 未合并），跳过 mac 打包"; fi
-
-      # mac 外壳是 Electron（shell/）：打包要 devDependencies 里的 electron 与 @electron/packager
+      # mac 外壳是 Electron（shell/）：打包要 devDependencies 里的 electron 与 electron-builder
       - name: 安装打包依赖
-        if: steps.probe.outputs.ready == 'yes'
         run: npm ci
 
       - name: 跑测试
         # x64 的 Intel runner 上假 dsh 启动持续超时（每次挂的用例都不同，整套重试 3 次也过不去）；
         # x64 与 arm64 跑同一份 JS，测试交给 arm64 + Windows + Linux，这台只负责出 dmg。
-        if: steps.probe.outputs.ready == 'yes' && matrix.arch == 'arm64'
+        if: matrix.arch == 'arm64'
         # arm64 runner 只有 3 核：并发 1 仍会偶发假 dsh 启动超时；整套最多重试 3 次，
         # 确定性失败会连挂 3 次。
         run: |
@@ -314,7 +314,6 @@ jobs:
           done
 
       - name: 导入固定 macOS 签名证书
-        if: steps.probe.outputs.ready == 'yes'
         shell: bash
         env:
           DSH_MAC_CERT_P12_BASE64: ${{ secrets.DSH_MAC_CERT_P12_BASE64 }}
@@ -323,11 +322,9 @@ jobs:
         run: bash scripts/setup-mac-signing.sh
 
       - name: 打包（electron-builder：dmg）
-        if: steps.probe.outputs.ready == 'yes'
         run: npm run dist
 
       - uses: actions/upload-artifact@v4
-        if: steps.probe.outputs.ready == 'yes'
         with:
           name: DSH-X-mac-${{ matrix.arch }}
           path: release/eb/DSH-X-*.dmg
@@ -336,7 +333,7 @@ jobs:
       # electron-builder 的 mac target 会同时打 arm64/x64 两份 dmg，两个 job 的 release/eb 里都有；
       # 只让 arm64 job 上传，避免两个 job 并发 clobber 同一个 asset（x64 曾因此 404）。
       - name: 挂到同 tag 的 Release 上
-        if: steps.probe.outputs.ready == 'yes' && matrix.arch == 'arm64' && startsWith(github.ref, 'refs/tags/v')
+        if: matrix.arch == 'arm64' && startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -489,3 +486,51 @@ jobs:
           name: dsh-x-core-npm
           path: release/dsh-x-core-*.tgz
           if-no-files-found: error
+
+  # 所有测试与构建都通过后再把 prepare 建好的 draft Release 正式发布，避免失败构建把半成品推给用户。
+  # macos（纯核心发版）与 shell-feed（正式版 / 有外壳改动）会按条件跳过，GitHub Actions 默认 success()
+  # 会把 skipped 拦掉，所以这里显式放行 skipped，只要有任何 job 失败或取消就不发布。
+  publish-release:
+    needs: [prepare, shell-feed, windows, macos, linux, core-package]
+    if: >-
+      always() &&
+      startsWith(github.ref, 'refs/tags/v') &&
+      needs.prepare.result == 'success' &&
+      needs.windows.result == 'success' &&
+      needs.linux.result == 'success' &&
+      needs.core-package.result == 'success' &&
+      (needs.macos.result == 'success' || needs.macos.result == 'skipped') &&
+      (needs.shell-feed.result == 'success' || needs.shell-feed.result == 'skipped')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 正式发布 Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          is_draft="$(gh release view "$tag" --json isDraft --jq '.isDraft' 2>/dev/null || echo 'missing')"
+          if [ "$is_draft" = "missing" ]; then
+            echo "::error::找不到 $tag 的 Release"
+            exit 1
+          fi
+          if [ "$is_draft" != "true" ]; then
+            echo "$tag 的 Release 已发布，跳过"
+            exit 0
+          fi
+          args=(--draft=false)
+          case "$tag" in
+            *-*) args+=(--prerelease) ;;
+            *)
+              # 纯核心正式版没有安装包资产：发布时明确 --latest=false，避免 GitHub 默认把它标成 Latest
+              if [ "${{ needs.prepare.outputs.shell_changed }}" = "0" ]; then
+                args+=(--latest=false)
+              else
+                args+=(--latest)
+              fi
+              ;;
+          esac
+          gh release edit "$tag" "${args[@]}"
+          echo "已正式发布 $tag"

@@ -1,4 +1,4 @@
-// ⚠ 这个文件是从 DSH-X 启动器仓库拷过来的（strategies/sync.js），别在这里改：
+// ⚠ 这个文件是从 DSH-X 启动器仓库拷过来的（strategies/src/sync.js），别在这里改：
 // 改那边，然后在本目录跑 `npm run sync-engine` 重新拷贝。
 /**
  * S3 同步：把 dsh 的会话记录、附件与插件配置在 S3 兼容的对象存储（AWS S3 / R2 / MinIO /
@@ -20,7 +20,7 @@
  */
 import { createHash, createHmac } from 'node:crypto'
 import { createReadStream, createWriteStream, existsSync, readdirSync, statSync } from 'node:fs'
-import { copyFile, mkdir, readFile, rename, rm, utimes, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, readdir, readFile, rename, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { request as httpRequest } from 'node:http'
 import { Agent, request as httpsRequest } from 'node:https'
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
@@ -530,7 +530,6 @@ export class S3 {
       headers,
     })
     const queryText = canonicalQuery(query)
-    const url = `${this.endpoint.protocol}//${this.host}${path}${queryText ? `?${queryText}` : ''}`
     const options = {
       method,
       host: this.connectHost,
@@ -1003,7 +1002,7 @@ export class LocalDir {
   async list(prefixKey) {
     const base = this.pathFor(prefixKey)
     const out = new Map()
-    for (const file of walkFiles(base)) {
+    for (const file of await walkFilesAsync(base)) {
       const key = `${prefixKey}/${file.rel}`
       out.set(key, { key, size: file.size, lastModifiedMs: file.mtimeMs, etag: '' })
     }
@@ -1035,15 +1034,14 @@ export class LocalDir {
     const source = this.pathFor(key)
     let bytes = 0
     try {
-      bytes = statSync(source).size
+      bytes = (await stat(source)).size
     } catch {
       throw new Error(`导出目录里没有这个文件：${key}（重新导出一次？）`)
     }
     if (mkdirTo) await mkdir(dirname(dest), { recursive: true })
     const temp = `${dest}.sync-part`
     await copyFile(source, temp)
-    await rm(dest, { force: true })
-    await rename(temp, dest)
+    await replaceFileAtomic(temp, dest)
     await touch(dest, lastModifiedMs)
     return bytes
   }
@@ -1185,8 +1183,7 @@ export class ZipStore {
       await rm(temp, { force: true })
       throw error
     }
-    await rm(dest, { force: true })
-    await rename(temp, dest)
+    await replaceFileAtomic(temp, dest)
     await touch(dest, lastModifiedMs || entry.mtime.getTime())
     return entry.size
   }
@@ -1254,7 +1251,7 @@ function safeSize(file) {
 /** 把 a 的修改时间复制给 b（源文件读不到时间就算了）。 */
 async function copyTimes(source, dest) {
   try {
-    const info = statSync(source)
+    const info = await stat(source)
     await touch(dest, info.mtimeMs)
   } catch {
     // 对齐失败不影响内容
@@ -1347,6 +1344,7 @@ export function parsePropfindXml(xml, basePathDecoded = '/') {
       path = decodePathname(href)
     }
     if (path.startsWith(basePathDecoded)) path = path.slice(basePathDecoded.length)
+    else if (basePathDecoded.endsWith('/') && `${path}/` === basePathDecoded) path = ''
     path = path.replace(/^\/+/, '').replace(/\/+$/, '')
     const size = Number(pick('getcontentlength'))
     results.push({
@@ -1408,6 +1406,23 @@ function readAll(stream) {
   })
 }
 
+/** 原子替换目标文件：直接 rename 覆盖（Windows 遇文件占用短退避重试），不在替换前先 rm 破坏原件。 */
+async function replaceFileAtomic(temp, dest) {
+  let last
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    try {
+      await rename(temp, dest)
+      return
+    } catch (error) {
+      last = error
+      if (!['EPERM', 'EACCES', 'EBUSY'].includes(error?.code) || attempt === 4) break
+      await new Promise((resolve) => setTimeout(resolve, 40 * (attempt + 1)))
+    }
+  }
+  await rm(temp, { force: true }).catch(() => {})
+  throw last
+}
+
 /**
  * 响应流落到本地文件：先写 .sync-part 再改名，下载中途断了不会留下半个文件冒充完整的；
  * 最后把 mtime 对齐成远端给的时间（否则刚拉下来的文件会被下一次上传当成「本机更新」）。
@@ -1426,8 +1441,7 @@ async function writeStreamToFile(stream, dest, { lastModifiedMs = 0, mkdirTo = t
     await rm(temp, { force: true })
     throw error
   }
-  await rm(dest, { force: true })
-  await rename(temp, dest)
+  await replaceFileAtomic(temp, dest)
   if (lastModifiedMs) {
     const seconds = lastModifiedMs / 1000
     try {
@@ -1458,7 +1472,7 @@ export const PROFILE_SYNC_FILES = [
 export const SYNC_SCOPES = [
   { id: 'sessions', label: '会话记录', hint: '每个项目的聊天记录（session.jsonl.zstd）' },
   { id: 'attachments', label: '附件', hint: '对话里贴的图片和文件' },
-  { id: 'plugins', label: '插件与配置', hint: '当前 profile 的插件清单、补丁层（拉下来后自动重装依赖）' },
+  { id: 'plugins', label: '插件与配置', hint: '当前配置的插件清单、补丁层（拉下来后自动重装依赖）' },
   { id: 'skills', label: '技能', hint: 'dsh 与 agents 两个用户级技能目录' },
   { id: 'memory', label: '记忆', hint: 'dsh 的长期记忆目录' },
 ]
@@ -1532,6 +1546,33 @@ export function walkFiles(dir, base = dir) {
   return out
 }
 
+/** 目录异步递归列出文件（只收普通文件，符号链接跳过），大目录扫描不卡住事件循环。 */
+export async function walkFilesAsync(dir, base = dir) {
+  const out = []
+  let entries = []
+  try {
+    entries = await readdir(dir, { withFileTypes: true })
+  } catch {
+    return out
+  }
+  for (const entry of entries) {
+    if (SKIP_FILE_RE.test(entry.name)) continue
+    const path = join(dir, entry.name)
+    if (entry.isDirectory()) {
+      out.push(...(await walkFilesAsync(path, base)))
+      continue
+    }
+    if (!entry.isFile()) continue
+    try {
+      const info = await stat(path)
+      out.push({ rel: toKeyPath(path.slice(base.length + 1)), path, size: info.size, mtimeMs: info.mtimeMs })
+    } catch {
+      // 读不到状态的（被别的进程占着）当没有，下次再说
+    }
+  }
+  return out
+}
+
 /** 本机这一侧的全量清单：键 → {path, size, mtimeMs, kind}。 */
 export function scanLocal(targets) {
   const local = new Map()
@@ -1550,6 +1591,30 @@ export function scanLocal(targets) {
       continue
     }
     for (const file of walkFiles(target.dir)) {
+      local.set(`${target.prefix}/${file.rel}`, { path: file.path, size: file.size, mtimeMs: file.mtimeMs, kind: 'file' })
+    }
+  }
+  return local
+}
+
+/** 本机这一侧的全量清单（异步版本，供 runSync 使用，大目录扫描不阻塞事件循环）。 */
+export async function scanLocalAsync(targets) {
+  const local = new Map()
+  for (const target of targets) {
+    if (target.files) {
+      for (const file of target.files) {
+        const path = join(target.dir, file.name)
+        try {
+          const info = await stat(path)
+          if (!info.isFile()) continue
+          local.set(`${target.prefix}/${file.name}`, { path, size: info.size, mtimeMs: info.mtimeMs, kind: file.kind })
+        } catch {
+          // 本机没这个文件：可能这个 profile 还没建出补丁层
+        }
+      }
+      continue
+    }
+    for (const file of await walkFilesAsync(target.dir)) {
       local.set(`${target.prefix}/${file.rel}`, { path: file.path, size: file.size, mtimeMs: file.mtimeMs, kind: 'file' })
     }
   }
@@ -1873,10 +1938,10 @@ export async function runSync({
     const report = { scope, label: meta?.label || scope, uploaded: 0, downloaded: 0, merged: 0, skipped: 0, bytes: 0, notes: [] }
     const prefix = `${client.namespace}/${targets[0]?.prefix || scope}`
     onProgress({ phase: 'scan', scope, label: report.label, done: 0, total: 0 })
-    // scanLocal 给的键是「范围前缀/相对路径」，桶里的键还多一层命名空间（含用户前缀），
+    // scanLocalAsync 给的键是「范围前缀/相对路径」，桶里的键还多一层命名空间（含用户前缀），
     // 这里补上，否则本机那份永远匹配不上桶里的同名文件
     const entries = new Map()
-    for (const [key, entry] of scanLocal(targets)) entries.set(`${client.namespace}/${key}`, entry)
+    for (const [key, entry] of await scanLocalAsync(targets)) entries.set(`${client.namespace}/${key}`, entry)
     // 列目录也可能撞上服务端的临时故障（5xx / 限流），重试一下再放弃
     const remote = await withRetry(() => client.list(prefix))
     // 技能有两个根，前缀不止一个：按每个根各列一次，合并成一张表
@@ -1920,8 +1985,15 @@ export async function runSync({
         log(`[同步] 上传 ${shortKey(item.key)}（${item.reason === 'changed' ? '内容有变' : item.reason === 'newer' ? '本机更新' : item.reason === 'force' ? '强制' : '新增'}）`)
         continue
       }
-      const dest = localPathFor(relativeKeyOf(item.key, client.namespace), targets)
-        || join(context.home, ...relativeKeyOf(item.key, client.namespace).split('/'))
+      const relKey = relativeKeyOf(item.key, client.namespace)
+      const dest = localPathFor(relKey, targets)
+      if (!dest) {
+        // 拒绝路径穿越（..）或白名单之外的远端键，绝不回落到裸 join 写出 DSH_HOME
+        report.skipped += 1
+        summary.skipped += 1
+        log(`[同步] 跳过非法或不在同步白名单内的远端路径：${shortKey(item.key)}`)
+        continue
+      }
       if (item.action === 'download' || item.action === 'duplicate') {
         const target = item.action === 'duplicate' ? `${dest}.remote-${stamp()}` : dest
         const bytes = await guard('下载', () => client.getFile(item.key, target, { lastModifiedMs: item.remote.lastModifiedMs }))
