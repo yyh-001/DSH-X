@@ -12,7 +12,6 @@ import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep 
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
 import { cmpVer, currentRegistry, describeNpmFailure, installSpec, listPackage, optimizeDependencies, packDirectory, parsePnpmProgress, parseVer } from './registry.js'
-import { manualShellAssetMatcher, pickManualShellRelease } from './shell-release.js'
 import { VERSION_CHANNEL, VERSION_CHANNELS, effectiveChannel, isExactVersion, leastStableChannel, satisfiesRange, versionChannel, versionInChannel } from './version.js'
 import { CORE_VERSION } from './app-version.js'
 import { createLogWriter } from './log-writer.js'
@@ -44,16 +43,6 @@ import {
   setPluginEnabled,
 } from './plugins.js'
 import { listMcpServers, probeMcpServer, removeMcpServer, saveMcpServer, setMcpEnabled } from './mcp.js'
-import {
-  analyzeHomeData,
-  deleteSessions,
-  indexAllSessions,
-  mutateSessionsState,
-  previewDeleteSessions,
-  readWorkspaceStorage,
-  removeWorkspace,
-  scanHomeSessions,
-} from './sessions.js'
 import { latestRecovery, listPatchBackups, restoreProfileBackup, sanitizeProfile, withProfileLock } from './recovery.js'
 import { createMarketStatsReader, marketRepository } from './pack-market.js'
 import { createPluginMarketClient } from './plugin-market.js'
@@ -195,6 +184,7 @@ import {
   safeDshHome,
   safeDshHomes,
   safeDshHomeNames,
+  safeRemoteDshHomes,
   safeEnvironmentPorts,
   safeInstancePorts,
   safeConnections,
@@ -261,10 +251,46 @@ import { createSecretStore } from './secret-store.js'
 import { lanUrlOf, pickLanAddress, startLanProxy } from './lan-proxy.js'
 import { createRemoteAccessController } from './remote-access.js'
 import { DESKTOP_API_VERSION, DESKTOP_CAPABILITIES, parseDesktopRequest } from './desktop.js'
-import { checkCoreUpdate, downloadCoreTarball, extractCoreTarball, stagingExists, stagingStats } from './core-npm.js'
 import { writeElectronBinMarker } from './electron-bin.js'
 import { createStorageStats } from './storage-stats.js'
 import { createProfileBackups } from './profile-backups.js'
+import { readJson as readHttpJson, send as sendHttpResponse } from './routes/http.js'
+import { createSessionsRouter, executeSessionBatch, parseSshHomeKey, partitionSessionItemsByTarget, sshHomeKey } from './routes/sessions.js'
+import {
+  createRuntimeEnvService,
+  findSystemNode,
+  manualDshHomeCommand,
+  manualDshHomeMessage,
+  manualPathCommand,
+  manualPathMessage,
+  orderRuntimePaths,
+  parseNodeRange,
+  pathWithEntry,
+  profileStoreVersion,
+  withVersionBin,
+} from './services/runtime-env.js'
+import {
+  createSelfUpdateService,
+  isNewer,
+  latestRemoteFor,
+  launchWindowsInstaller,
+  MAC_APP_SWAP_SCRIPT,
+  macSignatureAllowsIncremental,
+  setShortcutIcon,
+} from './services/self-update.js'
+import { createProfilesService, initializedProfiles, rebaseLocalDeps, TEMPLATE_PROFILES } from './services/profiles.js'
+import { createConnectionsPrepareService } from './services/connections-prepare.js'
+import { createEnvironmentsOrchestrator, errorText, withEnvironmentVersions } from './services/environments-orchestrator.js'
+import {
+  createPluginsPacksService,
+  decodeProcessOutput,
+  describeFetchError as describeFetchErrorCore,
+  describePluginFailure,
+  PACK_INBOX_TTL,
+  PACK_MARKET_TTL,
+  packAssetOf,
+  pruneDanglingLinks,
+} from './services/plugins-packs.js'
 import { IN_ELECTRON, IS_LINUX, IS_MAC, IS_WINDOWS, LAUNCHER_NAME, MAC_APP_NAME, PACKAGED, RUNTIME_NODE, RUNTIME_NODE_ENV } from './platform.js'
 
 const execFileAsync = promisify(execFile)
@@ -275,8 +301,15 @@ writeElectronBinMarker({ coreDir: ROOT, execPath: process.execPath, inElectron: 
 let DATA = resolveDataDir()
 const PUBLIC = join(ROOT, 'public')
 let CONFIG = join(DATA, 'config.json')
-// 连接密码/私钥口令只以密文进 settings.json；密钥文件跟数据目录走。
-const connectionSecrets = createSecretStore({ keyFile: join(DATA, 'connection-key') })
+// 连接密码/私钥口令只以密文进 settings.json；密钥文件按当前 DATA 动态切换，避免改数据目录或重启后落到旧路径。
+let connectionSecretsCache = { dir: '', store: null }
+export function connectionSecretsStore() {
+  if (!connectionSecretsCache.store || connectionSecretsCache.dir !== DATA) {
+    const keyFile = join(DATA, 'connection-key')
+    connectionSecretsCache = { dir: DATA, store: { ...createSecretStore({ keyFile }), keyFile } }
+  }
+  return connectionSecretsCache.store
+}
 const PKG = '@deepseek-ai/dsh'
 /** 核心版本：读取规则见 app-version.js（源码运行时在 src/ 上一级，打包后在核心根）。 */
 const APP_VERSION = CORE_VERSION
@@ -905,22 +938,6 @@ function launchConnection() {
   return id ? CONNECTIONS.find((item) => item.id === id) || null : null
 }
 
-/** SSH 实例的 home 合成键；和页面的 sshHomeKeyOf 保持同一格式。 */
-function sshHomeKey(connectionId, home) {
-  return `ssh://${safeConnectionId(connectionId)}/${encodeURIComponent(String(home || '~/.dsh').trim() || '~/.dsh')}`
-}
-
-function parseSshHomeKey(key) {
-  const text = String(key || '')
-  if (!text.startsWith('ssh://')) return null
-  const rest = text.slice('ssh://'.length)
-  const slash = rest.indexOf('/')
-  if (slash < 0) return null
-  const id = safeConnectionId(rest.slice(0, slash))
-  if (!id) return null
-  try { return { connectionId: id, home: decodeURIComponent(rest.slice(slash + 1)) } } catch { return null }
-}
-
 /** 把一个启动项翻译成请求作用域；WSL / SSH 都在这里定连接、目录和用户。 */
 function presetScope(entry) {
   const backend = entry?.backend === 'ssh' ? 'ssh' : entry?.backend === 'wsl' ? 'wsl' : 'local'
@@ -975,10 +992,22 @@ function publicConnections() {
 
 /** 只在真正连接/测试时解密；解密失败按连接级错误报，不把信封内容带出去。 */
 function connectionSecretsFor(connection) {
+  const secrets = connectionSecretsStore()
   return {
-    password: connection.passwordSecret ? connectionSecrets.reveal(connection.passwordSecret) : '',
-    passphrase: connection.passphraseSecret ? connectionSecrets.reveal(connection.passphraseSecret) : '',
+    password: connection.passwordSecret ? secrets.reveal(connection.passwordSecret) : '',
+    passphrase: connection.passphraseSecret ? secrets.reveal(connection.passphraseSecret) : '',
   }
+}
+
+/** 异步路由与建链路径使用非阻塞解密，避免 Windows DPAPI 同步调用 PowerShell 卡住事件循环。 */
+async function connectionSecretsForAsync(connection) {
+  const secrets = connectionSecretsStore()
+  const reveal = typeof secrets.revealAsync === 'function' ? secrets.revealAsync : secrets.reveal
+  const [password, passphrase] = await Promise.all([
+    connection.passwordSecret ? reveal(connection.passwordSecret) : '',
+    connection.passphraseSecret ? reveal(connection.passphraseSecret) : '',
+  ])
+  return { password, passphrase }
 }
 
 /** 首次连上后把主机指纹写回连接；后续指纹不一致会在 ssh.js 里被拒绝。 */
@@ -1002,7 +1031,7 @@ async function withRemoteBackend(connection, fn) {
       await backend.disposeAndWait?.()
     }
   }
-  const backend = createSshBackend(connection, connectionSecretsFor(connection))
+  const backend = createSshBackend(connection, await connectionSecretsForAsync(connection))
   try {
     await backend.resolveIdentity()
     await rememberSshHostKey(connection, backend.hostKeyFingerprint)
@@ -1348,339 +1377,8 @@ function emit(event, data) {
  * 交互这段交给安装程序——它能显示自己在装什么、能在需要替换正在运行的文件时提示关闭，
  * 这些都是我们替它做只会做砸的部分。
  */
-// 下载好的安装包，等用户点「打开安装程序」再动手
-let stagedUpdate = null
-
-/**
- * 收拾上一轮更新在临时目录里留下的安装包。
- *
- * 装完之后我们已经被安装程序关掉了，没机会删；用户在完成页也可能干脆不勾「删除安装包」。
- * 所以留给下一次启动：只认自己下载时用的 `DSH-X-update-` 前缀，别处的安装包一律不碰。
- */
-function cleanStaleUpdates() {
-  let entries = []
-  try {
-    entries = readdirSync(tmpdir())
-  } catch {
-    return
-  }
-  for (const name of entries) {
-    if (!/^DSH-X-update-.+\.(?:exe|dmg)$/i.test(name)) continue
-    try {
-      unlinkSync(join(tmpdir(), name))
-      pushLog(`已清理上次的安装包 ${name}`)
-    } catch {
-      // 还被安装程序占着就随它去，下次启动再说
-    }
-  }
-}
-
-/** 安装包小于这个就肯定不对（错误页、被掐断的半截文件）。 */
-const SELF_UPDATE_MIN_BYTES = 5 * 1024 * 1024
-/** UDIF（.dmg）的尾部是一块 512 字节的 koly 块，开头四个字节就是魔数。 */
-const DMG_TRAILER_BYTES = 512
-const DMG_MAGIC = 'koly'
-
-/** 各平台的安装包：Windows 是 Inno 的 PE 安装程序，macOS 是装着 DSH-X.app 的 dmg。 */
-const SELF_UPDATE_PACKAGE = IS_MAC
-  ? {
-    ext: 'dmg',
-    valid: (buffer) => buffer.subarray(buffer.length - DMG_TRAILER_BYTES, buffer.length - DMG_TRAILER_BYTES + DMG_MAGIC.length).toString('latin1') === DMG_MAGIC,
-  }
-  : { ext: 'exe', valid: (buffer) => buffer[0] === 0x4d && buffer[1] === 0x5a }
-
-/**
- * macOS 上自更新是「把正在跑的 .app 整个换掉」，所以必须真是从一个能写的 .app 里跑起来的。
- * 放在下载之前检查：别让用户等完上百 MB 才知道装不了。
- */
-function assertMacUpdatable() {
-  const bundle = fileManager.appBundle()
-  if (!bundle) throw new Error('从源码运行时不能自更新：请用 git pull 更新，或到发布页下载 dmg')
-  // 没挪进「应用程序」就直接打开的未签名应用会被 Gatekeeper 放到只读的随机路径里（App Translocation）
-  let writable = !bundle.includes('/AppTranslocation/')
-  try {
-    accessSync(dirname(bundle), fsConstants.W_OK)
-  } catch {
-    writable = false
-  }
-  if (!writable) throw new Error(`没有权限替换 ${bundle}：请先把 DSH-X 拖进「应用程序」文件夹，从那里打开后再更新`)
-  return bundle
-}
-
-/**
- * mac 的增量更新只换 Resources/app，换完必须重签整个 .app。
- * 只有 ad-hoc / 未签名的包能安全地用 ad-hoc 重签；固定证书签名的包重签会破坏公证，
- * 直接让用户走完整安装包。返回 { ok, identity } 或 { ok: false, reason, error }。
- */
-export function macSignatureAllowsIncremental(text) {
-  const output = String(text || '')
-  if (/Signature=adhoc/.test(output)) return { ok: true, identity: '-' }
-  if (/not signed at all/.test(output)) return { ok: true, identity: '-' }
-  return { ok: false, reason: 'signed', error: '当前包使用固定证书签名，增量更新会破坏签名，请用完整安装包' }
-}
-
-/** URL 的主机名，只用于日志（解析不了就原样返回）。 */
-function safeHost(url) {
-  try {
-    return new URL(url).host
-  } catch {
-    return String(url)
-  }
-}
-
-/**
- * 第一步：下载 + 校验。进度通过 selfUpdate 事件推给页面。
- * 下载在服务端进行，页面关掉更新弹窗也不影响；已经下过就直接复用。
- */
-let selfDownloadInFlight = false
-async function downloadSelfUpdate() {
-  if (selfDownloadInFlight) throw new Error('更新正在下载，请稍候')
-  if (stagedUpdate) return { latest: stagedUpdate.latest, file: stagedUpdate.file, staged: true }
-  selfDownloadInFlight = true
-  try {
-    return await downloadSelfUpdateOnce()
-  } finally {
-    selfDownloadInFlight = false
-  }
-}
-
-async function downloadSelfUpdateOnce() {
-  if (IS_MAC) assertMacUpdatable()
-  const info = await checkSelfUpdate()
-  const target = join(tmpdir(), `DSH-X-update-${info.latest || 'latest'}.${SELF_UPDATE_PACKAGE.ext}`)
-  pushLog(`下载更新${info.latest ? ` ${info.latest}` : ''}…`)
-
-  // 按下载源展开成待试列表：选了「国内加速」先走镜像前缀，直连放最后兜底。
-  // GitHub 在国内经常直接连不上，直连失败就换镜像重来（同一个文件，只是换个入口）。
-  const candidates = updateUrlCandidates(info.url, UPDATE_SOURCE)
-  let res = null
-  let lastError = null
-  for (const [index, url] of candidates.entries()) {
-    try {
-      if (index > 0) pushLog(`上一个源没成功，改用 ${safeHost(url)} 重试`)
-      const attempt = await netFetch(url, { redirect: 'follow', signal: AbortSignal.timeout(10 * 60 * 1000) })
-      if (!attempt.ok) throw new Error(`HTTP ${attempt.status}`)
-      res = attempt
-      break
-    } catch (error) {
-      lastError = error
-    }
-  }
-  if (!res) {
-    const hint = UPDATE_SOURCE === 'mirror' ? '' : '；可以在设置页把「下载源」改成「镜像源」再试'
-    throw new Error(`下载失败：${describeFetchError(lastError, info.url)}${hint}`)
-  }
-  const total = Number(res.headers.get('content-length') || 0)
-  const chunks = []
-  let got = 0
-  let shown = -1
-  for await (const chunk of res.body) {
-    chunks.push(chunk)
-    got += chunk.length
-    emit('selfUpdate', { phase: 'download', done: got, total })
-    if (total) {
-      const pct = Math.floor((got / total) * 100)
-      if (pct >= shown + 10) {
-        shown = pct
-        pushLog(`已下载 ${pct}%`)
-      }
-    }
-  }
-  const buffer = Buffer.concat(chunks)
-  // 只认本平台的安装包格式：拿到的更可能是错误页、或者被掐断的半截文件
-  if (buffer.length < SELF_UPDATE_MIN_BYTES || !SELF_UPDATE_PACKAGE.valid(buffer)) {
-    throw new Error(`下载到的不是安装包（${buffer.length} 字节）`)
-  }
-  await writeFile(target, buffer)
-  stagedUpdate = { latest: info.latest, file: target }
-  pushLog(`更新已就绪：${target}（${(buffer.length / 1048576).toFixed(1)} MB），等用户确认后安装`)
-  emit('selfUpdate', { phase: 'ready', latest: info.latest })
-  return { latest: info.latest, file: target }
-}
-
-/** Windows GUI 安装包独立于启动器运行；新日志有内容才说明安装引擎已开始执行。 */
-export function launchWindowsInstaller(file, logFile, { timeoutMs = 15000 } = {}) {
-  // 每次尝试都从空日志开始，不能把上次更新留下的日志当作这次已启动。
-  try { unlinkSync(logFile) } catch (error) { if (error.code !== 'ENOENT') throw error }
-  const child = spawn(file, ['/silent', `/log=${logFile}`], {
-    cwd: dirname(file),
-    detached: true,
-    stdio: 'ignore',
-    // GUI 安装器会显示更新进度；隐藏窗口会让用户误以为更新没有开始。
-    windowsHide: false,
-  })
-  return new Promise((resolve, reject) => {
-    let timer
-    let settled = false
-    const deadline = Date.now() + timeoutMs
-    const finish = (error) => {
-      if (settled) return
-      settled = true
-      clearTimeout(timer)
-      child.removeListener('exit', onExit)
-      child.unref()
-      if (error) reject(error)
-      else resolve({ pid: child.pid, logFile })
-    }
-    const hasLog = () => {
-      try { return statSync(logFile).size > 0 } catch { return false }
-    }
-    const onExit = (code, signal) => {
-      if ((code === 0 || code === 3010) && hasLog()) finish()
-      else finish(new Error(`安装程序在开始安装前退出（${signal || `退出码 ${code}`}）。日志：${logFile}`))
-    }
-    const check = () => {
-      if (settled) return
-      if (hasLog()) return finish()
-      if (Date.now() >= deadline) {
-        return finish(new Error(`安装程序尚未开始安装，启动器将保持运行。请检查安装程序是否被挂起或拦截。日志：${logFile}`))
-      }
-      timer = setTimeout(check, 100)
-    }
-    child.once('error', (error) => finish(new Error(`安装程序无法启动：${error.message}。日志：${logFile}`)))
-    child.once('exit', onExit)
-    child.once('spawn', check)
-  })
-}
-
-/**
- * 打开安装程序（静默）然后把自己关掉——等价于 VS Code 的「重启并更新」。
- *
- * 为什么要 `/silent`：不静默时，只要还有程序占着要替换的文件，安装程序的 Restart Manager
- * 那一步就会停在「以下应用程序正在使用将由安装程序更新的文件」这一页，让用户在「自动关闭
- * 应用程序」和「不要关闭应用程序」之间选一下。`CloseApplications=force` 去不掉这一页——
- * 官方文档写得很清楚，force 只决定关的时候用不用强制，问还是要问。而静默模式下文档明确写着
- * Setup「always close and restart such applications」，也就是直接关、不问。
- *
- * 退场之前等安装引擎写出新日志：进程名出现在任务列表里不代表它已经执行，Suspended 的
- * 进程也能被 tasklist 找到。没有就绪证据时保留启动器，给用户看到错误和日志位置。
- *
- * 我们自己也退，是为了让 dsh 走正常收尾（而不是被 Restart Manager 直接结束），顺带把浏览器
- * 里开着的页面收掉。
- */
-async function installSelfUpdate() {
-  const staged = stagedUpdate
-  if (!staged || !existsSync(staged.file)) throw new Error('更新包还没下载好')
-  if (IS_MAC) return installMacUpdate(staged)
-  const logFile = join(tmpdir(), `DSH-X-install-${process.pid}-${randomBytes(6).toString('hex')}.log`)
-  // 直接拉起 GUI 安装包，不再绕 PowerShell / ShellExecute；独立 argv 可原样传递中文、空格和单引号。
-  // 兼容层保持原样，不人为设置 __COMPAT_LAYER，避免干扰 Inno 的双进程引擎。
-  const installer = await launchWindowsInstaller(staged.file, logFile)
-  pushLog(`安装程序已开始安装：${basename(staged.file)}（PID ${installer.pid}），日志：${logFile}`)
-  return finishSelfUpdate(staged)
-}
-
-/** 安装已经交出去了：通知页面，先让响应发出去，再停 dsh、退出。 */
-function finishSelfUpdate(staged) {
-  emit('selfUpdate', { phase: 'install', latest: staged.latest })
-  // 此时安装目录里已经没有属于我们的进程占着文件了
-  setTimeout(() => {
-    shutdown().finally(() => host.exit(0))
-  }, 900)
-  return { latest: staged.latest, file: staged.file }
-}
-
-/** 等外壳退出的上限：它卡住也照样换（macOS 允许替换正在运行的包），总比永远不装强。 */
-const MAC_SWAP_WAIT_TICKS = 150
-const MAC_SWAP_TICK_SECONDS = 0.2
-
-/**
- * 换包助手：等外壳和我们都退出，把旧包挪开、新包挪到原位，再打开新版。
- * 新包就在旧包旁边（同一个卷），两次 mv 都只是改名；第二步失败就把旧包挪回去。
- * 参数：$1 外壳 pid，$2 我们的 pid，$3 旧包路径，$4 新包路径。
- */
-const MAC_SWAP_SCRIPT = `
-for pid in "$1" "$2"; do
-  n=0
-  while kill -0 "$pid" 2>/dev/null && [ "$n" -lt ${MAC_SWAP_WAIT_TICKS} ]; do sleep ${MAC_SWAP_TICK_SECONDS}; n=$((n + 1)); done
-done
-rm -rf "$3.old"
-mv "$3" "$3.old" || { echo "move old app failed"; open "$3"; exit 1; }
-if mv "$4" "$3"; then rm -rf "$3.old"; else echo "move new app failed"; mv "$3.old" "$3"; fi
-open "$3"
-`
-
-/**
- * mac 应用层增量更新的落地助手：等启动器退出 → 备份 Resources/app → 换上新目录 →
- * 重签整个 .app → open 重启 → 等启动标记；没等到就回滚、重签、重开旧版。
- * 参数：$1 父进程 pid，$2 app 目录，$3 暂存目录，$4 .app 包，$5 日志，
- *       $6 启动标记，$7 备份目录，$8 签名身份（- 表示 ad-hoc）。
- */
-export const MAC_APP_SWAP_SCRIPT = `
-pid=$1; app=$2; staged=$3; bundle=$4; logfile=$5; marker=$6; backup=$7; identity=$8
-log() { echo "[$(date '+%Y-%m-%dT%H:%M:%S')] $*" >>"$logfile" 2>/dev/null; }
-sign() { codesign --force --deep --sign "$identity" "$bundle" >>"$logfile" 2>&1; }
-n=0
-while kill -0 "$pid" 2>/dev/null && [ "$n" -lt 450 ]; do sleep 0.2; n=$((n + 1)); done
-if kill -0 "$pid" 2>/dev/null; then log "父进程 90 秒内没有退出，放弃更新（暂存目录保留，下次可重试）"; exit 1; fi
-rm -f "$marker"
-log "替换 $app"
-rm -rf "$backup"
-if ! mv "$app" "$backup" 2>>"$logfile"; then log "备份失败，放弃更新"; exit 1; fi
-if ! mv "$staged" "$app" 2>>"$logfile"; then log "换入失败，回滚"; mv "$backup" "$app"; open "$bundle"; exit 1; fi
-if ! sign; then
-  log "重新签名失败，回滚"
-  rm -rf "$app"
-  mv "$backup" "$app"
-  sign
-  open "$bundle"
-  exit 1
-fi
-# 包内容变了，旧包的隔离属性会让 Gatekeeper 再拦一次；内容已按签名清单逐个校验过
-xattr -dr com.apple.quarantine "$bundle" >/dev/null 2>&1
-open "$bundle"
-n=0
-while [ "$n" -lt 225 ]; do
-  if [ -f "$marker" ]; then log "新版本启动成功，更新完成"; rm -rf "$backup"; exit 0; fi
-  sleep 0.2; n=$((n + 1))
-done
-log "新版本 45 秒内没有启动成功，开始回滚"
-pkill -f "^$bundle/Contents/MacOS/" >/dev/null 2>&1
-sleep 1
-rm -rf "$app"
-mv "$backup" "$app"
-sign
-open "$bundle"
-exit 1
-`
-
-/**
- * macOS：挂上 dmg，把新的 DSH-X.app 拷到旧包旁边，再交给换包助手，然后自己退出。
- *
- * 拷贝在退出之前做完：挂载、拷贝任何一步出错都还能留在原地报错；真正换包必须等我们退出，
- * 所以交给一个 detached 的 sh（setsid 之后不随我们一起被收掉）。
- */
-async function installMacUpdate(staged) {
-  const bundle = assertMacUpdatable()
-  const next = join(dirname(bundle), `.${basename(bundle)}.update`)
-  const mount = mkdtempSync(join(tmpdir(), 'DSH-X-mount-'))
-  pushLog(`挂载更新包 ${basename(staged.file)}`)
-  await execFileAsync('hdiutil', ['attach', '-nobrowse', '-readonly', '-noautoopen', '-mountpoint', mount, staged.file])
-  try {
-    const source = join(mount, MAC_APP_NAME)
-    if (!existsSync(join(source, 'Contents', 'MacOS', LAUNCHER_NAME))) throw new Error(`更新包里没有 ${MAC_APP_NAME}`)
-    await rm(next, { recursive: true, force: true })
-    // ditto 保留权限、符号链接和扩展属性，是拷 .app 的标准做法（cp -R 会弄丢签名需要的东西）
-    await execFileAsync('ditto', [source, next])
-  } finally {
-    await execFileAsync('hdiutil', ['detach', '-quiet', mount])
-      .catch(() => execFileAsync('hdiutil', ['detach', '-force', '-quiet', mount]))
-      .catch((error) => pushLog(`卸载更新包失败：${error?.message || error}`))
-    await rm(mount, { recursive: true, force: true }).catch(() => {})
-  }
-
-  const logFd = openSync(join(tmpdir(), 'DSH-X-install.log'), 'w')
-  // 外壳（Contents/MacOS/DSH）要等它退出才能换包。Electron 外壳和服务是同一个进程，
-  // 父进程是 launchd，等父进程只会白白耗满超时——直接等自己这个进程退出。
-  const shellPid = IN_ELECTRON ? process.pid : process.ppid
-  spawn('/bin/sh', ['-c', MAC_SWAP_SCRIPT, 'dsh-x-update', String(shellPid), String(process.pid), bundle, next], {
-    detached: true,
-    stdio: ['ignore', logFd, logFd],
-  }).unref()
-  closeSync(logFd)
-  pushLog(`新版本已就位，退出后替换 ${bundle}`)
-  return finishSelfUpdate(staged)
-}
+// 自更新安装包下载/校验/安装与 macOS 换包逻辑已收拢至 services/self-update.js（见下方 selfUpdateService 装配）。
+export { launchWindowsInstaller, MAC_APP_SWAP_SCRIPT, macSignatureAllowsIncremental }
 
 /**
  * 退出前的收尾：停掉跑着的 dsh，再通知开着的页面（浏览器里那些）自己关掉。
@@ -2463,7 +2161,7 @@ function trayLaunches() {
   return rows.map((row) => {
     const key = JSON.stringify([row.home, row.version, row.profile])
     const pending = trayActions.get(key)
-    const viewId = internalTabTarget({ ...row, backend: row.home.startsWith('wsl://') ? 'wsl' : 'local' }).id
+    const viewId = internalTabTarget({ ...row, backend: row.preset?.backend || backendFromHomeKey(row.home) }).id
     return { ...row, key, instanceId: key, viewId, status: pending?.status || row.proc?.status || 'stopped', busy: Boolean(pending), installed: row.preset?.backend === 'wsl' || row.preset?.backend === 'ssh' ? true : versions.includes(row.version), target: row.proc ? internalTabTarget(row.proc, row.name) : null }
   })
 }
@@ -2893,1681 +2591,84 @@ async function recordLaunchUseNow(launchId, version) {
 }
 
 // ---- 环境（Environment）：DSH 版本 + 插件清单；Profile 只留配置与数据 ----
-// 规则都在 environments.js，这里只管落地：读写 profile 目录、装依赖、和启动项双写。
-// dsh 只认 profile 目录，所以环境只能在启动前由启动器写进目录（设计稿「怎么落到磁盘」）。
-
-const errorText = (error) => (error instanceof Error ? error.message : String(error))
-
-// 环境页的写接口（三期都在这）：路径 → 处理函数。出错一律 400：坏包、过期的检查、不存在的环境、
-// 填错的版本号，都是请求本身的问题，页面拿 error 直接显示
-const ENVIRONMENT_ROUTES = Object.freeze({
-  '/api/environments/create': (body) => createEnvironmentNow(body),
-  '/api/environments/update': (body) => updateEnvironmentNow(body),
-  '/api/environments/remove': (body) => removeEnvironmentNow(body.id, { removeProfile: body.removeProfile === true }),
-  '/api/environments/plugins/add': (body) => addEnvironmentPluginNow(body.id, body.spec),
-  '/api/environments/plugins/remove': (body) => removeEnvironmentPluginNow(body.id, body.name),
-  '/api/environments/plugins/toggle': (body) => toggleEnvironmentPluginNow(body),
-  '/api/environments/plugins/updates': (body) => checkEnvironmentPluginUpdatesNow(body.id),
-  '/api/environments/plugins/upgrade': (body) => upgradeEnvironmentPluginsNow(body.id, body.name ? String(body.name) : ''),
-  '/api/environments/import/inspect': (body) => inspectEnvironmentImport(body),
-  '/api/environments/import': (body) => importEnvironmentNow(body),
-  '/api/environments/export': (body) => exportEnvironmentNow(body),
-  '/api/environments/updates': (body) => checkEnvironmentUpdatesNow(body),
-  '/api/environments/update/inspect': (body) => inspectEnvironmentUpdate(body),
-  '/api/environments/update/apply': (body) => applyEnvironmentUpdateNow(body),
-  '/api/environments/history/restore': (body) => restoreEnvironmentNow(body),
-})
-
-/**
- * 环境清单放在启动器自己的目录（settings.json 旁边），不放进可改的数据目录：数据目录在设置里
- * 一改，版本跟着搬，环境要是也跟着那个目录走，所有启动项当场就找不到自己的环境了。
- */
-function environmentStore() {
-  return new EnvironmentStore(join(APP_DIR, ENVIRONMENT.DIR), { defaultChannel: DEFAULT_UPDATE_CHANNEL, log: pushLog })
-}
-
-// 环境清单和收养记录（state.json）都是读改写，串成一条队列。和启动项那条队列嵌套时
-// 永远是「启动项在外、环境在内」，两条队列不会互相等。队列里不做联网的事（查 registry
-// 之类）：每次启动、保存启动项都要排这条队，网络一慢全都跟着卡。
-const withEnvironmentWrite = createWriteQueue()
-
-/** profile 目录的 package.json：原文（失败时按字节还原）+ 解析结果；没有或解析不了给 null。 */
-function readProfileManifest(home, profile) {
-  const file = join(home, 'profiles', profile, 'package.json')
-  try {
-    const text = readFileSync(file, 'utf8')
-    return { file, text, manifest: JSON.parse(text) }
-  } catch {
-    return null
-  }
-}
-
-function profileListIn(home, profile) {
-  const current = readProfileManifest(home, profile)
-  return current ? profilePluginList(current.manifest, dirname(current.file)) : null
-}
-
-/** 启动器认识的用户目录：默认目录、登记过的、启动项各自的、正在跑的实例的（按路径去重）。 */
-function knownHomes(settings) {
-  const homes = []
-  for (const home of [defaultHome(), ...safeDshHomes(settings.dshHomes), ...safeLaunchPresets(settings.launchPresets).map((entry) => entry.dshHome), ...instanceList().map((item) => item.home)]) {
-    // 远端实例的 home 是 wsl://发行版/路径、ssh://连接/路径 这种合成键，不是本机目录，不扫也不收养
-    if (home && !parseWslHomeKey(home) && !parseSshHomeKey(home) && !homes.some((item) => fileManager.samePath(item, home))) homes.push(home)
-  }
-  return homes
-}
-
-function scanProfileDirs(homes) {
-  return homes.flatMap((home) => initializedProfiles(join(home, 'profiles')).map((profile) => ({ home, profile, list: profileListIn(home, profile) })))
-}
-
-/**
- * 目录里的清单和上次写进去的不一样 = 有人在启动器之外改过（dsh 里装 / 删插件、旧版启动器、
- * dsh 命令行、同步引擎拉回来的清单）：把这份差别折算进当时写进去的那个环境，不提示、不丢。
- *
- * 不挂在实例退出事件上，而是在「要用到」的时候收：每次套用环境之前、启动时迁移、环境页取数据时。
- * 这样实例崩掉、启动器被强关、改动发生在启动器之外，都一样收得到；退出时再收一次只是重复。
- * @returns state 是否有变化（调用方负责写回）
- */
-function collectChangesNow(store, state, home, profile) {
-  const key = appliedKey(home, profile)
-  const record = state.applied[key]
-  // 正在换环境的目录（清单已写、依赖在装、记录还没更新）不能收：会把新环境的清单记进旧环境。
-  // 安全启动中的目录也不收：恢复档摘掉的第三方插件是临时的，收进去，共用这个环境的其他
-  // Profile 下次启动也会跟着丢插件。
-  if (!record || maintainingProfiles.has(key) || inRecovery(home, profile)) return false
-  const list = profileListIn(home, profile)
-  if (!list || samePluginList(record.list, list)) return false
-  const env = store.get(record.environment)
-  if (!env) {
-    delete state.applied[key]
-    return true
-  }
-  // 起不起网页（角色组件）是 Profile 的事，目录里换了不算插件改动
-  const folded = foldPluginChanges(env, withoutRoleBundles(record.list), withoutRoleBundles(list))
-  if (folded.changed) {
-    store.save(folded.env)
-    const { added, changed, removed } = folded.diff
-    pushLog(`[实例] 配置「${profile}」里的插件改动记进实例「${env.name}」：新增 ${Object.keys(added).length}，换版本 ${Object.keys(changed).length}，删除 ${removed.length}${isFollowing(env) ? '（本地增量）' : ''}`)
-  }
-  state.applied[key] = { environment: env.id, list }
-  return true
-}
-
-function collectProfileChanges(home, profile) {
-  return withEnvironmentWrite(() => {
-    const store = environmentStore()
-    const state = store.readState()
-    if (collectChangesNow(store, state, home, profile)) store.writeState(state)
-  })
-}
-
-/** 所有写过环境的目录各查一次；一个目录读坏了只记日志，不挡其他目录。 */
-function collectAllNow(store) {
-  const state = store.readState()
-  let changed = false
-  for (const key of Object.keys(state.applied)) {
-    const [home, profile] = key.split('\0')
-    try {
-      changed = collectChangesNow(store, state, home, profile) || changed
-    } catch (error) {
-      pushLog(`[实例] 读取配置「${profile}」的插件改动失败：${errorText(error)}`)
-    }
-  }
-  if (changed) store.writeState(state)
-}
-
-/** 环境页打开时用：插件页、dsh 里刚装的插件要立刻显示在环境里，不能等到实例停下。 */
-function collectAllProfileChanges() {
-  return withEnvironmentWrite(() => collectAllNow(environmentStore()))
-}
-
-function recordAppliedList(home, profile, environment, list) {
-  return withEnvironmentWrite(() => {
-    const store = environmentStore()
-    const state = store.readState()
-    state.applied[appliedKey(home, profile)] = { environment, list: { dependencies: list.dependencies, bundles: list.bundles } }
-    store.writeState(state)
-  })
-}
-
-/** 恢复档（安全启动）摘掉了第三方插件、还没还原：侧车里记着摘了什么，还原时删掉。 */
-function inRecovery(home, profile) {
-  return listPatchBackups(join(home, 'profiles', profile)).some((item) => item.dropped?.length)
-}
-
-/**
- * 模板 Profile 第一次由 dsh 建出来之后：把建好的清单记成这个环境的起点。之后在 dsh 里装的插件，
- * 下次启动前才折得进这个环境（没有起点就分不清哪些是新装的）。
- */
-function recordBaseline(home, profile, environment) {
-  return withEnvironmentWrite(() => {
-    const store = environmentStore()
-    const state = store.readState()
-    const key = appliedKey(home, profile)
-    const list = profileListIn(home, profile)
-    if (state.applied[key] || !list) return
-    state.applied[key] = { environment, list }
-    store.writeState(state)
-  })
-}
-
-/**
- * 目录里没有「写过哪个环境」的记录（dsh 命令行新建的、启动器之外拷来的）却装着环境里没有的第三方
- * 插件：覆盖之前先把它们收进环境，不然这些插件就哪儿都没有了（设计稿：不提示、不丢）。从这个目录
- * 收养过的环境还在，就折进那个环境；没有就按迁移的规则给这个目录生成一个。
- */
-function preserveUnrecordedProfile(home, profile, target) {
-  return withEnvironmentWrite(() => {
-    const store = environmentStore()
-    const state = store.readState()
-    const key = appliedKey(home, profile)
-    const list = profileListIn(home, profile)
-    if (state.applied[key] || !list) return
-    const extra = Object.keys(list.dependencies).filter((name) => !isOfficialPackage(name) && target.dependencies[name] !== list.dependencies[name])
-    if (!extra.length) return
-    const adopted = store.list().find((env) => env.adoptedFrom.some((item) => item.home === home && item.profile === profile))
-    if (adopted) {
-      state.applied[key] = { environment: adopted.id, list: effectiveList(adopted) }
-      collectChangesNow(store, state, home, profile)
-    } else {
-      const plan = planAdoption({ presets: [], profiles: [{ home, profile, list }], environments: store.list(), state, defaultHome: defaultHome(), defaultChannel: DEFAULT_UPDATE_CHANNEL })
-      for (const env of plan.environments) store.save(env)
-      Object.assign(state, plan.state)
-      for (const line of plan.log) pushLog(`[实例] ${line}`)
-    }
-    // 这次启动马上要写另一个环境进去，「写的是哪个」由套用之后再记
-    delete state.applied[key]
-    store.writeState(state)
-    pushLog(`[实例] 配置「${profile}」里有不在实例里的插件（${extra.join('、')}），覆盖前已收进实例`)
-  })
-}
-
-/**
- * 恢复档还原时把摘掉的插件追加在挂载顺序末尾；目录写着某个环境时，按那时记下的顺序放回去
- * （只调顺序、插件一样，不用重装依赖）。不然下一次收集会把「顺序变了」当成用户在 dsh 里调的。
- */
-function restoreRecordedOrder(home, profile) {
-  return withEnvironmentWrite(async () => {
-    const record = environmentStore().readState().applied[appliedKey(home, profile)]
-    const current = readProfileManifest(home, profile)
-    if (!record || !current) return
-    const list = profilePluginList(current.manifest, dirname(current.file))
-    const sameSet = list.bundles.length === record.list.bundles.length && list.bundles.every((name) => record.list.bundles.includes(name))
-    if (!sameSet || samePluginList(list, { ...list, bundles: record.list.bundles })) return
-    // 只改挂载顺序，依赖表一个字不动（相对路径的本地坐标原样留着）
-    const manifest = structuredClone(current.manifest)
-    manifest.dsh.profile.bundles = [...record.list.bundles]
-    await writeFile(current.file, `${JSON.stringify(manifest, null, 2)}\n`)
-  })
-}
-
-/** 这个目录上还在停的实例：等它们真退出再动清单和 node_modules（Windows 上文件还被占着）。 */
-async function waitStoppingInstances(home, profile) {
-  for (const proc of instanceList().filter((item) => item.profile === profile && fileManager.samePath(item.home, home) && item.status === 'stopping')) {
-    if (!(await waitExit(proc.child, STOP_EXIT_TIMEOUT_MS + STOP_KILL_GRACE_MS))) {
-      throw new Error(`配置「${profile}」上的 ${proc.version} 正在停止且尚未退出，请稍后再启动`)
-    }
-  }
-}
-
-/**
- * 双写：启动项上的 version / updateChannel 是环境的副本（环境才是准的）。旧版启动器只认启动项上的
- * 版本，版本不合法会整条丢掉启动项，所以这两个字段必须一直写着、写对。
- */
-function withEnvironmentVersions(presets, envs) {
-  return presets.map((preset) => {
-    const env = preset.environment ? envs.get(preset.environment) : null
-    if (!env) return preset
-    const { dshVersion, updateChannel } = effectivePlugins(env)
-    const next = { ...preset, version: dshVersion }
-    if (updateChannel === DEFAULT_UPDATE_CHANNEL) delete next.updateChannel
-    else next.updateChannel = updateChannel
-    return next
-  })
-}
-
-const presetsEqual = (left, right) => JSON.stringify(left) === JSON.stringify(right)
-
-/**
- * 收养没有环境的启动项（以及有清单、还没有环境的 profile 目录）。迁移和保存启动项共用这一份规则，
- * 见 environments.js 的 planAdoption。调用方要在两条写队列里。
- */
-function adoptNow(store, settings, presets, { scanAll = false } = {}) {
-  // 全量扫只在启动迁移时做；保存一条启动项只看它自己那个目录
-  const homes = scanAll ? knownHomes({ ...settings, launchPresets: presets }) : []
-  const profiles = scanAll
-    ? scanProfileDirs(homes)
-    : presets.map((entry) => ({ home: entry.dshHome || defaultHome(), profile: entry.profile })).map(({ home, profile }) => ({ home, profile, list: profileListIn(home, profile) }))
-  const state = store.readState()
-  const plan = planAdoption({
-    presets,
-    profiles,
-    environments: store.list(),
-    state,
-    packs: homes.flatMap((home) => readPackState(packDataDirFor(home)).packs.map((record) => ({ home, profile: record.profile, record }))),
-    defaultHome: defaultHome(),
-    defaultChannel: DEFAULT_UPDATE_CHANNEL,
-  })
-  // 一个环境写不进去不挡其他的：启动项先不挂那个环境，下次启动逐项发现时再收养。
-  for (const env of plan.environments) {
-    try {
-      store.save(env)
-    } catch (error) {
-      pushLog(`[实例] 保存实例「${env.name}」失败：${errorText(error)}`)
-    }
-  }
-  store.writeState(plan.state)
-  for (const line of plan.log) pushLog(`[实例] ${line}`)
-  const envs = new Map(store.list().map((env) => [env.id, env]))
-  const bound = plan.presets.map((entry) => {
-    if (!entry.environment || envs.has(entry.environment)) return entry
-    const { environment, ...rest } = entry
-    return rest
-  })
-  return withEnvironmentVersions(bound, envs)
-}
-
-/**
- * 启动时的旧数据迁移：在管理页开始服务、自动启动项开跑之前做。只读清单、不装东西、不联网，
- * 所以不拖慢启动。逐项发现逐项收养，重跑结果不变；失败的项写日志，下次启动再试。
- */
-async function migrateLegacyData() {
-  await withLaunchPresetWrite(() => withEnvironmentWrite(async () => {
-    const store = environmentStore()
-    const settings = await loadSettings()
-    const presets = safeLaunchPresets(settings.launchPresets)
-    // 先收在启动器之外发生的插件改动（旧版启动器、dsh 命令行、同步），再收养。
-    collectAllNow(store)
-    const next = adoptNow(store, settings, presets, { scanAll: true })
-    if (presetsEqual(next, presets)) return
-    if (await backupSettingsOnce(ENVIRONMENT.SETTINGS_BACKUP_SUFFIX)) pushLog(`[实例] 迁移前已备份 settings.json（${ENVIRONMENT.SETTINGS_BACKUP_SUFFIX}）`)
-    await saveSettings({ launchPresets: next })
-  }))
-}
-
-/**
- * 模板 profile 第一次启动前还没有目录：先用 dsh 自己的命令按模板建好，这次启动就能把实例的插件装进去。
- * 以前交给 dsh 启动时去建，第一次起来只有模板自带的插件，要到第二次启动才套上实例，看着像实例没生效。
- * 用 `dsh plugin version-exemptions`：dsh 的插件命令见到没初始化的 profile 会先按模板初始化（和启动时
- * loadProfile 用的是同一个 initProfile、同一份模板），这条只读豁免表、不起 pnpm，是最轻的一条。
- * 只认模板名：自定义名没有 package.json 时 dsh 拒绝启动，插件命令却会按默认模板建一个，等于替用户新建了配置。
- * @returns {Promise<boolean>} 目录建好了返回 true
- */
-async function initTemplateProfile(version, profile) {
-  if (!TEMPLATE_PROFILES.includes(profile) || !existsSync(binPath(version))) return false
-  pushLog(`[实例] 配置「${profile}」还没初始化，先按模板建好，这次启动就套用实例`)
-  // 老版本 dsh 没有这条命令会当成 pnpm 命令报错；目录建没建好以读到的清单为准，建不好调用方退回老路
-  await runPluginCommand(version, ['version-exemptions'], 'dsh plugin version-exemptions', { profile })
-    .catch((error) => pushLog(`[实例] 按模板初始化配置「${profile}」失败：${errorText(error)}`))
-  return Boolean(readProfileManifest(homeDir(), profile))
-}
-
-/**
- * 启动项启动前把它的环境写进 profile 目录：清单一样就直接起，不一样才重写并装一次依赖。
- * 装失败按字节还原清单和锁文件、再把依赖装回去——只还原清单的话，清单换回来了、node_modules
- * 还是半截，dsh 照样起来但插件全没加载，用户看不出原因（第 0 步验证里见过）。
- * @returns {{baseline: string} | undefined} 目录没能提前建好时返回环境 id：启动成功后要记下起点
- */
-async function applyLaunchEnvironment(version, profile) {
-  const launchId = launchScope.getStore()?.launchId
-  // 远端启动项的 profile 在 WSL / SSH 主机上，本机写不进去；保存时也不给它们挂环境
-  if (!launchId || launchIsRemote()) return undefined
-  const preset = safeLaunchPresets(loadSettingsSync().launchPresets).find((item) => item.id === launchId)
-  if (!preset?.environment || preset.profile !== profile) return undefined
-  const home = homeDir()
-  if (!readProfileManifest(home, profile) && !(await initTemplateProfile(version, profile))) {
-    // 提前建不了（版本没装、不是模板名、dsh 命令失败）：让 dsh 启动时按模板建好，起来以后把建好的清单记成起点。
-    pushLog(`[实例] 配置「${profile}」还没初始化，这次先由 dsh 按模板建好，下次启动再套用实例`)
-    return { baseline: preset.environment }
-  }
-  if (inRecovery(home, profile)) {
-    // 安全启动就是为了摘掉第三方插件把 dsh 救起来，这时再把环境写回去等于白救
-    pushLog(`[实例] 配置「${profile}」处在安全启动状态，这次不套用实例；还原补丁层后恢复`)
-    return undefined
-  }
-  await waitStoppingInstances(home, profile)
-  await collectProfileChanges(home, profile)
-  const env = environmentStore().get(preset.environment)
-  if (!env) throw new Error(`启动项「${preset.name}」用的实例已不存在，请编辑启动项重新选择实例`)
-  await preserveUnrecordedProfile(home, profile, effectiveList(env))
-  const current = readProfileManifest(home, profile)
-  const list = profilePluginList(current.manifest, dirname(current.file))
-  const target = listForProfile(effectiveList(env), list)
-  const same = samePluginList(list, target)
-  // 还在停的上面已经等它们退出了；剩下的才是真在用这个目录的
-  const sharing = instanceList().filter((proc) => proc.profile === profile && fileManager.samePath(proc.home, home) && proc.status !== 'stopping')
-  if (sharing.length && !same) {
-    throw new Error(`配置「${profile}」正在被插件清单不同的实例使用（${sharing.map((proc) => proc.version).join('、')}）。同一个配置同时只能跑插件清单相同的实例：先停掉它，或给这个启动项换一个配置`)
-  }
-  if (same) {
-    // 已经有实例在这个目录上跑：目录继续记在它那个环境名下，之后在 dsh 里装的插件才不会记错环境
-    if (!sharing.length) await recordAppliedList(home, profile, env.id, list)
-    return undefined
-  }
-  // 版本没装时不装依赖：dsh plugin 命令要用这个版本跑，下面 startNow 会报「未安装」。
-  if (!existsSync(binPath(version))) return undefined
-  const key = profileKey(profile)
-  if (pluginBusy || syncRunning || maintainingProfiles.has(key)) throw new Error('正在修改插件，等操作结束再启动')
-  // 「回到这次启动前」的快照要拍换环境之前的样子（startWithRepair 里那次拍的已经是换过的了）
-  await snapshotProfileConfig(profile).catch((error) => pushLog(`[备份] 配置 ${profile} 快照失败：${errorText(error)}`))
-  pushLog(`[实例] 把实例「${env.name}」的插件清单写进配置「${profile}」，安装依赖…`)
-  pluginBusy = true
-  maintainingProfiles.add(key)
-  try {
-    await withProfileLock(profileDirOf(profile), async () => {
-      const lockFile = join(dirname(current.file), 'pnpm-lock.yaml')
-      const lockText = existsSync(lockFile) ? readFileSync(lockFile) : null
-      await writeFile(current.file, `${JSON.stringify(withPluginList(current.manifest, target), null, 2)}\n`)
-      try {
-        await runProfileInstall(version, { profile })
-      } catch (error) {
-        await writeFile(current.file, current.text)
-        if (lockText) await writeFile(lockFile, lockText)
-        else await rm(lockFile, { force: true })
-        const restored = await runProfileInstall(version, { profile }).then(() => true, () => false)
-        throw new Error(`套用实例「${env.name}」失败，已恢复配置「${profile}」原来的插件清单${restored ? '' : '（依赖没能装回原样，可能要在插件页重新安装依赖）'}：${errorText(error)}`)
-      }
-    })
-    // 记录要在清掉「正在改」标记之前写好：排在后面的收集看到的必须是新记录，不然会把新环境的
-    // 清单当成旧环境的改动折进去
-    await recordAppliedList(home, profile, env.id, target)
-  } finally {
-    pluginBusy = false
-    maintainingProfiles.delete(key)
-    emitPluginProgress(null)
-  }
-  pluginUpdateCache.at = 0
-  pushLog(`[实例] 配置「${profile}」已换成实例「${env.name}」的插件清单`)
-  return undefined
-}
-
-/** 计算实例关联的本地参考配置（优先已写入的参考目录，其次绑定它的本机启动项，最后回退默认 web）。 */
-function environmentTargetProfile(store, env, presets = safeLaunchPresets(loadSettingsSync().launchPresets)) {
-  const ref = referenceProfile(store, env)
-  if (ref) return { home: ref.home, profile: ref.profile, dir: ref.dir }
-  const firstPreset = presets.find((entry) => entry.environment === env.id && !ENVIRONMENT.REMOTE_BACKENDS.includes(entry.backend))
-  const home = firstPreset?.dshHome || defaultHome()
-  const profile = firstPreset?.profile || 'web'
-  return { home, profile, dir: join(home, 'profiles', safeProfile(profile)) }
-}
-
-/** 环境页的数据：生效的插件清单 + 哪些启动项在用 + 当前写在哪些 profile 目录里。 */
-async function environmentsPayload() {
-  await collectAllProfileChanges().catch((error) => pushLog(`[实例] 收集插件改动失败：${errorText(error)}`))
-  const store = environmentStore()
-  const state = store.readState()
-  const stored = loadSettingsSync()
-  const lang = stored.lang === 'en' ? 'en' : 'zh'
-  const presets = safeLaunchPresets(stored.launchPresets)
-  const marketSources = safePluginMarketSources(stored.pluginMarketSources)
-  const cachedMarketIcons = pluginMarketClientInstance?.cachedIcons?.(marketSources) || {}
-  const environments = store.list()
-  return {
-    environments: environments.map((env) => {
-      const list = effectivePlugins(env)
-      const following = isFollowing(env)
-      const local = new Set([...Object.keys(env.delta.dependencies), ...env.delta.bundlesAdded])
-      const usedPresets = presets.filter((entry) => entry.environment === env.id)
-      const target = environmentTargetProfile(store, env, presets)
-      const refPlugins = existsSync(join(target.dir, 'package.json')) ? listPlugins(target.dir, { lang }).plugins : []
-      const refPluginMap = new Map(refPlugins.map((item) => [item.name, item]))
-      return {
-        id: env.id,
-        name: env.name,
-        description: env.description || '',
-        packVersion: env.packVersion || '',
-        dshVersion: list.dshVersion,
-        updateChannel: list.updateChannel,
-        following,
-        source: env.source,
-        plugins: Object.entries(list.dependencies).map(([name, spec]) => {
-          const official = isOfficialPackage(name)
-          const localParsed = localSpecPath(spec)
-          const localSpec = localParsed !== null
-          const localDirPath = localSpec ? (isAbsolute(localParsed.path) ? localParsed.path : resolve(target.dir, localParsed.path)) : ''
-          const refItem = refPluginMap.get(name)
-          const refMeta = refItem && (refItem.description || refItem.title || refItem.icon) ? refItem : null
-          const directMeta = localSpec
-            ? readPluginPackageMeta(localDirPath, lang)
-            : (!refMeta ? readPluginPackageMeta(join(target.dir, 'node_modules', name), lang) : {})
-          const pkgMeta = {
-            title: refMeta?.title || directMeta.title || '',
-            description: refMeta?.description || directMeta.description || '',
-            icon: refMeta?.icon || directMeta.icon || '',
-          }
-          const icon = pkgMeta.icon || cachedMarketIcons[name] || ''
-          const enabled = official ? true
-            : refItem ? (refItem.toggleable ? refItem.enabled : list.bundles.includes(name))
-            : list.bundles.includes(name)
-          return {
-            name, spec,
-            ...(pkgMeta.title ? { title: pkgMeta.title } : {}),
-            ...(pkgMeta.description ? { description: pkgMeta.description } : {}),
-            ...(icon ? { icon } : {}),
-            bundle: list.bundles.includes(name),
-            enabled,
-            official,
-            local: localSpec,
-            upgradable: !official && !localSpec && isExactVersion(spec),
-            offline: Boolean(env.files[name]),
-            origin: local.has(name) ? ENVIRONMENT.PLUGIN_ORIGIN.LOCAL : ENVIRONMENT.PLUGIN_ORIGIN.UPSTREAM,
-          }
-        }),
-        bundles: list.bundles,
-        delta: following ? {
-          dshVersion: env.delta.dshVersion,
-          added: Object.keys(env.delta.dependencies).filter((name) => !Object.hasOwn(env.base.dependencies, name)),
-          changed: Object.keys(env.delta.dependencies).filter((name) => Object.hasOwn(env.base.dependencies, name)),
-          removed: env.delta.removed,
-        } : null,
-        usedBy: usedPresets.map((entry) => ({ id: entry.id, name: entry.name })),
-        targetProfile: target.profile,
-        targetHome: target.home,
-        // 更新前存下的旧清单（新到旧），环境页「切回之前的版本」用
-        history: store.history(env.id),
-        applied: Object.entries(state.applied).filter(([, record]) => record.environment === env.id).map(([key]) => {
-          const [home, profile] = key.split('\0')
-          return { home, profile }
-        }),
-      }
-    }),
-    // 页面输入框的上限跟着服务端的校验走，不在页面里另写一份
-    limits: { nameMax: ENVIRONMENT.NAME_MAX },
-    // 导出框不填版本号时服务端用的那个（页面拿它当占位提示）
-    defaults: { packVersion: ENVIRONMENT_PACK.DEFAULT_PACK_VERSION },
-    // 随安装包发的配方：环境页上列成内置环境的卡片，导入一次就是一个普通环境
-    builtin: builtinRecipes().map((recipe) => ({
-      name: recipe.name,
-      displayName: recipe.displayName,
-      description: recipe.description,
-      version: recipe.version,
-      imported: environments.some((env) => env.source?.kind === ENVIRONMENT.SOURCE_KIND.BUILTIN && env.source.packId === recipe.name),
-    })),
-  }
-}
-
-function requireEnvironment(store, id) {
-  const env = store.get(safeEnvironmentId(id))
-  if (!env) throw new Error('这个实例已不存在，请刷新后重试')
-  return env
-}
-
-/**
- * 环境改了版本：所有用它的启动项跟着改副本（双写，见 withEnvironmentVersions）。
- * 先写启动项、成功了调用方再存环境：会让两条启动项撞到同一个实例时整个改动不生效。
- * @throws 改完会有启动项撞上时
- */
-async function syncPresetVersions(store, changed) {
-  const envs = new Map(store.list().map((env) => [env.id, env]))
-  envs.set(changed.id, changed)
-  const config = await loadConfig()
-  const orphansBefore = new Set(unmatchedInstances())
-  await saveSettings((current) => {
-    const presets = safeLaunchPresets(current.launchPresets)
-    const next = withEnvironmentVersions(presets, envs)
-    assertEntriesApart(presets, next, config)
-    return presetsEqual(next, presets) ? {} : { launchPresets: next }
-  })
-  // 实例页换版本走的是这条，和编辑弹窗一样要把旧版本那份停掉（见 stopInstancesOrphanedBy）
-  await stopInstancesOrphanedBy(orphansBefore)
-}
-
-/**
- * 复制一个环境：离线文件也拷一份到副本自己的 files/，坐标跟着换过去——不然删掉原环境，
- * 副本里指着原目录的离线插件就装不上了。
- */
-function duplicateWithFiles(store, source, { id, name }) {
-  const copy = duplicateEnvironment(source, { id, name })
-  const from = store.filesDir(source.id)
-  if (!existsSync(from)) return copy
-  const to = store.filesDir(id)
-  cpSync(from, to, { recursive: true })
-  return withMovedFiles(copy, from, to)
-}
-
-/** 新建：空环境（只有官方组件，跟新建 Profile 用同一份默认挂载）或复制已有环境。 */
-function createEnvironmentNow(body) {
-  return withEnvironmentWrite(async () => {
-    const store = environmentStore()
-    const name = safeEnvironmentName(body.name)
-    const taken = new Set(store.list().map((env) => env.id))
-    const id = newEnvironmentId(name, taken)
-    const env = body.from
-      ? duplicateWithFiles(store, requireEnvironment(store, body.from), { id, name })
-      : createEnvironment({
-        id, name,
-        dshVersion: body.dshVersion ?? ENVIRONMENT.AUTO_VERSION,
-        updateChannel: body.updateChannel ? safeUpdateChannel(body.updateChannel) : DEFAULT_UPDATE_CHANNEL,
-        list: { dependencies: {}, bundles: [...PROFILE_SKELETON_BUNDLES] },
-        defaultChannel: DEFAULT_UPDATE_CHANNEL,
-      })
-    const saved = store.save(env)
-    pushLog(`[实例] 已创建实例「${saved.name}」`)
-    return { ok: true, environment: saved }
-  })
-}
-
-/** 改名字 / DSH 版本；版本变了要同步所有启动项上的副本（说明和版本号在导出时填，见 exportEnvironmentNow）。 */
-function updateEnvironmentNow(body) {
-  return withLaunchPresetWrite(() => withEnvironmentWrite(async () => {
-    const store = environmentStore()
-    let env = requireEnvironment(store, body.id)
-    if (body.name !== undefined) env = { ...env, name: safeEnvironmentName(body.name) }
-    const before = environmentVersionKey(env)
-    if (body.dshVersion !== undefined || body.updateChannel !== undefined) {
-      const current = effectivePlugins(env)
-      env = setEnvironmentVersion(env, body.dshVersion ?? current.dshVersion, body.updateChannel === undefined ? current.updateChannel : safeUpdateChannel(body.updateChannel))
-    }
-    const next = { ...env, updatedAt: new Date().toISOString() }
-    if (environmentVersionKey(next) !== before) await syncPresetVersions(store, next)
-    const saved = store.save(next)
-    const effective = effectivePlugins(saved)
-    await emitState()
-    return {
-      ok: true,
-      environment: {
-        ...saved,
-        dshVersion: effective.dshVersion,
-        updateChannel: effective.updateChannel,
-      },
-    }
-  }))
-}
-
-function removeEnvironmentNow(id, { removeProfile = false } = {}) {
-  // 两条队列都排：和保存启动项并发时，不能让启动项刚绑上一个正在删的环境
-  return withLaunchPresetWrite(() => withEnvironmentWrite(async () => {
-    const store = environmentStore()
-    const env = requireEnvironment(store, id)
-    const allPresets = safeLaunchPresets(loadSettingsSync().launchPresets)
-    const users = allPresets.filter((entry) => entry.environment === env.id)
-    if (users.length) throw new Error(`还有启动项在用这个实例：${users.map((entry) => entry.name).join('、')}，先给它们换一个实例`)
-    const state = store.readState()
-    const candidates = []
-    const seenTargets = new Set()
-    const addCandidate = (home, profile) => {
-      const clean = String(profile || '').trim()
-      if (!clean || clean.toLowerCase() === 'web') return
-      const targetHome = home || defaultHome()
-      const targetProfile = safeProfile(clean)
-      const key = `${targetHome}\0${targetProfile}`
-      if (seenTargets.has(key)) return
-      seenTargets.add(key)
-      candidates.push({ home: targetHome, profile: targetProfile })
-    }
-    for (const [key, record] of Object.entries(state.applied)) {
-      if (record.environment === env.id) {
-        if (removeProfile) {
-          const [home, profile] = key.split('\0')
-          addCandidate(home, profile)
-        }
-        delete state.applied[key]
-      }
-    }
-    for (const [key, link] of Object.entries(state.links)) {
-      if (link.environment === env.id) {
-        if (removeProfile && link.profile) addCandidate(link.home, link.profile)
-        delete state.links[key]
-      }
-    }
-    if (removeProfile) {
-      for (const item of env.adoptedFrom || []) addCandidate(item.home, item.profile)
-      if (env.reference?.profile) addCandidate(env.reference.home, env.reference.profile)
-    }
-    // 从 profile 收养来的环境删了就是不要了：下次启动的迁移别再按那个目录把它生成回来
-    if (env.id.startsWith(ENVIRONMENT.ADOPTED_PREFIX) && !state.dismissed.includes(env.id)) state.dismissed.push(env.id)
-    store.writeState(state)
-    store.remove(env.id)
-    const removedDirs = []
-    if (removeProfile && candidates.length) {
-      const remainingEnvs = store.list()
-      const activeProcs = instanceList()
-      for (const { home, profile } of candidates) {
-        const usedByPreset = allPresets.some((entry) => !ENVIRONMENT.REMOTE_BACKENDS.includes(entry.backend) && entry.profile === profile && fileManager.samePath(entry.dshHome || defaultHome(), home))
-        const usedByEnv = remainingEnvs.some((other) => (
-          Object.entries(state.applied).some(([appliedKeyStr, rec]) => {
-            if (rec.environment !== other.id) return false
-            const [appliedHome, appliedProfile] = appliedKeyStr.split('\0')
-            return appliedProfile === profile && fileManager.samePath(appliedHome || defaultHome(), home)
-          })
-          || (other.adoptedFrom || []).some((item) => item.profile === profile && fileManager.samePath(item.home || defaultHome(), home))
-        ))
-        const running = activeProcs.some((proc) => proc.profile === profile && fileManager.samePath(proc.home || defaultHome(), home))
-        if (usedByPreset || usedByEnv || running) continue
-        const profileRoot = join(home, 'profiles', profile)
-        if (existsSync(profileRoot)) {
-          rmSync(profileRoot, { recursive: true, force: true })
-          removedDirs.push(profileRoot)
-        }
-        const skillsRoot = profileSkillsDir(home, profile)
-        if (existsSync(skillsRoot)) rmSync(skillsRoot, { recursive: true, force: true })
-      }
-    }
-    pushLog(removedDirs.length
-      ? `[实例] 已彻底删除实例「${env.name}」及配置目录（${removedDirs.join('、')}）`
-      : `[实例] 已删除实例「${env.name}」（配置目录里的插件不动，下次换实例启动时才会替换）`)
-    await emitState()
-    return { ok: true }
-  }))
-}
-
-/** 「名字@坐标」拆开：作用域包的名字自己带 @，要从第二个 @ 拆。 */
-function splitPluginSpec(input) {
-  const text = String(input ?? '').trim()
-  const at = text.indexOf('@', text.startsWith('@') ? 1 : 0)
-  return at > 0 ? { name: text.slice(0, at), spec: text.slice(at + 1).trim() } : { name: text, spec: '' }
-}
-
-/**
- * 环境只锁直接依赖（设计稿第 9 条）：npm 插件一律落成精确版本。不填版本 = 最新版，tag 和范围
- * 按 registry 解析成精确版本；github: / link: / file: 这类坐标原样记下（提交号和离线文件在导出时处理）。
- */
-async function resolvePluginSpec(input) {
-  const { name: rawName, spec } = splitPluginSpec(input)
-  const name = safePluginName(rawName)
-  // 环境会写进好几个 profile 目录，相对路径在每个目录里指的都不是同一处
-  const local = localSpecPath(spec)
-  if (local && !isAbsolute(local.path)) throw new Error('本地插件请写绝对路径（实例会写进不同的配置目录，相对路径在每个目录里指的地方都不一样）')
-  // 只有 npm 范围 / tag 要查 registry；精确版本、github、本地路径、别名这些原样记（分类和导出共用一份）
-  if (spec && exportKind(spec).kind !== EXPORT_KIND.NPM) return { name, spec }
-  return { name, spec: await publishedVersionFor(name, spec) }
-}
-
-/**
- * npm 上满足一个范围 / tag 的最高版本（空串 = latest）。加插件和导出环境钉版共用这一条规则。
- * @throws 查不到包或没有满足的版本
- */
-async function publishedVersionFor(name, spec = '') {
-  let found
-  try {
-    found = await listPackage(name, { force: true })
-  } catch (error) {
-    throw new Error(`查不到 ${name} 的版本：${errorText(error)}`)
-  }
-  const { versions, tags } = found
-  // 插件按 pnpm 的规则挑：范围不收预发布（DSH 版本那边才需要收，见 satisfiesRange）
-  const wanted = !spec ? (tags.latest || versions[0]) : tags[spec] || versions.find((version) => satisfiesRange(version, spec, { includePrerelease: false }))
-  if (!wanted) throw new Error(`${name} 没有满足「${spec || 'latest'}」的版本`)
-  return wanted
-}
-
-async function addEnvironmentPluginNow(id, input) {
-  requireEnvironment(environmentStore(), id)
-  // 查 registry 在队列外面做；进队列再现读一次环境，只做一次短的读改写
-  const { name, spec } = await resolvePluginSpec(input)
-  return withEnvironmentWrite(async () => {
-    const store = environmentStore()
-    const env = requireEnvironment(store, id)
-    const saved = store.save(setEnvironmentPlugin(env, name, spec))
-    pushLog(`[实例] 实例「${env.name}」加入 ${name}@${spec}（下次用它启动时安装）`)
-    return { ok: true, environment: saved, plugin: { name, spec } }
-  })
-}
-
-function removeEnvironmentPluginNow(id, name) {
-  return withEnvironmentWrite(async () => {
-    const store = environmentStore()
-    const env = requireEnvironment(store, id)
-    const saved = store.save(removeEnvironmentPlugin(env, safePluginName(name)))
-    pushLog(`[实例] 实例「${env.name}」移除 ${name}（下次用它启动时生效）`)
-    return { ok: true, environment: saved }
-  })
-}
-
-async function toggleEnvironmentPluginNow(body) {
-  const id = safeEnvironmentId(body.id)
-  const name = safePluginName(body.name)
-  if (isOfficialPackage(name)) throw new Error('官方组件不提供开关')
-  const enabled = body.enabled !== false
-  const store = environmentStore()
-  const env = requireEnvironment(store, id)
-  const list = effectivePlugins(env)
-  if (!Object.hasOwn(list.dependencies, name) && !list.bundles.includes(name)) {
-    throw new Error(`实例里没有 ${name}`)
-  }
-  const target = environmentTargetProfile(store, env)
-  if (existsSync(join(target.dir, 'package.json'))) {
-    const installed = listPlugins(target.dir).plugins.find((item) => item.name === name)
-    if (installed?.toggleable) {
-      await launchScope.run({ home: target.home }, () => editProfile(target.profile, () => setPluginEnabled(target.dir, name, enabled)))
-      if (enabled && !list.bundles.includes(name)) {
-        await withEnvironmentWrite(() => {
-          const current = requireEnvironment(store, id)
-          const before = effectivePlugins(current)
-          if (!before.bundles.includes(name)) {
-            const folded = foldPluginChanges(current, before, { ...before, bundles: [...before.bundles, name] })
-            if (folded.changed) store.save(folded.env)
-          }
-        })
-      }
-      pushLog(`[实例] 实例「${env.name}」插件 ${name} → ${enabled ? '启用' : '禁用'}`)
-      return { ok: true, enabled }
-    }
-  }
-  await withEnvironmentWrite(() => {
-    const current = requireEnvironment(store, id)
-    const before = effectivePlugins(current)
-    const nextBundles = enabled
-      ? (before.bundles.includes(name) ? before.bundles : [...before.bundles, name])
-      : before.bundles.filter((item) => item !== name)
-    const folded = foldPluginChanges(current, before, { ...before, bundles: nextBundles })
-    if (folded.changed) store.save(folded.env)
-  })
-  pushLog(`[实例] 实例「${env.name}」插件 ${name} → ${enabled ? '启用' : '禁用'}`)
-  return { ok: true, enabled }
-}
-
-/**
- * 查实例里的 npm 插件在远端有没有新版本（官方组件和非精确版本号跳过），供检查更新与按需升级共用。
- */
-async function checkEnvironmentPluginUpdates(current, only = '') {
-  const names = Object.keys(current).filter((name) => (!only || name === only) && !isOfficialPackage(name) && isExactVersion(current[name]))
-  if (only && !names.length) throw new Error(`${only} 不是实例里可以升级的 npm 插件`)
-  const found = []
-  const failed = []
-  const updates = {}
-  for (const name of names) {
-    try {
-      const { tags, versions } = await listPackage(name, { force: true })
-      const latest = tags.latest || versions[0] || current[name]
-      const available = Boolean(latest) && cmpVer(parseVer(latest), parseVer(current[name])) > 0
-      updates[name] = { current: current[name], latest, available }
-      if (available) found.push({ name, from: current[name], to: latest })
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      failed.push({ name, error: message })
-      updates[name] = { current: current[name], latest: '', available: false, error: message }
-    }
-  }
-  return { names, updates, found, failed }
-}
-
-/** 主动检查实例里各插件的新版本：走 registry 实时查询，并把结果返回给详情页标记。 */
-async function checkEnvironmentPluginUpdatesNow(id) {
-  const current = effectivePlugins(requireEnvironment(environmentStore(), id)).dependencies
-  const { names, updates, failed } = await checkEnvironmentPluginUpdates(current)
-  return { ok: true, id, updates, checkedCount: names.length, failed }
-}
-
-/**
- * 升级：npm 插件查最新版（官方组件和非 npm 坐标跳过），单个查不到不挡其他的。
- * 查版本在队列外；写的时候只升「查的时候是什么版本、现在还是那个版本」的，中间被改过的不动。
- */
-async function upgradeEnvironmentPluginsNow(id, only = '') {
-  const current = effectivePlugins(requireEnvironment(environmentStore(), id)).dependencies
-  const { found, failed } = await checkEnvironmentPluginUpdates(current, only)
-  return withEnvironmentWrite(async () => {
-    const store = environmentStore()
-    let env = requireEnvironment(store, id)
-    const now = effectivePlugins(env).dependencies
-    const upgraded = found.filter((item) => now[item.name] === item.from)
-    // bundle: false = 挂载状态保持原样（只进依赖表的插件升级后也不会被顺手挂上）
-    for (const item of upgraded) env = setEnvironmentPlugin(env, item.name, item.to, { bundle: false })
-    const saved = upgraded.length ? store.save(env) : env
-    if (upgraded.length) pushLog(`[实例] 实例「${env.name}」升级 ${upgraded.map((item) => `${item.name} ${item.from} → ${item.to}`).join('、')}`)
-    return { ok: true, environment: saved, upgraded, failed }
-  })
-}
-
-/** Profile 改名后，收养记录和「写在哪个目录」的记录跟着改，不然下次启动会把它当成新目录。 */
-function renameProfileInEnvironments(home, from, to) {
-  return withEnvironmentWrite(() => {
-    const store = environmentStore()
-    const state = store.readState()
-    const before = appliedKey(home, from)
-    if (state.applied[before]) {
-      state.applied[appliedKey(home, to)] = state.applied[before]
-      delete state.applied[before]
-      store.writeState(state)
-    }
-    for (const env of store.list()) {
-      if (!env.adoptedFrom.some((item) => item.home === home && item.profile === from)) continue
-      store.save({ ...env, adoptedFrom: env.adoptedFrom.map((item) => (item.home === home && item.profile === from ? { ...item, profile: to } : item)) })
-    }
-  })
-}
-
-/** Profile 删掉了：忘掉「这个目录里写的是哪个环境」，以及指着它的启动项链接（环境本身留着）。 */
-function forgetProfileInEnvironments(home, profile) {
-  return withEnvironmentWrite(() => {
-    const store = environmentStore()
-    const state = store.readState()
-    delete state.applied[appliedKey(home, profile)]
-    for (const [id, link] of Object.entries(state.links)) if (link.home === home && link.profile === profile) delete state.links[id]
-    store.writeState(state)
-  })
-}
-
-/** 启动项删掉了：它的链接也删，不然同一个 id 的默认启动项被重新补出来时会接回老环境。 */
-function forgetLaunchLinks(ids) {
-  return withEnvironmentWrite(() => {
-    const store = environmentStore()
-    const state = store.readState()
-    for (const id of ids) delete state.links[id]
-    store.writeState(state)
-  })
-}
-
-// ---- 环境文件：导入 / 导出（设计稿「环境文件」，第二期）----
-// 规则在 environment-pack.js（清单形状、DSH 版本怎么挑、github 钉提交、离线文件核对），
-// 这里管副作用：开来源、装 DSH、npm pack 本地插件、落离线文件、把配置写进 Profile。
-
-// 导入检查和上游更新检查共用 packInspectCache（下载的包都在 inbox，过期一起清），用 kind 区分是哪种检查
-const ENVIRONMENT_INSPECT = Object.freeze({ IMPORT: 'environment-import', UPDATE: 'environment-update' })
-// 导入框只认实例文件（含导出的仓库目录）和 GitHub 仓库：直链看不出出处、也跟随不了上游；
-// 实例市场先撤下，以后单独做。上游更新那条路不经过这里，市场来的旧实例照样能检查更新。
-const IMPORT_SOURCE_KINDS = new Set([ENVIRONMENT.SOURCE_KIND.FILE, ENVIRONMENT.SOURCE_KIND.DIR, ENVIRONMENT.SOURCE_KIND.GITHUB])
-// 页面按原文查英文翻译，改字要同步 index.html 的字典
-const IMPORT_SOURCE_ERROR = Object.freeze({
-  UNKNOWN: '找不到这个实例文件，也认不出是 GitHub 仓库：给文件路径，或者 owner/repo',
-  LINK: '只能从实例文件或 GitHub 仓库导入：下载链接请先下载成文件，或者填它的 GitHub 仓库（owner/repo）',
-})
-
-/** 随安装包发的环境配方：packs/ 下每个带 manifest.json 的目录（设计稿：两份内置配方变成内置环境）。 */
-function builtinRecipes() {
-  const root = join(ROOT, 'packs')
-  let names = []
-  try {
-    names = readdirSync(root, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort()
-  } catch {
-    return []
-  }
-  return names.flatMap((name) => {
-    try {
-      const manifest = JSON.parse(readFileSync(join(root, name, ENVIRONMENT_PACK.MANIFEST_FILE), 'utf8'))
-      return [{
-        path: join(root, name),
-        name: String(manifest.name || name),
-        displayName: localized(manifest.displayName, LANG) || String(manifest.name || name),
-        version: String(manifest.version || ''),
-        description: localized(manifest.description, LANG),
-      }]
-    } catch {
-      return [] // 不是配方目录
-    }
-  })
-}
-
-/** 市场条目 → 来源：带上它的 GitHub 仓库，导入后才能跟随上游。 */
-function marketPackSource(entry) {
-  const repo = marketRepository(entry)
-  return {
-    kind: ENVIRONMENT.SOURCE_KIND.MARKET,
-    id: String(entry.id || ''),
-    url: String(entry.downloadUrl || ''),
-    sha256: String(entry.sha256 || ''),
-    size: Number(entry.size) || 0,
-    name: String(entry.name || ''),
-    repo: repo ? `${repo.owner}/${repo.repo}` : '',
-  }
-}
-
-/** 请求体 → 来源：内置配方，或用户给的实例文件 / GitHub 仓库（见 IMPORT_SOURCE_KINDS）。 */
-function environmentImportSource(body) {
-  if (body.builtin) {
-    const recipe = builtinRecipes().find((item) => item.name === String(body.builtin))
-    if (!recipe) throw new Error('没有这个内置实例')
-    return { kind: ENVIRONMENT.SOURCE_KIND.BUILTIN, path: recipe.path, value: `内置：${recipe.displayName}` }
-  }
-  let source
-  // parsePackSource 的报错还在教人贴链接（整合包那条老路也用它），导入这里换成只说文件和仓库的
-  try { source = parsePackSource(String(body.source || '')) } catch { throw new Error(IMPORT_SOURCE_ERROR.UNKNOWN) }
-  if (!IMPORT_SOURCE_KINDS.has(source.kind)) throw new Error(IMPORT_SOURCE_ERROR.LINK)
-  return source
-}
-
-/** 检查过的包重新读一遍（导入那一步要离线文件的内容和配置，检查时没把它们留在内存里）。 */
-async function reopenPack(file) {
-  return statSync(file).isDirectory() ? parsePackDir(file) : parsePackArchive(await readFile(file))
-}
-
-/** 清掉过期的检查结果：和 inbox 里的临时文件同一个寿命。 */
-function prunePackInspectCache(now = Date.now()) {
-  for (const [token, entry] of packInspectCache) {
-    if (now - entry.at > PACK_INBOX_TTL) packInspectCache.delete(token)
-  }
-}
-
-/**
- * 取走一次检查结果（取走就不在了：同一次检查连点两下确认，只会导入一次）。
- * @returns 检查结果，或 null（过期、不存在、不是这种检查）
- */
-function claimInspect(token, kind) {
-  const entry = token ? packInspectCache.get(token) : null
-  if (entry?.kind !== kind || !existsSync(entry.file)) return null
-  packInspectCache.delete(token)
-  return entry
-}
-
-/**
- * 凭 token 取走一次检查，重新读包、核对检查之后没被换过，再交给 fn 落地（导入和上游更新共用）。
- * fn 没成功（DSH 装失败、Profile 正忙……）就把检查放回去：用户直接再点一次，不用重新检查。
- * @param messages {stale: 检查过期时的话, changed: 包被换过时的话}
- * @param fn ({cached, pack, preview}) => 结果；preview = 检查时那份（DSH 版本、钉好的插件）+ 重新读出的 imported
- */
-async function withClaimedInspect(token, kind, messages, fn) {
-  const cached = claimInspect(token, kind)
-  if (!cached) throw new Error(messages.stale)
-  let done = false
-  try {
-    if (cached.preview.errors.length) throw new Error(cached.preview.errors.join('；'))
-    const pack = await reopenPack(cached.file)
-    const imported = environmentFromPack(pack)
-    if (importFingerprint(imported) !== cached.fingerprint) throw new Error(messages.changed)
-    const result = await fn({ cached, pack, preview: { ...cached.preview, imported } })
-    done = true
-    return result
-  } finally {
-    if (!done) packInspectCache.set(token, cached)
-  }
-}
-
-/** 这个 DSH 版本本机有没有（auto 跟着已装的版本走，算有）。 */
-function dshInstalled(version) {
-  return version === ENVIRONMENT.AUTO_VERSION || existsSync(binPath(version))
-}
-
-/** 环境要用的 DSH 本机没有就先装上（几百 MB，要联网：别在环境的写队列里调）。 */
-async function ensureEnvironmentDsh(version, label) {
-  if (dshInstalled(version)) return
-  pushLog(`[实例] ${label}要 DSH ${version}，本机没有，先装上`)
-  await install(version)
-}
-
-/**
- * 导入要用的 DSH 版本（规则见 environment-pack.js 的 pickDshVersion）。本机已有合适的就不联网；
- * 包里没写版本时跟随最新版本，和启动项的 auto 同义。
- * @returns {{version: string, installed: boolean, wanted: string}}
- * @throws 没有满足范围的版本，或本机没有、远端列表又取不到
- */
-async function importDshVersion(wanted) {
-  const range = String(wanted || '').trim()
-  if (!range) return { version: ENVIRONMENT.AUTO_VERSION, installed: true, wanted: '' }
-  const installed = listedVersions(await loadConfig()).filter((version) => existsSync(binPath(version)))
-  const local = pickDshVersion(range, { installed })
-  if (local && (local.installed || isExactVersion(range))) return { ...local, wanted: range }
-  let published
-  try {
-    published = (await fetchRemote()).versions || []
-  } catch (error) {
-    throw new Error(`本机没有满足「${range}」的 DSH，取远端版本列表也失败了：${errorText(error)}`)
-  }
-  const picked = pickDshVersion(range, { installed, published })
-  if (!picked) throw new Error(`没有满足「${range}」的 DSH 版本`)
-  return { ...picked, wanted: range }
-}
-
-/** 导入的 npm 范围 / tag 钉成此刻 npm 上满足的最高版本（环境里记的是精确版本）；查不到的原样留着并说明。 */
-async function pinnedImportList(list, warnings) {
-  const pinned = await Promise.all(Object.entries(list.dependencies).map(async ([name, spec]) => {
-    if (exportKind(spec).kind !== EXPORT_KIND.NPM) return [name, spec]
-    try {
-      return [name, await publishedVersionFor(name, spec)]
-    } catch (error) {
-      warnings.push(`${name} 没能钉成精确版本（${errorText(error)}），先按 ${spec} 导入`)
-      return [name, spec]
-    }
-  }))
-  return { ...list, dependencies: Object.fromEntries(pinned) }
-}
-
-/** 包里决定导入结果的那部分：检查之后被换掉（本地文件改了、目录里的配方改了）就要重新检查。 */
-function importFingerprint(imported) {
-  return sha256(JSON.stringify({
-    list: imported.list,
-    dshVersion: imported.dshVersion,
-    offline: imported.offline.map((item) => [item.name, item.file, item.sha256]),
-    profileData: imported.profileData,
-  }))
-}
-
-/**
- * 检查一个包能不能导入成环境：要建的环境（npm 范围已钉成精确版本）、要装的 DSH、来源、问题与提醒。
- * fallbackRepo 见 environmentSource。
- */
-async function environmentImportPreview(pack, origin, { fallbackRepo = '' } = {}) {
-  const imported = environmentFromPack(pack)
-  const errors = [...imported.errors]
-  const warnings = [...imported.warnings]
-  let dsh = null
-  try {
-    dsh = await importDshVersion(imported.dshVersion)
-    if (!dsh.wanted) warnings.push('包里没写 DSH 版本：先跟随最新版本，导入后可以在实例页钉一个版本')
-  } catch (error) {
-    errors.push(errorText(error))
-  }
-  const list = await pinnedImportList(imported.list, warnings)
-  return { imported, list, dsh, source: environmentSource(origin, imported, { fallbackRepo }), errors, warnings }
-}
-
-/** 页面上列出来的离线文件：它们是可执行代码，比 npm 更难追溯（设计稿「风险」），确认前要让人看到。 */
-function offlineSummary(offline) {
-  return offline.map((item) => ({ name: item.name, file: item.file, sha256: item.sha256, bytes: item.data.length }))
-}
-
-/** 清单里记的离线文件：插件名 → {file, sha256}（文件本身在环境 files/ 下，位置见 offlineFilePath）。 */
-function offlineRecords(offline) {
-  return Object.fromEntries(offline.map((item) => [item.name, { file: item.file, sha256: item.sha256 }]))
-}
-
-/**
- * 下载 / 打开一个环境文件、算出导入预览，记进检查缓存（确认那一步凭 token 取用，不用再下一次）。
- * 导入和上游更新共用。
- * @param options.label 进度条上显示的名字
- * @param options.kind ENVIRONMENT_INSPECT 的一种
- * @param options.extra 一起记进缓存的东西（上游更新记下是哪个环境、检查时装的是哪一版）
- */
-async function inspectEnvironmentPack(source, { label, kind, fallbackRepo = '', extra = {} }) {
-  packProgressName = label
-  emitPackProgress({ phase: 'fetch', done: 0, total: 0 })
-  try {
-    const opened = await openPackSource(source, { onProgress: (state) => emitPackProgress(state) })
-    // 检查会往 inbox 落一份包，顺手清掉过期的：一次会话里检查很多个也不会把磁盘堆满
-    void prunePackInbox()
-    prunePackInspectCache()
-    const preview = await environmentImportPreview(opened.pack, opened.origin, { fallbackRepo })
-    // 记下检查时看到的东西：确认时用这一份（DSH 版本、钉好的插件），包被换过就拒绝
-    packInspectCache.set(opened.token, {
-      ...extra,
-      kind, file: opened.file, source: opened.source, at: Date.now(),
-      fingerprint: importFingerprint(preview.imported),
-      preview: { list: preview.list, dsh: preview.dsh, source: preview.source, errors: preview.errors },
-    })
-    return { opened, preview }
-  } finally {
-    packProgressName = ''
-    emitPackProgress(null)
-  }
-}
-
-/** 页面上的导入预览。离线文件单独列出来（见 offlineSummary）。 */
-function environmentImportPayload(token, opened, preview) {
-  const { imported, list, dsh, source } = preview
-  return {
-    ok: preview.errors.length === 0,
-    token,
-    bytes: opened.bytes || opened.pack.bytes || 0,
-    environment: {
-      name: imported.name,
-      packId: imported.packId,
-      packVersion: imported.packVersion,
-      description: imported.description,
-      dshVersion: dsh?.version || '',
-      dshWanted: dsh ? dsh.wanted : String(imported.dshVersion || ''),
-      dshInstalled: Boolean(dsh?.installed),
-      plugins: Object.entries(list.dependencies).map(([name, spec]) => ({
-        name, spec,
-        bundle: list.bundles.includes(name),
-        official: isOfficialPackage(name),
-        offline: Boolean(offlineSpecFile(spec)),
-        local: isLocalSpec(spec) && !offlineSpecFile(spec),
-      })),
-      bundles: list.bundles,
-      offline: offlineSummary(imported.offline),
-      source,
-    },
-    profileData: { ...imported.profileData, available: hasProfileData(imported.profileData) },
-    profiles: listProfiles(),
-    errors: preview.errors,
-    warnings: preview.warnings,
-  }
-}
-
-async function inspectEnvironmentImport(body) {
-  const label = String(body.source || body.builtin || '')
-  const { opened, preview } = await inspectEnvironmentPack(environmentImportSource(body), { label, kind: ENVIRONMENT_INSPECT.IMPORT })
-  pushLog(`[实例] 检查实例文件：${preview.imported.name} ${preview.imported.packVersion || ''}（${Object.keys(preview.list.dependencies).length} 个依赖、${preview.imported.offline.length} 个离线文件）${preview.errors.length ? '，有问题' : ''}`)
-  return environmentImportPayload(opened.token, opened, preview)
-}
-
-/** 包里的离线文件落进环境的 files/（位置见 offlineFilePath）；返回清单里要记的那份（offlineRecords）。 */
-function writeOfflineFiles(filesDir, offline) {
-  for (const item of offline) {
-    const file = offlineFilePath(filesDir, item)
-    mkdirSync(dirname(file), { recursive: true })
-    writeFileSync(file, item.data)
-  }
-  return offlineRecords(offline)
-}
-
-/** 落地一个导入的环境：离线文件先写进环境自己的 files/，坐标换成那里的绝对路径，再存清单。 */
-function saveImportedEnvironment(name, { imported, list, dsh, source }) {
-  const store = environmentStore()
-  const id = newEnvironmentId(name, new Set(store.list().map((env) => env.id)))
-  const filesDir = store.filesDir(id)
-  try {
-    const files = writeOfflineFiles(filesDir, imported.offline)
-    const env = createEnvironment({
-      id, name, source,
-      dshVersion: dsh.version,
-      description: imported.description,
-      list: withOfflinePaths(list, imported.offline, filesDir),
-      defaultChannel: DEFAULT_UPDATE_CHANNEL,
-    })
-    return store.save({
-      ...env,
-      ...(imported.packVersion ? { packVersion: imported.packVersion } : {}),
-      files,
-    })
-  } catch (error) {
-    // 半截的环境目录（离线文件写了、清单没存）留着会在列表里读坏一次，直接删掉
-    rmSync(store.dir(id), { recursive: true, force: true })
-    throw error
-  }
-}
-
-/**
- * 包里的配置写进选的 Profile：走 packs.js 现成的写入 + 备份 + 回滚，记成一条只导配置、能撤销的安装记录
- * （设计稿第 10 条：默认不导，勾了才导）。插件清单不碰，那是环境的事。
- */
-function importProfileConfig(pack, profile, source) {
-  const config = configOnlyPack(pack)
-  return withIdleProfile(profile, async () => {
-    const plan = planConfigInstall(config, { home: homeDir(), profile })
-    if (!plan.ok) throw new Error(plan.errors.join('；'))
-    const records = readPackState(packDataDir()).packs.filter((item) => item.profile === profile)
-    const previousRecord = records.find((item) => sameInstall(item, { name: config.fields.name, profile, configOnly: true }))
-    // 撤销靠按顺序还原备份：中间夹了别的包再重导，会把后来那次的配置一起冲掉
-    if (previousRecord && previousRecord !== records.at(-1)) throw new Error('这个包的配置之后又导入过别的包，先撤销后面那次再重导')
-    const result = await applyInstall(plan, { home: homeDir(), dataDir: packDataDir(), pack: config, source, previousRecord, log: pushLog })
-    rememberPack(packDataDir(), result.record)
-    return { profile, files: plan.writes.length }
-  })
-}
-
-/**
- * 确认导入：（需要时）装 DSH → 建环境 → （勾了的话）配置写进 Profile。用的是检查时那份结果：
- * 用户看过的 DSH 版本和插件版本就是装进去的版本。
- * DSH 装不上就整个不导：环境里记着一个装不上的版本，启动时才发现更糟。配置导入排在最后，
- * 失败不撤环境（环境本身已经完整），把原因带回页面。
- */
-async function importEnvironmentNow(body) {
-  return withClaimedInspect(String(body.token || ''), ENVIRONMENT_INSPECT.IMPORT, {
-    stale: '这次检查已经过期，重新选择实例文件再试',
-    changed: '实例文件在检查之后变了，重新检查一次再导入',
-  }, async ({ cached, pack, preview }) => {
-    const { imported } = preview
-    const configProfile = body.profile ? safeProfile(String(body.profile)) : ''
-    if (configProfile) {
-      if (!hasProfileData(imported.profileData)) throw new Error('这个包里没有能导进配置的配置')
-      // 先判掉，别装完几百 MB 的 DSH 才发现 Profile 正被占着
-      const busy = profileBusyReason(homeDir(), configProfile)
-      if (busy) throw new Error(busy)
-    }
-    const name = safeEnvironmentName(String(body.name || imported.name || ENVIRONMENT_PACK.FALLBACK_NAME).trim().slice(0, ENVIRONMENT.NAME_MAX))
-    await ensureEnvironmentDsh(preview.dsh.version, `「${name}」`)
-    const environment = await withEnvironmentWrite(() => saveImportedEnvironment(name, preview))
-    pushLog(`[实例] 已导入实例「${environment.name}」（DSH ${preview.dsh.version}，${Object.keys(environment.base.dependencies).length} 个依赖${imported.offline.length ? `，${imported.offline.length} 个离线文件` : ''}${environment.source?.following ? `，跟随 ${environment.source.repo}` : ''}）`)
-    let config = null
-    if (configProfile) {
-      try {
-        config = await importProfileConfig(pack, configProfile, cached.source)
-        pushLog(`[实例] 包里的配置已写进配置「${configProfile}」（${config.files} 个文件，可以在配置页撤销）`)
-      } catch (error) {
-        config = { profile: configProfile, error: errorText(error) }
-        pushLog(`[实例] 配置写进配置「${configProfile}」失败：${config.error}`)
-      }
-    }
-    if (body.includeSkills === true && (!configProfile || !config?.error) && pack.home?.some((item) => typeof item.path === 'string' && item.path.startsWith('skills/'))) {
-      const skillProfile = configProfile || safeProfile(String(body.skillsProfile || 'web'))
-      const importedSkills = importSkillsFromPack(ensureProfileSkillsDir(homeDir(), skillProfile), pack)
-      if (importedSkills && skillProfile === PROFILE_NAME) syncProfileSkills(homeDir(), skillProfile)
-      if (importedSkills) pushLog(`[实例] 已把镜像里的技能写入配置「${skillProfile}」（${importedSkills} 个文件）`)
-    }
-    return { ok: true, environment, config }
-  })
-}
-
-/** 这个环境现在写在哪个 profile 目录里：导出时从那儿读实测版本和锁文件。优先清单和环境一致的那个。 */
-function referenceProfile(store, env) {
-  const list = effectivePlugins(env)
-  const records = Object.entries(store.readState().applied).filter(([, record]) => record.environment === env.id)
-  const [key] = records.find(([, record]) => samePluginList(record.list, list)) || records[0] || []
-  if (!key) return null
-  const [home, profile] = key.split('\0')
-  return { home, profile, dir: join(home, 'profiles', profile) }
-}
-
-/** auto 的环境导出时冻结成此刻会用的那个精确版本（设计稿「迁移生成规则」）。 */
-async function frozenDshVersion(list, reference) {
-  if (list.dshVersion !== ENVIRONMENT.AUTO_VERSION) return list.dshVersion
-  const entry = { version: ENVIRONMENT.AUTO_VERSION, updateChannel: list.updateChannel, profile: reference?.profile || '' }
-  const version = resolvePresetVersion(entry, reference?.home || homeDir(), await loadConfig())
-  if (!version) throw new Error('这个实例跟着最新版本走，但本机还没装这一类的 DSH：先装一个版本，或在实例里钉一个版本再导出')
-  return version
-}
-
-function readTextOrEmpty(file) {
-  try {
-    return readFileSync(file, 'utf8')
-  } catch {
-    return ''
-  }
-}
-
-/**
- * 本地插件 → 离线文件：目录按 npm pack 的规则打包（各打各的临时目录：@foo/bar 和 foo-bar 打出来的
- * tarball 同名）；现成的 tarball 直接带（导入过的离线文件沿用原名）。
- */
-async function offlineFileFor(ctx, name, kind, path) {
-  let data
-  let version = ''
-  if (kind === EXPORT_KIND.TARBALL) {
-    data = await readFile(path)
-  } else {
-    version = String(JSON.parse(readTextOrEmpty(join(path, ENVIRONMENT_PACK.PACKAGE_FILE)) || '{}').version || '')
-    data = await readFile(await packDirectory(path, mkdtempSync(join(ctx.scratch, 'pack-')), pushLog))
-  }
-  const digest = sha256(data)
-  const known = ctx.env.files[name]?.sha256 === digest && !ctx.taken.has(ctx.env.files[name].file) ? ctx.env.files[name].file : ''
-  const file = known || offlineFileName(name, VERSION_RE.test(version) ? version : '', digest, ctx.taken)
-  ctx.taken.add(file)
-  try {
-    const secrets = sensitiveTarballFiles(data)
-    if (secrets.length) ctx.warnings.push(`${name} 的离线文件里有像凭据的文件（${secrets.join('、')}）：确认过再发布`)
-  } catch {
-    ctx.warnings.push(`${name} 的离线文件读不开，没能检查里面有没有凭据`)
-  }
-  return { name, file, sha256: digest, data }
-}
-
-/** 本地坐标的路径：相对路径按这个环境写进去的那个 profile 目录算（pnpm 装的时候也是这么算的）。 */
-function localExportPath(path, reference) {
-  return isAbsolute(path) || !reference ? path : resolve(reference.dir, path)
-}
-
-/**
- * 一个直接依赖导出成什么（设计稿「直接依赖怎么钉」）：钉好的坐标，或 null（没带上，原因进 warnings）。
- * 打成离线文件的推进 ctx.offline。
- */
-async function exportDependency(ctx, name, spec) {
-  const { kind, path } = exportKind(spec)
-  const { reference, warnings } = ctx
-  if (kind === EXPORT_KIND.EXACT) return spec
-  if (kind === EXPORT_KIND.OTHER) {
-    if (isLocalSpec(spec)) warnings.push(`${name} 的坐标 ${spec} 是本机路径，别人那边装不上`)
-    else if (isFloatingSpec(spec)) warnings.push(`${name} 的坐标 ${spec} 没钉到具体版本 / 提交，按原样导出：别人装到的可能和你不一样`)
-    return spec
-  }
-  if (kind === EXPORT_KIND.NPM) {
-    const installed = reference ? installedVersion(reference.dir, name) : ''
-    if (installedSatisfies(installed, spec)) return installed
-    try {
-      return await publishedVersionFor(name, spec)
-    } catch (error) {
-      warnings.push(`${name} 没能钉成精确版本（${errorText(error)}），按 ${spec} 原样导出`)
-      return spec
-    }
-  }
-  if (kind === EXPORT_KIND.GITHUB) {
-    const pinned = pinnedGithubSpec(spec, ctx.lockText)
-    if (!pinned) warnings.push(`${name} 没能钉到提交（锁文件里找不到它装的那个提交），按 ${spec} 原样导出：别人装到的是那时的最新提交`)
-    return pinned || spec
-  }
-  if (ctx.exclude.has(name)) {
-    warnings.push(`${name} 是本地插件，这次没带离线文件，导出的实例里没有它`)
-    return null
-  }
-  const local = localExportPath(path, reference)
-  if (!existsSync(local)) {
-    warnings.push(`${name} 指向的 ${local} 已经不在了，导出的实例里没有它`)
-    return null
-  }
-  const item = await offlineFileFor(ctx, name, kind, local)
-  ctx.offline.push(item)
-  return `${ENVIRONMENT_PACK.OFFLINE_SPEC_PREFIX}${item.file}`
-}
-
-/**
- * 仓库目录模式要往里写的文件夹：空的，或者之前导出过的环境仓库。已经有别的 manifest.json
- * （网页项目、浏览器扩展……）就拒绝，免得覆盖别人的文件；在打包插件之前先判。
- * @returns 上次导出的清单原文（没有就是空串）
- */
-function repositoryManifest(dir) {
-  const manifestText = readTextOrEmpty(join(dir, ENVIRONMENT_PACK.MANIFEST_FILE))
-  if (!manifestText && !existsSync(join(dir, ENVIRONMENT_PACK.MANIFEST_FILE))) return ''
-  if (!isEnvironmentRepository(readTextOrEmpty(join(dir, ENVIRONMENT_PACK.MARKER_FILE)), manifestText)) {
-    throw new Error(`这个文件夹里已经有别的 ${ENVIRONMENT_PACK.MANIFEST_FILE}，不是之前导出的实例仓库：换一个空文件夹，或者选之前导出过的那个`)
-  }
-  return manifestText
-}
-
-/**
- * 仓库目录模式：清单、离线文件（和可选的 release 工作流）直接写进作者选的文件夹，提交、打 tag、
- * 推送都是作者的事。先写新文件，再按上次的清单删掉这次不要的离线文件——release 工作流会把整个
- * offline/ 打进包；不是上次清单里列的文件一律不碰。
- */
-async function writeEnvironmentRepository(dir, entries, { previousManifest, workflow, packName, warnings }) {
-  for (const entry of entries) {
-    const file = join(dir, entry.name)
-    await mkdir(dirname(file), { recursive: true })
-    await writeFile(file, entry.data)
-  }
-  const keep = new Set(entries.map((entry) => entry.name))
-  for (const file of declaredOfflineFiles(previousManifest)) {
-    if (!keep.has(`${ENVIRONMENT_PACK.OFFLINE_DIR}/${file}`)) await rm(join(dir, ENVIRONMENT_PACK.OFFLINE_DIR, file), { force: true })
-  }
-  if (!workflow) return
-  const workflowFile = join(dir, ENVIRONMENT_PACK.WORKFLOW_FILE)
-  // 作者可能改过工作流（换 runner、加步骤），已有的不覆盖
-  if (existsSync(workflowFile)) {
-    warnings.push(`${ENVIRONMENT_PACK.WORKFLOW_FILE} 已经在了，没有覆盖`)
-    return
-  }
-  await mkdir(dirname(workflowFile), { recursive: true })
-  await writeFile(workflowFile, releaseWorkflow(packName))
-}
-
-const BYTES_PER_MB = 1024 * 1024
-const megabytes = (bytes) => Math.ceil(bytes / BYTES_PER_MB)
-
-/**
- * 导出环境：只带 DSH 精确版本 + 插件清单 + 本地插件的离线文件（设计稿「导出只写」），
- * 不带补丁层、overrides、home、package.json 快照。
- */
-async function exportEnvironmentNow(body) {
-  const store = environmentStore()
-  const env = requireEnvironment(store, body.id)
-  const target = body.target === ENVIRONMENT_PACK.TARGET_DIRECTORY ? ENVIRONMENT_PACK.TARGET_DIRECTORY : ENVIRONMENT_PACK.TARGET_FILE
-  const name = String(body.name ?? '').trim().slice(0, ENVIRONMENT.NAME_MAX) || env.name
-  const version = String(body.version || '').trim() || env.packVersion || ENVIRONMENT_PACK.DEFAULT_PACK_VERSION
-  if (!ENVIRONMENT_PACK.PACK_VERSION_RE.test(version)) throw new Error('版本号只能用字母、数字和 . _ + - （不超过 24 个字符）')
-  const repo = String(body.repo || '').trim()
-  if (repo && !ENVIRONMENT.REPO_RE.test(repo)) throw new Error('仓库要写成 owner/repo')
-  const description = body.description === undefined ? env.description || '' : String(body.description).slice(0, ENVIRONMENT.DESCRIPTION_MAX)
-  const destination = String(body.path || '') || (target === ENVIRONMENT_PACK.TARGET_DIRECTORY
-    ? await pickDirectory()
-    : await pickPackFile({ save: true, defaultName: `${slugName(name, ENVIRONMENT_PACK.FALLBACK_NAME)}-${version}${PACK_SUFFIX}` }))
-  if (!destination) return { ok: false, canceled: true }
-  const previousManifest = target === ENVIRONMENT_PACK.TARGET_DIRECTORY ? repositoryManifest(destination) : ''
-
-  const list = effectivePlugins(env)
-  const reference = referenceProfile(store, env)
-  const warnings = []
-  const dshVersion = await frozenDshVersion(list, reference)
-  if (reference && existsSync(join(reference.dir, ENVIRONMENT_PACK.MARKET_PLUGIN_DIR))) {
-    warnings.push('dsh 里的插件市场插件自己装的插件不在 package.json 里，没有进这个实例文件')
-  }
-  const ctx = {
-    env, reference, warnings,
-    lockText: reference ? readTextOrEmpty(join(reference.dir, ENVIRONMENT_PACK.LOCK_FILE)) : '',
-    exclude: new Set(Array.isArray(body.exclude) ? body.exclude.map(String) : []),
-    scratch: mkdtempSync(join(tmpdir(), 'dsh-env-export-')),
-    offline: [],
-    taken: new Set(),
-  }
-  const dependencies = {}
-  try {
-    for (const [plugin, spec] of Object.entries(list.dependencies)) {
-      const pinned = await exportDependency(ctx, plugin, spec)
-      if (pinned) dependencies[plugin] = pinned
-    }
-  } finally {
-    rmSync(ctx.scratch, { recursive: true, force: true })
-  }
-  // 没带上的插件连挂载一起去掉；官方组件只在挂载顺序里、不在依赖表里，照留
-  const bundles = list.bundles.filter((plugin) => !Object.hasOwn(list.dependencies, plugin) || Object.hasOwn(dependencies, plugin))
-  const manifest = environmentManifest({
-    name, version, description, dshVersion, repo,
-    list: { dependencies, bundles },
-    offline: Object.fromEntries(ctx.offline.map((item) => [item.name, { file: `${ENVIRONMENT_PACK.OFFLINE_DIR}/${item.file}`, sha256: item.sha256 }])),
-  })
-  const entries = environmentEntries(manifest, ctx.offline)
-  const skillsSource = body.includeSkills === true ? (reference || environmentTargetProfile(store, env)) : null
-  const skillEntries = skillsSource ? exportSkillsEntries(ensureProfileSkillsDir(skillsSource.home, skillsSource.profile)) : []
-  if (skillEntries.length) entries.push(...skillEntries)
-  let bytes = 0
-  if (target === ENVIRONMENT_PACK.TARGET_FILE) {
-    const buffer = writeZip(entries)
-    // 超过导入上限的文件这个启动器自己都导不回来（parsePackArchive 拒收），别写出去
-    if (buffer.length > MAX_PACK_BYTES) throw new Error(`导出的实例文件有 ${megabytes(buffer.length)} MB，超过导入上限 ${megabytes(MAX_PACK_BYTES)} MB：少带几个离线文件再试`)
-    await writeFile(destination, buffer)
-    bytes = buffer.length
-  } else {
-    bytes = entries.reduce((total, entry) => total + Buffer.byteLength(entry.data), 0)
-    if (bytes > MAX_PACK_BYTES) warnings.push(`这些文件打成 release 包后约 ${megabytes(bytes)} MB，超过导入上限 ${megabytes(MAX_PACK_BYTES)} MB，别人导不进去：少带几个离线文件`)
-    await writeEnvironmentRepository(destination, entries, { previousManifest, workflow: body.workflow === true, packName: manifest.name, warnings })
-  }
-  lastExportPath = destination
-  // 导出时填的版本号和说明记回环境：下次导出从这里接着填
-  await withEnvironmentWrite(() => {
-    const latest = store.get(env.id)
-    if (latest) store.save({ ...latest, packVersion: version, description })
-  })
-  pushLog(`[实例] 已导出实例「${env.name}」→ ${destination}（DSH ${dshVersion}，${Object.keys(dependencies).length} 个依赖${ctx.offline.length ? `，${ctx.offline.length} 个离线文件` : ''}${skillEntries.length ? `，${skillEntries.length} 个技能文件` : ''}${warnings.length ? `，${warnings.length} 条提醒` : ''}）`)
-  return {
-    ok: true,
-    target,
-    path: destination,
-    bytes,
-    dshVersion,
-    plugins: Object.keys(dependencies).filter((plugin) => !isOfficialPackage(plugin)).length,
-    offline: ctx.offline.map((item) => item.name),
-    ...(skillEntries.length ? { skills: skillEntries.length } : {}),
-    warnings,
-  }
-}
-
-// ---- 跟随上游（设计稿「跟随上游」，第三期）----
-// 规则在 environment-upstream.js（哪个 release 算新版本、更新会改掉什么），换上游层、重放增量在
-// environments.js；这里管取 release / 市场索引、下载、装 DSH、存清单和备份。
-
-/** 每个仓库最近的 release，和市场索引同一个缓存时长（设计稿「默认」：检查结果缓存 10 分钟）。 */
-const upstreamReleaseCache = new Map()
+// 编排实现收在 services/environments-orchestrator.js；这里做状态注入并保留市场客户端实例句柄。
 let pluginMarketClientInstance = null
 let curatedPluginsClientInstance = null
 let mcpMarketClientInstance = null
 let skillMarketClientInstance = null
 
-/**
- * 一个仓库最近的几个 release（GitHub 按发布时间新到旧排）。失败也缓存：GitHub 不通时每次进环境页
- * 都白等一轮、还白占匿名额度；「检查更新」按钮（force）照样重查。
- */
-async function upstreamReleases(repo, { force = false } = {}) {
-  const cached = upstreamReleaseCache.get(repo)
-  if (!force && cached && Date.now() - cached.at < PACK_MARKET_TTL) {
-    if (cached.error) throw cached.error
-    return cached.releases
-  }
-  try {
-    const list = await githubJson(`https://api.github.com/repos/${repo}/releases?per_page=${ENVIRONMENT_UPSTREAM.RELEASES_PER_PAGE}`, {
-      notFound: `找不到 ${repo} 这个仓库，或者它是私有的`,
-      rateLimited: 'GitHub 接口限流了（匿名每小时 60 次）：过一会儿再检查更新',
-    })
-    const releases = Array.isArray(list) ? list : []
-    upstreamReleaseCache.set(repo, { at: Date.now(), releases })
-    return releases
-  } catch (error) {
-    upstreamReleaseCache.set(repo, { at: Date.now(), error })
-    throw error
-  }
-}
-
-/** 市场索引（读不到就当没有：在市场里的环境改问 GitHub，不让一处网络问题挡住检查）。 */
-async function marketOrNull(options) {
-  try {
-    return await marketEntries(options)
-  } catch {
-    return null
-  }
-}
-
-/**
- * 市场里对应这个环境的条目：导入时记下的条目 id，或者同一个仓库里的同一个包
- * （一个仓库可以发好几个包，只认仓库会把环境「更新」成别的包）。
- */
-function marketEntryOf(env, market) {
-  const { marketId, repo, packId } = env.source
-  return market?.entries.find((entry) => {
-    if (marketId && entry.id === marketId) return true
-    const entryRepo = marketRepository(entry)
-    return Boolean(entryRepo) && `${entryRepo.owner}/${entryRepo.repo}` === repo && (!packId || entry.name === packId)
-  }) || null
-}
-
-/**
- * 跟随上游的环境此刻能提示的最新版本：在市场里的读市场索引（不占 GitHub 每小时 60 次的匿名额度），
- * 其余读仓库的 release（设计稿「默认」）。没挂 .dspack/.zip 的 release 不算：提示了也更新不了。
- * @param options.releasesOf 仓库 → release 列表（一次检查里同一个仓库只问一遍）
- * @returns {{installed, candidate, entry, release}} candidate 为 null：没有能提示的版本；
- *   entry：市场条目（走市场时）；release：candidate 对应的 GitHub release（走 GitHub 时，里面有资产列表）
- */
-async function latestUpstream(env, { market = null, releasesOf = upstreamReleases } = {}) {
-  const installed = installedUpstream(env)
-  const entry = marketEntryOf(env, market)
-  if (entry) return { installed, candidate: eligibleCandidate([marketCandidate(entry)], installed), entry, release: null }
-  const releases = (await releasesOf(env.source.repo)).filter((payload) => packAssetOf(payload))
-  const candidate = eligibleCandidate(releases.map(releaseCandidate), installed)
-  const release = candidate ? releases.find((payload) => String(payload.tag_name || '') === candidate.release) || null : null
-  return { installed, candidate, entry: null, release }
-}
-
-/** 检查跟随上游的环境有没有新版本（环境页打开时查一次，「检查更新」按钮强制重查）。只提示，不自动应用。 */
-async function checkEnvironmentUpdatesNow(body) {
-  const force = body.force === true
-  const following = environmentStore().list().filter(isFollowing)
-  const market = following.length ? await marketOrNull({ force }) : null
-  // 几个环境跟着同一个上游很常见：这次检查里同一个仓库只问一遍 GitHub（强制重查时也是）
-  const lookups = new Map()
-  const releasesOf = (repo) => {
-    if (!lookups.has(repo)) lookups.set(repo, upstreamReleases(repo, { force }))
-    return lookups.get(repo)
-  }
-  const updates = {}
-  for (const env of following) {
-    try {
-      const { installed, candidate } = await latestUpstream(env, { market, releasesOf })
-      updates[env.id] = { available: isNewerUpstream(candidate, installed), installed, latest: candidate }
-    } catch (error) {
-      updates[env.id] = { available: false, error: errorText(error) }
-    }
-  }
-  return { ok: true, updates }
-}
-
-/** 换上游层要用的那份：新包的 DSH 版本、钉好的插件（离线坐标换成环境 files/ 里的路径）、来源。 */
-function upstreamFrom(preview, filesDir) {
-  const { imported, list, dsh, source } = preview
-  return {
-    dshVersion: dsh.version,
-    list: withOfflinePaths(list, imported.offline, filesDir),
-    source,
-    packVersion: imported.packVersion,
-    files: offlineRecords(imported.offline),
-  }
-}
-
-/**
- * 检查之后环境已经换过上游版本（另一个页面先更新了、切回过旧清单）：拿那次的检查去应用，
- * 会悄悄把环境改回检查时看到的那一版，所以拒掉。
- */
-function assertSameUpstream(env, installed) {
-  const now = installedUpstream(env)
-  if (now.release !== installed.release || now.version !== installed.version) {
-    throw new Error('这个实例在检查之后换过上游版本，重新检查一次再更新')
-  }
-}
-
-/**
- * 检查一次上游更新：下载上游最新的环境文件，算出换上去之后的样子和差别给用户确认（设计稿「应用更新的步骤」）。
- * 什么都不写。
- */
-async function inspectEnvironmentUpdate(body) {
-  const store = environmentStore()
-  const env = requireEnvironment(store, body.id)
-  if (!isFollowing(env)) throw new Error('这个实例不跟随上游')
-  const { installed, candidate, entry, release } = await latestUpstream(env, { market: await marketOrNull() })
-  if (!isNewerUpstream(candidate, installed)) throw new Error('上游没有比现在更新的版本')
-  // GitHub 那条直接用检查时拿到的 release（里面就有资产列表），不再多问一次接口
-  const source = entry ? marketPackSource(entry) : { kind: ENVIRONMENT.SOURCE_KIND.GITHUB, repo: env.source.repo, ref: candidate.release, release }
-  const { opened, preview } = await inspectEnvironmentPack(source, {
-    label: env.name,
-    kind: ENVIRONMENT_INSPECT.UPDATE,
-    fallbackRepo: env.source.repo,
-    extra: { environment: env.id, installed },
-  })
-  // DSH 版本定不下来（范围没人满足、远端列表取不到）就算不出换上去的样子：把原因直接报出来
-  if (!preview.dsh) throw new Error(preview.errors.join('；'))
-  const next = updatedFromUpstream(env, upstreamFrom(preview, store.filesDir(env.id)))
-  // 本地钉了 DSH 版本时上游换版本也照用本地的：要不要装看换完真正用的那个
-  const dshVersion = effectivePlugins(next).dshVersion
-  return {
-    ok: preview.errors.length === 0,
-    token: opened.token,
-    environment: { id: env.id, name: env.name },
-    installed,
-    latest: candidate,
-    dsh: { version: dshVersion, installed: dshInstalled(dshVersion) },
-    report: upstreamUpdateReport(env, next),
-    offline: offlineSummary(preview.imported.offline),
-    errors: preview.errors,
-    warnings: preview.warnings,
-  }
-}
-
-/**
- * 确认更新：（需要时）装 DSH → 旧清单存进 history → 换上游层、重放本地增量 → 同步启动项上的版本副本。
- * discard：上游换了 DSH 版本时用户决定不留的那些本地插件改动。
- */
-async function applyEnvironmentUpdateNow(body) {
-  const discard = Array.isArray(body.discard) ? body.discard.map(String) : []
-  const result = await withClaimedInspect(String(body.token || ''), ENVIRONMENT_INSPECT.UPDATE, {
-    stale: '这次检查已经过期，重新检查更新再试',
-    changed: '上游的实例文件在检查之后变了，重新检查一次再更新',
-  }, async ({ cached, preview }) => {
-    const store = environmentStore()
-    const current = requireEnvironment(store, cached.environment)
-    assertSameUpstream(current, cached.installed)
-    const planned = updatedFromUpstream(current, upstreamFrom(preview, store.filesDir(current.id)), { discard })
-    await ensureEnvironmentDsh(effectivePlugins(planned).dshVersion, '上游更新')
-    return withLaunchPresetWrite(() => withEnvironmentWrite(async () => {
-      // 进队列现读：检查之后环境页上又改过的本地改动，一样跟着重放
-      const env = requireEnvironment(store, cached.environment)
-      if (!isFollowing(env)) throw new Error('这个实例已经不跟随上游了')
-      assertSameUpstream(env, cached.installed)
-      const filesDir = store.filesDir(env.id)
-      writeOfflineFiles(filesDir, preview.imported.offline)
-      const next = updatedFromUpstream(env, upstreamFrom(preview, filesDir), { discard })
-      // 先存旧清单：后面哪一步失败，最多多出一份备份，不会启动项换了版本、环境却还是旧的
-      const archived = store.archive(env)
-      if (environmentVersionKey(next) !== environmentVersionKey(env)) await syncPresetVersions(store, next)
-      return { environment: store.save(next), archived, report: upstreamUpdateReport(env, next) }
-    }))
-  })
-  pushLog(`[实例] 实例「${result.environment.name}」已更新到上游 ${result.environment.source?.release || result.environment.packVersion || ''}（旧清单存为 ${result.archived}）`)
-  await emitState()
-  return { ok: true, ...result }
-}
-
-// 切回旧清单时拿回来的字段：插件清单、DSH 版本与版本类型、来源（上游的哪一版）和离线文件。
-// 名字、描述、收养记录这些之后改过的照现在的：切回的是「装什么」，不是整份元数据
-const RESTORED_FIELDS = Object.freeze(['base', 'delta', 'updateChannel', 'source', 'files', 'packVersion'])
-
-/** 切回更新前存下的某一份清单（设计稿：备份旧清单，能切回去）。现在这份也先存一份，切错了还能切回来。 */
-async function restoreEnvironmentNow(body) {
-  const store = environmentStore()
-  const name = String(body.name || '')
-  const wanted = store.readHistory(requireEnvironment(store, body.id).id, name)
-  // 旧清单用的 DSH 可能早被自动清理删了：先装上再切（装版本要联网，不放进环境的写队列）
-  await ensureEnvironmentDsh(effectivePlugins(wanted).dshVersion, '切回的旧清单')
-  return withLaunchPresetWrite(() => withEnvironmentWrite(async () => {
-    const env = requireEnvironment(store, body.id)
-    const archived = store.readHistory(env.id, name)
-    const restored = { ...env, updatedAt: new Date().toISOString() }
-    for (const field of RESTORED_FIELDS) {
-      if (Object.hasOwn(archived, field)) restored[field] = archived[field]
-      else delete restored[field]
-    }
-    // 先存现在这份：后面同步启动项失败，最多多一份备份
-    const saved = store.archive(env)
-    if (environmentVersionKey(restored) !== environmentVersionKey(env)) await syncPresetVersions(store, restored)
-    const environment = store.save(restored)
-    pushLog(`[实例] 实例「${env.name}」切回 ${name}（现在这份存为 ${saved}）`)
-    await emitState()
-    return { ok: true, environment }
-  }))
-}
+const {
+  ENVIRONMENT_ROUTES,
+  environmentStore,
+  withEnvironmentWrite,
+  knownHomes,
+  adoptNow,
+  migrateLegacyData,
+  applyLaunchEnvironment,
+  recordBaseline,
+  restoreRecordedOrder,
+  environmentsPayload,
+  renameProfileInEnvironments,
+  forgetProfileInEnvironments,
+  forgetLaunchLinks,
+} = createEnvironmentsOrchestrator({
+  getRoot: () => ROOT,
+  getLang: () => LANG,
+  getProfileName: () => PROFILE_NAME,
+  getPluginBusy: () => pluginBusy,
+  setPluginBusy: (value) => { pluginBusy = value },
+  getSyncRunning: () => syncRunning,
+  maintainingProfiles,
+  getPackInboxTtl: () => PACK_INBOX_TTL,
+  getPackMarketTtl: () => PACK_MARKET_TTL,
+  getStopTimeoutMs: () => STOP_EXIT_TIMEOUT_MS + STOP_KILL_GRACE_MS,
+  setPackProgressName: (name) => { packProgressName = name },
+  emitPackProgress: (state) => emitPackProgress(state),
+  emitPluginProgress: (state) => emitPluginProgress(state),
+  resetPluginUpdateCache: () => { pluginUpdateCache.at = 0 },
+  setLastExportPath: (file) => { lastExportPath = file },
+  getPluginMarketClient: () => pluginMarketClientInstance,
+  createWriteQueue,
+  withLaunchPresetWrite,
+  defaultHome: (...args) => defaultHome(...args),
+  homeDir: (...args) => homeDir(...args),
+  instanceList: (...args) => instanceList(...args),
+  launchScope,
+  launchIsRemote: (...args) => launchIsRemote(...args),
+  binPath: (...args) => binPath(...args),
+  profileDirOf: (...args) => profileDirOf(...args),
+  profileKey: (...args) => profileKey(...args),
+  packDataDir: (...args) => packDataDir(...args),
+  packDataDirFor: (...args) => packDataDirFor(...args),
+  loadConfig: (...args) => loadConfig(...args),
+  listedVersions: (...args) => listedVersions(...args),
+  resolvePresetVersion: (...args) => resolvePresetVersion(...args),
+  unmatchedInstances: (...args) => unmatchedInstances(...args),
+  assertEntriesApart: (...args) => assertEntriesApart(...args),
+  stopInstancesOrphanedBy: (...args) => stopInstancesOrphanedBy(...args),
+  waitExit: (...args) => waitExit(...args),
+  fetchRemote: (...args) => fetchRemote(...args),
+  emitState: (...args) => emitState(...args),
+  pushLog: (...args) => pushLog(...args),
+  loadSettings,
+  loadSettingsSync,
+  saveSettings,
+  openPackSource: (source, options) => openPackSource(source, options),
+  prunePackInbox: () => prunePackInbox(),
+  marketEntries: (options) => marketEntries(options),
+  githubJson: (url, options) => githubJson(url, options),
+  packAssetOf: (release) => packAssetOf(release),
+  install: (version) => install(version),
+  runPluginCommand: (version, args, label, opts) => runPluginCommand(version, args, label, opts),
+  runProfileInstall: (version, opts) => runProfileInstall(version, opts),
+  editProfile: (profile, fn) => editProfile(profile, fn),
+  withIdleProfile: (profile, fn) => withIdleProfile(profile, fn),
+  profileBusyReason: (home, profile) => profileBusyReason(home, profile),
+  listProfiles: () => listProfiles(),
+  snapshotProfileConfig: (profile) => snapshotProfileConfig(profile),
+  pickDirectory: () => pickDirectory(),
+  pickPackFile: (opts) => pickPackFile(opts),
+})
 
 /** 去掉一个键的副本（不原地改，省得把 map 的引用语义搞混）。 */
 function mapWithout(map, key) {
@@ -4606,6 +2707,12 @@ async function saveManagerSettings(body) {
       if (!nodeVersionOf(found)) throw new Error(`这个文件不是能用的 node：${found}`)
     }
   }
+  let nextDshHome
+  if ('dshHome' in body) {
+    nextDshHome = safeDshHome(body.dshHome)
+    // 目录不存在就先建出来并探写，失败直接报错且不改动 DATA / settings.json（与 dataDir 对齐）
+    if (nextDshHome) await ensureWritableDir(nextDshHome)
+  }
   if (body.dataDir) {
     const dir = safeDataDir(body.dataDir)
     if (dir !== DATA && (instances.size || startingProfiles.size)) throw new Error('请先停止再改版本目录')
@@ -4626,7 +2733,7 @@ async function saveManagerSettings(body) {
     ...('systemPath' in body ? { systemPath: body.systemPath === true } : {}),
     ...('nodeRuntime' in body ? { nodeRuntime: safeNodeRuntime(body.nodeRuntime) } : {}),
     ...('systemNodePath' in body ? { systemNodePath: safeSystemNodePath(body.systemNodePath) } : {}),
-    ...('dshHome' in body ? { dshHome: safeDshHome(body.dshHome) } : {}),
+    ...('dshHome' in body ? { dshHome: nextDshHome } : {}),
     ...('webBind' in body ? { webBind: safeWebBind(body.webBind) } : {}),
     ...('lang' in body ? { lang: safeLang(body.lang) } : {}),
     ...('theme' in body ? { theme: safeTheme(body.theme) } : {}),
@@ -4701,8 +2808,6 @@ async function saveManagerSettings(body) {
   if ('dshHome' in body) {
     const next = safeDshHome(stored.dshHome)
     const home = next || defaultDshHome()
-    // 目录不存在就建出来，写不了直接报错——别等到下次启动 dsh 才发现
-    if (next) await ensureWritableDir(home)
     if (next !== DSH_HOME_DIR) {
       DSH_HOME_DIR = next
       pushLog(`dsh 用户目录改为 ${home}${next ? '' : '（默认位置）'}；重启 dsh 后生效`)
@@ -4710,7 +2815,7 @@ async function saveManagerSettings(body) {
   }
   if ('nodeRuntime' in body || 'systemNodePath' in body) {
     // 刚改过路径：版本缓存作废，页面下一次读设置就能看到新值
-    nodeVersionCache.clear()
+    clearNodeVersionCache()
     const view = nodeRuntimeView(stored)
     pushLog(view.configured === 'system'
       ? `跑 dsh 的 node 改为系统 Node（${view.system?.path || '没找到'}）；重启启动器后生效`
@@ -4782,495 +2887,64 @@ async function emitState() {
   emit('state', snap)
 }
 
-/**
- * dsh 子进程与 AI 修复命令共用的环境变量（AI 靠这些变量拼出正确的 dsh 命令）。
- * @param options.pnpmDir 这次要让哪个 pnpm 目录排最前（插件操作按 profile 的 store 挑，见 preferredPnpmDir）
- */
-export function dshEnv(version, options = {}) {
-  const home = homeDir()
-  const workerCompat = existsSync(WORKER_COMPAT)
-  const env = {
-    ...process.env,
-    // 打包后 RUNTIME_NODE 是 Electron 本体：子进程带这个变量才会按 node 跑（见 platform.js）
-    ...RUNTIME_NODE_ENV,
-    DSH_HOME: home,
-    DSH_NODE: RUNTIME_NODE,
-    DSH_BIN: binPath(version),
-    DSH_VERSION: version,
-    DSH_PROFILE: PROFILE_NAME,
-    // 只给官方市场 schema 提供缺省值；用户保存过的 indexes（包括空数组）始终优先。
-    DSH_X_PLUGIN_MARKET_SOURCES: JSON.stringify(safePluginMarketSources(loadSettingsSync().pluginMarketSources)),
-    // 插件桌面 API 的发现信息：管理页端口每次启动可能顺延，插件不许硬编码 3780。
-    // DSH_X_DESKTOP 只在真外壳接上 host.desktop 时给（浏览器模式 / 旧外壳没有），
-    // 插件据此静默降级，不必先发一次注定 503 的请求。
-    DSH_X_MANAGER_URL: `http://127.0.0.1:${PORT}`,
-    DSH_X_INSTANCE_KEY: `${version}@${PROFILE_NAME}`,
-    ...(host.desktop ? { DSH_X_DESKTOP: '1' } : {}),
-    ...(host.desktop && typeof host.desktop.computer === 'function' && loadSettingsSync().computerUse !== false
-      ? { DSH_X_COMPUTER_USE: '1' }
-      : {}),
-    // 只有「必须被 dsh 起的 worker 线程继承」的东西留在这里：worker 的 execArgv 是空的，
-    // 命令行参数传不进去，只能靠 NODE_OPTIONS（路径写法见 nodeOptionsPath）。
-    // dsh 自己要的那几个开关（--use-system-ca、--max-http-header-size、--import 钩子）走命令行，
-    // 见 spawnDsh：NODE_OPTIONS 会被**所有**子进程继承，agent 在 shell 里跑的 node 万一是老版本，
-    // 撞上 --use-system-ca 这种新开关会直接 bad option 退出。
-    // 同理**不能靠 NODE_PATH 传目录**：非纯 Node 宿主（Electron 主进程）不消费 NODE_PATH，
-    // NODE_OPTIONS 里的裸文件名会直接 Cannot find module，把人家整个进程顶掉。
-    NODE_OPTIONS: [
-      process.env.NODE_OPTIONS,
-      workerCompat ? `--require ${nodeOptionsPath(WORKER_COMPAT)}` : '',
-    ].filter(Boolean).join(' '),
-    npm_config_ignore_workspace_root_check: 'true',
-    // 下载源也传给 dsh 子进程：插件安装/升级是 dsh 自己跑 pnpm，不传的话它会按 pnpm 自己的
-    // 配置解析（多数机器上就是 npm 官方默认源），于是「检查更新」看的是设置里的源、真正装包
-    // 却走另一个源。传下去之后全链路一致：选了哪个源，查版本、下 dsh、装插件都走它。
-    npm_config_registry: currentRegistry(),
-    // 代理同理传下去：dsh 自己跑 pnpm 装插件、agent 在 shell 里跑 git/curl，认的都是这几个
-    // 环境变量（NO_PROXY 里带着回环，本机服务不受影响）。设置成「不走代理」时这里是空的。
-    ...proxyEnv(),
-    // 末尾追加两个目录：先是启动器写的 dsh shim（node 写死成启动器自己的），再是版本自己的
-    // .bin（里面有 cordis 之类的入口）。追加不插队 —— 用户自己的 dsh 仍然优先。
-    PATH: withVersionBin(withBundledRuntime(process.env.PATH || '', options.pnpmDir), join(DATA, '.bin'), versionBinDir(version)),
-  }
-  return env
-}
-
-/** 某个 PATH 条目里是否已经能直接调到这个命令（Windows 上按 PATHEXT 补后缀猜）。 */
-function hasCommand(dir, name) {
-  return fileManager.hasCommand(dir, name)
-}
-
-/**
- * 自带运行时的 PATH 排序（纯函数；目录是否真的存在由调用方判断）。
- *
- * 自带目录默认排最前，但系统 PATH 里**已经有 pnpm** 时例外：store 主版本跟着 pnpm
- * 主版本走（8→v3、10→v10、11/12→v11），而 profile 的 `node_modules/.modules.yaml`
- * 记着当初建它的那次用的是哪个 store。拿错主版本的 pnpm 去动这个 profile，pnpm 会
- * 以 ERR_PNPM_UNEXPECTED_STORE 拒绝一切 add/remove，插件页的卸载、更新全红（#12）。
- * 谁建的 profile 就用谁的 pnpm 最省事 —— 所以插件操作会先按 store 挑一次，把挑中的目录
- * 经 preferredPnpm 传进来（见 pickPnpmDir）；挑不出来才回到「系统的优先」。node/npm 仍用
- * 自带的（插件里的原生模块指望它构建），自带目录整体紧随其后。
- *
- * @param parts 原始 PATH 片段
- * @param dir 自带运行时目录
- * @param preferredPnpm 指定的 pnpm 目录（可以就是 dir）；空 = 按「系统优先」排
- */
-export function orderRuntimePaths(parts, dir, preferredPnpm = '') {
-  const rest = parts.filter((item) => item !== dir)
-  // 用户自己的工具链优先：有 pnpm 的目录排最前（#12 的 store 错配），其次是带 node 的目录。
-  // 自带运行时只是兜底 —— agent 在 shell 里跑的 node 应该是用户自己那个，而不是我们的 22.19。
-  const pnpmDir = preferredPnpm && hasCommand(preferredPnpm, 'pnpm') ? preferredPnpm : rest.find((item) => hasCommand(item, 'pnpm'))
-  const nodeDir = rest.find((item) => hasCommand(item, 'node'))
-  const ordered = [pnpmDir, nodeDir, dir, ...rest].filter(Boolean)
-  return ordered.filter((item, index) => ordered.indexOf(item) === index)
-}
-
-/**
- * profile 的 `.modules.yaml` 记着建它那次用的 store 版本（`v3` / `v10` / `v11`…）；没有就是空串。
- * 两种写法都要认：pnpm 8 写的是无引号 yaml（`storeDir: C:\…\store\v3`），
- * pnpm 10/11 写的是带引号的 JSON（`"storeDir": "C:\\…\\store\\v11"`）。
- */
-export function profileStoreVersion(dir) {
-  try {
-    const text = readFileSync(join(dir, 'node_modules', '.modules.yaml'), 'utf8')
-    const found = /"?storeDir"?\s*:\s*("?)([^"\r\n]+)\1/.exec(text)
-    return found ? basename(found[2].replace(/\\/g, '/')) : ''
-  } catch {
-    return ''
-  }
-}
-
-const pnpmStoreCache = new Map()
-
-/** 问一个 pnpm 目录自己用哪个 store，取末段（v3/v10/v11…）。问不到就是空串；结果按目录缓存。 */
-function pnpmStoreVersion(dir) {
-  if (!pnpmStoreCache.has(dir)) pnpmStoreCache.set(dir, probeStoreVersion(dir))
-  return pnpmStoreCache.get(dir)
-}
-
-/**
- * 直接问 pnpm：优先跑它自己的 `bin/pnpm.cjs`（npm 装的布局都长这样，连 node 都不用猜），
- * 否则把该目录顶到 PATH 最前面按命令名找 —— 独立安装器那种 `pnpm.exe` 走这条。
- */
-function probeStoreVersion(dir) {
-  const cli = join(dir, 'node_modules', 'pnpm', 'bin', 'pnpm.cjs')
-  const [command, args] = existsSync(cli)
-    ? [RUNTIME_NODE, [cli, 'store', 'path']]
-    : process.platform === 'win32'
-      ? ['cmd', ['/c', 'pnpm', 'store', 'path']]
-      : ['pnpm', ['store', 'path']]
-  return new Promise((resolve) => {
-    execFile(command, args, {
-      cwd: dir,
-      timeout: 20_000,
-      windowsHide: true,
-      env: { ...process.env, ...RUNTIME_NODE_ENV, PATH: `${dir}${delimiter}${process.env.PATH || ''}` },
-    }, (error, stdout) => {
-      resolve(error ? '' : basename(String(stdout).trim().replace(/\\/g, '/')))
-    })
-  })
-}
-
-/**
- * 候选里哪个 pnpm 的 store 跟 profile 记的对得上（返回目录）；一个都对不上就返回空串，
- * 调用方回退到「系统的优先」。probe 可换，便于测试。
- */
-export async function pickPnpmDir(candidates, wanted, probe = pnpmStoreVersion) {
-  if (!wanted) return ''
-  for (const dir of candidates) {
-    if (await probe(dir) === wanted) return dir
-  }
-  return ''
-}
-
-/** 系统 PATH 里最靠前的那个带 pnpm 的目录。 */
-function systemPnpmDir() {
-  const parts = String(process.env.PATH || '').split(delimiter).filter(Boolean)
-  return parts.find((item) => hasCommand(item, 'pnpm')) || ''
-}
-
-/** 桌面外壳可能继承旧 PATH；补查已安装工具的固定位置，用户 PATH 的工具仍优先。 */
-export function pnpmCandidates(pathValue, env = process.env, root = ROOT) {
-  const candidates = [...String(pathValue || '').split(delimiter).filter(Boolean), join(root, 'node')]
-  if (env.PNPM_HOME) candidates.push(env.PNPM_HOME)
-  if (env.APPDATA) candidates.push(join(env.APPDATA, 'npm'))
-  if (env.LOCALAPPDATA) candidates.push(join(env.LOCALAPPDATA, 'pnpm'), join(env.LOCALAPPDATA, 'Programs', 'DSH', 'node'))
-  return [...new Set(candidates)].filter((dir) => hasCommand(dir, 'pnpm'))
-}
-
-/**
- * 这份 profile 的插件操作该让哪个 pnpm 排最前。挑不出来就返回空串（排序回到「系统优先」），
- * 并把手上两边的 store 版本写进日志 —— 否则用户只能看到 pnpm 那句英文错。
- */
-async function preferredPnpmDir(profile) {
-  const wanted = profileStoreVersion(profileDirOf(profile))
-  const system = systemPnpmDir()
-  const candidates = pnpmCandidates(process.env.PATH)
-  const picked = await pickPnpmDir(candidates, wanted)
-  if (picked) {
-    // 只有「跟老规矩不一样」时才值得记一笔：系统那份仍然优先，改用它自己那份才是新行为
-    if (picked !== system) pushLog(`[插件] 这个配置记的是 store ${wanted}，系统那份 pnpm 对不上，改用 ${picked} 里的`)
-    return picked
-  }
-  if (!wanted || !candidates.length) return ''
-  const have = []
-  for (const dir of candidates) have.push((await pnpmStoreVersion(dir)) || '?')
-  pushLog(`[插件] 这个配置记的是 store ${wanted}，机器上的 pnpm 是 ${have.join(' / ')}；若 pnpm 报 ERR_PNPM_UNEXPECTED_STORE 就是这个原因`)
-  return ''
-}
-
-/**
- * 把便携运行时的目录放到 PATH 最前面。
- *
- * `dsh plugin` 是 pnpm 的透传器，装插件必须有 pnpm；机器上
- * 有没有全局 pnpm 全看运气，所以安装包自带一份。另外插件里常带原生模块和 postinstall
- * 构建脚本，也指望能就地找到 node/npm。系统里已经有 pnpm 时的排序见 orderRuntimePaths。
- */
-/**
- * 当前版本自己的命令行入口目录（node_modules/.bin，里面有 dsh / cordis 这些 shim）。
- * 从 bin 路径往上找 node_modules，兼容「启动器装的版本」和「系统装的 dsh」两种布局。
- */
-function versionBinDir(version) {
-  let dir = dirname(binPath(version))
-  for (let i = 0; i < 5; i += 1) {
-    if (basename(dir) === 'node_modules') return join(dir, '.bin')
-    if (dir === dirname(dir)) break
-    dir = dirname(dir)
-  }
-  return ''
-}
-
-/**
- * 写一份「跟着启动器当前版本走」的 dsh 命令行入口。
- *
- * 为什么不用版本目录里那个 .bin/dsh.cmd：它的 node 取自 PATH，而我们把用户自己的 node
- * 排在了前面（见 orderRuntimePaths），用户那套 node 要是太老就带不动 dsh。这里把启动器
- * 自己的 node 写死，`dsh` 在 shell 里就总是能跑起来，版本也跟着启动器选的那个走。
- * 打包后的 node 就是 Electron 本体，shim 里要带上 ELECTRON_RUN_AS_NODE，否则 Electron
- * 会按 GUI 起、把参数当 app 目录。
- */
-export function writeDshShims(version, options = {}) {
-  const target = options.dir ?? join(DATA, '.bin')
-  const bin = options.bin ?? binPath(version)
-  if (!existsSync(bin)) return ''
-  try {
-    mkdirSync(target, { recursive: true })
-    const node = RUNTIME_NODE
-    const asNode = Boolean(RUNTIME_NODE_ENV.ELECTRON_RUN_AS_NODE)
-    writeFileSync(join(target, 'dsh.cmd'), `@ECHO off\r\n${asNode ? 'SET "ELECTRON_RUN_AS_NODE=1"\r\n' : ''}"${node}" "${bin}" %*\r\n`)
-    const sh = join(target, 'dsh')
-    writeFileSync(sh, `#!/bin/sh\n${asNode ? 'ELECTRON_RUN_AS_NODE=1 ' : ''}exec "${node}" "${bin}" "$@"\n`)
-    try {
-      chmodSync(sh, 0o755)
-    } catch { /* Windows 上无所谓 */ }
-  } catch {
-    return ''
-  }
-  return target
-}
-
-/**
- * 把当前版本的命令行入口追加到 PATH **末尾**：agent 在 shell 里就能直接 `dsh xxx`，
- * 版本跟着启动器选的那个走（pyenv 的 shim 就是这个意思）。
- *
- * 追加而不是插队：用户自己 PATH 上本来就有 dsh 时优先用他的，我们只在后面的位置兜底。
- */
-export function withVersionBin(pathValue, ...binDirs) {
-  const parts = String(pathValue).split(delimiter).filter(Boolean)
-  const add = binDirs.filter((dir) => dir && existsSync(dir) && !parts.includes(dir))
-  if (!add.length) return pathValue
-  return [...parts, ...add].join(delimiter)
-}
-
-/** 系统 PATH 里那份 dsh shim 放哪儿：固定目录，和「版本目录」可配置这件事解耦。 */
-export function systemBinDir() {
-  return join(APP_DIR, 'bin')
-}
-
-/**
- * 在 PATH 字符串里加上/去掉一个目录（纯函数，方便单测）。
- * 加的时候追加在末尾，用户自己已有的命令仍然优先；去掉时清理空项与重复项。
- */
-export function pathWithEntry(pathValue, dir, enabled) {
-  const parts = String(pathValue || '').split(delimiter).map((item) => item.trim()).filter(Boolean)
-  const without = parts.filter((item) => item.toLowerCase() !== String(dir).toLowerCase())
-  const next = enabled ? [...without, dir] : without
-  return next.join(delimiter)
-}
-
-/** 手动指令追加在末尾，让用户已有命令优先；目录作为 shell 字面量，不展开其中的 $。 */
-export function manualPathCommand(dir) {
-  return `export PATH="$PATH":'${String(dir).replaceAll("'", "'\\''")}'`
-}
-
-export function manualPathMessage(enabled, dir) {
-  return enabled
-    ? `需要在 shell 配置中手动添加：${manualPathCommand(dir)}；保存后重新打开终端。启动器不会修改 shell 配置。`
-    : `如曾手动添加，请在 shell 配置中移除添加 ${dir} 的 PATH 配置，再重新打开终端。启动器不会修改 shell 配置。`
-}
-
-/** 读/写用户级 PATH（Windows：HKCU\Environment，按 REG_EXPAND_SZ 原样写，不展开变量）。 */
-function readUserPath() {
-  // 不传 encoding: 'utf8'，让 decodeProcessOutput 按中文 Windows 的本地代码页解码，避免写回时把中文路径变成 U+FFFD
-  const out = spawnSync('reg', ['query', 'HKCU\\Environment', '/v', 'Path'], { windowsHide: true })
-  if (out.status !== 0) return ''
-  const text = out.stdout ? decodeProcessOutput(out.stdout) : ''
-  const line = text.split(/\r?\n/).find((item) => /\bPath\b\s+REG_/i.test(item))
-  if (!line) return ''
-  return line.replace(/^.*?REG_(?:EXPAND_)?SZ\s+/i, '').trim()
-}
-
-function writeUserPath(value) {
-  const out = spawnSync('reg', ['add', 'HKCU\\Environment', '/v', 'Path', '/t', 'REG_EXPAND_SZ', '/d', value, '/f'], { encoding: 'utf8', windowsHide: true })
-  return out.status === 0
-}
-
-/**
- * 把 dsh 的 shim 目录加进/移出用户 PATH。Windows 走 HKCU\Environment 的 Path；
- * 其他平台不改用户的环境（mac 的 PATH 在 shell 配置里，交给用户自己加）。
- */
-export function applySystemPath(enabled) {
-  const dir = systemBinDir()
-  if (!IS_WINDOWS) {
-    return { ok: false, dir, message: manualPathMessage(enabled, dir) }
-  }
-  const next = pathWithEntry(readUserPath(), dir, enabled)
-  if (!writeUserPath(next)) return { ok: false, dir, message: '写用户 PATH 失败（注册表 HKCU\\Environment 不可写？）' }
-  pushLog(enabled ? `已把 ${dir} 加到用户 PATH（新开的终端生效）` : `已把 ${dir} 从用户 PATH 移除`)
-  return { ok: true, dir }
-}
-
-/** 手动配置 DSH_HOME 的 shell 指令（macOS / Linux 不自动改用户的 shell 配置文件）。 */
-export function manualDshHomeCommand(dir) {
-  return dir ? `export DSH_HOME='${String(dir).replaceAll("'", "'\\''")}'` : 'unset DSH_HOME'
-}
-
-export function manualDshHomeMessage(dir) {
-  return dir
-    ? `需要在 shell 配置中手动添加：${manualDshHomeCommand(dir)}；保存后重新打开终端。启动器不会修改 shell 配置。`
-    : '如曾手动设置 DSH_HOME，请在 shell 配置中移除对应配置，再重新打开终端。启动器不会修改 shell 配置。'
-}
-
-let userDshHomeCache = null
-
-/** 读当前用户环境变量 DSH_HOME（Windows 读 HKCU\Environment；其他平台返回空串）。 */
-export function readUserDshHome() {
-  if (!IS_WINDOWS) return ''
-  const out = spawnSync('reg', ['query', 'HKCU\\Environment', '/v', 'DSH_HOME'], { windowsHide: true })
-  if (out.status !== 0) return ''
-  const stdout = typeof out.stdout === 'string' ? out.stdout : (out.stdout ? decodeProcessOutput(out.stdout) : '')
-  const line = stdout.split(/\r?\n/).find((item) => /\bDSH_HOME\b\s+REG_/i.test(item))
-  if (!line) return ''
-  const raw = line.replace(/^.*?REG_(?:EXPAND_)?SZ\s+/i, '').trim()
-  if (!raw) return ''
-  try { return safeDshHome(raw) } catch { return isAbsolute(raw) ? resolve(raw) : raw }
-}
-
-/** 取已缓存的用户环境变量 DSH_HOME；需要与系统同步时传 { refresh: true }。 */
-export function currentUserDshHome({ refresh = false } = {}) {
-  if (refresh || userDshHomeCache === null) userDshHomeCache = readUserDshHome()
-  return userDshHomeCache
-}
-
-/**
- * 把指定的用户目录写入（或传空串移除）系统用户级环境变量 DSH_HOME，
- * 方便外部软件（如 Magpie）直接读取当前环境目录。
- */
-export function applyUserDshHome(dir) {
-  const target = dir ? safeDshHome(dir) : ''
-  if (!IS_WINDOWS) {
-    return {
-      ok: false,
-      home: target,
-      mode: 'manual',
-      command: manualDshHomeCommand(target),
-      message: manualDshHomeMessage(target),
-    }
-  }
-  if (target) {
-    const out = spawnSync('reg', ['add', 'HKCU\\Environment', '/v', 'DSH_HOME', '/t', 'REG_SZ', '/d', target, '/f'], { encoding: 'utf8', windowsHide: true })
-    if (out.status !== 0) {
-      return { ok: false, home: currentUserDshHome(), mode: 'automatic', message: '写用户环境变量 DSH_HOME 失败（注册表 HKCU\\Environment 不可写？）' }
-    }
-    userDshHomeCache = target
-    pushLog(`已把用户环境变量 DSH_HOME 设为 ${target}（新开的终端或重新读取用户变量后生效）`)
-    return { ok: true, home: target, mode: 'automatic' }
-  }
-  if (currentUserDshHome({ refresh: true })) {
-    const out = spawnSync('reg', ['delete', 'HKCU\\Environment', '/v', 'DSH_HOME', '/f'], { encoding: 'utf8', windowsHide: true })
-    if (out.status !== 0) {
-      return { ok: false, home: currentUserDshHome(), mode: 'automatic', message: '移除用户环境变量 DSH_HOME 失败（注册表 HKCU\\Environment 不可写？）' }
-    }
-  }
-  userDshHomeCache = ''
-  pushLog('已移除用户环境变量 DSH_HOME')
-  return { ok: true, home: '', mode: 'automatic' }
-}
-
-export function withBundledRuntime(pathValue, preferredPnpm = '') {
-  const bundled = join(ROOT, 'node')
-  // 自带运行时目录（现在只剩 npm/pnpm 和它们的命令行包装；node 本体用 Electron 自带的）。
-  // 源码运行没有这个目录，就把 Electron 本体所在目录当兜底条目，和以前一样。
-  const dir = existsSync(bundled) ? bundled : dirname(RUNTIME_NODE)
-  // 原 PATH 已经完整保留，只补固定位置；再筛整条 PATH 会重复探测每个目录的 pnpm 后缀。
-  const parts = [...String(pathValue).split(delimiter).filter(Boolean), ...pnpmCandidates('')]
-  return orderRuntimePaths(parts, dir, preferredPnpm).join(delimiter)
-}
-
-/**
- * 在 PATH（或用户填的路径）里找系统 node。显式路径优先；只填命令名时按 PATH 找。
- * 返回路径或空串 —— 设置页据此说明「没找到系统 Node」。可注入 env/platform/exists 便于测试。
- */
-export function findSystemNode(explicit = '', options = {}) {
-  const env = options.env || process.env
-  const platform = options.platform || process.platform
-  const exists = options.exists || existsSync
-  const name = platform === 'win32' ? 'node.exe' : 'node'
-  const pathDelimiter = platform === 'win32' ? ';' : ':'
-  const dirs = String(env.PATH || '').split(pathDelimiter)
-    .map((dir) => dir.trim().replace(/^"(.*)"$/, '$1'))
-    .filter(Boolean)
-  const given = String(explicit || '').trim().replace(/^"(.*)"$/, '$1').trim()
-  if (given) {
-    if (exists(given)) return given
-    // 只填了命令名（没带路径分隔符）：按 PATH 找。Windows 上还要补 PATHEXT 那几种后缀
-    if (!/[\\/]/.test(given)) {
-      const names = platform === 'win32' && !/\.[a-z0-9]+$/i.test(given)
-        ? [given, `${given}.exe`, `${given}.cmd`, `${given}.bat`]
-        : [given]
-      for (const dir of dirs) {
-        for (const name of names) {
-          const file = join(dir, name)
-          if (exists(file)) return file
-        }
-      }
-    }
-    return ''
-  }
-  for (const dir of dirs) {
-    const file = join(dir, name)
-    if (exists(file)) return file
-  }
-  return ''
-}
-
-const nodeVersionCache = new Map()
-
-/** 问一个 node 可执行文件的版本（`v24.9.0` → `24.9.0`）；跑不起来返回空串（失败不缓存，换文件后还能重问）。 */
-export function nodeVersionOf(file) {
-  if (!file) return ''
-  if (nodeVersionCache.has(file)) return nodeVersionCache.get(file)
-  // 指向当前 Node 进程本身时直接读 process.versions.node，省一次同步 spawnSync
-  if (!IN_ELECTRON && fileManager.samePath(file, process.execPath) && process.versions?.node) {
-    nodeVersionCache.set(file, process.versions.node)
-    return process.versions.node
-  }
-  let version = ''
-  try {
-    const out = spawnSync(file, ['--version'], { encoding: 'utf8', timeout: 5000, windowsHide: true })
-    const match = /^v?(\d+\.\d+\.\d+)/.exec(String(out.stdout || '').trim())
-    if (match) version = match[1]
-  } catch { /* 不是 node / 跑不起来 */ }
-  if (version) nodeVersionCache.set(file, version)
-  return version
-}
-
-/** dsh 的 engines.node 只认 `>=x.y.z`（官方包就是这么写的）；别的范围返回空串，不拿它下结论。 */
-export function parseNodeRange(range) {
-  const match = /^>=\s*(\d+\.\d+\.\d+)$/.exec(String(range || '').trim())
-  return match ? match[1] : ''
-}
-
-/**
- * 已装版本里最高的 Node 要求（dsh 的 package.json engines.node）。系统 node 低于它时设置页要
- * 提醒：dsh 自己不拦版本，报错会出现在别处，很难看出是 node 太老。
- */
-function nodeRequirementForInstalled() {
-  let best = ''
-  for (const version of scanInstalled()) {
-    try {
-      const file = join(dirname(binPath(version)), '..', 'package.json')
-      const min = parseNodeRange(JSON.parse(readFileSync(file, 'utf8')).engines?.node)
-      if (min && (!best || cmpVer(parseVer(min), parseVer(best)) > 0)) best = min
-    } catch { /* 读不到就不算 */ }
-  }
-  return best
-}
-
-/**
- * 设置页「运行 dsh 的 Node」要显示的一切：配置值、现在生效的那个、系统里找到的那个。
- *
- * 「生效」在 Electron 里看 RUNTIME_NODE_ENV：只有落到 Electron 本体时才带 ELECTRON_RUN_AS_NODE。
- * 源码运行（node start.js）时 dsh 就是用启动它的那个 node，这个设置没有意义（selectable=false）。
- */
-export function nodeRuntimeView(stored) {
-  const configured = safeNodeRuntime(stored.nodeRuntime)
-  const configuredPath = safeSystemNodePath(stored.systemNodePath)
-  const systemPath = findSystemNode(configuredPath)
-  const system = systemPath ? { path: systemPath, version: nodeVersionOf(systemPath) } : null
-  const bundled = { path: process.execPath, version: process.versions.node }
-  const bundledActive = IN_ELECTRON && Boolean(RUNTIME_NODE_ENV.ELECTRON_RUN_AS_NODE)
-  const effective = !IN_ELECTRON
-    ? { kind: 'system', path: process.execPath, version: process.versions.node }
-    : bundledActive
-      ? { kind: 'bundled', path: process.execPath, version: process.versions.node }
-      : { kind: 'system', path: RUNTIME_NODE, version: nodeVersionOf(RUNTIME_NODE) }
-  const requirement = nodeRequirementForInstalled()
-  const pending = IN_ELECTRON && (configured !== effective.kind
-    || (configured === 'system' && system && !fileManager.samePath(effective.path, system.path)))
-  const below = (version) => Boolean(requirement && version && cmpVer(parseVer(version), parseVer(requirement)) < 0)
-  return {
-    selectable: IN_ELECTRON,
-    configured,
-    configuredPath,
-    bundled,
-    system,
-    effective,
-    pending,
-    requirement,
-    systemTooOld: below(system?.version),
-    effectiveTooOld: below(effective.version),
-  }
+// ---- 运行时环境、pnpm store 探测、CLI shim 与系统 Node 服务（收拢在 services/runtime-env.js） ----
+const {
+  dshEnv,
+  pnpmStoreVersion,
+  pickPnpmDir,
+  pnpmCandidates,
+  preferredPnpmDir,
+  versionBinDir,
+  writeDshShims,
+  systemBinDir,
+  applySystemPath,
+  readUserDshHome,
+  currentUserDshHome,
+  applyUserDshHome,
+  withBundledRuntime,
+  nodeVersionOf,
+  clearNodeVersionCache,
+  nodeRequirementForInstalled,
+  nodeRuntimeView,
+} = createRuntimeEnvService({
+  root: ROOT,
+  appDir: APP_DIR,
+  workerCompat: join(ROOT, 'compat', 'worker-events.cjs'),
+  getDataDir: () => DATA,
+  getPort: () => PORT,
+  getProfileName: () => PROFILE_NAME,
+  getHost: () => host,
+  homeDir,
+  profileDirOf,
+  binPath,
+  scanInstalled,
+  nodeOptionsPath,
+  decodeProcessOutput,
+  pushLog,
+})
+export {
+  applySystemPath,
+  applyUserDshHome,
+  currentUserDshHome,
+  dshEnv,
+  findSystemNode,
+  manualDshHomeCommand,
+  manualDshHomeMessage,
+  manualPathCommand,
+  manualPathMessage,
+  nodeRuntimeView,
+  nodeVersionOf,
+  orderRuntimePaths,
+  parseNodeRange,
+  pathWithEntry,
+  pickPnpmDir,
+  pnpmCandidates,
+  profileStoreVersion,
+  readUserDshHome,
+  systemBinDir,
+  withBundledRuntime,
+  withVersionBin,
+  writeDshShims,
 }
 
 /** 当前 profile 目录。 */
@@ -5319,8 +2993,8 @@ const {
   pushLog,
   isPluginBusy: () => pluginBusy,
   setPluginBusy: (v) => { pluginBusy = v },
-  pluginCommandVersion,
-  runProfileInstall,
+  pluginCommandVersion: (...args) => pluginCommandVersion(...args),
+  runProfileInstall: (...args) => runProfileInstall(...args),
 })
 
 /**
@@ -5932,876 +3606,207 @@ async function ensureProfileNpmrc(profile = PROFILE_NAME) {
   await writeFile(file, `${head}${missing.join('\n')}\n`)
 }
 
-async function fetchRemote({ force = false } = {}) {
-  if (!force && remoteCache.data && Date.now() - remoteCache.at < 60_000) return remoteCache.data
-  const info = await listPackage(PKG, { force })
-  const data = {
-    package: PKG,
-    source: 'https://github.com/deepseek-ai/deepseek-harness',
-    tags: info.tags,
-    versions: info.versions,
-    // 远端最高的版本，只给版本列表打「最新」角标；按版本类型的选择和提醒走 channelPlans
-    latest: latestRemoteFor({ tags: info.tags, versions: info.versions }),
-  }
-  const fresh = remoteCache.data?.versions?.join() !== data.versions.join()
-  remoteCache = { at: Date.now(), data }
-  // 已发布的版本变了，各类型的退档和「新版本」可能跟着变：推一次状态，开着的页面不用等下一次推送
-  if (fresh) void emitState().catch(() => {})
-  return data
-}
+// ---- 远程版本、自更新、核心增量更新、快捷方式与 Atom 更新日志（收拢在 services/self-update.js） ----
+const {
+  cleanStaleUpdates,
+  fetchRemote,
+  checkSelfUpdate,
+  checkManualShellUpdate,
+  downloadSelfUpdate,
+  installSelfUpdate,
+  checkAppUpdate,
+  downloadAppUpdateDedup,
+  applyAppUpdateOnce,
+  refreshShortcuts,
+  checkVersionUpdates,
+  pendingUpdate,
+  skipPendingUpdate,
+  releaseNotes,
+  statusSummary: selfUpdateStatusSummary,
+} = createSelfUpdateService({
+  root: ROOT,
+  appDir: APP_DIR,
+  pkg: PKG,
+  appRepo: APP_REPO,
+  appVersion: APP_VERSION,
+  shellVersion: SHELL_VERSION,
+  activeCoreDir: join(APP_DIR, 'core', 'current'),
+  isActiveCoreDir: (activeCore) => fileManager.samePath(ROOT, activeCore),
+  writePendingCoreMarker: (pending, data) => writeFileSync(pending, JSON.stringify(data)),
+  fetchInstaller: async (url) => await netFetch(url, { redirect: 'follow', signal: AbortSignal.timeout(10 * 60 * 1000) }),
+  fetchFeed: async (url) => await netFetch(url, { headers: { 'user-agent': 'dsh-launcher' } }),
+  getRemoteCache: () => remoteCache,
+  setRemoteCache: (value) => { remoteCache = value },
+  getSelfCache: () => selfCache,
+  setSelfCache: (value) => { selfCache = value },
+  loadConfig,
+  listedVersions,
+  channelPlans,
+  installerUrl,
+  getUpdateSource: () => UPDATE_SOURCE,
+  describeFetchError,
+  proxyHint,
+  emit,
+  emitState,
+  pushLog,
+  shutdown,
+  getHost: () => host,
+})
+export { pendingUpdate, refreshShortcuts, setShortcutIcon }
 
-function stripTag(tag) {
-  return String(tag || '').trim().replace(/^v/i, '')
-}
+export { decodeProcessOutput, describePluginFailure }
 
-async function checkSelfUpdate({ force = false } = {}) {
-  const current = APP_VERSION
-  const fallback = { current, latest: null, update: false, url: installerUrl() }
-  // 拆包后的核心：完整安装包的自更新归外壳（electron-updater），这里不再查 GitHub
-  if (process.env.DSH_CORE === '1') return { ...fallback, shell: true }
-  if (!force && selfCache.data && Date.now() - selfCache.at < 30 * 60 * 1000) return selfCache.data
-  try {
-    const latest = await fetchLatestTag()
-    if (!latest) {
-      // 连不上 GitHub 时别一声不吭：用户会以为「一直没有新版本」
-      if (UPDATE_SOURCE !== 'mirror') {
-        pushLog(`[更新] 检查更新失败（连不上 GitHub）；设置页可把「下载源」改成「镜像源」再试${proxyHint()}`)
-      } else {
-        pushLog('[更新] 检查更新失败：直连和加速镜像都没取到版本号')
-      }
-      return fallback
-    }
-    const cur = parseVer(current)
-    const next = parseVer(latest)
-    const update = Boolean(cur && next && cmpVer(next, cur) > 0)
-    const data = { current, latest, update, url: installerUrl({ latest }) }
-    selfCache = { at: Date.now(), data }
-    return data
-  } catch {
-    return fallback
+/** 下载 / 打开包的进度：走 SSE 的 progress 事件，靠 kind 与插件页那条区分开。 */
+let packProgress = null
+let packProgressName = ''
+/** 最近一次导出的文件：只允许「在文件夹里显示」我们自己的产物。 */
+let lastExportPath = ''
+
+/** 网络失败说明：保留代理+直连双失败入口（见 services/plugins-packs.js）。 */
+function describeFetchError(error, url = '') {
+  if (error?.proxyError) {
+    return describeFetchErrorCore(error, url)
   }
+  return describeFetchErrorCore(error, url)
 }
 
 /**
- * 外壳不能自更新的安装形态（macOS 临时签名、deb）：electron-updater 关着，核心照常走 npm 更新，
- * 结果外壳永远停在装机那一版——跨窗拖出标签这类外壳能力，Windows 早就有了，mac 上一直没有，
- * 用户也不知道该去换包。这里在核心里补一道「有更新的安装包」提醒：按发布页里带本平台安装包的
- * 版本比外壳版本，有更新就给下载地址（页面打开浏览器，用户自己装）。
- * 放在核心里是因为旧外壳不会再更新，只有核心能把这句话带给它们。
+ * 连不上时的第二条出路：现在是不是在走代理、走的哪个。
+ * 代理开着却连不上，第一件该看的就是它——比「换下载源」更可能是原因（见 proxy.js 开头）。
  */
-let manualShellCache = { at: 0, data: null }
-async function checkManualShellUpdate({ force = false } = {}) {
-  const match = manualShellAssetMatcher()
-  if (!match || process.env.DSH_CORE !== '1') return null
-  if (!force && manualShellCache.data !== null && Date.now() - manualShellCache.at < 30 * 60 * 1000) return manualShellCache.data || null
-  // 预发布外壳 / 预发布核心（rc 通道）都继续收预发布；正式版只看正式版
-  const allowPrerelease = SHELL_VERSION.includes('-') || APP_VERSION.includes('-')
-  const apiUrl = `https://api.github.com/repos/${APP_REPO}/releases?per_page=30`
-  for (const url of updateUrlCandidates(apiUrl, UPDATE_SOURCE)) {
-    try {
-      const res = await netFetch(url, { headers: { accept: 'application/vnd.github+json', 'user-agent': 'dsh-launcher' } })
-      if (!res.ok) continue
-      const found = pickManualShellRelease(await res.json(), { current: SHELL_VERSION, allowPrerelease, match })
-      manualShellCache = { at: Date.now(), data: found || false }
-      return found
-    } catch { /* 换下一个候选 */ }
-  }
-  return null
-}
-
-/** 核心（app 层）更新：npm 元数据缓存与暂存状态（见 core-npm.js 与 apply-update.mjs）。 */
-let stagedApp = null
-let pendingAppUpdate = null
-let appUpdateCache = { at: 0, data: null }
-/** 下载可能被连点或两个标签页同时发起：并到同一份，应用只允许开一次（换了目录进程就退出了）。 */
-let appDownloadInFlight = null
-let appApplyStarted = false
-/** 完整安装包自更新的测试通道：DSH_UPDATE_VERSION 当最新版本。 */
-const TEST_UPDATE_VERSION = String(process.env.DSH_UPDATE_VERSION || '').trim().replace(/^v/i, '')
-const APP_UPDATE_CACHE_MS = 30 * 60 * 1000
-
-/** 下载核心增量包到暂存目录（自动更新与页面共用；并发由 appDownloadInFlight 合并）。 */
-async function downloadAppUpdate() {
-  const data = await checkAppUpdate({ force: true })
-  if (!data.available) {
-    throw new Error(data.reason === 'electron' ? 'Electron 版本不同，需要完整安装包' : '当前没有可用的核心更新')
-  }
-  if (stagedApp && stagedApp.version === data.version && stagingExists(stagedApp.dir)) {
-    return { ok: true, version: stagedApp.version, reused: true }
-  }
-  const tarball = join(tmpdir(), `DSH-X-core-${data.version}-${process.pid}.tgz`)
-  const result = await downloadCoreTarball(pendingAppUpdate.tarball, tarball, {
-    integrity: pendingAppUpdate.integrity,
-    shasum: pendingAppUpdate.shasum,
-    onProgress: ({ done, total }) => emit('selfUpdate', { phase: 'download', kind: 'app', done, total }),
-  })
-  const staging = join(tmpdir(), `DSH-X-core-${data.version}-${process.pid}`)
-  try {
-    const pkg = extractCoreTarball(tarball, staging)
-    if (String(pkg.version) !== String(data.version)) throw new Error(`核心包版本不一致：${pkg.version} != ${data.version}`)
-  } finally {
-    rmSync(tarball, { force: true })
-  }
-  stagedApp = { version: data.version, dir: staging }
-  pushLog(`核心更新已就绪：${data.version}（${(result.bytes / 1048576).toFixed(1)} MB），等用户确认后替换`)
-  emit('selfUpdate', { phase: 'app-ready', latest: data.version })
-  return { ok: true, version: data.version }
+function proxyHint() {
+  const proxy = resolveProxy()
+  return proxy.url ? `；也可以看设置页的「网络代理」（现在走 ${proxy.url}），或先选「不走代理」试试` : ''
 }
 
 /**
- * 换上暂存的核心并重启外壳。调用前由路由确认过「只开一次」；成功时进程很快会退出，
- * 所以返回值只是给调用方一个响应。
+ * 网络自检：按当前设置（含代理）去打一次下载源的 /-/ping。
+ * 通了说明版本列表也拉得动；不通就把 describeFetchError 的说法原样带回来。
  */
-async function applyAppUpdate() {
-  if (!stagedApp || !stagingExists(stagedApp.dir)) throw new Error('还没有下载好的应用更新')
-  const stats = stagingStats(stagedApp.dir)
-  if (stats.files < 100) throw new Error('暂存目录不完整，重新下载一次')
-  const activeCore = join(APP_DIR, 'core', 'current')
-  if (fileManager.samePath(ROOT, activeCore)) {
-    // 已经在用户目录：助手等外壳退出 → 备份 → 换入 → 重启 → 等 update-ok，失败回滚
-    const helper = join(tmpdir(), `dsh-x-apply-${process.pid}-${randomBytes(4).toString('hex')}.mjs`)
-    copyFileSync(join(ROOT, 'apply-update.mjs'), helper)
-    const child = spawn(RUNTIME_NODE, [helper,
-      '--app', ROOT,
-      '--staged', stagedApp.dir,
-      // AppImage 的 process.execPath 是挂载目录里的临时二进制，重启要用 APPIMAGE 本身
-      '--exe', process.env.APPIMAGE || process.execPath,
-      '--pid', String(process.pid),
-      '--backup', `${ROOT}.bak-${APP_VERSION}`,
-      '--marker', join(APP_DIR, 'update-ok'),
-      '--log', join(APP_DIR, 'update.log'),
-    ], {
-      cwd: tmpdir(),
-      env: { ...process.env, ...RUNTIME_NODE_ENV },
-      detached: true,
-      stdio: 'ignore',
-      windowsHide: true,
-    })
-    child.unref()
-    pushLog(`核心更新：替换助手已启动（${stagedApp.version}），启动器即将退出`)
-    setTimeout(() => shutdown().finally(() => host.exit(0)), 200)
-    return { ok: true, version: stagedApp.version }
-  }
-  // 核心不在用户目录（源码运行 / 旧布局）：复制到 core/current，写 pending 标记；
-  // 外壳下次启动优先加载 current，起不来（外壳里的 recoverCore）会删掉它并回滚/重新下载
-  const pending = join(APP_DIR, 'core', 'pending')
-  const version = stagedApp.version
-  const stagedDir = stagedApp.dir
-  await rm(activeCore, { recursive: true, force: true })
-  await mkdir(dirname(activeCore), { recursive: true })
-  await cp(stagedDir, activeCore, { recursive: true })
-  stagedApp = null
-  try { rmSync(stagedDir, { recursive: true, force: true }) } catch { /* 临时目录清不掉不影响 */ }
-  writeFileSync(pending, JSON.stringify({ version, at: Date.now() }))
-  pushLog(`核心更新：已复制到 ${activeCore}（${version}），重启外壳`)
-  // 不能直接 spawn DSH.exe：当前进程还占着单实例锁，新进程会立刻退出。
-  // 外壳的 host.relaunch 用 app.relaunch()，等本进程退出后才拉起新外壳。
-  setTimeout(() => shutdown().finally(() => {
-    if (typeof host.relaunch === 'function') host.relaunch()
-    else host.exit(0)
-  }), 200)
-  return { ok: true, version }
-}
-
-/** 安装器建的两个快捷方式（用户取消勾选时可能不存在）。 */
-function shortcutLinks() {
-  const links = []
-  if (process.env.USERPROFILE) links.push(join(process.env.USERPROFILE, 'Desktop', 'DSH-X.lnk'))
-  if (process.env.APPDATA) links.push(join(process.env.APPDATA, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'DSH-X.lnk'))
-  return links.filter((path) => existsSync(path))
-}
-
-/** 用 WScript.Shell 把若干 .lnk 的图标指到 iconTarget。没有快捷方式就直接返回。 */
-export async function setShortcutIcon(links, iconTarget) {
-  if (!links.length) return
-  const quote = (value) => `'${String(value).replace(/'/g, "''")}'`
-  const script = links
-    .map((link) => `$p=${quote(link)}; $s=(New-Object -ComObject WScript.Shell).CreateShortcut($p); $s.IconLocation=${quote(`${iconTarget},0`)}; $s.Save()`)
-    .join('; ')
-  await execFileAsync('powershell', ['-NoProfile', '-Command', script], { windowsHide: true, timeout: 15000 })
-}
-
-/**
- * 版本更新后刷新桌面 / 开始菜单快捷方式的图标。
- * 图标文件名带版本号（为绕开 Explorer 图标缓存），快捷方式却还指着旧文件；这里把当前版本的图标
- * 放进安装根目录的 assets/，再把两个 .lnk 指过去。每个版本只做一次（APP_DIR 里记个戳）。
- * app 增量只换 resources/app，安装根目录的图标还是安装时那份，所以要在这里补。
- */
-export async function refreshShortcuts({ installRoot, appDir = APP_DIR, version = APP_VERSION, links, force = false } = {}) {
-  if (!IS_WINDOWS || (!PACKAGED && !force)) return false
-  // 打包布局：<安装根>/resources/app
-  const root = installRoot || dirname(dirname(ROOT))
-  if (!root) return false
-  const stampFile = join(appDir, 'shortcut-icon')
+async function testNetwork() {
+  const url = `${currentRegistry()}/-/ping`
+  const proxy = resolveProxy(await loadSettings())
   try {
-    if (readFileSync(stampFile, 'utf8').trim() === version) return false
-  } catch { /* 还没有戳 */ }
-  const iconSource = join(ROOT, 'assets', 'dsh.ico')
-  if (!existsSync(iconSource)) return false
-  const iconTarget = join(root, 'assets', `dsh-${version}.ico`)
-  try {
-    mkdirSync(join(root, 'assets'), { recursive: true })
-    if (!existsSync(iconTarget)) copyFileSync(iconSource, iconTarget)
+    const res = await netFetch(url, { signal: AbortSignal.timeout(20_000) })
+    // 代理失败但直连兜住了，也要如实说出来：否则「代理填错了、直连能通」看起来一切正常
+    const proxyError = res.proxyError || ''
+    if (!res.ok) return { ok: false, url, via: res.viaProxy, proxy: proxy.url, proxyError, detail: `HTTP ${res.status}` }
+    await res.text()
+    return { ok: true, url, via: res.viaProxy, proxy: proxy.url, proxyError, detail: '' }
   } catch (error) {
-    pushLog(`快捷方式图标写入失败：${error?.message || error}`)
-    return false
-  }
-  try {
-    await setShortcutIcon(links || shortcutLinks(), iconTarget)
-  } catch (error) {
-    pushLog(`快捷方式图标刷新失败：${error?.message || error}`)
-    return false
-  }
-  // 旧版本的图标文件已经没人引用了，顺手清掉（清不掉不影响）
-  try {
-    for (const file of readdirSync(join(root, 'assets'))) {
-      if (file !== basename(iconTarget) && /^dsh-[\d.]+\.ico$/i.test(file)) rmSync(join(root, 'assets', file), { force: true })
-    }
-  } catch { /* ignore */ }
-  try { writeFileSync(stampFile, version) } catch { /* 记不上就下次再做 */ }
-  return true
-}
-
-/**
- * 检查核心更新：核心是 npm 上的 dsh-x-core-<平台>，按核心版本所在通道查 dist-tags。
- * 外壳/Electron 不在核心更新范围内（那是 electron-updater 的事）；Electron 版本不同时
- * 只提示更新外壳。核心目录在用户目录里，不在签名的 .app 内，mac 也不需要重签。
- */
-async function checkAppUpdate({ force = false } = {}) {
-  if (!PACKAGED || (!IS_WINDOWS && !IS_MAC && !IS_LINUX)) return { available: false, reason: PACKAGED ? 'platform' : 'source' }
-  if (!force && appUpdateCache.data && Date.now() - appUpdateCache.at < APP_UPDATE_CACHE_MS) return appUpdateCache.data
-  const remember = (data) => { appUpdateCache = { at: Date.now(), data }; return data }
-  const latest = APP_VERSION
-  let result
-  try {
-    // 通道取外壳和核心里更激进的那档：rc 外壳沿用了旧的正式版核心时，也要继续收到 rc 核心更新。
-    // rc 通道同时看 rc 和 latest 两个 tag、取新的那个（rc 转正后 rc tag 会停在旧版，见 core-npm.js）；
-    // 传 Electron 版本让它优先挑本外壳跑得动的，和首启的 pickCoreRelease 同一口径。
-    const channel = leastStableChannel([SHELL_VERSION, APP_VERSION])
-    result = await checkCoreUpdate({
-      current: APP_VERSION,
-      source: UPDATE_SOURCE,
-      channel,
-      electron: String(process.versions.electron || ''),
-    })
-  } catch (error) {
-    return remember({ available: false, reason: 'manifest', latest, error: error?.message || String(error) })
-  }
-  if (!result.available) return remember({ available: false, reason: 'current', latest: result.latest || latest })
-  const release = result.release
-  // 核心包声明它按哪个 Electron 版本构建；不一致就走完整安装包
-  if (release.electron && release.electron !== String(process.versions.electron)) {
-    return remember({ available: false, reason: 'electron', latest: result.latest, electron: release.electron })
-  }
-  pendingAppUpdate = { version: result.latest, tarball: release.tarball, integrity: release.integrity, shasum: release.shasum }
-  return remember({
-    available: true,
-    latest: result.latest,
-    version: result.latest,
-    // tarball 的实际大小要下载时才知道；页面用「核心包」而不是具体 MB
-    downloadSize: 0,
-  })
-}
-
-async function fetchLatestTag() {
-  if (TEST_UPDATE_VERSION) return TEST_UPDATE_VERSION
-  const apiUrl = `https://api.github.com/repos/${APP_REPO}/releases/latest`
-  const pageUrl = `https://github.com/${APP_REPO}/releases/latest`
-  // 版本检查也走下载源：国内直连 api.github.com 常常超时或撞限流，选了「国内加速」就带镜像前缀
-  for (const url of updateUrlCandidates(apiUrl, UPDATE_SOURCE)) {
-    try {
-      const res = await netFetch(url, {
-        headers: {
-          accept: 'application/vnd.github+json',
-          'user-agent': 'dsh-launcher',
-        },
-      })
-      if (!res.ok) continue
-      const rel = await res.json()
-      const tag = stripTag(rel.tag_name)
-      if (tag) return tag
-    } catch { /* 换下一个候选，最后再退回 HTML */ }
-  }
-  for (const url of updateUrlCandidates(pageUrl, UPDATE_SOURCE)) {
-    try {
-      const page = await netFetch(url, {
-        headers: { 'user-agent': 'dsh-launcher' },
-        redirect: 'follow',
-      })
-      if (!page.ok) continue
-      const match = /\/releases\/tag\/([^/?#]+)/.exec(page.url || '')
-      if (match) return stripTag(decodeURIComponent(match[1]))
-    } catch { /* 继续试下一个 */ }
-  }
-  return null
-}
-
-/**
- * 远端能给到的最新版。这里按用户的取舍把预发布也算数：装了 rc 的人应该被告知
- * 更新的 alpha，而不是被“稳定版”的字面口径挡住。只看 latest 标签不够——dsh
- * 常把新版本挂在 next / alpha 上。`accept` 按版本类型收窄候选（见 channelPlans）。
- */
-function latestRemoteFor(remote, accept = () => true) {
-  const candidates = []
-  for (const name of ['latest', 'next', 'alpha']) {
-    const tag = typeof remote.tags?.[name] === 'string' ? remote.tags[name].trim() : ''
-    if (tag) candidates.push(tag)
-  }
-  for (const item of remote.versions || []) {
-    if (item) candidates.push(item)
-  }
-  let best = ''
-  let bestParsed = null
-  for (const item of candidates) {
-    const parsed = parseVer(item)
-    if (!parsed || !accept(item)) continue
-    if (!bestParsed || cmpVer(parsed, bestParsed) > 0) {
-      best = item
-      bestParsed = parsed
-    }
-  }
-  return best
-}
-
-/** 更高才算更新；相等或更低都不打扰。 */
-function isNewer(latest, current) {
-  const next = parseVer(latest)
-  const cur = parseVer(current)
-  return Boolean(next && cur && cmpVer(next, cur) > 0)
-}
-
-/**
- * 检测与启动时共用通道计划，不能让只跟正式版的启动项被 Alpha 更新打扰。
- * 远端最高版本仍单独返回给安装列表；启动器更新只读缓存，GitHub 慢时不拖住 dsh 检测。
- */
-async function checkVersionUpdates({ force = false } = {}) {
-  const remote = await fetchRemote({ force })
-  const installed = listedVersions(await loadConfig())
-  const stored = await loadSettings()
-  const plan = followedUpdatePlans(installed, safeLaunchPresets(stored.launchPresets))[0]
-  const current = plan.installed[0] || ''
-  return {
-    checkedAt: new Date().toISOString(),
-    installed,
-    current,
-    latest: remote.latest || '',
-    updateLatest: plan.latest,
-    channel: plan.channel,
-    update: isNewer(plan.latest, current),
-    tags: remote.tags,
-    versions: remote.versions,
-    self: selfCache.data,
+    const detail = error?.name === 'AbortError' || error?.name === 'TimeoutError'
+      ? '20 秒没回应（超时）'
+      : describeFetchError(error, url)
+    return { ok: false, url, via: '', proxy: proxy.url, proxyError: '', detail }
   }
 }
 
-/**
- * 各启动项所跟通道分别比较自己的已装版本；不能让已最新的 Alpha 遮住正式版更新。
- * 标量接口仍返回一个代表计划：有更新时取最新候选，无更新时沿用最宽通道。
- */
-function followedUpdatePlans(installed, presets) {
-  // WSL 启动项跟着远端 core 的已装版本走，别把它的通道混进本机的更新提醒。
-  const followed = new Set(presets.filter((entry) => entry.backend !== 'wsl').map((entry) => safeUpdateChannel(entry.updateChannel)))
-  if (!followed.size) {
-    followed.add(DEFAULT_UPDATE_CHANNEL)
-  }
-  const plans = channelPlans(installed)
-  const selected = VERSION_CHANNELS.filter((channel) => followed.has(channel)).reverse().map((channel) => plans[channel])
-  const updates = selected.filter((plan) => isNewer(plan.latest, plan.installed[0] || ''))
-  updates.sort((left, right) => cmpVer(parseVer(right.latest), parseVer(left.latest)))
-  return updates.length ? updates : [selected[0]]
-}
-
-/**
- * 启动时要先问用户的那件事：dsh 本体或启动器自身有新版本。
- * 有就返回详情（调用方据此跳过自动启动），都最新返回 null。
- * 用户点过「不更新」的版本记在 settings 里，同一个版本不再问第二次。
- * 网络失败一律当作「没有更新」，不能因为拉不到远端就把启动卡住。
- */
-export async function pendingUpdate() {
-  const found = { dsh: null, self: null }
-  let stored = {}
-  try {
-    stored = await loadSettings()
-  } catch { /* 读不到设置就当没跳过、只跟正式版 */ }
-  const skipped = stored.skippedUpdate || {}
-  try {
-    await fetchRemote()
-    // 跟「自动最新版本」比：同一类型里已装的最高版本才是自动项在用的，类型以外的版本（比如装着的
-    // 更高的 Alpha）不能拿来比，否则只选正式版的人会因为它被挡掉正式版的更新提示
-    const plans = followedUpdatePlans(listedVersions(await loadConfig()), safeLaunchPresets(stored.launchPresets))
-    for (const plan of plans) {
-      const current = plan.installed[0] || ''
-      const latest = plan.latest
-      if (isNewer(latest, current) && skipped.dsh !== latest) {
-        found.dsh = { current, latest }
-        break
-      }
-    }
-  } catch { /* 拉不到远端就当没更新 */ }
-  try {
-    const self = await checkSelfUpdate()
-    if (self.update && skipped.self !== self.latest) {
-      found.self = { current: self.current, latest: self.latest, url: self.url }
-    }
-  } catch { /* 同上 */ }
-  return found.dsh || found.self ? found : null
-}
-
-/**
- * 记住用户点过「不更新」的版本，下次启动不再拿同一个版本打扰。
- * 只收合法版本号，其余一律丢掉，免得把设置文件写脏。
- */
-async function skipPendingUpdate(patch) {
-  const saved = (await loadSettings()).skippedUpdate || {}
-  const next = { ...saved }
-  for (const key of ['dsh', 'self']) {
-    const version = typeof patch?.[key] === 'string' ? patch[key].trim() : ''
-    if (version && VERSION_RE.test(version)) next[key] = version
-  }
-  await saveSettings({ skippedUpdate: next })
-  return { skippedUpdate: next }
-}
-
-const RELEASE_FEEDS = {
-  dsh: 'https://github.com/deepseek-ai/deepseek-harness/releases.atom',
-  self: `https://github.com/${APP_REPO}/releases.atom`,
-}
-const FEED_TTL_MS = 30 * 60 * 1000
-const RELEASE_VERSION_RE = /\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/
-const feedCache = new Map()
-
-function decodeEntities(text) {
-  return text
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&nbsp;/g, ' ')
-    .replace(/&amp;/g, '&')
-}
-
-/**
- * 把 release 正文的 HTML 折成 {type, text} 块。只认标题/段落/列表项，
- * 其余标签一律剥掉——远端 HTML 绝不能直接进页面。
- */
-function parseNotes(html) {
-  const text = decodeEntities(html)
-    .replace(/<\/?(?:ul|ol)\b[^>]*>/gi, '')
-    .replace(/<br\s*\/?>/gi, '\n')
-  const blocks = []
-  const re = /<(h[1-6]|p|li)\b[^>]*>([\s\S]*?)<\/\1>/gi
-  let match
-  while ((match = re.exec(text))) {
-    const body = decodeEntities(match[2].replace(/<[^>]+>/g, ' '))
-      .replace(/\s+/g, ' ')
-      .trim()
-    if (!body) continue
-    const tag = match[1].toLowerCase()
-    blocks.push({ type: tag === 'li' ? 'li' : tag[0] === 'h' ? 'h' : 'p', text: body })
-  }
-  return blocks
-}
-
-/** 拉某个仓库的 release 列表（缓存半小时）。atom 不走 API，不会撞未认证限流。 */
-async function releaseFeed(kind) {
-  const url = RELEASE_FEEDS[kind]
-  if (!url) return []
-  const hit = feedCache.get(kind)
-  if (hit && Date.now() - hit.at < FEED_TTL_MS) return hit.entries
-  const res = await netFetch(url, { headers: { 'user-agent': 'dsh-launcher' } })
-  if (!res.ok) throw new Error(`release feed ${res.status}`)
-  const xml = await res.text()
-  const entries = []
-  for (const item of xml.matchAll(/<entry>([\s\S]*?)<\/entry>/g)) {
-    const body = item[1]
-    const title = decodeEntities((/<title>([\s\S]*?)<\/title>/.exec(body) || [])[1] || '').trim()
-    const href = (/<link[^>]*rel="alternate"[^>]*href="([^"]+)"/i.exec(body) || [])[1] || ''
-    const updated = (/<updated>([\s\S]*?)<\/updated>/.exec(body) || [])[1] || ''
-    const content = (/<content[^>]*>([\s\S]*?)<\/content>/.exec(body) || [])[1] || ''
-    // 版本号从标题和 tag 各取一次：dsh 是 v0.1.6-alpha.2 / dsh-v0.1.6-alpha.2，启动器是「DSH启动器 v0.1.5」
-    const version = (RELEASE_VERSION_RE.exec(title) || RELEASE_VERSION_RE.exec(href) || [])[0] || ''
-    if (!version) continue
-    entries.push({ version, title, url: href, updated, content })
-  }
-  feedCache.set(kind, { at: Date.now(), entries })
-  return entries
-}
-
-/**
- * 某个版本的更新内容。dsh 的正文是中英双语，只留中文那段；
- * 拿不到（版本比 feed 还老）就回 url 让调用方引导去看 release 页。
- */
-async function releaseNotes(kind, version) {
-  const wanted = String(version || '').trim()
-  const fallbackUrl = RELEASE_FEEDS[kind] ? RELEASE_FEEDS[kind].replace(/\.atom$/, '') : ''
-  if (!RELEASE_FEEDS[kind] || !wanted) return { found: false, url: fallbackUrl }
-  let entries = []
-  try {
-    entries = await releaseFeed(kind)
-  } catch {
-    return { found: false, url: fallbackUrl }
-  }
-  const entry = entries.find((item) => item.version === wanted)
-  if (!entry) return { found: false, url: fallbackUrl }
-  const raw = decodeEntities(entry.content)
-  // 英文段的锚点写法变过：老正文是 `id="en-v0.1.18"`，现在是 `<a id="en">`，
-  // 经 GitHub 渲染后都带 `user-content-` 前缀。只认 `en-v` 会把整段英文留在弹窗里。
-  const englishAt = raw.search(/id="(?:[^"]*-)?en(?:-[^"]*)?"/i)
-  // 正文开头那行「中文 | English」是语言导航，不是变更内容
-  const blocks = parseNotes(englishAt > 0 ? raw.slice(0, englishAt) : raw)
-    .filter((block) => !/^(?:中文|English)(?:\s*\|\s*(?:中文|English))+$/i.test(block.text))
-  return {
-    found: true,
-    version: entry.version,
-    title: entry.title,
-    url: entry.url,
-    updated: entry.updated,
-    blocks,
-  }
-}
-
-/** 兼容检查的拒绝不是 pnpm 故障；保留原因，别引导用户绕过检查强装。 */
-export function describePluginFailure(output, label, code) {
-  const text = String(output || '').replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, '')
-  if (/\bpnpm(?:\.cmd)?['"]?\s+(?:was not found|is not recognized|不是内部|�)/i.test(text)) {
-    return '找不到 pnpm，插件尚未更新。请安装 pnpm 并加入 PATH，或使用完整 DSH-X 安装包，然后重启启动器。'
-  }
-  const incompatible = text.match(/Plugin\s+(\S+)\s+is incompatible with dsh\s+([^\s:]+):\s*peerDependencies\s*(\{[\s\S]*?\})/i)
-  if (incompatible) {
-    let required = []
-    try {
-      const peers = JSON.parse(incompatible[3])
-      required = [...new Set(Object.entries(peers).filter(([name]) => name.startsWith('@deepseek-ai/')).map(([, spec]) => String(spec)))]
-    } catch { /* 声明格式变化时仍显示拒绝原因，不退回只有退出码。 */ }
-    return `${incompatible[1]} 与当前使用的 DSH ${incompatible[2]} 不兼容。\n${required.length ? `插件要求的 DSH 组件版本：${required.join('、')}。\n` : ''}请先在版本管理中安装兼容的 DSH；如果此配置正在运行旧版，请停止旧版后再更新插件。`
-  }
-  const npmReason = describeNpmFailure(text)
-  const lines = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
-  const reasons = lines.filter((line) => /ERR_PNPM_|\bdsh:\s*(?:error|installation rejected|failed|cannot|could not)|\b(?:Error|EACCES|EPERM|ENOSPC|ECONNRESET|ETIMEDOUT|ENOTFOUND)\b/i.test(line))
-    .filter((line) => !/plugin command failed; diagnostics:|nothing was installed|to accept the risk|--accept-risk/i.test(line))
-  const reason = (npmReason || reasons.slice(0, 3).join('\n') || lines.filter((line) => !/plugin command failed; diagnostics:|nothing was installed|--accept-risk|^Progress:/i.test(line)).slice(-3).join('\n')).slice(0, 3000)
-  return reason ? `${label} 失败\n${reason}` : `${label} 失败（退出码 ${code}，命令未提供具体原因；请查看日志）`
-}
-
-/** 同一条子进程流可能混有 Node 的 UTF-8 和 cmd 的 GBK；逐行辨认，保留原始中文原因。 */
-export function decodeProcessOutput(bytes, platform = process.platform) {
-  if (typeof bytes === 'string') return bytes
-  if (!bytes) return ''
-  try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes) }
-  catch { return platform === 'win32' ? new TextDecoder('gb18030').decode(bytes) : Buffer.from(bytes).toString('utf8') }
-}
-
-/**
- * 跑一条 `dsh plugin …`（透传给 pnpm），输出进日志。
- * profile 与进度出口都能换：整合包安装也跑在目标 profile 上，进度分到整合包页。
- */
-async function runPluginCommand(ver, args, label, options = {}) {
-  if (optimizingVersion === ver) throw new Error('正在优化此版本的依赖，请稍后再试')
-  const profile = options.profile || PROFILE_NAME
-  const onProgress = options.onProgress || emitPluginProgress
-  // 保留名（desktop）：CLI 会拒，改用同一份目录的别名（见 ensureProfileAlias）
-  const cliProfile = !options.lockedDiagnosticTarget && CLI_BLOCKED_PROFILES.has(profile.toLowerCase()) ? ensureProfileAlias(profile) : ''
-  // 先按这份 profile 记的 store 挑 pnpm（#12）：挑得出来就用它，挑不出来按老规矩「系统优先」
-  const pnpmDir = await preferredPnpmDir(profile).catch(() => '')
-  pushLog(`插件命令使用 DSH ${ver} · 配置 ${profile}`)
-  return new Promise((resolve, reject) => {
-    const target = options.lockedDiagnosticTarget
-    if (target && (homeDir() !== target.home || target.profile !== profile || target.version !== ver || binPath(ver) !== target.harnessEntry || args.length !== 2 || args[0] !== 'remove')) {
-      reject(new Error('诊断卸载的目标身份不一致。'))
-      return
-    }
-    const child = target
-      ? spawn(RUNTIME_NODE, [join(ROOT, 'repair-uninstall.mjs'), target.harnessEntry, target.home, profile, args[1]], { cwd: profileDirOf(profile), env: { ...dshEnv(ver, { pnpmDir }), ...RUNTIME_NODE_ENV }, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
-      : spawnDsh(ver, ['plugin', '--profile', cliProfile || profile, ...args], '', { pnpmDir })
-    // 留一份输出尾巴挂在错误上：只报退出码的话调用方没法判断是哪种失败，只能瞎猜着重试
-    const tail = []
-    // 兼容拒绝常在输出开头；尾部可能只剩诊断文件路径，另留有界的首段用于解释原因。
-    let diagnostics = ''
-    // pnpm 的进度：装插件可能几十秒，页面要有条能动的进度条，别只留一句「正在更新…」
-    const progressState = { resolved: 0, reused: 0, downloaded: 0, added: 0, total: 0 }
-    const keepLine = (line) => {
-      const text = redact(line, secretValues)
-      if (!text.trim()) return
-      if (diagnostics.length < 64 * 1024) diagnostics += `${text}\n`.slice(0, 64 * 1024 - diagnostics.length)
-      tail.push(text)
-      if (tail.length > 40) tail.shift()
-      pushLog(`[plugin] ${text}`)
-      const progress = parsePnpmProgress(text, progressState)
-      if (progress) onProgress(progress)
-    }
-    // 两条流按字节拼完整行后再解码；Windows cmd 的本地编码不能直接当 UTF-8 读。
-    const pending = { stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) }
-    for (const name of ['stdout', 'stderr']) {
-      child[name].on('data', (chunk) => {
-        const bytes = Buffer.concat([pending[name], chunk])
-        let start = 0
-        for (let i = 0; i < bytes.length; i += 1) {
-          if (bytes[i] !== 10 && bytes[i] !== 13) continue
-          keepLine(decodeProcessOutput(bytes.subarray(start, i)))
-          start = i + 1
-        }
-        pending[name] = bytes.subarray(start)
-      })
-    }
-    child.on('error', reject)
-    child.on('close', (code) => {
-      for (const line of Object.values(pending)) keepLine(decodeProcessOutput(line))
-      if (code === 0) resolve()
-      else {
-        const describeFailure = target ? describeDiagnosticCommandFailure : describePluginFailure
-        const error = new Error(describeFailure(`${diagnostics}\n${tail.join('\n')}`, label, code))
-        error.tail = tail.slice(-40)
-        reject(error)
-      }
-    })
-  })
-}
-
-/**
- * 这个失败像是 pnpm 装 peer 撞出来的吗——只有这类才值得换掉 auto-install-peers 重试。
- * 插件声明的 @deepseek-ai/* peer 在 registry 上只有预发布版，pnpm 自动装 peer 会求交
- * 失败或 404。
- */
-function looksLikePeerFailure(text) {
-  if (/installation rejected|incompatible with dsh|与当前使用的 DSH .*不兼容/i.test(String(text || ''))) return false
-  return /ERR_PNPM_NO_MATCHING_VERSION|ERR_PNPM_PEER_DEP|auto-install-peers|peer dep|no matching version|404 Not Found/i.test(String(text || ''))
-}
-
-/**
- * 清掉 node_modules 里悬空的链接（断链），返回清掉的数量。
- *
- * Windows 上 pnpm 用 junction 把 node_modules 里的包指到 .pnpm，dsh 的模块回退也建成
- * junction。目标被删过之后（pnpm 存库清理、外部工具、同步软件）这些链接就悬空了：打开
- * 它会返回一个 libuv 认不出的 Win32 错误码——用户看到的就是 pnpm 报告安装成功、紧接着
- * "UNKNOWN: unknown error, open .../dshmarket/package.json"，退出码 -4094（UV_UNKNOWN）。
- *
- * 悬空的链接没有任何用处，摘掉它下次安装会重新建。注意只摘链接本身，不动目标。
- */
-/**
- * 失败像是「这台机器读不了 junction」吗。
- *
- * 有用户的机器上 pnpm 报告装完了、却在回读自己刚建的 junction 时崩掉，报
- * `UNKNOWN: unknown error, open ...node_modules\<pkg>\package.json`，退出码 -4094
- * （libuv 的 UV_UNKNOWN，意思是碰到了一个它没有映射的 Win32 错误码）。那台机器上连
- * 用两个普通真实目录新建的 junction 都读不了——不是链接悬空，是链接根本没法被跟随。
- */
-function looksLikeLinkFailure(text) {
-  return /unknown error/i.test(String(text || '')) && /node_modules/i.test(String(text || ''))
-}
-
-/**
- * 让 pnpm 彻底不用链接：包平铺成真实目录、从存库复制而不是硬链。
- *
- * 这是上面那种机器唯一走得通的路（符号链接要管理员权限或开发者模式，junction 又读不了，
- * 没有第三种链接类型可用）。只在真撞上这个问题时才写，别去动本来正常的机器。
- * .npmrc 不在插件管理器的跟踪范围内，不会被它覆盖。
- */
-async function useHoistedLinker(profile = PROFILE_NAME) {
-  const file = join(homeDir(), 'profiles', profile, '.npmrc')
-  let text = ''
-  try {
-    text = await readFile(file, 'utf8')
-  } catch {
-    text = ''
-  }
-  if (/(^|\n)node-linker\s*=/.test(text)) return false
-  const head = text && !text.endsWith('\n') ? `${text}\n` : text
-  await writeFile(file, `${head}node-linker=hoisted\npackage-import-method=copy\n`)
-  return true
-}
-
-function pruneDanglingLinks(dir, depth = 1) {
-  let removed = 0
-  let entries = []
-  try {
-    entries = readdirSync(dir, { withFileTypes: true })
-  } catch {
-    return 0
-  }
-  for (const entry of entries) {
-    const path = join(dir, entry.name)
-    let isLink = false
-    try {
-      isLink = lstatSync(path).isSymbolicLink()
-    } catch {
-      continue
-    }
-    if (!isLink) {
-      // 带 scope 的包（@local/dsh-preset-advisor 这种）在 scope 目录里，只扫一层会漏掉，
-      // 而悬空的恰恰常出现在那儿：dsh 报 cannot resolve 的正是它们。
-      if (depth > 0 && entry.name.startsWith('@') && entry.isDirectory()) {
-        removed += pruneDanglingLinks(path, depth - 1)
-      }
-      continue
-    }
-    try {
-      statSync(path)          // 能 stat 到说明链接是通的
-      continue
-    } catch {
-      try {
-        unlinkSync(path)
-        removed += 1
-      } catch { /* 摘不掉就算了，别把安装本身搞挂 */ }
-    }
-  }
-  return removed
-}
-
-async function addPlugin(version, spec, { profile = PROFILE_NAME } = {}) {
-  profile = safeProfile(profile)
-  const ver = safeVersion(version)
-  const pkg = safeSpec(spec)
-  if (pluginBusy) throw new Error('正在安装插件')
-  if (!existsSync(binPath(ver))) throw new Error('找不到官方入口 lib/bin.js')
-
-  pluginBusy = true
-  pluginProgressName = pkg
-  pluginProgressProfile = profile
-  emitPluginProgress({ phase: 'resolve' })
-  await mkdir(homeDir(), { recursive: true })
-  await ensureProfileNpmrc(profile)
-  const dir = profileDirOf(profile)
-  // git / 本地目录的 spec 里没有包名，装完只能靠依赖清单的增量认出来。
-  const before = new Set(Object.keys(profileDependencies(dir)))
-  const broken = pruneDanglingLinks(join(dir, 'node_modules'))
-  if (broken) pushLog(`先清理了 ${broken} 个悬空的链接（断链会让安装报 unknown error）`)
-  pushLog(`安装插件 ${pkg} 到配置 ${profile}`)
-  try {
-    try {
-      await runPluginCommand(ver, ['add', '-w', pkg], `dsh plugin add ${pkg}`, { profile })
-    } catch (error) {
-      const text = `${error instanceof Error ? error.message : error}\n${(error?.tail || []).join('\n')}`
-      if (looksLikePeerFailure(text)) {
-        // 插件声明的 @deepseek-ai/* peer 多为运行时注入、registry 上只有 prerelease，
-        // pnpm 自动装 peer 会 404；关掉它重试一次（与插件市场同款做法）
-        pushLog(`${error instanceof Error ? error.message : error}；改用不自动装 peer 重试`)
-        await runPluginCommand(ver, ['add', '-w', pkg, '--config.auto-install-peers=false'], `dsh plugin add ${pkg}`, { profile })
-      } else if (looksLikeLinkFailure(text) && await useHoistedLinker(profile)) {
-        // 这台机器读不了 junction（见 looksLikeLinkFailure 的说明）。让 pnpm 不用任何
-        // 链接重来一次——有用户的机器上正是这两行解决了问题。
-        pushLog('这台机器读不了目录链接，改用真实目录（node-linker=hoisted）重试')
-        const broken = pruneDanglingLinks(join(profileDirOf(profile), 'node_modules'))
-        if (broken) pushLog(`先清理了 ${broken} 个悬空的链接`)
-        await runPluginCommand(ver, ['add', '-w', pkg], `dsh plugin add ${pkg}`, { profile })
-      } else {
-        // 认不出原因就不硬试：装不上就装不上，报出来让人看。
-        // 原样重试没有意义——第一次失败的原因第二次还在，只会把终端刷满。
-        throw error
-      }
-    }
-    // 0.2.x 的 dsh plugin add 是纯 pnpm 透传、不再写挂载清单（0.1.x 会写）：
-    // 启动器接管这一步，不补的话插件在 dsh 里永远是关闭状态。
-    // npm 名能直接取出包名；git / 本地目录只有装完才知道真实包名，所以对比
-    // 安装前后的 dependencies，把新增的那个挂上去。挂载前确认它真是个 bundle，
-    // 别把自动装进来的 peer/普通依赖塞进层栈——那会让 dsh 启动时解析不到 bundle。
-    const guessed = bundleNameOf(pkg)
-    const after = profileDependencies(dir)
-    const targets = guessed
-      ? (Object.hasOwn(after, guessed) ? [guessed] : [])
-      : Object.keys(after).filter((name) => !before.has(name))
-    if (guessed && !targets.length) pushLog(`${guessed} 没有出现在依赖清单里，未写入 dsh.profile.bundles`)
-    for (const name of targets) {
-      if (!packageLooksLikeBundle(dir, name)) {
-        pushLog(`${name} 不是可挂载的 bundle，未写入 dsh.profile.bundles`)
-        continue
-      }
-      const mounted = ensureBundleMounted(dir, name)
-      if (mounted.ok && mounted.changed) pushLog(`已挂载 ${mounted.name}（写入 ${profile} 的 dsh.profile.bundles）`)
-      else if (!mounted.ok) pushLog(`挂载 ${pkg} 没做成：${mounted.reason}`)
-    }
-    if (!guessed && !targets.length) pushLog(`无法从 ${pkg} 判断包名，未自动挂载；插件没生效时请在 dsh 里手动启用`)
-    pushLog(`${pkg} 已在配置 ${profile} 里`)
-  } finally {
-    pluginBusy = false
+// ---- 插件 CLI、整合包来源与版本安装（实现收拢在 services/plugins-packs.js）----
+const {
+  runPluginCommand,
+  addPlugin,
+  removePlugin,
+  desktopEnhanceMissing,
+  desktopEnhanceSummary,
+  pluginCommandVersion,
+  runProfileInstall,
+  repairProfileDeps,
+  packsDir,
+  emitPackProgress,
+  packsPayload,
+  packPluginSelection,
+  githubJson,
+  readMarketStats,
+  marketEntries,
+  openPackSource,
+  prunePackInbox,
+  install,
+} = createPluginsPacksService({
+  root: ROOT,
+  pkg: PKG,
+  getDataDir: () => DATA,
+  getLang: () => LANG,
+  getProfileName: () => PROFILE_NAME,
+  getUpdateSource: () => UPDATE_SOURCE,
+  getPluginBusy: () => pluginBusy,
+  setPluginBusy: (value) => { pluginBusy = value },
+  getPluginProgressName: () => pluginProgressName,
+  setPluginProgressName: (value) => { pluginProgressName = value },
+  getPluginProgressProfile: () => pluginProgressProfile,
+  setPluginProgressProfile: (value) => { pluginProgressProfile = value },
+  beginPluginProgress: (pkg, profile) => {
+    pluginProgressName = pkg
+    pluginProgressProfile = profile
+    emitPluginProgress({ phase: 'resolve' })
+  },
+  endPluginProgress: () => {
     pluginProgressName = ''
     pluginProgressProfile = ''
     emitPluginProgress(null)
-  }
-}
+  },
+  emitPluginProgress,
+  getPackProgress: () => packProgress,
+  setPackProgress: (value) => { packProgress = value },
+  getPackProgressName: () => packProgressName,
+  getInstalling: () => installing,
+  setInstalling: (value) => { installing = value },
+  setInstallProgress: (value) => { installProgress = value },
+  getOptimizingVersion: () => optimizingVersion,
+  getLastFailure: () => lastFailure,
+  cliBlockedProfiles: CLI_BLOCKED_PROFILES,
+  noisyLogRe: NOISY_LOG_RE,
+  getSecretValues: () => secretValues,
+  launchScope,
+  homeDir: (...args) => homeDir(...args),
+  defaultHome: (...args) => defaultHome(...args),
+  profileDirOf: (...args) => profileDirOf(...args),
+  profileDependencies: (...args) => profileDependencies(...args),
+  ensureProfileNpmrc: (...args) => ensureProfileNpmrc(...args),
+  ensureProfileAlias: (...args) => ensureProfileAlias(...args),
+  preferredPnpmDir: (...args) => preferredPnpmDir(...args),
+  binPath: (...args) => binPath(...args),
+  versionDir: (...args) => versionDir(...args),
+  dshEnv: (...args) => dshEnv(...args),
+  spawnDsh: (...args) => spawnDsh(...args),
+  redact,
+  safeVersion,
+  safeSpec,
+  loadConfig: (...args) => loadConfig(...args),
+  saveConfig: (...args) => saveConfig(...args),
+  listedVersions: (...args) => listedVersions(...args),
+  resolvePresetVersion: (...args) => resolvePresetVersion(...args),
+  liveInstanceList: (...args) => liveInstanceList(...args),
+  listProfiles: (...args) => listProfiles(...args),
+  packDataDir: (...args) => packDataDir(...args),
+  pruneVersions: (...args) => pruneVersions(...args),
+  emit: (...args) => emit(...args),
+  emitState: (...args) => emitState(...args),
+  pushLog: (...args) => pushLog(...args),
+  loadSettingsSync,
+  proxyHint,
+  formatFetchError: describeFetchError,
+  parsePnpmProgress: (text, progressState) => {
+    const progress = parsePnpmProgress(text, progressState)
+    return progress
+  },
+  unmountPluginBundle: (dir, name) => removeBundleMounted(dir, [name]),
+  dropStaleRowDisables: (dir, stale) => dropRowDisables(dir, stale),
+  desktopEnhanceRecord: () => ({
+    name: DESKTOP_ENHANCE_ID,
+    displayName: DESKTOP_ENHANCE_NAME,
+    version: '',
+    bundles: DESKTOP_PLUGINS.map((plugin) => plugin.name),
+    dependencies: Object.fromEntries(DESKTOP_PLUGINS.map((plugin) => [plugin.name, plugin.spec])),
+    synthetic: true,
+  }),
+  isDesktopEnhanceSelector: (selector) => selector?.pack === DESKTOP_ENHANCE_ID,
+  netFetch,
+  fetchPackCandidate: async (candidate) => await netFetch(candidate, { redirect: 'follow' }),
+  fetchGithubApi: async (candidate) => await netFetch(candidate, { headers: { accept: 'application/vnd.github+json', 'user-agent': 'dsh-x' } }),
+  throwMarketLoadError: (detail) => { throw new Error(`读实例市场失败：${detail}`) },
+})
 
-/**
- * 从 profile 卸载一个插件包。
- *
- * 和官方插件管理器同一套语义：先 `dsh plugin remove`（pnpm 删依赖与文件），
- * 再从 `dsh.profile.bundles` 摘掉（0.2.x 起层栈只认这份清单，光删依赖会留下
- * 一个解析不到的 bundle，dsh 下次启动直接失败），最后清掉这个包以前写进
- * `cordis.patch.yml` 的 `disabled: true`——否则以后重装时插件会莫名其妙地
- * 保持禁用。补丁清理只碰没有被其它已装插件共用的行。
- */
-async function removePlugin(version, name, { profile = PROFILE_NAME } = {}) {
-  profile = safeProfile(profile)
-  const ver = safeVersion(version)
-  if (pluginBusy) throw new Error('正在安装或卸载插件')
-  if (!existsSync(binPath(ver))) throw new Error('找不到官方入口 lib/bin.js')
-  const dir = profileDirOf(profile)
-  const ids = packageRowIds(dir, name)
-  pluginBusy = true
-  pluginProgressName = name
-  pluginProgressProfile = profile
-  emitPluginProgress({ phase: 'resolve' })
-  try {
-    pushLog(`从 ${profile} 卸载插件 ${name}`)
-    await runPluginCommand(ver, ['remove', name], `dsh plugin remove ${name}`, { profile })
-    const unmounted = removeBundleMounted(dir, [name])
-    if (!unmounted.ok) pushLog(`未能从 dsh.profile.bundles 摘掉 ${name}（${unmounted.reason || '清单不可写'}）；下次启动可能失败`)
-    // 补丁清理是收尾，写不进去不该把已经完成的卸载报成失败。
-    try {
-      const remaining = new Set(listPlugins(dir).plugins.flatMap((plugin) => plugin.ids))
-      const stale = ids.filter((id) => !remaining.has(id))
-      if (dropRowDisables(dir, stale).changed) pushLog(`已清理 ${name} 留在补丁层的开关记录`)
-    } catch (error) {
-      pushLog(`清理 ${name} 的补丁层开关失败：${error instanceof Error ? error.message : error}`)
-    }
-    pushLog(`${name} 已从 ${profile} 卸载（重启 dsh 后生效）`)
-  } finally {
-    pluginBusy = false
-    pluginProgressName = ''
-    pluginProgressProfile = ''
-    emitPluginProgress(null)
-  }
-}
-
-// ---- 桌面增强：设置里一键装首方插件 ----
-/**
- * 这个 profile 还缺哪些桌面增强插件。
- *
- * 只认 dependencies：装过的（不管 registry / link: / file:）算有，用户在 dsh 插件页
- * 关掉的也算有——开关状态归 dsh 管，这里只管「装没装」。
- *
- * @param {string} profile - profile 名。
- * @returns {typeof DESKTOP_PLUGINS} 缺的那几个。
- */
-function desktopEnhanceMissing(profile = PROFILE_NAME) {
-  let manifest = null
-  try {
-    manifest = JSON.parse(readFileSync(join(profileDirOf(profile), 'package.json'), 'utf8'))
-  } catch {
-    return [...DESKTOP_PLUGINS]
-  }
-  const dependencies = manifest?.dependencies && typeof manifest.dependencies === 'object' ? manifest.dependencies : {}
-  return DESKTOP_PLUGINS.filter((plugin) => !Object.hasOwn(dependencies, plugin.name))
-}
-
-/** 桌面增强的安装进度摘要（启动项弹窗用）：装了几个 / 共几个。 */
-function desktopEnhanceSummary(profile = PROFILE_NAME) {
-  return {
-    installed: DESKTOP_PLUGINS.length - desktopEnhanceMissing(profile).length,
-    total: DESKTOP_PLUGINS.length,
-  }
-}
-
-/**
- * 把缺的桌面增强插件装进 profile。调用方负责把它放进目标 home 的 launchScope 里，
- * 否则 profileDirOf 会读到启动器自己的 DSH_HOME。
- *
- * 单个插件失败只记下来、不往外抛：这几个插件互不依赖，一个装不上不该拦住其它几个；
- * 缺的那个下次保存启动项 / 点安装时还会再试。`version` 由调用方先解析好时传进来，
- * 省一次版本探测；没传就自己按这个 profile 解析，解析不出来也算这三个都失败。
- *
- * @param {string} profile - profile 名。
- * @param {string} [version] - 已经解析好的 dsh 版本。
- * @returns {Promise<{installed: string[], failed: {name: string, error: string}[], missing: number}>}
- */
+/** 把缺的桌面增强插件装进 profile：单个失败不拦住其他几个。 */
 async function installDesktopEnhance(profile = PROFILE_NAME, version = '') {
   const wanted = desktopEnhanceMissing(profile)
   if (!wanted.length) return { installed: [], failed: [], missing: 0 }
@@ -6835,42 +3840,10 @@ async function installDesktopEnhance(profile = PROFILE_NAME, version = '') {
 }
 
 // ---- 插件更新：查 registry 上的最新版本，按需升级 profile 里的包 ----
-// 升级复用 addPlugin（peer 404、目录链接读不了这两套回退都在里面），装和升走同一条路。
 const pluginUpdateCache = { at: 0, data: null, profile: '' }
 const PLUGIN_UPDATE_TTL = 60 * 1000
 const PLUGIN_UPDATE_CONCURRENCY = 4
 
-/** 固定内核跟随目标启动项；只有 auto 或未绑定的 Profile 才按运行版本、最高已装版本选择。 */
-async function pluginCommandVersion(profile = PROFILE_NAME) {
-  const config = await loadConfig()
-  const presets = safeLaunchPresets(loadSettingsSync().launchPresets)
-    .filter((entry) => entry.profile === profile && (entry.dshHome || defaultHome()) === homeDir())
-  const selected = presets.find((entry) => entry.id === launchScope.getStore()?.launchId)
-  const available = (version) => {
-    if (!version) throw new Error('没有可用的 dsh 版本，插件页暂时用不了')
-    // 固定版本缺失时不能偷偷换内核，否则兼容检查和实际启动检查的就不是同一套组件。
-    if (!existsSync(binPath(version))) throw new Error(`DSH ${version} 未安装，请先在版本管理中安装，或修改启动项的内核版本`)
-    return version
-  }
-  if (selected) return available(resolvePresetVersion(selected, homeDir(), config))
-
-  // 设置页只有目录与 Profile，没有启动项 ID；仍优先沿用正在运行的环境。
-  const live = liveInstanceList().filter((proc) => proc.profile === profile && proc.home === homeDir())
-    .sort((a, b) => cmpVer(parseVer(b.version), parseVer(a.version)))[0]
-  if (live?.version) return available(live.version)
-  const versions = [...new Set(presets.map((entry) => resolvePresetVersion(entry, homeDir(), config)))]
-  // 同一个目录/Profile 可以绑定多个内核，不能靠启动项排列顺序猜用户要更新哪一套。
-  if (versions.length > 1) throw new Error(`配置「${profile}」对应多个内核版本，请从要使用的启动项进入插件管理后再更新`)
-  // 绑定的通道没有可用内核时照样报错；空串不能掉进未绑定 Profile 的兜底，绕到其他通道执行。
-  if (presets.length) return available(versions[0])
-  // 这个 Profile 没有启动项，也就没人选过版本类型：所有类别都算（Alpha 全收），跟以前一样取最高已装。
-  return available(resolvePresetVersion({ version: 'auto', profile, updateChannel: VERSION_CHANNEL.ALPHA }, homeDir(), config))
-}
-
-/**
- * 每个第三方插件在 registry 上的最新版本。官方组件（@deepseek-ai/*）跳过——那些版本由 dsh 决定。
- * 插件多是预发布版，dist-tags.latest 不一定指向最新的那个，所以按版本号比出最大的一个。
- */
 async function checkPluginUpdates({ force = false, profile = PROFILE_NAME } = {}) {
   profile = safeProfile(profile)
   const now = Date.now()
@@ -6887,7 +3860,6 @@ async function checkPluginUpdates({ force = false, profile = PROFILE_NAME } = {}
         const parsed = latest && plugin.version ? cmpVer(parseVer(latest), parseVer(plugin.version)) : 0
         result[plugin.name] = { current: plugin.version, latest, latestTag: tags.latest || '', hasUpdate: parsed > 0 }
       } catch (error) {
-        // 某个包查不到就如实说查不到，别把整次检查拖挂（离线、私有包、镜像缺条目都会有）
         result[plugin.name] = {
           current: plugin.version,
           latest: '',
@@ -6918,7 +3890,6 @@ async function updatePlugin(name, { latest = '', profile = PROFILE_NAME } = {}) 
   pushLog(`更新插件 ${name}: ${plugin.version || '未知'} → ${target}`)
   await addPlugin(await pluginCommandVersion(profile), `${name}@${target}`, { profile })
   const after = listPlugins(profileDirOf(profile)).plugins.find((item) => item.name === name)
-  // addPlugin 只保证命令成功：装完再回读一次，别把「命令没报错」当成「版本真的换了」
   if (after?.version !== target) {
     throw new Error(`${name} 装完是 ${after?.version || '未知'}，不是 ${target}（看终端日志；杀软拦截、store 异常都会这样）`)
   }
@@ -6940,561 +3911,6 @@ async function updateAllPlugins(profile = PROFILE_NAME) {
     }
   }
   return { checked: names.length, done, failed }
-}
-
-
-/**
- * 跑一次 `dsh plugin install`（把 profile 清单里的依赖装齐）。
- *
- * 写在这儿的理由：每次都得带上「这台机器读不了目录链接」那条退路（改用真实目录重试），
- * 启动自愈和同步拉回插件清单两条路都要它。调用方负责 pluginBusy 与进度条的收发。
- */
-async function runProfileInstall(version, options = {}) {
-  const profile = options.profile || PROFILE_NAME
-  const onProgress = options.onProgress
-  const log = options.log || pushLog
-  const target = () => join(homeDir(), 'profiles', profile)
-  const run = () => runPluginCommand(version, ['install', '--config.auto-install-peers=false'], 'dsh plugin install', { profile, onProgress })
-  await mkdir(homeDir(), { recursive: true })
-  await ensureProfileNpmrc(profile)
-  // 这轮进度属于哪个 profile：恢复档弹窗据此把「正在重装依赖」接到真实进度上。
-  // 调用方自带 onProgress（整合包安装）时进度归它，别再去插件页闪一下再清空；
-  // 收尾时还原调用方设过的名字/profile，不把别人正在显示的进度抹掉。
-  const ownsProgress = typeof onProgress !== 'function'
-  const previous = { name: pluginProgressName, profile: pluginProgressProfile }
-  if (ownsProgress) {
-    pluginProgressName = ''
-    pluginProgressProfile = profile
-    emitPluginProgress({ phase: 'resolve' })
-  }
-  try {
-    await run()
-  } catch (error1) {
-    const text = `${error1 instanceof Error ? error1.message : error1}\n${(error1?.tail || []).join('\n')}`
-    // 和装插件那条路同样的退路：这台机器读不了目录链接时，让 pnpm 改用真实目录再装一遍。
-    // 报错长这样：UNKNOWN: unknown error, open ...node_modules\<pkg>\package.json（-4094）
-    if (!looksLikeLinkFailure(text) || !(await useHoistedLinker(profile))) throw error1
-    log('这台机器读不了目录链接，改用真实目录（node-linker=hoisted）重试')
-    const again = pruneDanglingLinks(join(target(), 'node_modules'))
-    if (again) log(`先清理了 ${again} 个悬空的链接`)
-    await run()
-  } finally {
-    if (ownsProgress) {
-      pluginProgressName = previous.name
-      pluginProgressProfile = previous.profile
-      emitPluginProgress(null)
-    }
-  }
-}
-
-/**
- * profile 依赖自愈：dsh 报 `cannot resolve profile bundle "x"` 说明 profile 的
- * node_modules 里那个包不在（没装成，或 pnpm 中途被打断只留了断链），按 dsh 的
- * 提示重装 profile 依赖即可。
- * @returns 是否值得重试启动
- */
-async function repairProfileDeps(version, error, profile = PROFILE_NAME) {
-  const failure = error?.failure || lastFailure
-  const bundles = parseUnresolvedBundles(`${failure?.message || ''}\n${(failure?.tail || []).join('\n')}`)
-  if (!bundles.length) return false
-  if (pluginBusy) {
-    pushLog(`[兼容] 配置里解析不到 ${bundles.join('、')}，但正在装插件，跳过依赖重建`)
-    return false
-  }
-  const broken = pruneDanglingLinks(join(profileDirOf(profile), 'node_modules'))
-  if (broken) pushLog(`[兼容] 先清理了 ${broken} 个悬空的链接`)
-  pushLog(`[兼容] 配置 ${profile} 里解析不到 ${bundles.join('、')}，重建配置依赖（dsh plugin install）…`)
-  pluginBusy = true
-  try {
-    await runProfileInstall(version, { profile })
-    pushLog('[兼容] 配置依赖已重建，重试启动…')
-    return true
-  } catch (error2) {
-    pushLog(`[兼容] 重建配置依赖失败：${error2 instanceof Error ? error2.message : error2}`)
-    return false
-  } finally {
-    pluginBusy = false
-  }
-}
-
-// ---- 环境文件的来源、市场与下载（.dspack，格式见 packs.js）----
-//
-// 包（市场、GitHub release、链接、本地文件、内置配方）在这里打开、下载进 inbox；导入成环境、
-// 跟随上游更新都从这里取包（环境那边见「环境文件」「跟随上游」两节）。包里的配置导进 Profile
-// 仍走 packs.js 的写入 + 备份 + 回滚，能在 Profile 页撤销。
-
-/** 下载 / 打开包的进度：走 SSE 的 progress 事件，靠 kind 与插件页那条区分开。 */
-let packProgress = null
-let packProgressName = ''
-/** 检查过的包先放这儿，确认导入 / 更新时不用再下载一遍（页面刷新也还在）。 */
-const packInspectCache = new Map()
-/** 市场索引缓存：一次列表拉几百 KB，别每开一次页面就重下一遍。 */
-let packsMarketCache = { at: 0, data: null }
-const PACK_MARKET_TTL = 10 * 60 * 1000
-/** 检查过的包最多留多久（inbox 里的临时文件）。 */
-const PACK_INBOX_TTL = 6 * 60 * 60 * 1000
-/** 最近一次导出的文件：只允许「在文件夹里显示」我们自己的产物。 */
-let lastExportPath = ''
-
-function packsDir() {
-  return join(DATA, 'packs')
-}
-
-function packInboxDir() {
-  return join(packsDir(), 'inbox')
-}
-
-function newPackToken() {
-  return `${Date.now().toString(36)}-${randomBytes(4).toString('hex')}`
-}
-
-function emitPackProgress(state) {
-  packProgress = state
-  emit('progress', state ? { ...state, kind: 'pack', name: packProgressName } : { phase: 'idle', kind: 'pack' })
-}
-
-/** 整合包页的载荷：已装的包、可切换的 profile、市场地址。 */
-function packsPayload() {
-  const state = readPackState(packDataDir())
-  const profilesRoot = join(homeDir(), 'profiles')
-  const cards = []
-  for (const profile of listProfiles()) {
-    let plugins = []
-    try {
-      plugins = listPlugins(join(profilesRoot, safeProfile(profile))).plugins
-    } catch {
-      continue
-    }
-    const thirdParty = plugins.filter((plugin) => !plugin.official)
-    const realRecords = state.packs.filter((record) => record.profile === profile)
-    // 桌面增强的插件在插件页里也当成一组「整合包」显示；它不是真实安装记录，
-    // 只借 groupPackPlugins 的分组，卸载 / 安装走设置页那一套。
-    const hasDesktop = DESKTOP_PLUGINS.some((one) => plugins.some((plugin) => plugin.name === one.name))
-    const records = hasDesktop
-      ? [...realRecords, {
-        name: DESKTOP_ENHANCE_ID,
-        displayName: DESKTOP_ENHANCE_NAME,
-        version: '',
-        bundles: DESKTOP_PLUGINS.map((plugin) => plugin.name),
-        dependencies: Object.fromEntries(DESKTOP_PLUGINS.map((plugin) => [plugin.name, plugin.spec])),
-        synthetic: true,
-      }]
-      : realRecords
-    // 用户新建的空环境也需要在插件页管理；尚未初始化的模板不占列表。
-    if (!existsSync(join(profilesRoot, profile, 'package.json')) && !records.length) continue
-    const latest = realRecords.length ? realRecords[realRecords.length - 1] : null
-    cards.push({
-      profile,
-      // 卡片标题就是 profile 名（dsh 和插件页的 profile 切换器都这么叫它）
-      name: profile,
-      pluginCount: plugins.length,
-      officialCount: plugins.length - thirdParty.length,
-      // 整包开关说的是「这个环境里的插件」，官方组件不参与
-      enabled: thirdParty.some((plugin) => plugin.enabled),
-      toggleable: thirdParty.some((plugin) => plugin.toggleable),
-      plugins,
-      // 来源：装过整合包就带上包的信息与安装记录；手动拼的 profile 记录为空
-      records,
-      source: latest?.source || '',
-      installedAt: latest?.installedAt || '',
-      packName: latest ? (latest.displayName || latest.name) : '',
-      packVersion: latest?.version || '',
-      createdProfile: records.some((record) => record.createdProfile === true),
-      template: TEMPLATE_PROFILES.includes(profile),
-      // 模板只是可重新初始化的用户环境；只有官方桌面端专用目录需要保留保护。
-      removable: !CLI_BLOCKED_PROFILES.has(profile.toLowerCase()),
-    })
-  }
-  // 当前 profile 排最前，其余按插件数量从多到少
-  cards.sort((a, b) => {
-    if (a.profile === PROFILE_NAME) return -1
-    if (b.profile === PROFILE_NAME) return 1
-    return b.pluginCount - a.pluginCount
-  })
-  return {
-    packs: cards,
-    profile: PROFILE_NAME,
-    home: homeDir(),
-    // 启动选择器保留可初始化的默认模板，插件管理只列当前目录里实际存在的 Profile。
-    profiles: cards.map((item) => item.profile).sort(),
-    marketUrl: process.env.DSH_PACK_MARKET || MARKET_INDEX_URL,
-    busy: pluginBusy,
-    progress: packProgress,
-  }
-}
-
-/** 从安装记录声明里取插件归属，再与当前 profile 的真实依赖取交集。 */
-function packPluginSelection(profile, plugins, selector) {
-  const installed = readPackState(packDataDir()).packs.filter((record) => record.profile === profile)
-  const byName = new Map(plugins.map((plugin) => [plugin.name, plugin]))
-  if (selector?.group === 'other') {
-    const owned = new Set()
-    for (const record of installed) {
-      for (const name of [...(record.bundles || []), ...Object.keys(record.dependencies || {}), ...Object.keys(record.specs || {})]) owned.add(String(name))
-    }
-    return { names: plugins.filter((plugin) => !plugin.official && !owned.has(plugin.name)).map((plugin) => plugin.name), group: 'other' }
-  }
-  if (selector?.pack === DESKTOP_ENHANCE_ID) {
-    // 桌面增强不是真实安装记录：整组开关就是这几个插件里装了的那些。
-    const names = DESKTOP_PLUGINS.map((plugin) => plugin.name)
-      .filter((name) => byName.has(name) && !byName.get(name).official)
-    return { names, group: 'pack', pack: DESKTOP_ENHANCE_ID }
-  }
-  if (selector?.pack) {
-    const record = installed.find((item) => item.name === String(selector.pack))
-    if (!record) throw new Error(`配置「${profile}」没有「${selector.pack}」这条整合包记录`)
-    const declared = new Set([...((record.bundles || []).map(String)), ...Object.keys(record.dependencies || {}), ...Object.keys(record.specs || {})])
-    return { names: [...declared].filter((name) => byName.has(name) && !byName.get(name).official), group: 'pack', pack: record.name }
-  }
-  return { names: plugins.filter((plugin) => !plugin.official).map((plugin) => plugin.name), group: 'profile' }
-}
-
-/**
- * 网络失败的说明：undici 只会给一句 `fetch failed`，真正的原因藏在 error.cause 里。
- *
- * 国内最常见的两种断法「看起来一模一样、其实完全不同」，光看 fetch failed 猜不到该做什么：
- * - raw.githubusercontent.com（市场索引在那儿）的 **DNS 被污染**：解析成 0.0.0.0 / 空地址，
- *   请求还没出门就失败（实测 cause 是 ENOENT，秒回）；
- * - github.com（release 资产那儿）**443 连不上**：解析正常，但一路等到超时（约 21 秒）。
- * 所以这里把域名、原因和出路都写进错误里，页面直接显示给用户看。
- */
-function describeFetchError(error, url = '') {
-  // 代理和直连都没通（proxy.js 拼的错误）：代理那头也按同一套词汇表讲一遍，
-  // 否则「走代理没通」这句会被下面的 ECONNRESET 分支吃掉，用户根本看不到
-  if (error?.proxyError) {
-    return `走代理没通（${describeFetchError(error.proxyError, error.proxyUrl || '')}），直连也没通`
-  }
-  const cause = error?.cause
-  const code = String(cause?.code || cause?.errno || '').toUpperCase()
-  const causeMessage = String(cause?.message || '')
-  const host = (() => {
-    try {
-      return new URL(String(url)).host
-    } catch {
-      return ''
-    }
-  })()
-  if (code === 'ENOENT' || code === 'ENOTFOUND' || code === 'EAI_AGAIN') {
-    return `${host || '域名'} 解析不出来（DNS 返回了空地址，通常是 DNS 被污染）`
-  }
-  if (['ETIMEDOUT', 'ECONNRESET', 'ECONNREFUSED', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_SOCKET', 'UND_ERR_HEADERS_TIMEOUT'].includes(code)) {
-    return `连不上 ${host || '目标'}（${code}）`
-  }
-  if (/certificate|self.signed|CERT_|TLS|SSL/i.test(causeMessage)) {
-    return `${host || '目标'} 的证书校验不过（${causeMessage}）`
-  }
-  const detail = error?.message || '请求失败'
-  return `${host ? `${host}：` : ''}${detail}${code ? `（${code}）` : ''}`
-}
-
-/**
- * 连不上时的第二条出路：现在是不是在走代理、走的哪个。
- * 代理开着却连不上，第一件该看的就是它——比「换下载源」更可能是原因（见 proxy.js 开头）。
- */
-function proxyHint() {
-  const proxy = resolveProxy()
-  return proxy.url ? `；也可以看设置页的「网络代理」（现在走 ${proxy.url}），或先选「不走代理」试试` : ''
-}
-
-/**
- * 网络自检：按当前设置（含代理）去打一次下载源的 /-/ping。
- * 这是给「连不上但不知道为什么」准备的一步：通了说明版本列表也拉得动；不通就把
- * describeFetchError 的说法原样带回来，页面直接显示。
- */
-async function testNetwork() {
-  const url = `${currentRegistry()}/-/ping`
-  const proxy = resolveProxy(await loadSettings())
-  try {
-    const res = await netFetch(url, { signal: AbortSignal.timeout(20_000) })
-    // 代理失败但直连兜住了，也要如实说出来：否则「代理填错了、直连能通」看起来一切正常
-    const proxyError = res.proxyError || ''
-    if (!res.ok) return { ok: false, url, via: res.viaProxy, proxy: proxy.url, proxyError, detail: `HTTP ${res.status}` }
-    // 读掉响应体：握手/取数据阶段的失败（代理隧道断在半路）到这里才暴露
-    await res.text()
-    return { ok: true, url, via: res.viaProxy, proxy: proxy.url, proxyError, detail: '' }
-  } catch (error) {
-    const detail = error?.name === 'AbortError' || error?.name === 'TimeoutError'
-      ? '20 秒没回应（超时）'
-      : describeFetchError(error, url)
-    return { ok: false, url, via: '', proxy: proxy.url, proxyError: '', detail }
-  }
-}
-
-/** 下载上限：整合包只装清单与配置，超过这个量级的多半不是包（也免得把内存吃光）。 */
-const PACK_DOWNLOAD_LIMIT = 64 * 1024 * 1024
-
-async function downloadToFile(url, dest, { sha256 = '', log = pushLog, onProgress, limit = PACK_DOWNLOAD_LIMIT } = {}) {
-  // 只有 GitHub 发布资产才套镜像前缀；本地/其他地址原样请求
-  const candidates = /^https:\/\/github\.com\//i.test(url) ? updateUrlCandidates(url, UPDATE_SOURCE) : [url]
-  let last = null
-  for (const candidate of candidates) {
-    try {
-      log(`下载 ${candidate}`)
-      const res = await netFetch(candidate, { redirect: 'follow' })
-      if (!res.ok) throw new Error(`HTTP ${res.status}`)
-      const total = Number(res.headers.get('content-length')) || 0
-      if (total > limit) throw new Error(`文件太大（${Math.round(total / 1048576)} MB，上限 ${Math.round(limit / 1048576)} MB）`)
-      const chunks = []
-      let done = 0
-      for await (const chunk of res.body) {
-        chunks.push(chunk)
-        done += chunk.length
-        if (done > limit) throw new Error(`下载超过上限（${Math.round(limit / 1048576)} MB），已停下`)
-        onProgress?.({ phase: 'download', done, total })
-      }
-      const buffer = Buffer.concat(chunks)
-      if (total && buffer.length !== total) throw new Error(`下载不完整（${buffer.length}/${total} 字节）`)
-      if (sha256) {
-        const got = createHash('sha256').update(buffer).digest('hex')
-        if (got !== String(sha256).toLowerCase()) {
-          throw new Error(`校验对不上（期望 ${String(sha256).slice(0, 12)}…，实际 ${got.slice(0, 12)}…）`)
-        }
-      }
-      await mkdir(dirname(dest), { recursive: true })
-      await writeFile(dest, buffer)
-      return { url: candidate, bytes: buffer.length }
-    } catch (error) {
-      last = error
-      log(`下载失败：${error.message}`)
-    }
-  }
-  // 直连 GitHub 在国内基本拿不到 release 资产，而「更新下载源」默认是直连——
-  // 失败时把出路写进错误里（和启动器自更新那句同样的写法），否则用户只看到「下载失败」
-  const hint = UPDATE_SOURCE === 'mirror' ? '' : '；如果直连 GitHub 不通，可以在设置页把「下载源」改成「镜像源」再试'
-  throw new Error(`下载失败：${describeFetchError(last, url)}${proxyHint()}${hint}`)
-}
-
-/** GitHub 接口的确定性回答：这类错误换镜像也没用，直接报出来。 */
-const GITHUB_FINAL_RE = /找不到|还没有发布|限流/
-
-const GITHUB_RATE_LIMITED = 'GitHub 接口限流了（匿名每小时 60 次）：过一会儿再试，或者直接把 release 里的 .dspack 链接贴进来'
-
-/**
- * 取 GitHub 接口的一份 JSON（下载源选了镜像就套镜像前缀）。404、限流这类确定的回答直接报出来，
- * 换镜像也没用；其余失败换下一个地址再试。
- * @param options.rateLimited 限流时的话（默认那句是给导入框的，教人改贴链接；要带「限流」二字，GITHUB_FINAL_RE 靠它认）
- */
-async function githubJson(api, { notFound, rateLimited = GITHUB_RATE_LIMITED, log = pushLog }) {
-  let last = null
-  for (const candidate of updateUrlCandidates(api, UPDATE_SOURCE)) {
-    try {
-      const res = await netFetch(candidate, { headers: { accept: 'application/vnd.github+json', 'user-agent': 'dsh-x' } })
-      if (res.status === 404) throw new Error(notFound)
-      if (res.status === 403 || res.status === 429) throw new Error(rateLimited)
-      if (!res.ok) throw new Error(`HTTP ${res.status}`)
-      return await res.json()
-    } catch (error) {
-      last = error
-      log(`取 release 信息失败：${error.message}`)
-      if (GITHUB_FINAL_RE.test(error.message)) throw error
-    }
-  }
-  throw last || new Error('取 release 信息失败')
-}
-
-/** 一个 release 里的整合包资产：.dspack 优先，其次 .zip（生态里的发布约定）；没有就是 null。 */
-function packAssetOf(payload) {
-  const assets = Array.isArray(payload?.assets) ? payload.assets : []
-  return assets.find((item) => /\.dspack$/i.test(item.name)) || assets.find((item) => /\.zip$/i.test(item.name)) || null
-}
-
-/** 一个 release → 要下载的包和它的来源信息（tag、是不是预发布）。 */
-function githubReleasePack(repo, payload, label) {
-  const asset = packAssetOf(payload)
-  if (!asset) {
-    const assets = Array.isArray(payload?.assets) ? payload.assets : []
-    throw new Error(`${label} release 里没有 .dspack/.zip 资产${assets.length ? `（只有 ${assets.map((item) => item.name).join('、')}）` : ''}`)
-  }
-  return { url: asset.browser_download_url, name: asset.name, size: asset.size, sha256: '', version: payload.tag_name || '', prerelease: payload.prerelease === true, repo }
-}
-
-/**
- * 从 GitHub 仓库取整合包：release 资产里的 .dspack（其次 .zip）。
- * 这是生态里的发布约定（仓库打 dsh-pack topic + Release 挂 .dspack）。
- */
-async function resolveGithubPack(repo, ref, log = pushLog) {
-  const clean = String(repo).replace(/\.git$/i, '')
-  const api = ref
-    ? `https://api.github.com/repos/${clean}/releases/tags/${encodeURIComponent(ref)}`
-    : `https://api.github.com/repos/${clean}/releases/latest`
-  const payload = await githubJson(api, { notFound: ref ? `找不到 ${clean} 的 ${ref} 这个发布` : `${clean} 还没有发布过 release`, log })
-  return githubReleasePack(clean, payload, `${clean} 的${ref ? ` ${ref}` : '最新'}`)
-}
-
-function normalizeMarketEntry(item) {
-  const downloadUrl = String(item?.downloadUrl || item?.url || '')
-  return {
-    id: String(item?.id || `${item?.owner || ''}.${item?.repo || item?.name || ''}`),
-    name: String(item?.name || ''),
-    version: String(item?.version || ''),
-    type: String(item?.type || 'profile'),
-    displayName: localized(item?.displayName, LANG) || String(item?.name || ''),
-    description: localized(item?.description, LANG),
-    author: String(item?.author || item?.owner || ''),
-    owner: String(item?.owner || ''),
-    repo: String(item?.repo || ''),
-    repoUrl: marketRepository(item)?.url || '',
-    category: String(item?.category || ''),
-    dshVersion: String(item?.dshVersion || ''),
-    bundleCount: Number(item?.bundleCount) || 0,
-    depCount: Number(item?.depCount) || 0,
-    size: Number(item?.size) || 0,
-    sha256: String(item?.sha256 || ''),
-    updatedAt: String(item?.updatedAt || ''),
-    downloadUrl,
-    manifestVersion: Number(item?.manifestVersion) || 0,
-  }
-}
-
-const readMarketStats = createMarketStatsReader({ fetchRepo: netFetch })
-
-/** 读整合包市场索引（PackForge 的公开索引：仓库打 dsh-pack topic 就会被采集进去）。 */
-async function marketEntries({ force = false } = {}) {
-  const now = Date.now()
-  if (!force && packsMarketCache.data && now - packsMarketCache.at < PACK_MARKET_TTL) return packsMarketCache.data
-  const url = process.env.DSH_PACK_MARKET || MARKET_INDEX_URL
-  let last = null
-  for (const candidate of updateUrlCandidates(url, UPDATE_SOURCE)) {
-    try {
-      const res = await netFetch(candidate, { headers: { 'user-agent': 'dsh-x' } })
-      if (!res.ok) throw new Error(`HTTP ${res.status}`)
-      const index = await res.json()
-      const list = Array.isArray(index?.modpacks) ? index.modpacks
-        : Array.isArray(index?.packs) ? index.packs
-          : Array.isArray(index) ? index : []
-      const data = {
-        url,
-        entries: list.map(normalizeMarketEntry).filter((entry) => entry.downloadUrl && entry.name),
-        generatedAt: String(index?.generatedAt || ''),
-        fetchedAt: new Date().toISOString(),
-      }
-      packsMarketCache = { at: now, data }
-      return data
-    } catch (error) {
-      last = error
-    }
-  }
-  throw new Error(`读实例市场失败：${describeFetchError(last, url)}`)
-}
-
-/**
- * 打开一个来源（本地文件/目录直接用，网络来源下到 inbox），返回解析好的包。
- * token 由调用方给：同一个 token 的临时文件留给安装那一步用。
- */
-async function openPackSource(source, { token = newPackToken(), log = pushLog, onProgress } = {}) {
-  const parsed = typeof source === 'string' ? parsePackSource(source) : source
-  // origin 是结构化的来源（环境要据此判断跟不跟上游）；source 是给人看的那一句
-  const label = describeSource(parsed)
-  if (parsed.kind === 'dir' || parsed.kind === 'builtin') {
-    return { pack: parsePackDir(parsed.path), file: parsed.path, source: label, origin: { kind: parsed.kind, label }, token }
-  }
-  if (parsed.kind === 'file') {
-    if (!/\.(?:dspack|zip)$/i.test(parsed.path)) log(`按压缩包读取（扩展名不是 .dspack）：${basename(parsed.path)}`)
-    const buffer = await readFile(parsed.path)
-    return { pack: parsePackArchive(buffer), file: parsed.path, source: label, origin: { kind: 'file', label }, token }
-  }
-  const dir = join(packInboxDir(), token)
-  const dest = join(dir, 'pack.dspack')
-  let url = parsed.url || ''
-  const sha256 = parsed.sha256 || ''
-  let origin = { kind: parsed.kind, label }
-  if (parsed.kind === 'github') {
-    // 调用方手里已经有这个 release（检查上游更新时取过列表）就直接用，不再多问一次接口
-    const info = parsed.release
-      ? githubReleasePack(parsed.repo, parsed.release, `${parsed.repo} 的 ${parsed.ref || ''}`)
-      : await resolveGithubPack(parsed.repo, parsed.ref, log)
-    url = info.url
-    origin = { kind: 'github', repo: info.repo, release: info.version, prerelease: info.prerelease, label: `${info.repo}${info.version ? ` ${info.version}` : ''}` }
-  }
-  if (parsed.kind === 'market') origin = { kind: 'market', marketId: parsed.id || '', repo: parsed.repo || '', label: parsed.id || label }
-  if (!url) throw new Error('这个来源没有可下载的地址')
-  onProgress?.({ phase: 'fetch', done: 0, total: Number(parsed.size) || 0 })
-  const info = await downloadToFile(url, dest, {
-    sha256,
-    log,
-    // 阶段名统一由这边定：下载整合包是 fetch，装依赖才是 install（pnpm 自己的相位放在 step 里）
-    onProgress: onProgress ? (state) => onProgress({ phase: 'fetch', done: state.done, total: state.total }) : undefined,
-  })
-  onProgress?.({ phase: 'unpack', done: 0, total: 0 })
-  return {
-    pack: parsePackArchive(await readFile(dest)),
-    file: dest,
-    source: origin.label,
-    origin,
-    token,
-    bytes: info.bytes,
-  }
-}
-
-/** 清掉过期的 inbox（检查过但一直没装的包）。 */
-async function prunePackInbox() {
-  const root = packInboxDir()
-  let entries = []
-  try {
-    entries = readdirSync(root, { withFileTypes: true })
-  } catch {
-    return
-  }
-  const deadline = Date.now() - PACK_INBOX_TTL
-  for (const entry of entries) {
-    if (!entry.isDirectory()) continue
-    const full = join(root, entry.name)
-    try {
-      if (statSync(full).mtimeMs < deadline) await rm(full, { recursive: true, force: true })
-    } catch {
-      // 删不掉就算了，下次再试
-    }
-  }
-}
-
-async function install(version) {
-  const ver = safeVersion(version)
-  if (installing) throw new Error(`正在安装 ${installing}`)
-  const config = await loadConfig()
-  if (listedVersions(config).includes(ver) || existsSync(binPath(ver))) {
-    if (!listedVersions(config).includes(ver)) {
-      config.versions = [ver, ...listedVersions(config)]
-      await saveConfig(config)
-      await emitState()
-    }
-    return
-  }
-
-  installing = ver
-  installProgress = { phase: 'resolve' }
-  await emitState()
-  emit('progress', installProgress)
-  const dir = versionDir(ver)
-  await mkdir(dir, { recursive: true })
-  pushLog(`安装 ${PKG}@${ver}`)
-  try {
-    await installSpec(dir, PKG, ver, (line, progress) => {
-      // 「已安装 N/N」「已解析 N」只是进度，进度条那边（progress 事件）已经在显示了；
-      // 再打进终端就是刷屏——装 700 多个包能刷出上百行。
-      if (line && !NOISY_LOG_RE.test(line)) pushLog(line)
-      if (progress) {
-        installProgress = progress
-        emit('progress', progress)
-      }
-    })
-    if (!existsSync(binPath(ver))) throw new Error('安装完成但找不到 lib/bin.js')
-    await mkdir(homeDir(), { recursive: true })
-    config.versions = [ver, ...listedVersions(config).filter((item) => item !== ver)]
-    await saveConfig(config)
-    pushLog(`${ver} 安装完成`)
-    // 装完新版顺手清掉更旧的（保留最新 + 最近装的一个，正在跑的除外）
-    await pruneVersions(config)
-  } catch (error) {
-    if (!listedVersions(config).includes(ver)) {
-      await rm(dir, { recursive: true, force: true })
-    }
-    throw error
-  } finally {
-    installing = null
-    installProgress = null
-    emit('progress', { phase: 'idle' })
-    await emitState()
-  }
 }
 
 /** npm 整理时会移动文件，启动准备和插件命令也必须纳入互斥，不能只看已启动的进程。 */
@@ -7982,121 +4398,124 @@ async function bootOnce(ver, prof, onStarted) {
   const automatic = remembersAutoPort(prof, pinned)
   const remembered = automatic ? await rememberedPort(ver, prof) : { port: 0, key: '' }
   const reused = remembered.port
-  if (pinned && !(await portAvailable(pinned))) {
-    // 只说问题、不拦着：占着它的可能是用户马上要关掉的东西，也可能只是 Windows 的
-    // TIME_WAIT。真起不来时下面那条 catch 会把话说清楚。
-    pushLog(`固定端口 ${pinned} 现在被占用，这次启动多半会失败`)
-  }
-  pushLog(`启动 ${ver} · 配置 ${prof}${lanBindActive() ? ' · Web 绑定 局域网（dsh 仍绑 127.0.0.1，局域网经启动器代理）' : ''}${pinned ? ` · 固定端口 ${pinned}` : ''}${alongside ? '（与已在跑的实例并存）' : ''}`)
-  if (reused) {
-    pushLog(remembered.key === `${ver}@${prof}`
-      ? `复用自动端口：${ver}@${prof} → ${reused}`
-      : `复用自动端口：${remembered.key} → ${reused}（沿用换版本前的端口，页面里的本地状态才留得住）`)
-  }
-  assertStartupActive()
-  const diagnosticContext = {
-    attemptId: randomBytes(16).toString('hex'),
-    version: ver,
-    profile: prof,
-    home: homeDir(),
-    fingerprint: profileFingerprint(homeDir(), prof),
-  }
-  const key = instanceKey(ver, prof)
-  if (instanceLinks.get(key)?.pending().length) throw new Error('仍有重启中的实例，请先停止这个配置的实例')
-  instanceLinks.get(key)?.revoke()
-  const home = homeDir()
-  const instanceLink = await createInstanceLink({
-    entry: bootEntry(ver, prof), profile: prof, profileArgIndex: bootEntry(ver, prof) === RESERVED_BOOT ? 1 : 0, timeoutMs: START_TIMEOUT_MS,
-    onDispose: () => { if (instanceLinks.get(key) === instanceLink) instanceLinks.delete(key) },
-    onSuccessor: child => launchScope.run({ home }, () => {
-      if (instanceLinks.get(key) !== instanceLink || shuttingDown) { child.kill('SIGKILL'); return }
-      const successor = attachProcess(ver, prof, child, diagnosticContext, instanceLink)
-      void emitState()
-      void waitUntilReady(successor, ver).then(async ({ url }) => {
-        if (automatic) await rememberAutoPort(ver, prof, url)
-        lastHealth = null
-        await emitState()
-      }).catch(error => pushLog(error.message))
-    }),
-  })
-  Object.assign(instanceLink, { home, version: ver, profile: prof })
-  instanceLinks.set(key, instanceLink)
-  let child
+  // 从认领自动端口起全程包进 try/finally，防止 waitUntilReady 之前的任何早退泄漏 claimedAutoPorts
   try {
+    if (pinned && !(await portAvailable(pinned))) {
+      // 只说问题、不拦着：占着它的可能是用户马上要关掉的东西，也可能只是 Windows 的
+      // TIME_WAIT。真起不来时下面那条 catch 会把话说清楚。
+      pushLog(`固定端口 ${pinned} 现在被占用，这次启动多半会失败`)
+    }
+    pushLog(`启动 ${ver} · 配置 ${prof}${lanBindActive() ? ' · Web 绑定 局域网（dsh 仍绑 127.0.0.1，局域网经启动器代理）' : ''}${pinned ? ` · 固定端口 ${pinned}` : ''}${alongside ? '（与已在跑的实例并存）' : ''}`)
+    if (reused) {
+      pushLog(remembered.key === `${ver}@${prof}`
+        ? `复用自动端口：${ver}@${prof} → ${reused}`
+        : `复用自动端口：${remembered.key} → ${reused}（沿用换版本前的端口，页面里的本地状态才留得住）`)
+    }
     assertStartupActive()
-    child = spawnDsh(ver, bootArgs(prof, pinned || reused), prof, { diagnosticContext, pluginProfile: true, instanceLink })
-  } catch (error) { instanceLink.revoke(); throw error }
-  instanceLink.bind(child)
-  const spawnAt = performance.now()
-  const proc = attachProcess(ver, prof, child, diagnosticContext, instanceLink)
-  onStarted?.(proc)
-  await emitState()
-  try {
-    const result = await waitUntilReady(proc, ver)
-    if (automatic) await rememberAutoPort(ver, prof, result.url)
-    // 分清启动器准备、子进程输出就绪地址、管理器确认三段，避免把地址可用误当成会话首屏。
-    const readyAt = proc.readyAt || performance.now()
-    proc.startupMs = Math.round(readyAt - spawnAt)
-    const confirmedAt = performance.now()
-    const prepareMs = Math.round(spawnAt - startedAt)
-    const readyMs = Math.round(readyAt - spawnAt)
-    const confirmMs = Math.round(confirmedAt - readyAt)
-    const launchId = launchScope.getStore()?.launchId
-    const runAt = Date.now()
-    recordLaunchRun(launchId, {
-      at: runAt,
-      version: ver,
-      profile: prof,
-      totalMs: Math.round(confirmedAt - startedAt),
-      prepareMs,
-      readyMs,
-      confirmMs,
-      firstOutputMs: proc.firstOutputAt ? Math.round(proc.firstOutputAt - spawnAt) : null,
-      // RSS 异步采样后回填，不让同步 tasklist 把每次启动的返回拖慢 500ms
-      startupRssMB: null,
-    })
-    if (launchId && proc.child?.pid) {
-      void readProcessRssMB(proc.child.pid).then((rss) => patchLaunchRunRss(launchId, runAt, rss))
-    }
-    pushLog(`启动耗时 ${ver}/${prof}：准备 ${prepareMs}ms，子进程就绪地址 ${readyMs}ms，确认 ${confirmMs}ms，总计 ${Math.round(confirmedAt - startedAt)}ms`)
-    // 钉了端口却没落到上面（额外参数里另有 --port，或 dsh 自己顺延了）：如实说一句，
-    // 否则用户以为存下来的地址还有效
-    if (pinned && urlPortOf(result.url) !== pinned) {
-      pushLog(`固定端口 ${pinned} 没拿到，这次落在 ${String(result.url).replace(/([?&]token=)[^\s&]+/g, '$1***')}`)
-    }
-    lastHealth = null
-    if (failureIsFor(ver, prof)) lastFailure = null
-    await emitState()
-    void selfCheckPage(result.url, ver)
-    return result
-  } catch (error) {
-    const conflict = pinned ? describePortConflict(pinned, proc) : ''
-    const failure = {
-      at: Date.now(),
+    const diagnosticContext = {
+      attemptId: randomBytes(16).toString('hex'),
       version: ver,
       profile: prof,
       home: homeDir(),
-      message: conflict || (error instanceof Error ? error.message : String(error)),
-      exit: proc.exit,
-      tail: (proc.tail || []).slice(-120),
-      diagnosis: proc.diagnosis.report(),
+      fingerprint: profileFingerprint(homeDir(), prof),
     }
-    failure.binding = bindDiagnosis(diagnosticContext, failure.diagnosis)
-    lastFailure = failure
-    if (conflict) {
-      // 端口冲突时说清是哪个端口、谁占着——这正是固定端口最可能出的岔子
-      const wrapped = new Error(conflict)
-      wrapped.failure = failure
-      throw wrapped
-    }
+    const key = instanceKey(ver, prof)
+    if (instanceLinks.get(key)?.pending().length) throw new Error('仍有重启中的实例，请先停止这个配置的实例')
+    instanceLinks.get(key)?.revoke()
+    const home = homeDir()
+    const instanceLink = await createInstanceLink({
+      entry: bootEntry(ver, prof), profile: prof, profileArgIndex: bootEntry(ver, prof) === RESERVED_BOOT ? 1 : 0, timeoutMs: START_TIMEOUT_MS,
+      onDispose: () => { if (instanceLinks.get(key) === instanceLink) instanceLinks.delete(key) },
+      onSuccessor: child => launchScope.run({ home }, () => {
+        if (instanceLinks.get(key) !== instanceLink || shuttingDown) { child.kill('SIGKILL'); return }
+        const successor = attachProcess(ver, prof, child, diagnosticContext, instanceLink)
+        void emitState()
+        void waitUntilReady(successor, ver).then(async ({ url }) => {
+          if (automatic) await rememberAutoPort(ver, prof, url)
+          lastHealth = null
+          await emitState()
+        }).catch(error => pushLog(error.message))
+      }),
+    })
+    Object.assign(instanceLink, { home, version: ver, profile: prof })
+    instanceLinks.set(key, instanceLink)
+    let child
     try {
-      error.failure = failure
-    } catch {
-      // 非 Error 对象就算了
+      assertStartupActive()
+      child = spawnDsh(ver, bootArgs(prof, pinned || reused), prof, { diagnosticContext, pluginProfile: true, instanceLink })
+    } catch (error) { instanceLink.revoke(); throw error }
+    instanceLink.bind(child)
+    const spawnAt = performance.now()
+    const proc = attachProcess(ver, prof, child, diagnosticContext, instanceLink)
+    onStarted?.(proc)
+    await emitState()
+    try {
+      const result = await waitUntilReady(proc, ver)
+      if (automatic) await rememberAutoPort(ver, prof, result.url)
+      // 分清启动器准备、子进程输出就绪地址、管理器确认三段，避免把地址可用误当成会话首屏。
+      const readyAt = proc.readyAt || performance.now()
+      proc.startupMs = Math.round(readyAt - spawnAt)
+      const confirmedAt = performance.now()
+      const prepareMs = Math.round(spawnAt - startedAt)
+      const readyMs = Math.round(readyAt - spawnAt)
+      const confirmMs = Math.round(confirmedAt - readyAt)
+      const launchId = launchScope.getStore()?.launchId
+      const runAt = Date.now()
+      recordLaunchRun(launchId, {
+        at: runAt,
+        version: ver,
+        profile: prof,
+        totalMs: Math.round(confirmedAt - startedAt),
+        prepareMs,
+        readyMs,
+        confirmMs,
+        firstOutputMs: proc.firstOutputAt ? Math.round(proc.firstOutputAt - spawnAt) : null,
+        // RSS 异步采样后回填，不让同步 tasklist 把每次启动的返回拖慢 500ms
+        startupRssMB: null,
+      })
+      if (launchId && proc.child?.pid) {
+        void readProcessRssMB(proc.child.pid).then((rss) => patchLaunchRunRss(launchId, runAt, rss))
+      }
+      pushLog(`启动耗时 ${ver}/${prof}：准备 ${prepareMs}ms，子进程就绪地址 ${readyMs}ms，确认 ${confirmMs}ms，总计 ${Math.round(confirmedAt - startedAt)}ms`)
+      // 钉了端口却没落到上面（额外参数里另有 --port，或 dsh 自己顺延了）：如实说一句，
+      // 否则用户以为存下来的地址还有效
+      if (pinned && urlPortOf(result.url) !== pinned) {
+        pushLog(`固定端口 ${pinned} 没拿到，这次落在 ${String(result.url).replace(/([?&]token=)[^\s&]+/g, '$1***')}`)
+      }
+      lastHealth = null
+      if (failureIsFor(ver, prof)) lastFailure = null
+      await emitState()
+      void selfCheckPage(result.url, ver)
+      return result
+    } catch (error) {
+      const conflict = pinned ? describePortConflict(pinned, proc) : ''
+      const failure = {
+        at: Date.now(),
+        version: ver,
+        profile: prof,
+        home: homeDir(),
+        message: conflict || (error instanceof Error ? error.message : String(error)),
+        exit: proc.exit,
+        tail: (proc.tail || []).slice(-120),
+        diagnosis: proc.diagnosis.report(),
+      }
+      failure.binding = bindDiagnosis(diagnosticContext, failure.diagnosis)
+      lastFailure = failure
+      if (conflict) {
+        // 端口冲突时说清是哪个端口、谁占着——这正是固定端口最可能出的岔子
+        const wrapped = new Error(conflict)
+        wrapped.failure = failure
+        throw wrapped
+      }
+      try {
+        error.failure = failure
+      } catch {
+        // 非 Error 对象就算了
+      }
+      throw error
     }
-    throw error
   } finally {
-    claimedAutoPorts.delete(reused)
+    if (reused) claimedAutoPorts.delete(reused)
   }
 }
 
@@ -8235,7 +4654,9 @@ async function bootWslOnce(ver, prof, context, onStarted) {
       // 补记后停止状态也能显示版本，下一次启动还能直接按这个版本找实例。
       await recordLaunchUse(launchScope.getStore()?.launchId, ver)
       pushLog(`启动耗时 ${ver}/${prof}（WSL ${distro}）：准备 ${prepareMs}ms，子进程就绪地址 ${readyMs}ms，确认 ${Math.round(confirmedAt - readyAt)}ms`)
-      if (pinned && urlPortOf(result.url) !== pinned) pushLog(`固定端口 ${pinned} 没拿到，这次落在 ${result.url}`)
+      if (pinned && urlPortOf(result.url) !== pinned) {
+        pushLog(`固定端口 ${pinned} 没拿到，这次落在 ${String(result.url).replace(/([?&]token=)[^\s&]+/g, '$1***')}`)
+      }
       if (!pinned) await rememberAutoPort(ver, prof, result.url)
       lastHealth = null
       if (failureIsFor(ver, prof)) lastFailure = null
@@ -8366,7 +4787,7 @@ async function remoteCoreForSsh(connection, home = '') {
   const core = getSshRemoteCore({
     connection,
     version: APP_VERSION,
-    secrets: connectionSecretsFor(connection),
+    secrets: await connectionSecretsForAsync(connection),
     source: stored.downloadSource || 'official',
     cacheDir: DATA,
   })
@@ -8425,18 +4846,13 @@ async function proxyToRemoteCore(req, res, url, body) {
   if (url.pathname.startsWith('/api/profiles') || url.pathname === '/api/plugins/check-compatibility') {
     headers['x-dsh-home'] = encodeURIComponent(home)
   }
-  const response = await core.request(url.pathname + url.search, {
+  const payload = await core.requestPayload(url.pathname + url.search, {
     method: req.method,
     headers,
     ...(req.method === 'POST' ? { body: JSON.stringify(body ?? {}) } : {}),
     timeoutMs: 15 * 60 * 1000,
   })
-  const headerValue = (name) => typeof response.headers?.get === 'function'
-    ? response.headers.get(name)
-    : response.headers?.[name]
-  const contentType = headerValue('content-type') || 'application/json; charset=utf-8'
-  const text = typeof response.text === 'function' ? await response.text() : String(response.text || '')
-  send(res, response.status, text, contentType)
+  send(res, payload.status, payload.text, payload.contentType || 'application/json; charset=utf-8')
 }
 
 /**
@@ -8921,269 +5337,41 @@ export function setHost(next) {
  * 这些名字首次使用时 dsh 会自动初始化。其余名字必须先在磁盘上存在（目录里有
  * package.json），否则 dsh 会直接拒绝启动——所以设置页只让人从可用列表里挑。
  */
-const TEMPLATE_PROFILES = ['web', 'headless', 'acp', 'sdk', 'sdk-minimal']
-
-/**
- * 可切换的 profile：磁盘上已初始化的 + dsh 自带模板名 + 当前值。
- * 前导点开头的目录是启动器自己的内部目录（保留名 profile 的别名，见 ensureProfileAlias），不算 profile。
- */
-export function listProfiles(root = join(homeDir(), 'profiles')) {
-  // 只列磁盘上真实存在的档案（目录里有清单才算）。官方模板名不再无条件种进来——
-  // 模板目录清掉后还列着，插件页会留一张「0 个插件」的空壳卡片。
-  // 默认 profile 始终在：首次启动时 dsh 会按模板自动初始化它。
-  const names = new Set(initializedProfiles(root))
-  if (PROFILE_NAME) names.add(PROFILE_NAME)
-  return [...names].sort()
-}
-
-/** 磁盘上真的初始化过（目录里有 package.json）的 profile；不补默认名，环境迁移只认这些。 */
-function initializedProfiles(root) {
-  try {
-    return readdirSync(root, { withFileTypes: true })
-      .filter((entry) => entry.isDirectory() && entry.name !== 'node_modules' && !entry.name.startsWith('.') && existsSync(join(root, entry.name, 'package.json')))
-      .map((entry) => entry.name)
-      .sort()
-  } catch {
-    return [] // 还没有 profiles 目录
-  }
-}
-
-/** 复制清单与配置后重装依赖，不能直接复制 pnpm 链接，否则副本仍指向原环境的 store。 */
-/** 改名要搬同一份依赖；Windows junction 常用绝对目标，直接 rename 会把插件链接留在旧目录。 */
-async function renameProfile(profile, nextName) {
-  const from = safeProfile(profile)
-  const name = safeProfile(nextName)
-  if (from.startsWith('.') || from.toLowerCase() === 'node_modules' || CLI_BLOCKED_PROFILES.has(from.toLowerCase())) throw new Error('系统配置不能重命名')
-  if (name.startsWith('.') || name.toLowerCase() === 'node_modules' || TEMPLATE_PROFILES.includes(name.toLowerCase()) || CLI_BLOCKED_PROFILES.has(name.toLowerCase())) throw new Error('这个名称是系统保留名称，请换一个配置名称')
-  const original = profileDirOf(from)
-  const target = profileDirOf(name)
-  if (!existsSync(join(original, 'package.json')) || lstatSync(original).isSymbolicLink()) throw new Error('只能重命名已初始化的配置目录')
-  if (from === name) return { ok: true, renamedProfile: name, ...packsPayload() }
-  const root = dirname(original)
-  const home = homeDir()
-  const sameHome = (left) => fileManager.samePath(left, home)
-  const targetKey = profileKey(name)
-  let moved = false
-  let targetHeld = false
-  try {
-    await withIdleProfile(from, async () => {
-      if (readdirSync(root).some((entry) => entry.toLowerCase() === name.toLowerCase())) throw new Error(`配置「${name}」已存在`)
-      if (startingProfiles.has(targetKey) || maintainingProfiles.has(targetKey) || instanceList().some((proc) => proc.profile === name && sameHome(proc.home))) throw new Error('正在修改这个配置，等操作结束再试')
-      maintainingProfiles.add(targetKey)
-      targetHeld = true
-      const links = []
-      const writes = []
-      const rebase = (path) => {
-        if (!isAbsolute(path)) return path
-        const rel = relative(original, path)
-        return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)) ? join(target, rel) : path
-      }
-      const scan = (dir) => {
-        for (const entry of readdirSync(dir, { withFileTypes: true })) {
-          const path = join(dir, entry.name)
-          if (entry.isSymbolicLink()) {
-            const before = readlinkSync(path)
-            const after = rebase(before)
-            if (after !== before) {
-              let directory = true
-              try { directory = statSync(path).isDirectory() } catch {}
-              links.push({ path: join(target, relative(original, path)), before, after, type: directory ? fileManager.directoryLinkType : 'file' })
-            }
-          } else if (entry.isDirectory()) scan(path)
-        }
-      }
-      scan(original)
-      const rewrite = (path, content) => {
-        const before = existsSync(path) ? readFileSync(path) : null
-        writes.push({ path, before })
-        mkdirSync(dirname(path), { recursive: true })
-        writeFileSync(path, content)
-      }
-      const changedLinks = []
-      const packFile = join(packDataDir(), 'packs', 'installed.json')
-      try {
-        renameSync(original, target)
-        moved = true
-        for (const link of links) {
-          changedLinks.push(link)
-          unlinkSync(link.path)
-          symlinkSync(link.after, link.path, link.type)
-        }
-        const manifestFile = join(target, 'package.json')
-        const manifest = JSON.parse(readFileSync(manifestFile, 'utf8'))
-        if (manifest.name === `dsh-profile-${from}`) manifest.name = `dsh-profile-${name}`
-        for (const key of ['dependencies', 'devDependencies', 'optionalDependencies']) {
-          for (const [pkg, spec] of Object.entries(manifest[key] || {})) {
-            // file:/link:/portal: 都按同一套路径语义搬（相对路径跟着新目录走，指向旧目录的绝对路径改到新目录）
-            const local = typeof spec === 'string' ? /^(file|link|portal):(.+)$/.exec(spec) : null
-            if (local) manifest[key][pkg] = `${local[1]}:${rebase(local[2])}`
-          }
-        }
-        rewrite(manifestFile, `${JSON.stringify(manifest, null, 2)}\n`)
-        // pnpm 的元数据和命令 shim 也可能记着绝对目录；只替换本 Profile 的路径前缀。
-        const pathText = (text) => {
-          for (const [before, after] of [[original, target], [original.replaceAll('\\', '/'), target.replaceAll('\\', '/')], [original.replaceAll('\\', '\\\\'), target.replaceAll('\\', '\\\\')]]) {
-            text = text.split(`${before}/`).join(`${after}/`).split(`${before}\\`).join(`${after}\\`).split(`${before}"`).join(`${after}"`).split(`${before}'`).join(`${after}'`)
-          }
-          return text
-        }
-        const bin = join(target, 'node_modules', '.bin')
-        const metadata = [join(target, 'pnpm-lock.yaml'), join(target, 'node_modules', '.modules.yaml'), ...(existsSync(bin) ? readdirSync(bin).map((entry) => join(bin, entry)) : [])]
-        for (const file of metadata) {
-          if (!existsSync(file) || !lstatSync(file).isFile()) continue
-          const before = readFileSync(file, 'utf8')
-          const after = pathText(before)
-          if (after !== before) rewrite(file, after)
-        }
-        const installed = readPackState(packDataDir())
-        const prefix = `profiles/${from}/`
-        const renamedPacks = installed.packs.map((record) => {
-          if (record.profile !== from) return record
-          const files = (record.files || []).map((item) => {
-            if (!item.rel.startsWith(prefix)) return item
-            const rel = `profiles/${name}/${item.rel.slice(prefix.length)}`
-            // 撤销记录与备份路径一起迁移，卸载仍能还原改名前的配置。
-            if (item.existed) rewrite(join(record.backupDir, 'files', rel), readFileSync(join(record.backupDir, 'files', item.rel)))
-            return { ...item, rel }
-          })
-          return { ...record, profile: name, files }
-        })
-        if (installed.packs.some((record) => record.profile === from)) {
-          writes.push({ path: packFile, before: existsSync(packFile) ? readFileSync(packFile) : null })
-          writePackState(packDataDir(), { packs: renamedPacks })
-        }
-        const ports = (value) => Object.fromEntries(Object.entries(safeInstancePorts(value)).map(([key, port]) => [key.endsWith(`@${from}`) ? `${key.slice(0, key.indexOf('@'))}@${name}` : key, port]))
-        const saved = await saveSettings((current) => ({
-          launchPresets: safeLaunchPresets(current.launchPresets).map((entry) => entry.profile === from && sameHome(entry.dshHome || defaultHome()) ? { ...entry, profile: name } : entry),
-          ...(sameHome(defaultHome()) ? { profile: current.profile === from ? name : current.profile, instancePorts: ports(current.instancePorts) } : {}),
-          environmentPorts: Object.fromEntries(Object.entries(safeEnvironmentPorts(current.environmentPorts)).map(([dir, value]) => [dir, sameHome(dir) ? ports(value) : value])),
-          autoPorts: Object.fromEntries(Object.entries(safeEnvironmentPorts(current.autoPorts)).map(([dir, value]) => [dir, sameHome(dir) ? ports(value) : value])),
-        }))
-        INSTANCE_PORTS = safeInstancePorts(saved.instancePorts)
-        ENVIRONMENT_PORTS = liveEnvironmentPorts(saved)
-        if (sameHome(defaultHome())) {
-          PROFILE_NAME = saved.profile
-        }
-      } catch (error) {
-        // 配置落盘失败也要回到旧名称，不能留下半改名的环境。
-        for (const { path, before } of writes.reverse()) {
-          if (before) writeFileSync(path, before)
-          else if (existsSync(path)) unlinkSync(path)
-        }
-        for (const link of changedLinks.reverse()) {
-          try { unlinkSync(link.path) } catch (error) { if (error.code !== 'ENOENT') throw error }
-          symlinkSync(link.before, link.path, link.type)
-        }
-        if (moved) { renameSync(target, original); moved = false }
-        throw error
-      }
-    })
-  } finally {
-    // 原锁文件跟着目录搬走，等 withIdleProfile 关闭句柄后在新位置清理。
-    if (moved) { try { unlinkSync(join(target, 'lock')) } catch {} }
-    if (targetHeld) maintainingProfiles.delete(targetKey)
-  }
-  pluginUpdateCache.at = 0
-  if (lastAutoFix?.home === home && lastAutoFix.profile === from) lastAutoFix.profile = name
-  await renameProfileInEnvironments(home, from, name).catch((error) => pushLog(`[实例] 改名后更新实例记录失败：${error instanceof Error ? error.message : error}`))
-  pushLog(`已重命名配置「${from}」为「${name}」`)
-  await emitState()
-  return { ok: true, ...packsPayload(), renamedProfile: name, profile: name, state: await snapshot(), webProfiles: listProfiles().filter((profile) => profileBootsWebIn(home, profile)) }
-}
-
-/**
- * 清单里的本地依赖（file: / link: / portal:）跟着 Profile 换位置。
- *
- * 相对路径以清单所在目录为基准——复制到另一个 Profile（甚至另一个用户目录）后，
- * 原样的 `link:../../plugins/x` 会指到不存在的目录，插件直接断。
- * 目标在旧目录里面的改成新目录下的对应位置；在旧目录外面的保留绝对路径，
- * 这样跨 home 的工作区仍指回原处，而不是复制完就坏。
- */
-export function rebaseLocalDeps(manifest, fromDir, toDir) {
-  let changed = false
-  for (const key of ['dependencies', 'devDependencies', 'optionalDependencies']) {
-    for (const [pkg, spec] of Object.entries(manifest?.[key] || {})) {
-      const local = typeof spec === 'string' ? /^(file|link|portal):(.+)$/.exec(spec) : null
-      if (!local) continue
-      const target = isAbsolute(local[2]) ? local[2] : resolve(fromDir, local[2])
-      // 前缀要带分隔符：`dsh-profiles-old` 不算 `dsh-profiles` 下面
-      const inside = target.startsWith(`${fromDir}${sep}`)
-      // 一律写成 /：pnpm 把 file:/link: 当 URL 解析，`file:C:\x` 会把盘符吃掉
-      const nextPath = (inside ? join(toDir, relative(fromDir, target)) : target).replaceAll('\\', '/')
-      const value = `${local[1]}:${nextPath}`
-      if (value === spec) continue
-      manifest[key][pkg] = value
-      changed = true
-    }
-  }
-  return changed
-}
-
-/**
- * 建 Profile：`source` 给了就把那份配置复制过来（插件清单、开关、MCP、补丁层），
- * 复制完在目标环境里重装依赖。`sourceHome` 是来源所在的那个用户目录，空 = 当前环境；
- * 可以跨用户目录复制，两个目录互不相干。
- */
-async function createProfile(profile, source = '', sourceHome = '') {
-  const name = safeProfile(profile)
-  const from = source ? safeProfile(source) : ''
-  if (name.startsWith('.') || name.toLowerCase() === 'node_modules' || TEMPLATE_PROFILES.includes(name.toLowerCase()) || CLI_BLOCKED_PROFILES.has(name.toLowerCase())) {
-    throw new Error('这个名称是系统保留名称，请换一个配置名称')
-  }
-  // 目标永远是「当前作用域」这一份；来源可以另指一个用户目录。
-  const home = homeDir()
-  const fromHome = from ? safeDshHome(sourceHome) || home : ''
-  const root = join(home, 'profiles')
-  await mkdir(root, { recursive: true })
-  if (readdirSync(root).some((entry) => entry.toLowerCase() === name.toLowerCase())) throw new Error(`配置「${name}」已存在`)
-  const original = from ? join(fromHome, 'profiles', from) : ''
-  if (from && !existsSync(join(original, 'package.json'))) throw new Error(`配置「${from}」尚未初始化，不能复制`)
-  const target = join(home, 'profiles', name)
-  const targetKey = `${home}\0${name}`
-  if (maintainingProfiles.has(targetKey)) throw new Error(`配置「${name}」正在修改，稍后再试`)
-  // 锁的是来源那一份（同目录复制时就是自己）：来源被删/被改到一半，复制出来的是坏环境。
-  await withIdleProfileIn(from ? fromHome : home, from || name, async () => {
-    if (from) maintainingProfiles.add(targetKey)
-    const staging = mkdtempSync(join(root, '.dsh-profile-'))
-    let created = false
-    try {
-      if (from) {
-        ensureProfileSkillsDir(fromHome, from)
-        await cp(original, staging, {
-          recursive: true,
-          filter: (path) => !['node_modules', '.git', 'lock'].includes(basename(path)) && !lstatSync(path).isSymbolicLink(),
-        })
-      }
-      const manifest = from ? JSON.parse(await readFile(join(staging, 'package.json'), 'utf8')) : profileSkeleton(name)
-      manifest.name = `dsh-profile-${name}`
-      manifest.private = true
-      // file:/link:/portal: 这类本地依赖以原环境为基准解析，搬目录后不能指到另一份不存在的插件。
-      if (from) rebaseLocalDeps(manifest, original, target)
-      await writeFile(join(staging, 'package.json'), `${JSON.stringify(manifest, null, 2)}\n`)
-      // file: 依赖的路径已经改变，旧锁文件不能继续锁住原目录。
-      if (from) await rm(join(staging, 'pnpm-lock.yaml'), { force: true })
-      if (!existsSync(join(staging, 'pnpm-workspace.yaml'))) await writeFile(join(staging, 'pnpm-workspace.yaml'), 'packages:\n  - .\n\nnodeLinker: hoisted\nautoInstallPeers: false\n')
-      // 独占建目录，避免与外部进程同名创建时覆盖别人的 Profile。
-      await mkdir(target)
-      created = true
-      await cp(staging, target, { recursive: true })
-      if (['dependencies', 'devDependencies', 'optionalDependencies'].some((key) => Object.keys(manifest[key] || {}).length)) {
-        await runProfileInstall(await pluginCommandVersion(name), { profile: name })
-      }
-      pushLog(from
-        ? `已复制配置「${from}」为「${name}」${fromHome === home ? '' : `（来源目录 ${fromHome}）`}`
-        : `已创建配置「${name}」`)
-    } catch (error) {
-      if (created) await rm(target, { recursive: true, force: true })
-      throw error
-    } finally {
-      await rm(staging, { recursive: true, force: true })
-      if (from) maintainingProfiles.delete(targetKey)
-    }
-  })
-  await emitState()
-  return { ok: true, createdProfile: name, ...packsPayload() }
-}
+// ---- Profile 列举、创建/复制与原子重命名服务（收拢在 services/profiles.js） ----
+const { listProfiles, renameProfile, createProfile } = createProfilesService({
+  getProfileName: () => PROFILE_NAME,
+  setProfileName: (value) => { PROFILE_NAME = value },
+  homeDir,
+  defaultHome,
+  profileDirOf,
+  profileKey,
+  packDataDir,
+  packsPayload,
+  startingProfiles,
+  maintainingProfiles,
+  instanceList,
+  withIdleProfile,
+  withIdleProfileIn,
+  ensureProfileSkillsDir,
+  profileSkeleton,
+  runProfileInstall,
+  pluginCommandVersion,
+  onPortsUpdated: (saved) => {
+    INSTANCE_PORTS = safeInstancePorts(saved.instancePorts)
+    ENVIRONMENT_PORTS = liveEnvironmentPorts(saved)
+  },
+  onPluginCacheReset: () => { pluginUpdateCache.at = 0 },
+  onRenameAutoFix: (home, from, name) => {
+    if (lastAutoFix?.home === home && lastAutoFix.profile === from) lastAutoFix.profile = name
+  },
+  renameProfileInEnvironments,
+  profileBootsWebIn,
+  snapshot,
+  emitState,
+  pushLog,
+  cliBlockedProfiles: CLI_BLOCKED_PROFILES,
+})
+export { listProfiles, rebaseLocalDeps }
 
 /** 整合包对话框的筛选器（只有 Windows 的对话框用得上）。 */
 const PACK_FILE_FILTER_DSPACK = '实例文件 (*.dspack)|*.dspack|ZIP 压缩包 (*.zip)|*.zip|所有文件 (*.*)|*.*'
@@ -9337,16 +5525,24 @@ function internalTabsHost() {
  * 用实例身份而不是端口标识标签：重启换端口或 token 时仍能找到原来的页面。
  * 标题优先用启动项名称（用户认的是自己起的环境名，不是版本号）；不属于任何启动项的实例才退回「profile · 版本」。
  */
+function backendFromHomeKey(home) {
+  const text = String(home || '')
+  if (text.startsWith('wsl://')) return 'wsl'
+  if (text.startsWith('ssh://')) return 'ssh'
+  return 'local'
+}
+
 export function internalTabTarget(instance, name = '') {
+  const backend = instance.backend || backendFromHomeKey(instance.home)
   return {
     home: instance.home || '',
     profile: instance.profile || '',
     version: instance.version || '',
     homeName: instance.homeName || instance.home || '',
-    // WSL 实例的 home 是 wsl://发行版/路径，本身已经唯一；version 在启动等待阶段
-    // 还可能是 auto（实际版本由 WSL 里的 dsh 决定），带进 id 会让等待页和实例页
-    // 变成两张标签，所以 WSL 的标签身份不包含版本。
-    id: JSON.stringify([instance.home || '', instance.backend === 'wsl' ? '' : instance.version || '', instance.profile || '']),
+    // WSL / SSH 实例的 home 是 wsl:// 或 ssh:// 合成键，本身已经唯一；version 在启动等待阶段
+    // 还可能是 auto（实际版本由远端里的 dsh 决定），带进 id 会让等待页和实例页
+    // 变成两张标签，所以远端（WSL / SSH）的标签身份不包含版本。
+    id: JSON.stringify([instance.home || '', (backend === 'wsl' || backend === 'ssh') ? '' : instance.version || '', instance.profile || '']),
     title: name || [instance.profile, instance.version].filter(Boolean).join(' · ') || 'DSH',
     url: instance.url || '',
     status: instance.status || 'stopped',
@@ -9378,7 +5574,7 @@ export function instanceTargetFromUrl(url, manager, instances, nameOf = () => ''
     const version = parsed.searchParams.get('version') || ''
     if (!home || !profile || !version) return null
     return internalTabTarget({
-      home, profile, version, backend: home.startsWith('wsl://') ? 'wsl' : 'local',
+      home, profile, version, backend: backendFromHomeKey(home),
       url, status: 'starting',
     }, parsed.searchParams.get('name') || '')
   }
@@ -9555,25 +5751,13 @@ async function uninstall(version) {
   await emitState()
 }
 
-async function readJson(req) {
+function readJson(req) {
   const pathname = req.url?.split('?')[0] || ''
   // 除技能包上传外统一限制 4 MB，避免超大 POST 把内存打满
-  const limit = pathname === '/api/skills/preview' ? 48 * 1024 * 1024 : 4 * 1024 * 1024
-  const chunks = []
-  let size = 0
-  for await (const chunk of req) {
-    size += chunk.length
-    if (size > limit) {
-      throw Object.assign(new Error(pathname === '/api/skills/preview' ? '技能上传内容过大' : '请求体过大'), { statusCode: 413 })
-    }
-    chunks.push(chunk)
-  }
-  if (!chunks.length) return {}
-  try {
-    return JSON.parse(Buffer.concat(chunks).toString('utf8'))
-  } catch {
-    throw Object.assign(new Error('请求体不是有效的 JSON'), { statusCode: 400 })
-  }
+  return readHttpJson(req, {
+    maxBytes: pathname === '/api/skills/preview' ? 48 * 1024 * 1024 : 4 * 1024 * 1024,
+    tooLargeMessage: pathname === '/api/skills/preview' ? '技能上传内容过大' : '请求体过大',
+  })
 }
 
 /** MCP 检测同时跑几台；stdio 探测要起真进程，别一次全放出去。 */
@@ -9627,15 +5811,7 @@ async function probeMcpServers(targets, timeoutMs, onResult) {
 }
 
 function send(res, status, body, type = 'application/json; charset=utf-8', headers = {}) {
-  const payload = Buffer.isBuffer(body) ? body : Buffer.from(typeof body === 'string' ? body : JSON.stringify(body))
-  res.writeHead(status, {
-    'content-type': type,
-    'content-length': payload.length,
-    'cache-control': 'no-store',
-    connection: 'close',
-    ...headers,
-  })
-  res.end(payload)
+  sendHttpResponse(res, status, body, type, headers, { shuttingDown })
 }
 
 async function exportLogs() {
@@ -9650,6 +5826,59 @@ async function exportLogs() {
   }
   return redact(chunks.length ? chunks.join('') : logs.join('\n'), secretValues)
 }
+
+/**
+ * 读取指定启动项的完整日志（先 flush 缓冲，再按 .log.1 → .log 顺序异步拼接，口径与 exportLogs 一致）。
+ */
+async function readLaunchLog(id) {
+  launchLogWriters.get(id)?.flush()
+  const base = join(LAUNCH_LOG_DIR, `launch-${id}.log`)
+  const chunks = []
+  let found = false
+  let at = null
+  for (const path of [`${base}.1`, base]) {
+    try {
+      chunks.push(await readFile(path, 'utf8'))
+      found = true
+      if (path === base) {
+        try { at = (await stat(path)).mtimeMs } catch { /* ignore */ }
+      }
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error
+    }
+  }
+  if (found && at === null) {
+    try { at = (await stat(`${base}.1`)).mtimeMs } catch { /* ignore */ }
+  }
+  return { found, text: chunks.join(''), at }
+}
+
+// 会话批量路由辅助与 `/api/sessions/*` 路由器（收拢在 routes/sessions.js）
+export { executeSessionBatch, partitionSessionItemsByTarget }
+
+const sessionsRouter = createSessionsRouter({
+  send,
+  fileManager,
+  loadSettings,
+  loadConfig,
+  knownHomes,
+  defaultHome,
+  getProfileName: () => PROFILE_NAME,
+  getWslSettings: () => WSL_SETTINGS,
+  getConnectionRuntime: () => CONNECTION_RUNTIME,
+  environmentStore,
+  instanceList,
+  listProfiles,
+  remoteCoreForSsh,
+  remoteCoreForTarget,
+  presetScope,
+  resolvePresetVersion,
+  launchScope,
+  start,
+  stop,
+  openLocalUrl,
+  pushLog,
+})
 
 /**
  * 插件桌面 API 的能力清单（GET /api/desktop）。
@@ -9727,535 +5956,51 @@ async function computerUsePayload(profile = PROFILE_NAME) {
   }
 }
 
-function sameConnectionTarget(left, right) {
-  if (!left || !right || left.kind !== right.kind) return false
-  return left.kind === 'wsl'
-    ? left.wslDistro === right.wslDistro && (left.wslUser || '') === (right.wslUser || '')
-    : left.host === right.host && left.port === right.port && left.username === right.username
-}
-
-/**
- * 保存连接：没给 id 就新建；给了 id 就更新。密码/口令只在页面显式传新值时重新加密，
- * 空字符串表示保持不变，clearPassword/clearPassphrase 才真正删掉。
- */
-async function saveConnectionFromBody(body) {
-  const stored = await loadSettings()
-  const list = safeConnections(stored.connections)
-  const id = safeConnectionId(body.id)
-  const existing = id ? list.find((item) => item.id === id) || null : null
-  if (id && !existing) throw new Error('这个连接已不存在，请刷新后重试')
-  const kind = body.kind === 'ssh' ? 'ssh' : 'wsl'
-  if (existing && existing.kind !== kind) throw new Error('连接类型不能修改，请新建一个连接')
-  const name = safeConnectionName(body.name) || existing?.name || ''
-  let draft
-  if (kind === 'wsl') {
-    draft = {
-      id: existing?.id || randomBytes(8).toString('hex'),
-      name,
-      kind,
-      wslDistro: safeWslDistro(body.wslDistro),
-      wslUser: safeWslUser(body.wslUser),
-    }
-  } else {
-    draft = {
-      id: existing?.id || randomBytes(8).toString('hex'),
-      name,
-      kind,
-      host: safeSshHost(body.host),
-      port: safeSshPort(body.port),
-      username: safeSshUsername(body.username),
-      authType: body.authType,
-      privateKeyPath: safeSshKeyPath(body.privateKeyPath),
-      sshConfigAlias: body.sshConfigAlias,
-      hostKeyFingerprint: safeHostKeyFingerprint(body.hostKeyFingerprint ?? existing?.hostKeyFingerprint),
-      passwordSecret: body.clearPassword === true ? ''
-        : (typeof body.password === 'string' && body.password ? connectionSecrets.protect(body.password) : existing?.passwordSecret || ''),
-      passphraseSecret: body.clearPassphrase === true ? ''
-        : (typeof body.passphrase === 'string' && body.passphrase ? connectionSecrets.protect(body.passphrase) : existing?.passphraseSecret || ''),
-    }
-  }
-  const connection = safeConnection(draft)
-  if (!connection) throw new Error(kind === 'wsl' ? '请选择一个 WSL 发行版' : 'SSH 主机、用户名和私钥路径要填完整')
-  if (list.some((item) => item.id !== connection.id && sameConnectionTarget(item, connection))) {
-    throw new Error('已经有一个相同目标的连接')
-  }
-  const next = existing
-    ? list.map((item) => item.id === connection.id ? connection : item)
-    : [...list, connection]
-  await saveSettings({ connections: next })
-  CONNECTIONS = safeConnections(next)
-  // SSH 连接的主机/凭据/指纹变了：旧 core 和旧隧道不能继续用。
-  const sshChanged = connection.kind === 'ssh' && existing && ['host', 'port', 'username', 'authType', 'privateKeyPath', 'passwordSecret', 'passphraseSecret', 'hostKeyFingerprint']
-    .some((field) => (existing[field] || '') !== (connection[field] || ''))
-  if (sshChanged) {
-    dropRemoteShadowInstances(connection)
-    await stopSshRemoteCore(connection.id)
-  }
-  await emitState()
-  return connection
-}
-
-async function removeConnectionById(id) {
-  const clean = safeConnectionId(id)
-  if (!clean) throw new Error('连接 id 不合法')
-  const stored = await loadSettings()
-  const list = safeConnections(stored.connections)
-  if (!list.some((item) => item.id === clean)) throw new Error('这个连接已不存在')
-  const used = safeLaunchPresets(stored.launchPresets).filter((item) => item.connectionId === clean)
-  if (used.length) throw new Error(`还有 ${used.length} 个启动项在用这个连接，先把它们改到别的连接或删掉`)
-  const live = liveInstanceList().filter((proc) => proc.connectionId === clean)
-  if (live.length) throw new Error('这个连接还有实例在跑，先停止再删除')
-  const ports = { ...safeSshPorts(stored.sshPorts) }
-  delete ports[clean]
-  await saveSettings({ connections: list.filter((item) => item.id !== clean), sshPorts: ports })
-  CONNECTIONS = safeConnections(list.filter((item) => item.id !== clean))
-  SSH_PORTS = ports
-  CONNECTION_TESTS.delete(clean)
-  CONNECTION_RUNTIME.delete(clean)
-  CONNECTION_PREPARES.delete(clean)
-  CONNECTION_LOGS.delete(clean)
-  await stopSshRemoteCore(clean)
-  await emitState()
-}
-
-// ---- 连接准备：连接远端、识别设备、确认安装、启动 core ----
-const PREPARE_LOG_LIMIT = 120
-
-class PrepareCancelledError extends Error {
-  constructor() {
-    super('连接已取消')
-    this.name = 'PrepareCancelledError'
-  }
-}
-
-function connectionPrepareTarget(connection) {
-  if (connection.kind === 'wsl') {
-    return {
-      kind: 'wsl',
-      label: ['WSL', connection.wslDistro, connection.wslUser].filter(Boolean).join(' · '),
-      distro: connection.wslDistro,
-      ...(connection.wslUser ? { user: connection.wslUser } : {}),
-    }
-  }
-  return {
-    kind: 'ssh',
-    label: `${connection.username}@${connection.host}:${connection.port || 22}`,
-    host: connection.host,
-    port: connection.port || 22,
-    username: connection.username,
-  }
-}
-
-function newConnectionPrepare(connection) {
-  const target = connectionPrepareTarget(connection)
-  const channelTitle = connection.kind === 'wsl' ? '正在启动并连接发行版' : '连接远端主机'
-  return {
-    connectionId: connection.id,
-    requestId: `cp-${Date.now().toString(36)}-${randomBytes(3).toString('hex')}`,
-    kind: connection.kind,
-    name: connection.name,
-    target,
-    status: 'running',
-    steps: [
-      { id: 'channel', title: channelTitle, status: 'pending', detail: '', startedAt: 0, endedAt: 0, progress: null },
-      { id: 'identify', title: '识别设备', status: 'pending', detail: '', startedAt: 0, endedAt: 0, progress: null },
-      { id: 'deploy', title: '安装 dsh-x-core', status: 'pending', detail: '', startedAt: 0, endedAt: 0, progress: null },
-      { id: 'handshake', title: '启动并检查兼容性', status: 'pending', detail: '', startedAt: 0, endedAt: 0, progress: null },
-    ],
-    install: null,
-    logs: [],
-    error: '',
-    errorCode: '',
-    hostname: '',
-    osUser: '',
-    remoteHome: '',
-    cancelled: false,
-    confirmInstall: null,
-    startedAt: Date.now(),
-    endedAt: 0,
-  }
-}
-
-function publicPrepare(session) {
-  return {
-    connectionId: session.connectionId,
-    requestId: session.requestId,
-    kind: session.kind,
-    name: session.name,
-    target: session.target,
-    status: session.status,
-    steps: session.steps.map((step) => ({ ...step })),
-    install: session.install,
-    logs: session.logs.slice(-PREPARE_LOG_LIMIT),
-    error: session.error,
-    errorCode: session.errorCode,
-    hostname: session.hostname,
-    osUser: session.osUser,
-    remoteHome: session.remoteHome,
-    startedAt: session.startedAt,
-    endedAt: session.endedAt,
-  }
-}
-
-function publicConnectionRuntime() {
-  return Object.fromEntries([...CONNECTION_RUNTIME].map(([id, value]) => [id, {
-    status: value.status || 'offline',
-    hostname: value.hostname || '',
-    osUser: value.osUser || '',
-    remoteHome: value.remoteHome || '',
-    installPath: value.installPath || '',
-    version: value.version || '',
-    error: value.error || '',
-    at: value.at || 0,
-    lastOnlineAt: value.lastOnlineAt || 0,
-  }]))
-}
-
-function setConnectionRuntime(id, patch) {
-  const previous = CONNECTION_RUNTIME.get(id) || {}
-  const next = { ...previous, ...patch, at: Date.now() }
-  if (patch.status === 'online') next.lastOnlineAt = Date.now()
-  CONNECTION_RUNTIME.set(id, next)
-}
-
-function emitPrepare(session) {
-  emit('connection', publicPrepare(session))
-}
-
-function prepareStep(session, id, patch) {
-  const step = session.steps.find((item) => item.id === id)
-  if (!step) return
-  Object.assign(step, patch)
-  const now = Date.now()
-  if (patch.status === 'running' && !step.startedAt) step.startedAt = now
-  if (['done', 'error', 'waiting', 'cancelled'].includes(patch.status)) step.endedAt = now
-  emitPrepare(session)
-}
-
-const CONNECTION_LOG_LIMIT = 120
-
-function appendConnectionLog(connectionId, level, message) {
-  const id = safeConnectionId(connectionId)
-  const text = String(message || '').trim()
-  if (!id || !text) return
-  const logs = CONNECTION_LOGS.get(id) || []
-  logs.push({ at: Date.now(), level: level === 'error' || level === 'warn' ? level : 'info', message: text.slice(0, 2000) })
-  if (logs.length > CONNECTION_LOG_LIMIT) logs.splice(0, logs.length - CONNECTION_LOG_LIMIT)
-  CONNECTION_LOGS.set(id, logs)
-}
-
-function prepareLog(session, message, level = 'info') {
-  const text = String(message || '')
-    .replace(/([?&]token=)[^\s&]+/gu, '$1***')
-    .replace(/(password|passphrase)\s*[:=]\s*\S+/giu, '$1=***')
-    .slice(0, 2000)
-  if (!text) return
-  appendConnectionLog(session.connectionId, level, text)
-  session.logs.push({ at: Date.now(), level, message: text })
-  if (session.logs.length > PREPARE_LOG_LIMIT * 2) session.logs.splice(0, session.logs.length - PREPARE_LOG_LIMIT)
-  emitPrepare(session)
-}
-
-function localCoreTarballBytes(version) {
-  const candidates = [
-    String(process.env.DSH_CORE_TARBALL || '').trim(),
-    join(DATA, `dsh-x-core-${version}.tgz`),
-    join(process.cwd(), 'release', `dsh-x-core-${version}.tgz`),
-    join(tmpdir(), `dsh-x-core-${version}.tgz`),
-  ].filter(Boolean)
-  for (const candidate of candidates) {
-    try {
-      if (existsSync(candidate)) {
-        const info = statSync(candidate)
-        if (info.isFile()) return info.size
-      }
-    } catch { /* 读不到大小不影响安装 */ }
-  }
-  return null
-}
-
-async function runConnectionPrepare(session, connection) {
-  try {
-    const proxy = resolveProxy()
-    const stored = loadSettingsSync()
-    let core = null
-    let identity = null
-    let backend = null
-
-    // 1. 建链
-    prepareStep(session, 'channel', { status: 'running', detail: `正在连接 ${session.target.label}` })
-    prepareLog(session, `正在连接 ${session.target.label}`)
-    if (connection.kind === 'wsl') {
-      core = getWslRemoteCore({
-        distro: connection.wslDistro,
-        user: connection.wslUser || '',
-        version: APP_VERSION,
-        packageSpec: String(process.env.DSH_CORE_TARBALL || '').trim() || undefined,
-        proxy,
-      })
-      backend = core.backend
-    } else {
-      core = getSshRemoteCore({
-        connection,
-        version: APP_VERSION,
-        secrets: connectionSecretsFor(connection),
-        source: stored.downloadSource || 'official',
-        cacheDir: DATA,
-      })
-      backend = core.backend
-    }
-    identity = await backend.resolveIdentity()
-    if (session.cancelled) throw new PrepareCancelledError()
-    if (connection.kind === 'ssh') {
-      await rememberSshHostKey(connection, backend.hostKeyFingerprint)
-    }
-    session.osUser = identity.user || ''
-    session.remoteHome = resolveRemoteHome('~/.dsh', identity.home)
-    const hostProbe = await backend.exec('hostname', { timeoutMs: 10000 }).catch(() => null)
-    session.hostname = String(hostProbe?.stdout || '').trim() || (connection.kind === 'wsl' ? connection.wslDistro : connection.host)
-    prepareStep(session, 'channel', {
-      status: 'done',
-      detail: ['已连接', session.hostname, session.osUser].filter(Boolean).join(' · '),
-    })
-    prepareLog(session, `已连接 ${session.hostname}${session.osUser ? `（${session.osUser}）` : ''}`)
-
-    // 2. 识别设备 / 已安装状态
-    prepareStep(session, 'identify', { status: 'running', detail: '读取远端设备和安装状态' })
-    const inspected = await core.inspectInstall()
-    if (session.cancelled) throw new PrepareCancelledError()
-    core._installed = Boolean(inspected.installed)
-    session.install = {
-      needed: !inspected.installed,
-      version: APP_VERSION,
-      path: inspected.root,
-      sizeBytes: localCoreTarballBytes(APP_VERSION),
-      targetLabel: connection.kind === 'wsl'
-        ? [session.target.label, session.osUser].filter(Boolean).join(' · ')
-        : session.target.label,
-    }
-    prepareStep(session, 'identify', {
-      status: 'done',
-      detail: [session.hostname, session.osUser, inspected.installed ? `已安装 ${APP_VERSION}` : '尚未安装']
-        .filter(Boolean).join(' · '),
-    })
-    prepareLog(session, inspected.installed
-      ? `远端已安装 dsh-x-core ${APP_VERSION}，跳过安装`
-      : `远端尚未安装 dsh-x-core ${APP_VERSION}`)
-
-    // 3. 安装（首次需要用户确认）
-    if (!inspected.installed) {
-      prepareStep(session, 'deploy', { status: 'waiting', detail: '等待确认安装…' })
-      session.status = 'awaiting-install'
-      emitPrepare(session)
-      prepareLog(session, '需要安装 dsh-x-core，等待用户确认')
-      const approved = await new Promise((resolve) => { session.confirmInstall = resolve })
-      session.confirmInstall = null
-      if (!approved || session.cancelled) throw new PrepareCancelledError()
-      session.status = 'running'
-      prepareStep(session, 'deploy', { status: 'running', detail: `正在安装 dsh-x-core ${APP_VERSION}` })
-      prepareLog(session, `开始安装 dsh-x-core ${APP_VERSION} 到 ${inspected.root}`)
-      await core.install({
-        onProgress: (progress) => {
-          const step = session.steps.find((item) => item.id === 'deploy')
-          if (!step) return
-          step.progress = progress
-          if (progress?.label) step.detail = progress.label
-          emitPrepare(session)
-        },
-        onLog: (line) => prepareLog(session, line),
-      })
-      core._installed = true
-      prepareStep(session, 'deploy', { status: 'done', detail: `dsh-x-core ${APP_VERSION} 安装完成`, progress: { percent: 100, label: '安装完成' } })
-      prepareLog(session, `dsh-x-core ${APP_VERSION} 安装完成`)
-    } else {
-      prepareStep(session, 'deploy', { status: 'done', detail: `已安装 dsh-x-core ${APP_VERSION}` })
-    }
-    if (session.cancelled) throw new PrepareCancelledError()
-
-    // 4. 启动并检查
-    prepareStep(session, 'handshake', { status: 'running', detail: '启动 dsh-x-core 并检查兼容性' })
-    prepareLog(session, '正在启动 dsh-x-core…')
-    await core.start(connection.kind === 'wsl' ? { proxy } : {})
-    if (session.cancelled) {
-      await core.stop().catch(() => {})
-      throw new PrepareCancelledError()
-    }
-    await core.json('/api/state', { timeoutMs: 15000 })
-    const targetHome = session.remoteHome
-    if (targetHome && core.appliedHome !== targetHome) {
-      await core.json('/api/settings', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ dshHome: targetHome }),
-      })
-      core.appliedHome = targetHome
-    }
-    prepareStep(session, 'handshake', { status: 'done', detail: `已就绪 · ${targetHome || '~/.dsh'}` })
-    prepareLog(session, 'dsh-x-core 已就绪，兼容性检查通过')
-
-    setConnectionRuntime(connection.id, {
-      status: 'online',
-      hostname: session.hostname,
-      osUser: session.osUser,
-      remoteHome: targetHome,
-      installPath: inspected.root,
-      version: APP_VERSION,
-      error: '',
-    })
-    CONNECTION_TESTS.set(connection.id, {
-      ok: true,
-      at: Date.now(),
-      detail: {
-        kind: connection.kind,
-        user: session.osUser,
-        host: session.hostname,
-        home: targetHome,
-      },
-    })
-    session.status = 'ready'
-    session.endedAt = Date.now()
-    emitPrepare(session)
-    await emitState()
-  } catch (error) {
-    if (error instanceof PrepareCancelledError || session.cancelled) {
-      session.status = 'cancelled'
-      session.endedAt = Date.now()
-      for (const step of session.steps) {
-        if (step.status === 'running' || step.status === 'waiting') {
-          step.status = 'cancelled'
-          step.endedAt = Date.now()
-        }
-      }
-      prepareLog(session, '连接已取消', 'warn')
-      if (!CONNECTION_RUNTIME.get(connection.id)?.status || CONNECTION_RUNTIME.get(connection.id)?.status !== 'online') {
-        setConnectionRuntime(connection.id, { status: 'offline' })
-      }
-      emitPrepare(session)
-      await emitState().catch(() => {})
-      return
-    }
-    const message = error instanceof Error ? error.message : String(error)
-    session.status = 'error'
-    session.error = message
-    session.errorCode = error?.reasonCode || ''
-    session.endedAt = Date.now()
-    const active = session.steps.find((step) => step.status === 'running' || step.status === 'waiting')
-    if (active) {
-      active.status = 'error'
-      active.detail = message
-      active.endedAt = Date.now()
-    }
-    prepareLog(session, message, 'error')
-    setConnectionRuntime(connection.id, { status: 'error', error: message })
-    emitPrepare(session)
-    await emitState().catch(() => {})
-  }
-}
-
-function startConnectionPrepare(connection) {
-  const existing = CONNECTION_PREPARES.get(connection.id)
-  if (existing && (existing.status === 'running' || existing.status === 'awaiting-install')) return existing
-  const cutoff = Date.now() - 15 * 60 * 1000
-  for (const [id, session] of CONNECTION_PREPARES) {
-    if (['ready', 'error', 'cancelled'].includes(session.status) && (session.endedAt || 0) < cutoff) CONNECTION_PREPARES.delete(id)
-  }
-  const session = newConnectionPrepare(connection)
-  CONNECTION_PREPARES.set(connection.id, session)
-  setConnectionRuntime(connection.id, { status: 'preparing', error: '' })
-  emitPrepare(session)
-  void emitState().catch(() => {})
-  void runConnectionPrepare(session, connection)
-  return session
-}
-
-function confirmConnectionPrepare(id) {
-  const session = CONNECTION_PREPARES.get(id)
-  if (!session || session.status !== 'awaiting-install' || !session.confirmInstall) {
-    throw new Error('这个连接现在不在等待安装确认')
-  }
-  const confirm = session.confirmInstall
-  session.confirmInstall = null
-  session.status = 'running'
-  emitPrepare(session)
-  confirm(true)
-  return session
-}
-
-function cancelConnectionPrepare(id) {
-  const session = CONNECTION_PREPARES.get(id)
-  if (!session) throw new Error('这个连接没有正在进行的准备流程')
-  if (session.status === 'ready' || session.status === 'error' || session.status === 'cancelled') return session
-  session.cancelled = true
-  session.status = 'cancelled'
-  session.endedAt = Date.now()
-  for (const step of session.steps) {
-    if (step.status === 'running' || step.status === 'waiting') {
-      step.status = 'cancelled'
-      step.endedAt = Date.now()
-    }
-  }
-  const confirm = session.confirmInstall
-  session.confirmInstall = null
-  confirm?.(false)
-  prepareLog(session, '连接已取消', 'warn')
-  emitPrepare(session)
-  return session
-}
-
-async function testConnectionConfig(connection, secrets, { remember = false } = {}) {
-  if (connection.kind === 'wsl') {
-    const listed = await listWslDistros({ force: true })
-    if (!listed.available) throw remoteError(REMOTE_REASON.wslUnavailable, listed.error || '当前没有可用的 WSL 环境')
-    const picked = pickDistro(connection.wslDistro, listed.distros)
-    if (picked.missing) throw remoteError(REMOTE_REASON.distroMissing, `未找到名为 ${connection.wslDistro} 的 WSL 发行版`)
-    const backend = createWslBackend({ distro: picked.name || connection.wslDistro, user: connection.wslUser || '' })
-    const identity = await backend.resolveIdentity()
-    return { kind: 'wsl', distro: picked.name || connection.wslDistro, user: identity.user, home: identity.home }
-  }
-  const detail = await testSshConnection(connection, secrets)
-  if (remember && connection.id) await rememberSshHostKey(connection, detail.hostKeyFingerprint)
-  return detail
-}
-
-/** 未保存的表单也能测试：合并已有连接的字段和密码，只有显式输入的新密码才覆盖。 */
-function connectionDraftFromBody(body) {
-  const existing = body.id ? CONNECTIONS.find((item) => item.id === safeConnectionId(body.id)) || null : null
-  const kind = body.kind === 'ssh' ? 'ssh' : body.kind === 'wsl' ? 'wsl' : existing?.kind || ''
-  if (kind === 'wsl') {
-    const distro = safeWslDistro(body.wslDistro ?? existing?.wslDistro) || WSL_SETTINGS.defaultDistro
-    if (!distro) throw new Error('请选择一个 WSL 发行版')
-    const user = safeWslUser(body.wslUser ?? existing?.wslUser)
-    return { id: existing?.id || '', kind: 'wsl', wslDistro: distro, wslUser: user }
-  }
-  if (kind !== 'ssh') throw new Error('请选择连接类型')
-  const base = existing || {}
-  const host = safeSshHost(body.host ?? base.host)
-  const port = safeSshPort(body.port ?? base.port)
-  const username = safeSshUsername(body.username ?? base.username)
-  const authType = SSH_AUTH_TYPES.includes(body.authType) ? body.authType : base.authType || 'password'
-  const privateKeyPath = safeSshKeyPath(body.privateKeyPath ?? base.privateKeyPath)
-  if (!host || !username) throw new Error('SSH 主机和用户名要填完整')
-  if (authType === 'key' && !privateKeyPath) throw new Error('私钥路径不能为空')
-  return {
-    id: existing?.id || '', kind: 'ssh', host, port, username, authType,
-    ...(privateKeyPath ? { privateKeyPath } : {}),
-    hostKeyFingerprint: safeHostKeyFingerprint(body.hostKeyFingerprint ?? base.hostKeyFingerprint),
-  }
-}
-
-function connectionSecretsFromBody(body, connection) {
-  const existing = connection?.id ? CONNECTIONS.find((item) => item.id === connection.id) || null : null
-  const stored = existing ? connectionSecretsFor(existing) : { password: '', passphrase: '' }
-  return {
-    password: typeof body.password === 'string' && body.password ? body.password : stored.password,
-    passphrase: typeof body.passphrase === 'string' && body.passphrase ? body.passphrase : stored.passphrase,
-  }
-}
-
-async function markConnectionTest(id, result) {
-  CONNECTION_TESTS.set(id, result)
-  await emitState()
-}
+const {
+  saveConnectionFromBody,
+  removeConnectionById,
+  publicPrepare,
+  publicConnectionRuntime,
+  setConnectionRuntime,
+  appendConnectionLog,
+  startConnectionPrepare,
+  confirmConnectionPrepare,
+  cancelConnectionPrepare,
+  testConnectionConfig,
+  connectionDraftFromBody,
+  connectionSecretsFromBody,
+  markConnectionTest,
+} = createConnectionsPrepareService({
+  getDataDir: () => DATA,
+  getAppVersion: () => APP_VERSION,
+  getConnections: () => CONNECTIONS,
+  setConnections: (list) => { CONNECTIONS = list },
+  setSshPorts: (ports) => { SSH_PORTS = ports },
+  getWslSettings: () => WSL_SETTINGS,
+  connectionTests: CONNECTION_TESTS,
+  connectionRuntime: CONNECTION_RUNTIME,
+  connectionPrepares: CONNECTION_PREPARES,
+  connectionLogs: CONNECTION_LOGS,
+  connectionSecretsStore,
+  connectionSecretsForAsync,
+  loadSettings,
+  loadSettingsSync,
+  saveSettings,
+  dropRemoteShadowInstances,
+  stopSshRemoteCore,
+  liveInstanceList,
+  resolveProxy,
+  getWslRemoteCore,
+  getSshRemoteCore,
+  rememberSshHostKey,
+  listWslDistros,
+  pickDistro,
+  createWslBackend,
+  testSshConnection,
+  resolveRemoteHome,
+  emit,
+  emitState,
+})
 
 async function handleApi(req, res, url) {
   // 身份标记：端口被占用时我们要能分辨那是自己的另一个实例还是别人的程序
@@ -10301,7 +6046,7 @@ async function handleApi(req, res, url) {
       const manual = await checkManualShellUpdate({ force: refresh }).catch(() => null)
       if (manual) shell = { ...shell, status: 'manual', latest: manual.latest, url: manual.asset || manual.url, releaseUrl: manual.url }
     }
-    send(res, 200, { ...info, shell, staged: stagedUpdate?.latest || '', downloading: selfDownloadInFlight, app, appStaged: stagedApp?.version || '' })
+    send(res, 200, { ...info, shell, ...selfUpdateStatusSummary(), app })
     return
   }
   if (req.method === 'GET' && url.pathname === '/api/shell-update') {
@@ -10554,7 +6299,7 @@ async function handleApi(req, res, url) {
       id = safeConnectionId(body.id)
       const connection = body.kind ? connectionDraftFromBody(body) : CONNECTIONS.find((item) => item.id === id) || null
       if (!connection) throw new Error('这个连接已不存在')
-      const detail = await testConnectionConfig(connection, connectionSecretsFromBody(body, connection), { remember: Boolean(connection.id) })
+      const detail = await testConnectionConfig(connection, await connectionSecretsFromBody(body, connection), { remember: Boolean(connection.id) })
       if (connection.id) await markConnectionTest(connection.id, { status: 'ok', at: Date.now(), detail })
       send(res, 200, { ok: true, detail })
     } catch (error) {
@@ -10618,12 +6363,12 @@ async function handleApi(req, res, url) {
       send(res, 400, { error: '启动项 id 不合法' })
       return
     }
-    const file = join(LAUNCH_LOG_DIR, `launch-${id}.log`)
     let text = ''
     let at = null
     try {
-      text = readFileSync(file, 'utf8')
-      at = statSync(file).mtimeMs
+      const log = await readLaunchLog(id)
+      text = log.text
+      at = log.at
     } catch {
       // 还没启动过：空日志，页面显示提示
     }
@@ -10632,7 +6377,7 @@ async function handleApi(req, res, url) {
     if (clipped) text = text.slice(-limit)
     let runs = []
     try {
-      const parsed = JSON.parse(readFileSync(join(LAUNCH_LOG_DIR, `launch-${id}.json`), 'utf8'))
+      const parsed = JSON.parse(await readFile(join(LAUNCH_LOG_DIR, `launch-${id}.json`), 'utf8'))
       if (Array.isArray(parsed?.runs)) runs = parsed.runs.slice(0, 20)
     } catch {
       // 没有耗时记录：只显示日志
@@ -10646,15 +6391,13 @@ async function handleApi(req, res, url) {
       send(res, 400, { error: '启动项 id 不合法' })
       return
     }
-    let text = ''
-    try {
-      text = readFileSync(join(LAUNCH_LOG_DIR, `launch-${id}.log`), 'utf8')
-    } catch {
+    const log = await readLaunchLog(id).catch(() => ({ found: false, text: '', at: null }))
+    if (!log.found) {
       send(res, 404, { error: '这个启动项还没有日志' })
       return
     }
     res.setHeader('content-disposition', `attachment; filename="launch-${id}.log"`)
-    send(res, 200, text, 'text/plain; charset=utf-8')
+    send(res, 200, log.text, 'text/plain; charset=utf-8')
     return
   }
   if (req.method === 'GET' && url.pathname === '/api/logs/export') {
@@ -11153,13 +6896,9 @@ async function handleApi(req, res, url) {
     return
   }
   if (req.method === 'POST' && url.pathname === '/api/self/app-download') {
-    // 核心更新：从 npm 下载 tarball → 校验 sha512 → 解到暂存目录；进度复用 selfUpdate 事件
+    // 核心更新：从 npm 下载 tarball → 校验 sha512 → 解到暂存目录；并发由 downloadAppUpdateDedup 合并
     try {
-      // 自动更新与页面可能同时发起：并到同一份下载上，免得两个 tarball 抢同一个暂存目录
-      if (!appDownloadInFlight) {
-        appDownloadInFlight = downloadAppUpdate().finally(() => { appDownloadInFlight = null })
-      }
-      send(res, 200, await appDownloadInFlight)
+      send(res, 200, await downloadAppUpdateDedup())
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       pushLog(`核心更新下载失败：${message}`)
@@ -11168,18 +6907,10 @@ async function handleApi(req, res, url) {
     return
   }
   if (req.method === 'POST' && url.pathname === '/api/self/app-apply') {
-    // 核心增量：核心不在用户目录 → 复制到 core/current，重启外壳（外壳优先加载它）；
-    // 已经在 core/current → 替换助手等外壳退出后原地换目录，失败回滚。
+    // 核心增量：并发防重入由 applyAppUpdateOnce 兜底
     try {
-      // 已经开过一次（连点两下或两个标签页同时点）：重复替换会把刚换好的目录再挪一遍
-      if (appApplyStarted) {
-        send(res, 200, { ok: true, already: true })
-        return
-      }
-      appApplyStarted = true
-      send(res, 200, await applyAppUpdate())
+      send(res, 200, await applyAppUpdateOnce())
     } catch (error) {
-      appApplyStarted = false
       const message = error instanceof Error ? error.message : String(error)
       pushLog(`核心更新失败：${message}`)
       send(res, 400, { error: message })
@@ -11242,18 +6973,93 @@ async function handleApi(req, res, url) {
     return
   }
   if (req.method === 'POST' && ['/api/dsh-homes/add', '/api/dsh-homes/remove'].includes(url.pathname)) {
-    const home = safeDshHome(body.home)
+    const removing = url.pathname.endsWith('/remove')
+    const requestedKind = body.kind === 'ssh' ? 'ssh' : body.kind === 'wsl' ? 'wsl' : ''
+    const rawHomeStr = String(body.home || '').trim()
+    const parsedRemoteKey = parseSshHomeKey(rawHomeStr) || parseWslHomeKey(rawHomeStr)
+    const isRemoteOp = Boolean(requestedKind || parsedRemoteKey)
+
+    if (isRemoteOp) {
+      const stored = await loadSettings()
+      const connections = safeConnections(stored.connections)
+      if (removing) {
+        const targetKey = rawHomeStr
+        if (!targetKey) throw new Error('请选择要移除的远端用户目录')
+        if (instanceList().some((proc) => proc.home === targetKey && ['starting', 'running', 'stopping'].includes(proc.status))) {
+          throw new Error('请先停止使用此目录的实例')
+        }
+        const saved = await saveSettings((current) => {
+          const presets = safeLaunchPresets(current.launchPresets)
+          if (presets.some((entry) => {
+            if (entry.backend === 'ssh') return sshHomeKey(entry.connectionId, entry.remoteHome || '~/.dsh') === targetKey
+            if (entry.backend === 'wsl') {
+              const conn = connections.find((c) => c.id === entry.connectionId)
+              const distro = conn?.wslDistro || entry.wslDistro || WSL_SETTINGS.defaultDistro
+              return wslHomeKey(distro, entry.remoteHome || entry.wslHome || WSL_SETTINGS.defaultHome || '~/.dsh') === targetKey
+            }
+            return false
+          })) {
+            throw new Error('启动项正在使用此目录，请先修改或删除对应启动项')
+          }
+          const next = safeRemoteDshHomes(current.remoteDshHomes).filter((item) => {
+            const key = item.kind === 'ssh'
+              ? sshHomeKey(item.connectionId, item.remoteHome)
+              : wslHomeKey(connections.find((c) => c.id === item.connectionId)?.wslDistro || item.wslDistro || WSL_SETTINGS.defaultDistro, item.remoteHome)
+            return key !== targetKey
+          })
+          return { remoteDshHomes: next }
+        })
+        send(res, 200, { remoteDshHomes: safeRemoteDshHomes(saved.remoteDshHomes) })
+        await emitState()
+        return
+      }
+      // 新增远端用户目录（WSL / SSH）
+      const connectionId = safeConnectionId(body.connectionId)
+      const conn = connectionId ? connections.find((c) => c.id === connectionId) : null
+      if (!conn) throw new Error('先选择一个有效的 WSL 或 SSH 设备连接')
+      const kind = conn.kind === 'ssh' ? 'ssh' : 'wsl'
+      const remoteHome = safeWslPath(body.remoteHome ?? body.home, '远端用户目录') || '~/.dsh'
+      const name = typeof body.name === 'string' ? body.name.trim() : ''
+      if (name && (name.length > 64 || /[\x00-\x1f\x7f]/.test(name))) throw new Error('目录名称应为 1 到 64 个字符')
+      const entry = {
+        kind,
+        connectionId: conn.id,
+        ...(kind === 'wsl' ? { wslDistro: conn.wslDistro, ...(conn.wslUser ? { wslUser: conn.wslUser } : {}) } : {}),
+        remoteHome,
+        ...(name ? { name } : {}),
+      }
+      const saved = await saveSettings((current) => ({
+        remoteDshHomes: safeRemoteDshHomes([...safeRemoteDshHomes(current.remoteDshHomes), entry]),
+      }))
+      const syntheticKey = kind === 'ssh' ? sshHomeKey(conn.id, remoteHome) : wslHomeKey(conn.wslDistro, remoteHome)
+      send(res, 200, { remoteDshHomes: safeRemoteDshHomes(saved.remoteDshHomes), home: syntheticKey })
+      await emitState()
+      return
+    }
+
+    const rawLocal = typeof body.home === 'string' ? body.home.trim() : ''
+    const home = rawLocal ? safeDshHome(rawLocal) : (!removing ? defaultHome() : '')
     if (!home) throw new Error('请选择用户目录')
     const same = (left, right) => fileManager.samePath(left, right)
-    const removing = url.pathname.endsWith('/remove')
+    const customName = typeof body.name === 'string' ? body.name.trim() : ''
+    if (!removing && customName && (customName.length > 64 || /[\x00-\x1f\x7f]/.test(customName))) {
+      throw new Error('目录名称应为 1 到 64 个字符')
+    }
     if (removing && same(home, defaultHome())) throw new Error('全局目录不能移除')
     if (removing && instanceList().some((proc) => same(proc.home, home) && ['starting', 'running', 'stopping'].includes(proc.status))) throw new Error('请先停止使用此目录的实例')
     const stored = await saveSettings((current) => {
       // 启动项仍在用的目录不能悄悄消失，也不能为了移除列表而删掉启动项。
       if (removing && safeLaunchPresets(current.launchPresets).some((entry) => entry.dshHome && same(entry.dshHome, home))) throw new Error('启动项正在使用此目录，请先修改或删除对应启动项')
       const homes = safeDshHomes(current.dshHomes).filter((item) => !same(item, home))
+      const nextNames = customName && !removing
+        ? {
+          ...Object.fromEntries(Object.entries(safeDshHomeNames(current.dshHomeNames)).filter(([dir]) => !same(dir, home))),
+          [home]: customName,
+        }
+        : undefined
       return {
-        dshHomes: removing ? homes : [...homes, home],
+        dshHomes: removing ? homes : (same(home, defaultHome()) ? homes : [...homes, home]),
+        ...(nextNames ? { dshHomeNames: nextNames } : {}),
         // 目录都不在了，钉在它上面的端口也没意义；留着会占住端口（#90）。
         ...(removing ? {
           environmentPorts: Object.fromEntries(Object.entries(safeEnvironmentPorts(current.environmentPorts))
@@ -11262,14 +7068,45 @@ async function handleApi(req, res, url) {
       }
     })
     if (removing) ENVIRONMENT_PORTS = liveEnvironmentPorts(stored)
-    send(res, 200, { dshHomes: safeDshHomes(stored.dshHomes) })
+    send(res, 200, { dshHomes: safeDshHomes(stored.dshHomes), dshHomeNames: safeDshHomeNames(stored.dshHomeNames), home })
     await emitState()
     return
   }
   if (req.method === 'POST' && url.pathname === '/api/dsh-homes/rename') {
-    const home = safeDshHome(body.home)
+    const rawHome = String(body.home || '').trim()
     const name = typeof body.name === 'string' ? body.name.trim() : ''
-    if (!home || !name || name.length > 64 || /[\x00-\x1f\x7f]/.test(name)) throw new Error('目录名称应为 1 到 64 个字符')
+    if (!rawHome || !name || name.length > 64 || /[\x00-\x1f\x7f]/.test(name)) throw new Error('目录名称应为 1 到 64 个字符')
+    const parsedSsh = parseSshHomeKey(rawHome)
+    const parsedWsl = parseWslHomeKey(rawHome)
+    if (parsedSsh || parsedWsl) {
+      const saved = await saveSettings((current) => {
+        const connections = safeConnections(current.connections)
+        const list = safeRemoteDshHomes(current.remoteDshHomes)
+        let updated = false
+        const next = list.map((item) => {
+          const key = item.kind === 'ssh'
+            ? sshHomeKey(item.connectionId, item.remoteHome)
+            : wslHomeKey(connections.find((c) => c.id === item.connectionId)?.wslDistro || item.wslDistro || WSL_SETTINGS.defaultDistro, item.remoteHome)
+          if (key !== rawHome) return item
+          updated = true
+          return { ...item, name }
+        })
+        if (!updated) {
+          // 来自启动项自动发现的远端目录：补写一条记录保存它的自定义显示名
+          if (parsedSsh) {
+            next.push({ kind: 'ssh', connectionId: parsedSsh.connectionId, remoteHome: parsedSsh.home, name })
+          } else if (parsedWsl) {
+            const conn = connections.find((c) => c.kind === 'wsl' && c.wslDistro === parsedWsl.distro)
+            next.push({ kind: 'wsl', ...(conn ? { connectionId: conn.id } : {}), wslDistro: parsedWsl.distro, remoteHome: parsedWsl.home, name })
+          }
+        }
+        return { remoteDshHomes: safeRemoteDshHomes(next) }
+      })
+      send(res, 200, { remoteDshHomes: safeRemoteDshHomes(saved.remoteDshHomes) })
+      await emitState()
+      return
+    }
+    const home = safeDshHome(rawHome)
     const same = (dir) => fileManager.samePath(dir, home)
     const saved = await saveSettings((current) => {
       const canonical = knownHomes(current).find(same)
@@ -11311,236 +7148,7 @@ async function handleApi(req, res, url) {
     return
   }
   if (url.pathname === '/api/sessions' || url.pathname.startsWith('/api/sessions/')) {
-    const isHomeActive = (target) => instanceList().some((proc) =>
-      fileManager.samePath(proc.home, target) && ['starting', 'running', 'stopping'].includes(proc.status))
-    const sessionHomeEntries = async () => {
-      const stored = await loadSettings()
-      const names = safeDshHomeNames(stored.dshHomeNames)
-      const def = defaultHome()
-      const presets = safeLaunchPresets(stored.launchPresets).filter((p) => (p.backend || 'local') === 'local')
-      const envMap = new Map(environmentStore().list().map((env) => [env.id, env.name]))
-      return knownHomes(stored).map((home) => {
-        const customName = Object.entries(names).find(([dir]) => fileManager.samePath(dir, home))?.[1] || ''
-        const isDefault = fileManager.samePath(home, def)
-        const label = customName || (isDefault ? '默认目录' : (basename(home) || home))
-        const linkedPresets = presets
-          .filter((p) => fileManager.samePath(p.dshHome || def, home))
-          .map((p) => ({
-            id: p.id,
-            name: p.name,
-            profile: p.profile || PROFILE_NAME,
-            environment: p.environment || '',
-            environmentName: (p.environment && envMap.get(p.environment)) || '',
-            running: instanceList().some((proc) =>
-              fileManager.samePath(proc.home, home) && proc.profile === (p.profile || PROFILE_NAME) && ['starting', 'running'].includes(proc.status)),
-          }))
-        const profiles = listProfiles(join(home, 'profiles'))
-        return { home, label, isDefault, running: isHomeActive(home), presets: linkedPresets, profiles }
-      })
-    }
-    if (req.method === 'GET' && url.pathname === '/api/sessions') {
-      try {
-        const entries = await sessionHomeEntries()
-        const data = await indexAllSessions(entries)
-        const metaByHome = new Map(entries.map((e) => [fileManager.pathKey(e.home), e]))
-        data.homes = data.homes.map((h) => {
-          const meta = metaByHome.get(fileManager.pathKey(h.home))
-          return {
-            ...h,
-            isDefault: Boolean(meta?.isDefault),
-            presets: meta?.presets || [],
-            presetCount: meta?.presets?.length || 0,
-            profiles: meta?.profiles || [],
-            profileCount: meta?.profiles?.length || 0,
-          }
-        })
-        send(res, 200, data)
-      } catch (error) {
-        send(res, 500, { error: error instanceof Error ? error.message : String(error) })
-      }
-      return
-    }
-    if (req.method === 'GET' && url.pathname === '/api/sessions/home-stats') {
-      try {
-        const entries = await sessionHomeEntries()
-        const target = url.searchParams.get('home') || ''
-        const entry = entries.find((e) => fileManager.samePath(e.home, target))
-        if (!entry) throw new Error('未登记的用户目录')
-        const stats = await analyzeHomeData(entry.home, {
-          homeLabel: entry.label,
-          homeRunning: entry.running,
-          isDefault: entry.isDefault,
-          presets: entry.presets,
-        })
-        send(res, 200, stats)
-      } catch (error) {
-        send(res, 400, { error: error instanceof Error ? error.message : String(error) })
-      }
-      return
-    }
-    if (req.method === 'POST' && url.pathname === '/api/sessions/state') {
-      try {
-        const entries = await sessionHomeEntries()
-        const result = await mutateSessionsState({
-          items: Array.isArray(body.items) ? body.items : [],
-          action: String(body.action || ''),
-          allowedHomes: entries.map((e) => e.home),
-          isHomeRunning: isHomeActive,
-        })
-        if (result.succeeded.length) {
-          pushLog(`[会话] 离线${body.action}完成：成功 ${result.succeeded.length}，跳过 ${result.skipped.length}，失败 ${result.failed.length}`)
-        }
-        send(res, 200, result)
-      } catch (error) {
-        send(res, 400, { error: error instanceof Error ? error.message : String(error) })
-      }
-      return
-    }
-    if (req.method === 'POST' && url.pathname === '/api/sessions/delete-preview') {
-      try {
-        const entries = await sessionHomeEntries()
-        const preview = await previewDeleteSessions({
-          items: Array.isArray(body.items) ? body.items : [],
-          includeChildren: body.includeChildren === true,
-          requireArchived: body.requireArchived === true,
-          homeEntries: entries,
-          isHomeRunning: isHomeActive,
-        })
-        send(res, 200, preview)
-      } catch (error) {
-        send(res, 400, { error: error instanceof Error ? error.message : String(error) })
-      }
-      return
-    }
-    if (req.method === 'POST' && url.pathname === '/api/sessions/delete') {
-      try {
-        const entries = await sessionHomeEntries()
-        const result = await deleteSessions({
-          items: Array.isArray(body.items) ? body.items : [],
-          includeChildren: body.includeChildren === true,
-          requireArchived: body.requireArchived === true,
-          allowedHomes: entries.map((e) => e.home),
-          isHomeRunning: isHomeActive,
-        })
-        pushLog(`[会话] 永久删除完成：成功 ${result.succeeded.length}，跳过 ${result.skipped.length}，失败 ${result.failed.length}，释放 ${result.freedBytes} B`)
-        send(res, 200, result)
-      } catch (error) {
-        send(res, 400, { error: error instanceof Error ? error.message : String(error) })
-      }
-      return
-    }
-    if (req.method === 'POST' && url.pathname === '/api/sessions/workspace/remove') {
-      try {
-        const entries = await sessionHomeEntries()
-        const result = await removeWorkspace({
-          home: body.home,
-          workspaceId: body.workspaceId,
-          deleteData: body.deleteData === true,
-          allowedHomes: entries.map((e) => e.home),
-          isHomeRunning: isHomeActive,
-        })
-        pushLog(`[会话] 已移除工作区 ${body.workspaceId}${body.deleteData ? '（含会话数据）' : '（仅从侧栏移除）'}`)
-        send(res, 200, result)
-      } catch (error) {
-        send(res, 400, { error: error instanceof Error ? error.message : String(error), reason: error?.reason || '' })
-      }
-      return
-    }
-    if (req.method === 'POST' && url.pathname === '/api/sessions/reveal') {
-      try {
-        const entries = await sessionHomeEntries()
-        const canonicalHome = entries.find((e) => fileManager.samePath(e.home, body.home || ''))?.home || ''
-        if (!canonicalHome) throw new Error('只支持定位已登记用户目录里的会话或工作区')
-        const rawTarget = String(body.path || '').trim()
-        if (!rawTarget) throw new Error('缺少目标路径')
-        const target = resolve(rawTarget)
-        if (!existsSync(target)) throw new Error('该目录已不存在')
-        const homeRoot = resolve(canonicalHome)
-        const targetKey = fileManager.pathKey(target)
-        const inHome = fileManager.samePath(target, homeRoot)
-          || targetKey.startsWith(`${fileManager.pathKey(homeRoot)}${sep}`)
-        let allowed = inHome
-        if (!allowed) {
-          const ws = await readWorkspaceStorage(canonicalHome)
-          for (const rec of ws.workspaces.values()) {
-            if (rec.path && fileManager.samePath(rec.path, target)) { allowed = true; break }
-          }
-          if (!allowed) {
-            const scanned = await scanHomeSessions(canonicalHome, { homeRunning: isHomeActive(canonicalHome) })
-            allowed = scanned.sessions.some((s) => s.workspacePath && fileManager.samePath(s.workspacePath, target))
-          }
-        }
-        if (!allowed) throw new Error('只支持定位已知会话或工作区目录')
-        await fileManager.revealPath(target)
-        send(res, 200, { ok: true, path: target })
-      } catch (error) {
-        send(res, 400, { error: error instanceof Error ? error.message : String(error) })
-      }
-      return
-    }
-    if (req.method === 'POST' && url.pathname === '/api/sessions/open') {
-      try {
-        const entries = await sessionHomeEntries()
-        const canonicalHome = entries.find((e) => fileManager.samePath(e.home, body.home || ''))?.home || ''
-        if (!canonicalHome) throw new Error('只支持打开已登记用户目录里的会话')
-        const sessionId = String(body.sessionId || '').trim()
-        if (sessionId) {
-          const ws = await readWorkspaceStorage(canonicalHome)
-          if (ws.archivedSet.has(sessionId)) throw new Error('已归档会话不能直接打开，请先取消归档')
-        }
-        // 优先聚焦该用户目录已经跑起来的 Web 实例
-        const runningProc = instanceList().find((proc) =>
-          fileManager.samePath(proc.home, canonicalHome) && proc.status === 'running' && proc.url)
-        if (runningProc) {
-          await openLocalUrl(runningProc.url)
-          send(res, 200, { ok: true, mode: 'focused', sessionId, url: runningProc.url })
-          return
-        }
-        // 还没跑就按匹配该用户目录的启动项拉起
-        const stored = await loadSettings()
-        const presets = safeLaunchPresets(stored.launchPresets).filter((p) => (p.backend || 'local') === 'local')
-        const matched = presets.find((p) => fileManager.samePath(p.dshHome || defaultHome(), canonicalHome))
-        if (!matched) {
-          throw new Error('该用户目录还没有对应的本机启动项，请先在首页添加或启动实例')
-        }
-        const scope = presetScope(matched)
-        const config = await loadConfig()
-        const targetVer = resolvePresetVersion(matched, canonicalHome, config)
-        if (!targetVer) throw new Error('未找到可用的 DSH 版本，请先安装或启动一次')
-        const started = await launchScope.run(scope, () => start(targetVer, matched.profile || PROFILE_NAME))
-        const live = instanceList().find((proc) =>
-          fileManager.samePath(proc.home, canonicalHome) && proc.status === 'running' && proc.url)
-        const targetUrl = started?.url || live?.url || ''
-        if (targetUrl) await openLocalUrl(targetUrl)
-        send(res, 200, { ok: true, mode: 'started', sessionId, url: targetUrl })
-      } catch (error) {
-        send(res, 400, { error: error instanceof Error ? error.message : String(error) })
-      }
-      return
-    }
-    if (req.method === 'POST' && url.pathname === '/api/sessions/stop-home') {
-      try {
-        const entries = await sessionHomeEntries()
-        const homes = Array.isArray(body.homes) ? body.homes : (body.home ? [body.home] : [])
-        const targets = []
-        for (const h of homes) {
-          const matched = entries.find((e) => fileManager.samePath(e.home, h || ''))
-          if (matched && !targets.some((t) => fileManager.samePath(t, matched.home))) targets.push(matched.home)
-        }
-        if (!targets.length) throw new Error('未指定有效的用户目录')
-        for (const home of targets) {
-          const procs = instanceList().filter((proc) =>
-            fileManager.samePath(proc.home, home) && ['starting', 'running', 'stopping'].includes(proc.status))
-          for (const proc of procs) {
-            await stop(proc.version, proc.profile, proc.home)
-          }
-        }
-        send(res, 200, { ok: true, stoppedHomes: targets })
-      } catch (error) {
-        send(res, 400, { error: error instanceof Error ? error.message : String(error) })
-      }
-      return
-    }
+    if (await sessionsRouter.handle({ req, res, url, body })) return
   }
   if (req.method === 'POST' && url.pathname === '/api/tray/action') {
     send(res, 200, await trayAction(body))
@@ -12397,6 +8005,8 @@ function isTextFile(file) {
 
 export async function startServer() {
   if (server) return Promise.resolve(`http://127.0.0.1:${PORT}`)
+  // 同进程内 stopAll() 后再次 startServer()（如单测或重启服务）复位停服标志
+  shuttingDown = false
   await ensureSettings()
   // 设置页改过端口 / profile 的话，这里拿到的就是新值（PORT 环境变量仍然优先，测试用）
   if (!process.env.PORT) PORT = resolvePort()
@@ -12564,6 +8174,10 @@ export async function startServer() {
         let body = await readFile(path, 'utf8')
         if (isIndex) {
           body = body.replaceAll('__APP_VERSION__', APP_VERSION).replaceAll('__APP_LANG__', LANG).replaceAll('__APP_THEME__', THEME).replaceAll('__APP_PANEL_TRANSPARENCY__', String(PANEL_TRANSPARENCY)).replaceAll('__APP_REDUCE_MOTION__', String(REDUCE_MOTION)).replaceAll('__APP_HIDE_BACKGROUND__', String(HIDE_BACKGROUND)).replaceAll('__APP_HIDE_BIG_FISH__', String(HIDE_BIG_FISH))
+          if (LANG === 'zh') {
+            // 中文首屏跳过静态英文词典，切英文时由前端 ensureEnDict() 按需加载。
+            body = body.replace(/<script\b[^>]*\bsrc="\/i18n-en\.js[^"]*"[^>]*><\/script>\s*/i, '')
+          }
         }
         send(res, 200, body, `${type}; charset=utf-8`, headers)
         return
@@ -12662,6 +8276,9 @@ export async function stopAll() {
     await controller.stop().catch(() => {})
   }
   logWriter.flush()
+  if (typeof launchLogWriters !== 'undefined') {
+    for (const writer of launchLogWriters.values()) writer.flush()
+  }
   flushLogEvents()
   for (const res of clients) {
     try { res.end() } catch { /* already gone */ }

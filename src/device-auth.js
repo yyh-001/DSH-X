@@ -1,7 +1,8 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
-import { chmodSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import net from 'node:net'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
+import { writeFileAtomicSync } from './fs-utils.js'
 
 /**
  * 远程访问与手机端的设备级鉴权层（独立于本机管理页的 ManagerAuth）。
@@ -60,21 +61,9 @@ function cleanText(value, maxLen, fallback = '') {
   return trimmed.slice(0, maxLen)
 }
 
-/**
- * 原子写文件（0600 权限）：先写同目录临时文件再 rename，防止进程崩溃或断电把设备表截断为空。
- * Windows 下 chmod 是 no-op，POSIX 下显式 chmod 兜底避免进程 umask 放宽权限。
- */
-function writeFileAtomic(filePath, content) {
-  mkdirSync(dirname(filePath), { recursive: true })
-  const tmpPath = `${filePath}.tmp.${process.pid}.${randomBytes(4).toString('hex')}`
-  try {
-    writeFileSync(tmpPath, content, { encoding: 'utf8', mode: 0o600 })
-    try { chmodSync(tmpPath, 0o600) } catch { /* Windows 等平台忽略 */ }
-    renameSync(tmpPath, filePath)
-  } catch (err) {
-    try { unlinkSync(tmpPath) } catch { /* 清理失败忽略 */ }
-    throw err
-  }
+/** 原子写敏感文件（0600 权限，复用 fs-utils 的跨平台重试逻辑）。 */
+function writeSensitiveAtomic(filePath, content) {
+  writeFileAtomicSync(filePath, content, { encoding: 'utf8', mode: 0o600 })
 }
 
 /** 读或生成持久化的 32 字节随机盐（hex）。盐跨重启保留，确保老设备凭证继续有效。 */
@@ -85,7 +74,7 @@ function loadOrCreateSalt(dir) {
     if (/^[0-9a-f]{64}$/i.test(existing)) return existing.toLowerCase()
   } catch { /* 不存在或损坏则重新生成 */ }
   const salt = randomBytes(SALT_BYTES).toString('hex')
-  writeFileAtomic(file, `${salt}\n`)
+  writeSensitiveAtomic(file, `${salt}\n`)
   return salt
 }
 
@@ -277,7 +266,7 @@ export class DeviceAuthStore {
       version: DEVICES_SCHEMA_VERSION,
       devices: [...this._byId.values()],
     }
-    writeFileAtomic(this._devicesFile, `${JSON.stringify(payload, null, 2)}\n`)
+    writeSensitiveAtomic(this._devicesFile, `${JSON.stringify(payload, null, 2)}\n`)
     this._lastPersistAt = this._now()
     this._dirty = false
   }

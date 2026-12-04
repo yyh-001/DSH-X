@@ -10,7 +10,7 @@
  *    因此所有写/删操作先检活（目标 `DSH_HOME` 无运行中实例），再加独占锁、留 `.bak-<时间戳>` 备份、原子写并回读校验。
  * 3. 附件 `attachments/v1` 是内容寻址（CAS）且无引用计数表：删除会话默认不动附件库，避免误删其他会话共享的附件。
  */
-import { closeSync, existsSync, mkdirSync, openSync, unlinkSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, unlinkSync, writeFileSync } from 'node:fs'
 import { copyFile, open, readdir, readFile, rm, rmdir, stat } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { zstdDecompressSync } from 'node:zlib'
@@ -87,12 +87,15 @@ export function encodeSessionSegment(raw) {
   return out
 }
 
-function normalizePathKey(p, caseInsensitive = process.platform === 'win32') {
+// Windows NTFS 与 macOS 默认 APFS/HFS+ 均大小写不敏感，路径比对按平台收口避免同目录漏判
+const DEFAULT_CASE_INSENSITIVE_PATHS = process.platform === 'win32' || process.platform === 'darwin'
+
+function normalizePathKey(p, caseInsensitive = DEFAULT_CASE_INSENSITIVE_PATHS) {
   const cleaned = resolve(String(p || ''))
   return caseInsensitive ? cleaned.toLowerCase() : cleaned
 }
 
-function isInsideDir(parentDir, targetPath, caseInsensitive = process.platform === 'win32') {
+function isInsideDir(parentDir, targetPath, caseInsensitive = DEFAULT_CASE_INSENSITIVE_PATHS) {
   const parent = normalizePathKey(parentDir, caseInsensitive)
   const target = normalizePathKey(targetPath, caseInsensitive)
   if (parent === target) return false
@@ -801,13 +804,22 @@ export async function withStorageLock(home, operation, probe = pidAlive) {
     } catch (error) {
       if (error?.code !== 'EEXIST') throw error
       if (attempt >= 1) throw new Error('另一个会话维护操作正在进行，请稍后再试')
-      let holder = 0
+      let raw = ''
       try {
-        holder = Number(String(await readFile(lockPath, 'utf8')).trim())
-      } catch {
-        holder = 0
+        const info = lstatSync(lockPath)
+        if (info.isSymbolicLink() || !info.isFile()) {
+          throw new Error('另一个会话维护操作正在进行，请稍后再试')
+        }
+        raw = String(await readFile(lockPath, 'utf8')).trim()
+      } catch (readErr) {
+        if (readErr?.code === 'ENOENT') continue
+        // 读不到或锁文件异常时宁可当成活跃，避免误删另一个进程正在持有的锁
+        throw new Error('另一个会话维护操作正在进行，请稍后再试')
       }
-      if (holder && probe(holder)) {
+      const holder = /^\d+$/.test(raw) ? Number.parseInt(raw, 10) : 0
+      // 空内容或非法 PID（例如对端刚 openSync('wx') 还没写完 PID）必须按活跃处理（与 recovery.js 一致），
+      // 绝不能抢删刚建好的锁文件
+      if (!Number.isSafeInteger(holder) || holder <= 0 || probe(holder)) {
         throw new Error('另一个会话维护操作正在进行，请稍后再试')
       }
       try { unlinkSync(lockPath) } catch { /* 已被清理 */ }

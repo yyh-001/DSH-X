@@ -16,8 +16,10 @@ mkdirSync(app, { recursive: true })
 for (const file of readdirSync(new URL('../src', import.meta.url))) {
   if (/\.(js|mjs|cjs)$/.test(file)) copyFileSync(new URL(`../src/${file}`, import.meta.url), join(install, file))
 }
-// compat 是真实安装布局的一部分，核心模块加载时也会引用其中的共享协议。
-cpSync(new URL('../src/compat', import.meta.url), join(install, 'compat'), { recursive: true })
+// compat / routes / services 是真实安装布局的一部分，核心模块加载时会引用其中的共享协议与拆分子模块。
+for (const dir of ['compat', 'routes', 'services']) {
+  cpSync(new URL(`../src/${dir}`, import.meta.url), join(install, dir), { recursive: true })
+}
 copyFileSync(new URL('../package.json', import.meta.url), join(install, 'package.json'))
 mkdirSync(join(install, 'public'))
 copyFileSync(new URL('../src/public/index.html', import.meta.url), join(install, 'public', 'index.html'))

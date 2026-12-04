@@ -125,7 +125,12 @@ export class SshRemoteCore {
     this._installed = false
     this.logListeners = new Set()
     this.logFollowing = false
+    this.logFollowToken = null
     this.logRequest = null
+    this.logRetryTimer = null
+    this.logRetryWake = null
+    this.logRetryBaseMs = Number.isFinite(options.logRetryBaseMs) && options.logRetryBaseMs > 0 ? options.logRetryBaseMs : 1500
+    this.logRetryMaxMs = Number.isFinite(options.logRetryMaxMs) && options.logRetryMaxMs > 0 ? options.logRetryMaxMs : 30000
   }
 
   get running() {
@@ -239,6 +244,8 @@ export class SshRemoteCore {
         this.tunnel = await this.backend.openTunnel(this.port)
         this.baseUrl = `http://127.0.0.1:${this.tunnel.port}`
         await this.request('/api/state', { timeoutMs: 10000 })
+        // 启动前就已登记日志订阅者的情况：就绪后立刻拉起 SSE 订阅循环
+        if (this.logListeners.size > 0) this.followCoreLogs()
       } catch (error) {
         try { this.tunnel?.close() } catch { /* ignore */ }
         this.tunnel = null
@@ -321,8 +328,21 @@ export class SshRemoteCore {
     return response
   }
 
-  async json(path, options = {}) {
+  /** 统一响应格式（与 WslRemoteCore.requestPayload 对齐），让上层路由不再区分 fetch Response 与 http.request。 */
+  async requestPayload(path, options = {}) {
     const response = await this.request(path, options)
+    const rawContentType = response.headers?.['content-type']
+    return {
+      status: response.status,
+      ok: response.ok,
+      contentType: Array.isArray(rawContentType) ? (rawContentType[0] || '') : String(rawContentType || ''),
+      headers: response.headers || {},
+      text: String(response.text || ''),
+    }
+  }
+
+  async json(path, options = {}) {
+    const response = await this.requestPayload(path, options)
     if (!response.ok) throw new Error(`远端 core ${path} 返回 ${response.status}：${response.text.slice(0, 400)}`)
     return response.text ? JSON.parse(response.text) : {}
   }
@@ -335,23 +355,64 @@ export class SshRemoteCore {
   followLogs(listener) {
     if (typeof listener !== 'function') return () => {}
     this.logListeners.add(listener)
-    this.followCoreLogs()
-    return () => { this.logListeners.delete(listener) }
+    if (this.running) this.followCoreLogs()
+    return () => {
+      this.logListeners.delete(listener)
+      // 最后一个订阅者退订后立即停掉重连循环并断开 SSE，避免空转后台轮询
+      if (this.logListeners.size === 0) this.stopLogFollow()
+    }
+  }
+
+  stopLogFollow() {
+    this.logFollowing = false
+    this.logFollowToken = null
+    if (this.logRetryWake) this.logRetryWake()
+    try { this.logRequest?.destroy() } catch { /* 已经断开 */ }
+    this.logRequest = null
+  }
+
+  waitLogRetry(ms) {
+    return new Promise((resolve) => {
+      let timer = null
+      const finish = () => {
+        if (this.logRetryTimer === timer) this.logRetryTimer = null
+        if (this.logRetryWake === finish) this.logRetryWake = null
+        if (timer) clearTimeout(timer)
+        resolve()
+      }
+      timer = setTimeout(finish, ms)
+      // 退避定时器不阻止进程正常退出
+      timer.unref?.()
+      this.logRetryTimer = timer
+      this.logRetryWake = finish
+    })
   }
 
   async followCoreLogs() {
-    if (this.logFollowing || !this.running) return
+    if (this.logFollowing || !this.running || this.logListeners.size === 0) return
+    const token = {}
     this.logFollowing = true
+    this.logFollowToken = token
     const loop = async () => {
-      while (this.logFollowing) {
-        try {
-          await this.streamLogs()
-        } catch {
-          // core 可能刚好在重启/退出，下一轮再连；真退了 running 会变 false。
+      let backoffMs = this.logRetryBaseMs
+      try {
+        while (this.logFollowToken === token && this.logFollowing && this.running && this.logListeners.size > 0) {
+          const startedAt = Date.now()
+          try {
+            await this.streamLogs()
+          } catch {
+            // core 可能刚好在重启/退出，下一轮按指数退避再连；真退了 running 会变 false。
+          }
+          if (this.logFollowToken !== token || !this.logFollowing || !this.running || this.logListeners.size === 0) break
+          if (Date.now() - startedAt >= 5000) backoffMs = this.logRetryBaseMs
+          await this.waitLogRetry(backoffMs)
+          backoffMs = Math.min(backoffMs * 2, this.logRetryMaxMs)
         }
-        if (!this.logFollowing) break
-        if (!this.baseUrl) break
-        await new Promise((resolve) => setTimeout(resolve, 1500))
+      } finally {
+        if (this.logFollowToken === token) {
+          this.logFollowToken = null
+          this.logFollowing = false
+        }
       }
     }
     void loop()
@@ -359,7 +420,7 @@ export class SshRemoteCore {
 
   async streamLogs() {
     await this.ensureCookie()
-    if (!this.logFollowing || !this.baseUrl) return
+    if (!this.logFollowing || !this.running || this.logListeners.size === 0) return
     await new Promise((resolve, reject) => {
       let settled = false
       const done = (error) => {
@@ -418,9 +479,7 @@ export class SshRemoteCore {
   }
 
   async stop() {
-    this.logFollowing = false
-    try { this.logRequest?.destroy() } catch { /* 已经断开 */ }
-    this.logRequest = null
+    this.stopLogFollow()
     this.logListeners.clear()
     try {
       if (this.running) {

@@ -1,8 +1,8 @@
-import { randomBytes } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { hostname as osHostname } from 'node:os'
-import { dirname, extname, join, resolve, sep } from 'node:path'
+import { extname, join, resolve, sep } from 'node:path'
+import { writeJsonAtomicSync } from './fs-utils.js'
 import {
   DeviceAuthStore,
   IpRateLimiter,
@@ -124,18 +124,9 @@ function normalizeOrigin(raw) {
   }
 }
 
-/** 原子写入敏感文件（0600 权限），避免崩溃时留下半截文件。 */
+/** 原子写入敏感文件（0600 权限，复用 fs-utils 的跨平台重试逻辑）。 */
 function writeJsonSecretAtomic(filePath, data) {
-  mkdirSync(dirname(filePath), { recursive: true })
-  const tmp = `${filePath}.tmp.${process.pid}.${randomBytes(4).toString('hex')}`
-  try {
-    writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 })
-    try { chmodSync(tmp, 0o600) } catch { /* Windows 等平台忽略 */ }
-    renameSync(tmp, filePath)
-  } catch (err) {
-    try { rmSync(tmp, { force: true }) } catch { /* 忽略 */ }
-    throw err
-  }
+  writeJsonAtomicSync(filePath, data, { mode: 0o600 })
 }
 
 /**

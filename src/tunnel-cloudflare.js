@@ -1,6 +1,6 @@
 import { execFile, spawn } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
-import { chmodSync, existsSync as fsExistsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync as fsExistsSync, readFileSync } from 'node:fs'
 import { chmod, mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises'
 import { isIP } from 'node:net'
 import { hostname as osHostname, networkInterfaces as osNetworkInterfaces } from 'node:os'
@@ -9,7 +9,7 @@ import { performance } from 'node:perf_hooks'
 import { connect as tlsConnect } from 'node:tls'
 import { lookup as dnsLookup } from 'node:dns/promises'
 import { promisify } from 'node:util'
-import { errorMessage, writeJsonAtomicSync } from './fs-utils.js'
+import { errorMessage, writeFileAtomicSync, writeJsonAtomicSync } from './fs-utils.js'
 import { netFetch } from './proxy.js'
 
 const execFileAsync = promisify(execFile)
@@ -471,17 +471,8 @@ export function getStableMachineId(appDir, {
 
   const id = createHash('sha256').update(seedParts.join('|')).digest('hex')
 
-  mkdirSync(dirname(filePath), { recursive: true })
-  const temp = `${filePath}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
-  try {
-    writeFileSync(temp, `${id}\n`, { mode: 0o600 })
-    renameSync(temp, filePath)
-    if (process.platform !== 'win32') {
-      try { chmodSync(filePath, 0o600) } catch { /* ignore */ }
-    }
-  } finally {
-    try { rmSync(temp, { force: true }) } catch { /* ignore */ }
-  }
+  // 复用 fs-utils 的跨平台原子写与 Windows 句柄占用退避重试（0600 权限）
+  writeFileAtomicSync(filePath, `${id}\n`, { encoding: 'utf8', mode: 0o600 })
   return id
 }
 

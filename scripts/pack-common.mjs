@@ -157,6 +157,11 @@ export async function copyAppFiles(out) {
   await cp(join(ROOT, 'src', 'assets'), join(out, 'assets'), { recursive: true })
   await cp(join(ROOT, 'src', 'perf'), join(out, 'perf'), { recursive: true })
   await cp(join(ROOT, 'src', 'compat'), join(out, 'compat'), { recursive: true })
+  for (const dir of ['routes', 'services']) {
+    const source = join(ROOT, 'src', dir)
+    // 路由与服务拆分子目录存在时递归拷进核心根，避免新增拆分模块后打包漏文件
+    if (existsSync(source)) await cp(source, join(out, dir), { recursive: true })
+  }
   // 整合包配方（packs/）：随安装包发，插件页的「内置整合包」就地安装，不用联网去 Release 拿。
   // 插件本身不随包发（仓库的 plugins/ 只是源码与发布源，插件都从 npm 装）。
   await cp(join(ROOT, 'src', 'packs'), join(out, 'packs'), { recursive: true })

@@ -20,6 +20,7 @@
  */
 import http from 'node:http'
 import net from 'node:net'
+import { extractClientIP as extractDeviceClientIP, isLoopbackAddress } from './device-auth.js'
 
 const HTTP_OK = 200
 const HTTP_NO_CONTENT = 204
@@ -71,14 +72,8 @@ export function normalizeRemoteAddress(addr) {
   return trimmed
 }
 
-/** 判断 TCP 对端是否本机回环（本地 `cloudflared` / 本机反代）。 */
-export function isLoopbackAddress(addr) {
-  const normalized = normalizeRemoteAddress(addr).toLowerCase()
-  if (!normalized) return false
-  if (normalized === '::1') return true
-  if (net.isIPv4(normalized)) return normalized.startsWith('127.')
-  return false
-}
+/** 判断 TCP 对端是否本机回环：直接复用 device-auth（含展开 IPv6 与 net.isIP 校验）。 */
+export { isLoopbackAddress }
 
 /** 取逗号分隔转发头的首个有效值。 */
 function firstHeaderToken(value) {
@@ -112,18 +107,14 @@ export function isSecureRequest(req, isLoopbackPeer) {
 }
 
 /**
- * 推导本次请求的真实客户端 IP：
- * 非回环对端强制使用 socket 地址；回环对端（如本地 `cloudflared`）优先读取
- * `CF-Connecting-IP` 与 `X-Forwarded-For`。
+ * 推导本次请求的真实客户端 IP：复用 device-auth 的 `extractClientIP`（带 `net.isIP` 校验
+ * 与回环对端校验），同时兼容旧签名 `extractClientIP(req, isLoopbackPeer)` 与 `{ trustProxy }`。
  */
-export function extractClientIP(req, isLoopbackPeer) {
-  if (isLoopbackPeer) {
-    const cf = firstHeaderToken(req.headers?.['cf-connecting-ip'])
-    if (cf) return cf
-    const xff = firstHeaderToken(req.headers?.['x-forwarded-for'])
-    if (xff) return xff
-  }
-  return normalizeRemoteAddress(req.socket?.remoteAddress || '')
+export function extractClientIP(req, optionsOrLoopback = false) {
+  const trustProxy = typeof optionsOrLoopback === 'boolean'
+    ? optionsOrLoopback
+    : Boolean(optionsOrLoopback?.trustProxy)
+  return extractDeviceClientIP(req, { trustProxy })
 }
 
 /**
