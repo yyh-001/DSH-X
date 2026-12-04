@@ -19,7 +19,10 @@ const CANDIDATES = [
   resolve(ROOT, '..', '..'),
   resolve(ROOT, '..', 'strategies'),
 ].filter(Boolean)
-const SOURCE = CANDIDATES.find((dir) => existsSync(join(dir, 'sync.js')))
+// 启动器运行时源码已收进 src/：优先认 src/，同时兼容历史根目录布局
+const SOURCE = CANDIDATES
+  .flatMap((dir) => [join(dir, 'src'), dir])
+  .find((dir) => existsSync(join(dir, 'sync.js')))
 const TARGET = join(ROOT, 'lib', 'engine')
 const FILES = ['sync.js', 'zipfile.js', 'version.js']
 
@@ -30,8 +33,9 @@ if (!SOURCE) {
 
 mkdirSync(TARGET, { recursive: true })
 for (const name of FILES) {
-  const text = readFileSync(join(SOURCE, name), 'utf8')
-  const header = `// ⚠ 这个文件是从 DSH-X 启动器仓库拷过来的（strategies/${name}），别在这里改：
+  // 统一成 LF，避免 Windows 检出把源文件的 CRLF 和下方 LF 文件头混在一起
+  const text = readFileSync(join(SOURCE, name), 'utf8').replace(/\r\n/g, '\n')
+  const header = `// ⚠ 这个文件是从 DSH-X 启动器仓库拷过来的（strategies/src/${name}），别在这里改：
 // 改那边，然后在本目录跑 \`npm run sync-engine\` 重新拷贝。
 `
   writeFileSync(join(TARGET, name), header + text)

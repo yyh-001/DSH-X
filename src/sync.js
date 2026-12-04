@@ -18,7 +18,7 @@
  */
 import { createHash, createHmac } from 'node:crypto'
 import { createReadStream, createWriteStream, existsSync, readdirSync, statSync } from 'node:fs'
-import { copyFile, mkdir, readFile, rename, rm, utimes, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, readdir, readFile, rename, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { request as httpRequest } from 'node:http'
 import { Agent, request as httpsRequest } from 'node:https'
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
@@ -1000,7 +1000,7 @@ export class LocalDir {
   async list(prefixKey) {
     const base = this.pathFor(prefixKey)
     const out = new Map()
-    for (const file of walkFiles(base)) {
+    for (const file of await walkFilesAsync(base)) {
       const key = `${prefixKey}/${file.rel}`
       out.set(key, { key, size: file.size, lastModifiedMs: file.mtimeMs, etag: '' })
     }
@@ -1032,7 +1032,7 @@ export class LocalDir {
     const source = this.pathFor(key)
     let bytes = 0
     try {
-      bytes = statSync(source).size
+      bytes = (await stat(source)).size
     } catch {
       throw new Error(`导出目录里没有这个文件：${key}（重新导出一次？）`)
     }
@@ -1249,7 +1249,7 @@ function safeSize(file) {
 /** 把 a 的修改时间复制给 b（源文件读不到时间就算了）。 */
 async function copyTimes(source, dest) {
   try {
-    const info = statSync(source)
+    const info = await stat(source)
     await touch(dest, info.mtimeMs)
   } catch {
     // 对齐失败不影响内容
@@ -1544,6 +1544,33 @@ export function walkFiles(dir, base = dir) {
   return out
 }
 
+/** 目录异步递归列出文件（只收普通文件，符号链接跳过），大目录扫描不卡住事件循环。 */
+export async function walkFilesAsync(dir, base = dir) {
+  const out = []
+  let entries = []
+  try {
+    entries = await readdir(dir, { withFileTypes: true })
+  } catch {
+    return out
+  }
+  for (const entry of entries) {
+    if (SKIP_FILE_RE.test(entry.name)) continue
+    const path = join(dir, entry.name)
+    if (entry.isDirectory()) {
+      out.push(...(await walkFilesAsync(path, base)))
+      continue
+    }
+    if (!entry.isFile()) continue
+    try {
+      const info = await stat(path)
+      out.push({ rel: toKeyPath(path.slice(base.length + 1)), path, size: info.size, mtimeMs: info.mtimeMs })
+    } catch {
+      // 读不到状态的（被别的进程占着）当没有，下次再说
+    }
+  }
+  return out
+}
+
 /** 本机这一侧的全量清单：键 → {path, size, mtimeMs, kind}。 */
 export function scanLocal(targets) {
   const local = new Map()
@@ -1562,6 +1589,30 @@ export function scanLocal(targets) {
       continue
     }
     for (const file of walkFiles(target.dir)) {
+      local.set(`${target.prefix}/${file.rel}`, { path: file.path, size: file.size, mtimeMs: file.mtimeMs, kind: 'file' })
+    }
+  }
+  return local
+}
+
+/** 本机这一侧的全量清单（异步版本，供 runSync 使用，大目录扫描不阻塞事件循环）。 */
+export async function scanLocalAsync(targets) {
+  const local = new Map()
+  for (const target of targets) {
+    if (target.files) {
+      for (const file of target.files) {
+        const path = join(target.dir, file.name)
+        try {
+          const info = await stat(path)
+          if (!info.isFile()) continue
+          local.set(`${target.prefix}/${file.name}`, { path, size: info.size, mtimeMs: info.mtimeMs, kind: file.kind })
+        } catch {
+          // 本机没这个文件：可能这个 profile 还没建出补丁层
+        }
+      }
+      continue
+    }
+    for (const file of await walkFilesAsync(target.dir)) {
       local.set(`${target.prefix}/${file.rel}`, { path: file.path, size: file.size, mtimeMs: file.mtimeMs, kind: 'file' })
     }
   }
@@ -1885,10 +1936,10 @@ export async function runSync({
     const report = { scope, label: meta?.label || scope, uploaded: 0, downloaded: 0, merged: 0, skipped: 0, bytes: 0, notes: [] }
     const prefix = `${client.namespace}/${targets[0]?.prefix || scope}`
     onProgress({ phase: 'scan', scope, label: report.label, done: 0, total: 0 })
-    // scanLocal 给的键是「范围前缀/相对路径」，桶里的键还多一层命名空间（含用户前缀），
+    // scanLocalAsync 给的键是「范围前缀/相对路径」，桶里的键还多一层命名空间（含用户前缀），
     // 这里补上，否则本机那份永远匹配不上桶里的同名文件
     const entries = new Map()
-    for (const [key, entry] of scanLocal(targets)) entries.set(`${client.namespace}/${key}`, entry)
+    for (const [key, entry] of await scanLocalAsync(targets)) entries.set(`${client.namespace}/${key}`, entry)
     // 列目录也可能撞上服务端的临时故障（5xx / 限流），重试一下再放弃
     const remote = await withRetry(() => client.list(prefix))
     // 技能有两个根，前缀不止一个：按每个根各列一次，合并成一张表
