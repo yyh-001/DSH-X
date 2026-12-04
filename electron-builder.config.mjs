@@ -38,6 +38,22 @@ export default {
   asar: false,
   npmRebuild: false,
   files: ['**/*'],
+  // 打包后、签名前裁剪 Electron 自带的多语言与软件渲染库（详见 scripts/electron-prune.mjs）。
+  // 用动态 import 保持配置顶层只依赖 node:path（见 test/linux-arm64-release.test.mjs）。
+  async afterPack(context) {
+    const { pruneLocales, pruneMacElectron, pruneWinElectron } = await import('./scripts/electron-prune.mjs')
+    let pruned = 0
+    if (context.electronPlatformName === 'darwin') {
+      const appName = context.packager?.appInfo?.productFilename || 'DSH-X'
+      pruned = pruneMacElectron(join(context.appOutDir, `${appName}.app`))
+    } else if (context.electronPlatformName === 'win32') {
+      pruned = pruneWinElectron(context.appOutDir)
+    } else if (context.electronPlatformName === 'linux') {
+      // Linux 与 Windows 同为扁平 locales/*.pak；保留软件渲染（部分 Linux 虚拟机/无 GPU 环境会用到）
+      pruned = pruneLocales(join(context.appOutDir, 'locales'), '.pak')
+    }
+    if (pruned > 0) console.log(`已裁剪 Electron 运行时：省下 ${(pruned / 1048576).toFixed(1)} MB`)
+  },
   publish: [
     {
       provider: 'github',

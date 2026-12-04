@@ -1,0 +1,38 @@
+# 日常 CI：PR 与推向 master 时在 Linux / Windows 上跑全套单测与集成测试。
+# 用 npm ci --ignore-scripts 跳过 100MB Electron 二进制下载（npm test 只读 electron 的 package.json 与 ssh2）。
+name: ci
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  # PR 上连续推送取消旧任务省额度；master 提交不取消，保留每次主干验证记录
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: 安装依赖（跳过 Electron 二进制下载）
+        run: npm ci --ignore-scripts
+
+      # 按仓库约定直接跑 npm test，不把输出接管道，避免缓冲吞掉失败详情
+      - name: 跑测试
+        run: npm test -- --test-timeout=120000

@@ -1,0 +1,25 @@
+# 与 .editorconfig 对齐：默认 LF，避免 Windows 检出把 .sh 脚本变成 CRLF 导致 macOS/Linux CI 失败。
+* text=auto eol=lf
+
+# Windows 批处理与 PowerShell 脚本用 CRLF（cmd 对 LF 批处理有坑）
+*.cmd text eol=crlf
+*.bat text eol=crlf
+*.ps1 text eol=crlf
+
+# 显式要求 shell 脚本保持 LF
+*.sh text eol=lf
+
+# 二进制资源不做换行符转换
+*.png -text
+*.jpg -text
+*.jpeg -text
+*.gif -text
+*.webp -text
+*.ico -text
+*.icns -text
+*.tiff -text
+*.zip -text
+*.dspack -text
+*.tgz -text
+*.gz -text
+*.woff2 -text
