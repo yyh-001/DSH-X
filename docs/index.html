@@ -3,145 +3,645 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>DSH-X</title>
-  <meta name="description" content="DeepSeek Harness 启动器。管理启动项、多实例、插件、整合包、MCP 与技能。" />
+  <title>DSH-X — DeepSeek Harness 启动器</title>
+  <meta name="description" content="更自由的 DeepSeek Harness 桌面启动器：多实例与目录解耦、WSL/SSH 互联互通、数据与会话管理、多主题与多款看板娘、内置核心与镜像源自动回退。" />
   <link rel="icon" href="./favicon.ico" sizes="any" />
   <link rel="icon" type="image/png" href="./favicon.png" />
   <script>document.documentElement.dataset.colorScheme = localStorage.getItem('dsh-x-theme') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')</script>
   <link rel="stylesheet" href="./landing.css" />
 </head>
 <body>
-  <div class="backdrop" aria-hidden="true">
-    <canvas class="water-surface" aria-hidden="true"></canvas>
-    <div class="backdrop-character"></div>
-  </div>
-  <div class="wrap">
-    <header class="site-header">
-      <a class="brand" href="#top" aria-label="DSH-X"><img src="./icon-app.png" alt="" /><span class="brand-name">DSH-X</span><span class="brand-caption" data-zh="启动器" data-en="Launcher">启动器</span></a>
-      <div class="header-actions">
-      <a class="gh" href="https://github.com/yyh-001/DSH-X" id="gh" aria-label="GitHub">
-        <svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 .7a11.5 11.5 0 0 0-3.64 22.41c.58.1.79-.25.79-.56v-2.24c-3.22.7-3.9-1.37-3.9-1.37-.52-1.34-1.28-1.7-1.28-1.7-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.57-.3-5.28-1.29-5.28-5.69 0-1.26.45-2.29 1.18-3.1-.12-.29-.51-1.47.11-3.06 0 0 .96-.31 3.16 1.18a10.9 10.9 0 0 1 5.75 0c2.2-1.49 3.16-1.18 3.16-1.18.62 1.59.23 2.77.11 3.06.74.81 1.18 1.84 1.18 3.1 0 4.42-2.71 5.39-5.29 5.68.42.36.78 1.07.78 2.15v3.27c0 .31.21.67.8.56A11.5 11.5 0 0 0 12 .7Z"/></svg>
-        <span class="gh-name">GitHub</span>
-        <span class="stars" id="stars" title="GitHub stars">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.123 2.123 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.123 2.123 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-4.618-2.428a2.122 2.122 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.122 2.122 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.122 2.122 0 0 0 1.597-1.16z"/></svg>
-          <span id="star-count">Star</span>
-        </span>
+  <header class="site-nav" id="siteNav">
+    <div class="container nav-inner">
+      <a class="brand" href="#top" aria-label="DSH-X">
+        <img src="./icon-app.png" alt="" />
+        <span class="brand-name">DSH-X</span>
       </a>
-      <button class="icon-control" id="theme" type="button" aria-label="切换到深色模式" title="切换到深色模式">
-        <svg class="sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>
-        <svg class="moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 14.5A8.6 8.6 0 0 1 9.5 3.5 8.7 8.7 0 1 0 20.5 14.5Z"/></svg>
-      </button>
-      <button class="lang" id="lang" type="button" aria-label="切换语言 / Switch language"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.5 3.6 5.5 3.6 9S14.5 18.5 12 21c-2.5-2.5-3.6-5.5-3.6-9S9.5 5.5 12 3Z"/></svg><span id="lang-label">EN</span></button>
+      <div class="nav-right">
+        <nav class="nav-links" aria-label="主导航">
+          <a class="nav-link" href="#features" data-zh="功能" data-en="Features">功能</a>
+          <a class="nav-link" href="#customize" data-zh="外观" data-en="Themes">外观</a>
+          <a class="nav-link" href="#faq" data-zh="常见问题" data-en="FAQ">常见问题</a>
+          <a class="nav-link" href="https://github.com/yyh-001/DSH-X/releases" target="_blank" rel="noopener" data-zh="更新日志" data-en="Changelog">更新日志</a>
+        </nav>
+        <a class="nav-pill" href="https://github.com/yyh-001/DSH-X" id="gh" target="_blank" rel="noopener" aria-label="GitHub">
+          <svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 .7a11.5 11.5 0 0 0-3.64 22.41c.58.1.79-.25.79-.56v-2.24c-3.22.7-3.9-1.37-3.9-1.37-.52-1.34-1.28-1.7-1.28-1.7-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.57-.3-5.28-1.29-5.28-5.69 0-1.26.45-2.29 1.18-3.1-.12-.29-.51-1.47.11-3.06 0 0 .96-.31 3.16 1.18a10.9 10.9 0 0 1 5.75 0c2.2-1.49 3.16-1.18 3.16-1.18.62 1.59.23 2.77.11 3.06.74.81 1.18 1.84 1.18 3.1 0 4.42-2.71 5.39-5.29 5.68.42.36.78 1.07.78 2.15v3.27c0 .31.21.67.8.56A11.5 11.5 0 0 0 12 .7Z"/></svg>
+          <span class="gh-label">GitHub</span>
+          <span class="stars" id="stars" title="GitHub stars">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.123 2.123 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.123 2.123 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-4.618-2.428a2.122 2.122 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.122 2.122 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.122 2.122 0 0 0 1.597-1.16z"/></svg>
+            <span id="star-count">Star</span>
+          </span>
+        </a>
+        <button class="nav-icon-btn" id="theme" type="button" aria-label="切换到深色模式" title="切换到深色模式">
+          <svg class="sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>
+          <svg class="moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 14.5A8.6 8.6 0 0 1 9.5 3.5 8.7 8.7 0 1 0 20.5 14.5Z"/></svg>
+        </button>
+        <button class="nav-lang" id="lang" type="button" aria-label="切换语言 / Switch language">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.5 3.6 5.5 3.6 9S14.5 18.5 12 21c-2.5-2.5-3.6-5.5-3.6-9S9.5 5.5 12 3Z"/></svg>
+          <span id="lang-label">EN</span>
+        </button>
+        <a class="nav-cta" href="#get">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m0 0-4-4m4 4 4-4M5 19h14"/></svg>
+          <span data-zh="下载" data-en="Download">下载</span>
+        </a>
       </div>
-    </header>
-  </div>
-  <main class="wrap stage" id="top">
-    <div class="copy">
-      <p class="eyebrow" data-zh="开源 · 跨平台 · 即刻启动" data-en="Open source · Cross-platform · Ready to launch">开源 · 跨平台 · 即刻启动</p>
-      <h1><span class="title-name">DSH-X</span><span class="title-rest" data-zh="让启动更简单。" data-en="Start with ease.">让启动更简单。</span></h1>
-      <p class="lead" data-zh="保存常用启动项，同时运行多个环境。版本、插件与整合包，一处管理；打开就是官方原版 DSH Web。" data-en="Save your launch entries and run multiple environments together. Manage versions, plugins and modpacks in one place, then open the original DSH Web UI.">保存常用启动项，同时运行多个环境。版本、插件与整合包，一处管理；打开就是官方原版 DSH Web。</p>
-      <!-- 下载按钮：href 走稳定的发布页地址，API 被限流或 JS 没跑也能下到包。
-           Windows 有 0.1.18 起一直存在的兼容桥 DSH-Setup.exe（始终指向最新外壳）；
-           mac / Linux 的资产名带版本和架构，没有稳定直链，只能退回发布页自己挑。
-           脚本拿到 release 列表后会把五条 href 换成当前版本的真实资产。 -->
-      <div class="cta">
-        <a class="btn btn-go" id="download" href="https://github.com/yyh-001/DSH-X/releases/latest/download/DSH-Setup.exe">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 4.2 10.5 3v8.15H2V4.2Zm9.5-1.34L22 1.35v9.8H11.5V2.86ZM2 12.15h8.5V20.3L2 19.1v-6.95Zm9.5 0H22v9.8l-10.5-1.51v-8.29Z"/></svg>
-          <span data-zh="下载 Windows 版" data-en="Download for Windows">下载 Windows 版</span>
-        </a>
-        <!-- 整块按钮就是下拉：点哪里都展开，菜单项自己带下载地址 -->
-        <span class="split" id="macSplit">
-          <button class="btn btn-alt split-trigger" type="button" aria-haspopup="listbox" aria-expanded="false">
-            <span class="apple-mark" aria-hidden="true"></span>
-            <span data-zh="下载 macOS 版" data-en="Download for macOS">下载 macOS 版</span>
-            <span class="split-caret" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 9.5 12 15.5 18 9.5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
-          </button>
-          <div class="split-menu" role="listbox">
-            <a role="option" href="https://github.com/yyh-001/DSH-X/releases/latest"><span>Apple Silicon</span><span class="menu-hint">arm64</span></a>
-            <a role="option" href="https://github.com/yyh-001/DSH-X/releases/latest"><span>Intel</span><span class="menu-hint">x64</span></a>
-          </div>
-        </span>
-        <span class="split" id="linuxSplit">
-          <button class="btn btn-alt split-trigger" type="button" aria-haspopup="listbox" aria-expanded="false">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="m7 9 3 3-3 3M12.5 15H17" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
-            <span data-zh="下载 Linux 版" data-en="Download for Linux">下载 Linux 版</span>
-            <span class="split-caret" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 9.5 12 15.5 18 9.5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
-          </button>
-          <div class="split-menu" role="listbox">
-            <a role="option" href="https://github.com/yyh-001/DSH-X/releases/latest"><span>AppImage</span><span class="menu-hint">chmod +x</span></a>
-            <a role="option" href="https://github.com/yyh-001/DSH-X/releases/latest"><span>.deb</span><span class="menu-hint">Debian / Ubuntu</span></a>
-          </div>
-        </span>
-      </div>
-      <div class="download-meta">
-        <span class="dl" id="dlCount" hidden>
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a1 1 0 0 1 1 1v9.59l3.3-3.3a1 1 0 1 1 1.4 1.42l-5 5a1 1 0 0 1-1.4 0l-5-5A1 1 0 1 1 7.7 10.3l3.3 3.3V4a1 1 0 0 1 1-1Zm-7 15a1 1 0 0 1 1 1v1h12v-1a1 1 0 1 1 2 0v2a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-2a1 1 0 0 1 1-1Z"/></svg>
-          <span id="dlText"></span>
-        </span>
-        <a class="ver-link" id="ver" href="https://github.com/yyh-001/DSH-X/releases/latest" target="_blank" rel="noopener" title="发布说明">Releases</a>
-      </div>
-      <p class="cta-note" data-zh="Windows 下载安装包；macOS 下载 dmg（Apple Silicon / Intel 可选，首次打开如提示未验证请右键打开）；Linux 下载 AppImage（chmod +x 后运行）或 deb。" data-en="Windows: download the installer. macOS: pick the Apple Silicon or Intel dmg (right-click Open if macOS cannot verify it). Linux: download the AppImage (chmod +x, then run) or the deb.">Windows 下载安装包；macOS 下载 dmg（Apple Silicon / Intel 可选，首次打开如提示未验证请右键打开）；Linux 下载 AppImage（chmod +x 后运行）或 deb。</p>
-      <nav class="links" aria-label="社区链接">
-        <span class="links-label" data-zh="了解更多 / 加入社区" data-en="Learn more / Community">了解更多 / 加入社区</span>
-        <a class="social-link social-icon" href="https://github.com/yyh-001/DSH-X" aria-label="GitHub" title="GitHub">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 .7a11.5 11.5 0 0 0-3.64 22.41c.58.1.79-.25.79-.56v-2.24c-3.22.7-3.9-1.37-3.9-1.37-.52-1.34-1.28-1.7-1.28-1.7-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.57-.3-5.28-1.29-5.28-5.69 0-1.26.45-2.29 1.18-3.1-.12-.29-.51-1.47.11-3.06 0 0 .96-.31 3.16 1.18a10.9 10.9 0 0 1 5.75 0c2.2-1.49 3.16-1.18 3.16-1.18.62 1.59.23 2.77.11 3.06.74.81 1.18 1.84 1.18 3.1 0 4.42-2.71 5.39-5.29 5.68.42.36.78 1.07.78 2.15v3.27c0 .31.21.67.8.56A11.5 11.5 0 0 0 12 .7Z"/></svg>
-        </a>
-        <a class="social-link social-icon" href="https://qm.qq.com/q/7AD2g70HqS" aria-label="QQ 群" title="QQ 群 993579665">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19.914 14.529a32 32 0 0 0-.676-1.886l-.91-2.246c.002-.026.013-.468.013-.696C18.34 5.86 16.508 2 12 2S5.66 5.86 5.66 9.7c0 .229.011.671.012.697l-.91 2.246a32 32 0 0 0-.675 1.886c-.86 2.737-.581 3.87-.369 3.895c.455.054 1.771-2.06 1.771-2.06c0 1.224.637 2.822 2.016 3.976c-.515.157-1.147.399-1.554.695c-.365.267-.319.54-.253.65c.289.481 4.955.307 6.303.157c1.347.15 6.014.324 6.302-.158c.066-.11.112-.382-.253-.649c-.407-.296-1.039-.538-1.555-.695c1.379-1.154 2.016-2.752 2.016-3.977c0 0 1.316 2.115 1.771 2.06c.212-.025.49-1.157-.37-3.894"/></svg>
-        </a>
-        <a class="social-link social-icon" href="https://space.bilibili.com/32214737" aria-label="哔哩哔哩" title="哔哩哔哩">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17.813 4.653h.854c1.51.054 2.769.578 3.773 1.574 1.004.995 1.524 2.249 1.56 3.76v7.36c-.036 1.51-.556 2.769-1.56 3.773s-2.262 1.524-3.773 1.56H5.333c-1.51-.036-2.769-.556-3.773-1.56S.036 18.858 0 17.347v-7.36c.036-1.511.556-2.765 1.56-3.76 1.004-.996 2.262-1.52 3.773-1.574h.774l-1.174-1.12a1.234 1.234 0 0 1-.373-.906c0-.356.124-.658.373-.907l.027-.027c.267-.249.573-.373.92-.373.347 0 .653.124.92.373L9.653 4.44c.071.071.134.142.187.213h4.267a.836.836 0 0 1 .16-.213l2.853-2.747c.267-.249.573-.373.92-.373.347 0 .662.151.929.4.267.249.391.551.391.907 0 .355-.124.657-.373.906zM5.333 7.24c-.746.018-1.373.276-1.88.773-.506.498-.769 1.13-.786 1.894v7.52c.017.764.28 1.395.786 1.893.507.498 1.134.756 1.88.773h13.334c.746-.017 1.373-.275 1.88-.773.506-.498.769-1.129.786-1.893v-7.52c-.017-.765-.28-1.396-.786-1.894-.507-.497-1.134-.755-1.88-.773zM8 11.107c.373 0 .684.124.933.373.25.249.383.569.4.96v1.173c-.017.391-.15.711-.4.96-.249.25-.56.374-.933.374s-.684-.125-.933-.374c-.25-.249-.383-.569-.4-.96V12.44c0-.373.129-.689.386-.947.258-.257.574-.386.947-.386zm8 0c.373 0 .684.124.933.373.25.249.383.569.4.96v1.173c-.017.391-.15.711-.4.96-.249.25-.56.374-.933.374s-.684-.125-.933-.374c-.25-.249-.383-.569-.4-.96V12.44c.017-.391.15-.711.4-.96.249-.249.56-.373.933-.373Z"/></svg>
-        </a>
-      </nav>
-      <p class="note">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
-        <span data-zh="社区开源项目，并非 DeepSeek 官方产品，与 DeepSeek 无隶属或背书关系。" data-en="A community open-source project, not an official DeepSeek product and not affiliated with or endorsed by DeepSeek.">社区开源项目，并非 DeepSeek 官方产品，与 DeepSeek 无隶属或背书关系。</span>
-      </p>
     </div>
-    <div class="visual">
-      <figure class="shot">
-        <img id="productShot" src="./screenshots/landing-shot-home.jpg" alt="DSH-X 启动项主页" width="1440" height="960" />
-      </figure>
-      <p class="preview-caption" data-zh="当前启动器界面 · 1440 × 960 实拍" data-en="Current launcher interface · Captured at 1440 × 960">当前启动器界面 · 1440 × 960 实拍</p>
-    </div>
+  </header>
+
+  <main id="top">
+    <!-- Hero 首屏：DSH-X 大肥鱼五人家族环绕中心 + 极简大字标 + 交互实拍展示窗 -->
+    <section class="hero">
+      <div class="hero-glow" aria-hidden="true"></div>
+      <div class="container hero-inner">
+        <div class="mascot-orbit" aria-label="DSH-X 看板娘家族">
+          <div class="orbit-ring" aria-hidden="true"></div>
+          <div class="orbit-center">
+            <img src="./mascot/preview-classic.png" alt="DSH-X 经典大肥鱼" width="140" height="140" />
+          </div>
+          <a class="orbit-node n-tl" href="#customize" data-pick-mascot="whale" title="深海星鲸" aria-label="深海星鲸">
+            <img src="./mascot/preview-whale.png" alt="" width="58" height="58" />
+          </a>
+          <a class="orbit-node n-tr" href="#customize" data-pick-mascot="sakura-cat" title="樱花白猫" aria-label="樱花白猫">
+            <img src="./mascot/preview-sakura-cat.png" alt="" width="58" height="58" />
+          </a>
+          <a class="orbit-node n-bl" href="#customize" data-pick-mascot="kitsune" title="翠林茶狐" aria-label="翠林茶狐">
+            <img src="./mascot/preview-kitsune.png" alt="" width="58" height="58" />
+          </a>
+          <a class="orbit-node n-br" href="#customize" data-pick-mascot="cyber-fish" title="星夜机娘鱼" aria-label="星夜机娘鱼">
+            <img src="./mascot/preview-cyber-fish.png" alt="" width="58" height="58" />
+          </a>
+        </div>
+
+        <h1 class="hero-title">DSH-X</h1>
+        <p class="hero-sub" data-zh="更自由的 DeepSeek Harness 桌面启动器——多实例并行、远端互联互通、数据管理与内置核心，打开仍是官方原版 Web。" data-en="A freer desktop launcher for DeepSeek Harness — parallel instances, unified WSL/SSH remote management, session data control, and bundled core, opening the untouched official Web UI.">更自由的 DeepSeek Harness 桌面启动器——多实例并行、远端互联互通、数据管理与内置核心，打开仍是官方原版 Web。</p>
+
+        <div class="hero-actions">
+          <a class="btn-primary" href="#get">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m0 0-4-4m4 4 4-4M5 19h14"/></svg>
+            <span data-zh="免费下载" data-en="Download Free">免费下载</span>
+          </a>
+          <a class="btn-secondary" href="https://github.com/yyh-001/DSH-X" target="_blank" rel="noopener">
+            <span data-zh="在 GitHub 上查看" data-en="View on GitHub">在 GitHub 上查看</span>
+          </a>
+        </div>
+
+        <div class="hero-meta">
+          <span data-zh="开源免费 · MIT" data-en="Open Source · MIT">开源免费 · MIT</span>
+          <span class="meta-dot" aria-hidden="true">·</span>
+          <span data-zh="Windows / macOS / Linux / Android" data-en="Windows / macOS / Linux / Android">Windows / macOS / Linux / Android</span>
+          <span class="meta-dot" aria-hidden="true">·</span>
+          <span data-zh="安装包内置核心，离线即启" data-en="Bundled core · Instant offline launch">安装包内置核心，离线即启</span>
+        </div>
+
+        <!-- 多场景真实界面预览切换 -->
+        <div class="showcase-wrap reveal">
+          <div class="showcase-tabs" role="tablist" aria-label="界面预览">
+            <button class="showcase-tab is-active" type="button" role="tab" aria-selected="true" data-shot="home" data-zh="启动项主页" data-en="Launcher Home">启动项主页</button>
+            <button class="showcase-tab" type="button" role="tab" aria-selected="false" data-shot="remote" data-zh="远程与手机访问" data-en="Remote &amp; Mobile">远程与手机访问</button>
+            <button class="showcase-tab" type="button" role="tab" aria-selected="false" data-shot="market" data-zh="插件与技能市场" data-en="Plugin Market">插件与技能市场</button>
+            <button class="showcase-tab" type="button" role="tab" aria-selected="false" data-shot="mobile" data-zh="Android / 手机端" data-en="Mobile Console">Android / 手机端</button>
+            <button class="showcase-tab" type="button" role="tab" aria-selected="false" data-shot="settings" data-zh="外观与设置" data-en="Settings &amp; Themes">外观与设置</button>
+          </div>
+          <div class="showcase-frame">
+            <div class="showcase-shot">
+              <img id="productShot" src="./screenshots/landing-shot-home.jpg" alt="DSH-X 启动项主页" width="1440" height="960" />
+            </div>
+          </div>
+          <p class="showcase-caption" id="shotCaption" data-zh="启动项主页 · 多实例一键拉起，点击右上角可随时切换明暗主题预览" data-en="Launcher Home · Launch parallel environments in one click; toggle light/dark in the header">启动项主页 · 多实例一键拉起，点击右上角可随时切换明暗主题预览</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 下载区（参考 dsbot.app 的 3×2 卡片网格） -->
+    <section class="section" id="get" aria-labelledby="dlHeading">
+      <div class="container">
+        <div class="section-head reveal">
+          <h2 class="section-title" id="dlHeading" data-zh="下载 DSH-X" data-en="Download DSH-X">下载 DSH-X</h2>
+          <p class="section-sub" data-zh="Windows、macOS、Linux 与 Android 全平台可用。桌面安装包已内置当前版本核心，开源且数据留在你的设备上。" data-en="Available for Windows, macOS, Linux, and Android. Desktop installers bundle the core for offline startup — open source with all data kept on your device.">Windows、macOS、Linux 与 Android 全平台可用。桌面安装包已内置当前版本核心，开源且数据留在你的设备上。</p>
+          <div class="dl-meta-bar">
+            <a id="ver" href="https://github.com/yyh-001/DSH-X/releases/latest" target="_blank" rel="noopener">Releases</a>
+            <span class="meta-dot" aria-hidden="true">·</span>
+            <span class="dl" id="dlCount" hidden>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a1 1 0 0 1 1 1v9.59l3.3-3.3a1 1 0 1 1 1.4 1.42l-5 5a1 1 0 0 1-1.4 0l-5-5A1 1 0 1 1 7.7 10.3l3.3 3.3V4a1 1 0 0 1 1-1Zm-7 15a1 1 0 0 1 1 1v1h12v-1a1 1 0 1 1 2 0v2a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-2a1 1 0 0 1 1-1Z"/></svg>
+              <span id="dlText"></span>
+            </span>
+            <a id="changelogLink" href="https://github.com/yyh-001/DSH-X/releases/latest" target="_blank" rel="noopener" data-zh="更新日志" data-en="Changelog">更新日志</a>
+            <span class="meta-dot" aria-hidden="true">·</span>
+            <a href="https://github.com/yyh-001/DSH-X/releases" target="_blank" rel="noopener" data-zh="历史版本" data-en="All Releases">历史版本</a>
+            <span class="meta-dot" id="rcSep" hidden aria-hidden="true">·</span>
+            <a id="rcLink" href="https://github.com/yyh-001/DSH-X/releases" target="_blank" rel="noopener" hidden data-zh="RC 预览版" data-en="RC Pre-release">RC 预览版</a>
+          </div>
+          <div class="channel-switch" id="channelSwitch" hidden role="tablist" aria-label="下载通道">
+            <button class="channel-btn is-active" type="button" role="tab" aria-selected="true" data-channel="stable" data-zh="正式版" data-en="Stable">正式版</button>
+            <button class="channel-btn" type="button" role="tab" aria-selected="false" data-channel="rc" id="rcChannelBtn" data-zh="最新 RC 预览版" data-en="Latest RC">最新 RC 预览版</button>
+          </div>
+        </div>
+
+        <!-- 下载按钮：href 保留稳定兜底地址，API 限流或离线时仍可直接下载或跳转发布页；
+             #macSplit / #linuxSplit 的 .split-menu 保持两条链接，兼顾直观平铺与 test/linux-arm64-release.test.mjs 契约。 -->
+        <div class="dl-grid reveal">
+          <article class="dl-card" data-os-card="win">
+            <div>
+              <div class="dl-card-head">
+                <h3>
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 4.2 10.5 3v8.15H2V4.2Zm9.5-1.34L22 1.35v9.8H11.5V2.86ZM2 12.15h8.5V20.3L2 19.1v-6.95Zm9.5 0H22v9.8l-10.5-1.51v-8.29Z"/></svg>
+                  Windows
+                </h3>
+                <span class="dl-badge" data-os-badge="win" hidden data-zh="当前系统" data-en="Recommended">当前系统</span>
+              </div>
+              <p data-zh="x64 安装包，内置当前核心、装完即用；仅装给当前用户，支持自动更新。" data-en="x64 installer with bundled core — per-user install with automatic updates.">x64 安装包，内置当前核心、装完即用；仅装给当前用户，支持自动更新。</p>
+            </div>
+            <div class="dl-actions">
+              <a class="dl-pill is-primary" id="download" href="https://github.com/yyh-001/DSH-X/releases/latest/download/DSH-Setup.exe">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m0 0-4-4m4 4 4-4M5 19h14"/></svg>
+                <span data-zh="下载安装包" data-en="Download Installer">下载安装包</span>
+              </a>
+            </div>
+          </article>
+
+          <article class="dl-card" data-os-card="mac">
+            <div>
+              <div class="dl-card-head">
+                <h3>
+                  <span class="apple-mark" aria-hidden="true"></span>
+                  macOS
+                </h3>
+                <span class="dl-badge" data-os-badge="mac" hidden data-zh="当前系统" data-en="Recommended">当前系统</span>
+              </div>
+              <p data-zh="提供 Apple Silicon 与 Intel 双架构独立 DMG；首次打开如提示未验证，请右键「打开」或系统设置放行。" data-en="Native Apple Silicon &amp; Intel DMGs. Right-click Open on first launch if prompted by Gatekeeper.">提供 Apple Silicon 与 Intel 双架构独立 DMG；首次打开如提示未验证，请右键「打开」或系统设置放行。</p>
+            </div>
+            <div class="dl-actions">
+              <div class="split" id="macSplit">
+                <div class="split-menu">
+                  <a href="https://github.com/yyh-001/DSH-X/releases/latest">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m0 0-4-4m4 4 4-4M5 19h14"/></svg>
+                    <span data-zh="Apple 芯片" data-en="Apple Silicon">Apple 芯片</span>
+                  </a>
+                  <a href="https://github.com/yyh-001/DSH-X/releases/latest">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m0 0-4-4m4 4 4-4M5 19h14"/></svg>
+                    <span>Intel</span>
+                  </a>
+                </div>
+              </div>
+            </div>
+          </article>
+
+          <article class="dl-card" data-os-card="linux">
+            <div>
+              <div class="dl-card-head">
+                <h3>
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="m7 9 3 3-3 3M12.5 15H17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  Linux
+                </h3>
+                <span class="dl-badge" data-os-badge="linux" hidden data-zh="当前系统" data-en="Recommended">当前系统</span>
+              </div>
+              <p data-zh="x64 与 arm64 全支持。AppImage 适用于各发行版且支持自动更新；deb 适用于 Debian / Ubuntu。" data-en="x64 &amp; arm64 builds. AppImage works across distros with auto-updates; .deb targets Debian / Ubuntu.">x64 与 arm64 全支持。AppImage 适用于各发行版且支持自动更新；deb 适用于 Debian / Ubuntu。</p>
+            </div>
+            <div>
+              <div class="dl-actions">
+                <div class="split" id="linuxSplit">
+                  <div class="split-menu">
+                    <a href="https://github.com/yyh-001/DSH-X/releases/latest">
+                      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m0 0-4-4m4 4 4-4M5 19h14"/></svg>
+                      <span>AppImage</span>
+                    </a>
+                    <a href="https://github.com/yyh-001/DSH-X/releases/latest">
+                      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m0 0-4-4m4 4 4-4M5 19h14"/></svg>
+                      <span>deb</span>
+                    </a>
+                  </div>
+                </div>
+              </div>
+              <div class="dl-sublinks" id="linuxArmMeta">
+                <span>arm64:</span>
+                <a id="linuxArmAppImage" href="https://github.com/yyh-001/DSH-X/releases/latest">AppImage</a>
+                <span aria-hidden="true">/</span>
+                <a id="linuxArmDeb" href="https://github.com/yyh-001/DSH-X/releases/latest">.deb</a>
+              </div>
+            </div>
+          </article>
+
+          <article class="dl-card" data-os-card="android">
+            <div>
+              <div class="dl-card-head">
+                <h3>
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="2.5" width="12" height="19" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M10.5 18.2h3" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>
+                  Android
+                </h3>
+                <span class="dl-badge" data-os-badge="android" hidden data-zh="当前系统" data-en="Recommended">当前系统</span>
+              </div>
+              <p data-zh="签名原生 APK。在电脑端「远程 → 手机访问」扫码配对，支持悬浮球与任务完成通知直达会话。" data-en="Signed native APK. Pair via QR in Remote → Mobile Access with floating ball &amp; native task notifications.">签名原生 APK。在电脑端「远程 → 手机访问」扫码配对，支持悬浮球与任务完成通知直达会话。</p>
+            </div>
+            <div class="dl-actions">
+              <a class="dl-pill is-primary" id="downloadAndroid" href="https://github.com/yyh-001/DSH-X/releases/latest">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m0 0-4-4m4 4 4-4M5 19h14"/></svg>
+                <span data-zh="下载 APK" data-en="Download APK">下载 APK</span>
+              </a>
+            </div>
+          </article>
+
+          <article class="dl-card">
+            <div>
+              <div class="dl-card-head">
+                <h3>
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 3 7l9 5 9-5-9-5ZM3 17l9 5 9-5M3 12l9 5 9-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  <span data-zh="轻量内核包" data-en="Core npm Package">轻量内核包</span>
+                </h3>
+              </div>
+              <p data-zh="老用户在外壳无改动发版时自动通过 npm 轻量更新内核；也可直接查看跨平台核心包。" data-en="Existing installs receive lightweight core-only updates via npm when the shell doesn't change.">老用户在外壳无改动发版时自动通过 npm 轻量更新内核；也可直接查看跨平台核心包。</p>
+            </div>
+            <div class="dl-actions">
+              <div class="copy-cmd">
+                <code>dsh-x-core</code>
+                <button class="copy-btn" type="button" id="copyCorePkg" data-copy="dsh-x-core">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                  <span data-zh="复制包名" data-en="Copy">复制包名</span>
+                </button>
+              </div>
+            </div>
+          </article>
+
+          <article class="dl-card">
+            <div>
+              <div class="dl-card-head">
+                <h3>
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  <span data-zh="加入社区" data-en="Community">加入社区</span>
+                </h3>
+              </div>
+              <p data-zh="交流插件、整合包、远端互联玩法与新版本反馈，一起把 DSH-X 做得更顺手。" data-en="Share plugins, modpacks, remote setups, and feedback with the community.">交流插件、整合包、远端互联玩法与新版本反馈，一起把 DSH-X 做得更顺手。</p>
+            </div>
+            <div class="dl-actions">
+              <a class="dl-pill" href="https://qm.qq.com/q/7AD2g70HqS" target="_blank" rel="noopener" title="QQ 群 993579665">
+                <span data-zh="QQ 群" data-en="QQ Group">QQ 群</span>
+              </a>
+              <a class="dl-pill" href="https://space.bilibili.com/32214737" target="_blank" rel="noopener">
+                <span data-zh="哔哩哔哩" data-en="Bilibili">哔哩哔哩</span>
+              </a>
+              <a class="dl-pill" href="https://github.com/yyh-001/DSH-X/issues" target="_blank" rel="noopener">
+                <span data-zh="反馈" data-en="Issues">反馈</span>
+              </a>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- 焦点故事区 1：互联互通，远端如本机（可点击切换设备作用域） -->
+    <section class="section" id="features" aria-labelledby="remoteHeading">
+      <div class="container spotlight reveal">
+        <div class="spotlight-copy">
+          <h2 id="remoteHeading" data-zh="互联互通，远端如本机" data-en="Remote devices, managed like local">互联互通，远端如本机</h2>
+          <p data-zh="在实例页、数据页与启动项配置里一键切换本机、WSL 与 SSH 远端主机，像操作本机一样直接管远端实例、插件、MCP、技能与会话数据。" data-en="Switch between Local, WSL, and SSH hosts right inside Instances, Data, and Launch Configuration — manage remote environments, plugins, MCP servers, skills, and sessions identically to local.">在实例页、数据页与启动项配置里一键切换本机、WSL 与 SSH 远端主机，像操作本机一样直接管远端实例、插件、MCP、技能与会话数据。</p>
+          <ul class="spotlight-points">
+            <li data-zh="WSL / SSH 实例、插件、技能与 MCP 全链路同权管理" data-en="Full parity for WSL / SSH instances, plugins, skills &amp; MCP">WSL / SSH 实例、插件、技能与 MCP 全链路同权管理</li>
+            <li data-zh="本机与远端一键互推、互拉 .dspack 实例镜像包" data-en="One-click .dspack push &amp; pull between local and remote">本机与远端一键互推、互拉 .dspack 实例镜像包</li>
+            <li data-zh="远端会话直接浏览、归档与打开，断连自动恢复隧道" data-en="Browse &amp; open remote sessions directly with auto-recovering tunnels">远端会话直接浏览、归档与打开，断连自动恢复隧道</li>
+          </ul>
+        </div>
+        <div class="remote-stage">
+          <div class="remote-window">
+            <div class="remote-scope-bar">
+              <div class="remote-pills" role="tablist" aria-label="设备作用域演示">
+                <button class="remote-pill is-active" type="button" data-demo-device="local"><span class="dot"></span><span data-zh="本机" data-en="Local">本机</span></button>
+                <button class="remote-pill" type="button" data-demo-device="wsl"><span class="dot"></span><span>WSL · Ubuntu</span></button>
+                <button class="remote-pill" type="button" data-demo-device="ssh"><span class="dot"></span><span data-zh="SSH · 生产主机" data-en="SSH · Prod Host">SSH · 生产主机</span></button>
+              </div>
+              <span class="remote-latency" id="demoLatency">本机直连 · 1ms</span>
+            </div>
+            <div class="remote-list" id="demoRemoteList"></div>
+            <div class="remote-footer-bar" id="demoRemoteFooter">
+              <span data-zh="支持一键推送本机实例包到远端，或从远端拉回本机复用" data-en="Push local .dspack environments to remote or pull them back in one click">支持一键推送本机实例包到远端，或从远端拉回本机复用</span>
+              <span>.dspack ⇄</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Bento 六宫格：一切，由你掌控 -->
+    <section class="section" aria-labelledby="bentoHeading">
+      <div class="container">
+        <div class="section-head reveal">
+          <h2 class="section-title" id="bentoHeading" data-zh="一切，由你掌控" data-en="Everything, under your control">一切，由你掌控</h2>
+          <p class="section-sub" data-zh="围绕 DSH 的版本、环境、数据、安全边界与移动访问，把繁琐细节都替你收干净。" data-en="Versions, isolated environments, sessions, safety guardrails, and mobile access — thoughtfully organized.">围绕 DSH 的版本、环境、数据、安全边界与移动访问，把繁琐细节都替你收干净。</p>
+        </div>
+
+        <div class="bento-grid reveal">
+          <!-- 1. 实例与目录解耦 -->
+          <article class="bento-card">
+            <div class="bento-copy">
+              <h3 data-zh="实例与目录解耦，并行多开" data-en="Decoupled instances &amp; multi-run">实例与目录解耦，并行多开</h3>
+              <p data-zh="每个启动项自由组合「版本 × 配置 × 用户目录」，支持独立窗口、多标签无刷新拖放与固定端口。" data-en="Mix versions, profiles, and user directories per launch entry with parallel tabs, detachable windows, and pinned ports.">每个启动项自由组合「版本 × 配置 × 用户目录」，支持独立窗口、多标签无刷新拖放与固定端口。</p>
+            </div>
+            <div class="bento-viz">
+              <div class="viz-row">
+                <div>DSH-X <small>0.2.3 · web</small></div>
+                <span class="viz-pill-ok" data-zh="运行中" data-en="Running">运行中</span>
+              </div>
+              <div class="viz-row">
+                <div>ds-bot <small>0.2.3 · dsbot</small></div>
+                <span class="viz-pill-ok" data-zh="运行中" data-en="Running">运行中</span>
+              </div>
+              <div class="viz-row">
+                <div>WSL Dev <small>Ubuntu · :3810</small></div>
+                <span class="viz-pill-blue" data-zh="独立窗" data-en="Window">独立窗</span>
+              </div>
+            </div>
+          </article>
+
+          <!-- 2. 数据页与会话空间分析 -->
+          <article class="bento-card">
+            <div class="bento-copy">
+              <h3 data-zh="数据页与会话归档中心" data-en="Data &amp; session archive center">数据页与会话归档中心</h3>
+              <p data-zh="无需启动 dsh 即可跨本机与远端目录浏览历史会话、按工作区归档、批量清理并直观查看空间占用。" data-en="Inspect, archive, and clean up sessions across local and remote directories without even starting dsh.">无需启动 dsh 即可跨本机与远端目录浏览历史会话、按工作区归档、批量清理并直观查看空间占用。</p>
+            </div>
+            <div class="bento-viz">
+              <div class="viz-bars" aria-hidden="true">
+                <div class="viz-bar"><span class="b1" style="height:22%"></span><span class="b2" style="height:18%"></span><span class="b3" style="height:24%"></span></div>
+                <div class="viz-bar"><span class="b1" style="height:20%"></span><span class="b2" style="height:28%"></span><span class="b3" style="height:40%"></span></div>
+                <div class="viz-bar"><span class="b1" style="height:16%"></span><span class="b2" style="height:30%"></span><span class="b3" style="height:32%"></span></div>
+                <div class="viz-bar"><span class="b1" style="height:24%"></span><span class="b2" style="height:22%"></span><span class="b3" style="height:46%"></span></div>
+                <div class="viz-bar"><span class="b1" style="height:28%"></span><span class="b2" style="height:26%"></span><span class="b3" style="height:36%"></span></div>
+                <div class="viz-bar"><span class="b1" style="height:12%"></span><span class="b2" style="height:16%"></span><span class="b3" style="height:22%"></span></div>
+                <div class="viz-bar"><span class="b1" style="height:22%"></span><span class="b2" style="height:24%"></span><span class="b3" style="height:34%"></span></div>
+              </div>
+              <div class="viz-legend">
+                <span><i style="background:#3864f5"></i><span data-zh="活跃" data-en="Active">活跃</span></span>
+                <span><i style="background:#22b8cf"></i><span data-zh="归档" data-en="Archived">归档</span></span>
+                <span><i style="background:#f97316"></i><span data-zh="可清理" data-en="Cleanable">可清理</span></span>
+              </div>
+            </div>
+          </article>
+
+          <!-- 3. 镜像源未同步自动回退 -->
+          <article class="bento-card">
+            <div class="bento-copy">
+              <h3 data-zh="镜像源未同步自动回退" data-en="Auto mirror-lag fallback">镜像源未同步自动回退</h3>
+              <p data-zh="使用国内镜像装新版或依赖遇到 notarget / 404 时，自动切换官方源重试；桌面安装包内置核心，离线也能直启。" data-en="When the npm mirror lags on a fresh release or dependency, DSH-X falls back to npmjs automatically; bundled core launches offline.">使用国内镜像装新版或依赖遇到 notarget / 404 时，自动切换官方源重试；桌面安装包内置核心，离线也能直启。</p>
+            </div>
+            <div class="bento-viz">
+              <div class="viz-flow">
+                <div class="viz-flow-step is-warn"><span>npmmirror.com</span><span>notarget / 404</span></div>
+                <div class="viz-flow-step is-ok"><span>→ registry.npmjs.org</span><span data-zh="✓ 自动成功" data-en="✓ Succeeded">✓ 自动成功</span></div>
+              </div>
+            </div>
+          </article>
+
+          <!-- 4. 插件、MCP 与技能市场 -->
+          <article class="bento-card">
+            <div class="bento-copy">
+              <h3 data-zh="插件、MCP 与技能一站管" data-en="Plugins, MCP &amp; Skills hub">插件、MCP 与技能一站管</h3>
+              <p data-zh="添加插件直接粘贴 GitHub 链接、owner/repo 或本地 .tgz 自动识别；启动失败自动快照回退，不怕装坏插件。" data-en="Paste GitHub URLs, owner/repo, or local .tgz when adding plugins, with automatic pre-launch snapshots for safe recovery.">添加插件直接粘贴 GitHub 链接、owner/repo 或本地 .tgz 自动识别；启动失败自动快照回退，不怕装坏插件。</p>
+            </div>
+            <div class="bento-viz">
+              <div class="viz-row"><span>dsh-x-memory</span><span class="viz-switch is-on" aria-hidden="true"></span></div>
+              <div class="viz-row"><span>dsh-x-sync</span><span class="viz-switch is-on" aria-hidden="true"></span></div>
+              <div class="viz-row"><span>owner/repo · .tgz</span><span class="viz-pill-blue" data-zh="自动解析" data-en="Auto">自动解析</span></div>
+            </div>
+          </article>
+
+          <!-- 5. Computer Use 与侧栏浏览器 -->
+          <article class="bento-card">
+            <div class="bento-copy">
+              <h3 data-zh="Computer Use 与侧栏浏览器" data-en="Computer Use &amp; sidebar browser">Computer Use 与侧栏浏览器</h3>
+              <p data-zh="外壳托管电脑操作权限、审计与全局急停快捷键；聚焦右侧栏浏览器时宿主与 dsh 快捷键无缝直通。" data-en="Shell-hosted Computer Use permissions, audit trail, and global emergency stop — plus full shortcut bridge inside the sidebar browser.">外壳托管电脑操作权限、审计与全局急停快捷键；聚焦右侧栏浏览器时宿主与 dsh 快捷键无缝直通。</p>
+            </div>
+            <div class="bento-viz">
+              <div class="viz-seg" aria-hidden="true">
+                <span data-zh="首次授权" data-en="Consent">首次授权</span>
+                <span class="is-on" data-zh="快捷键直通" data-en="Shortcuts">快捷键直通</span>
+                <span data-zh="审计记录" data-en="Audit">审计记录</span>
+              </div>
+              <div class="viz-kbd-line">
+                <span data-zh="全局急停" data-en="Emergency stop">全局急停</span>
+                <span class="viz-kbd">Ctrl + Alt + Backspace</span>
+              </div>
+            </div>
+          </article>
+
+          <!-- 6. 手机访问与 Android 原生 App -->
+          <article class="bento-card">
+            <div class="bento-copy">
+              <h3 data-zh="手机访问与 Android 原生 App" data-en="Mobile Access &amp; Android App">手机访问与 Android 原生 App</h3>
+              <p data-zh="扫码即可配对本机，局域网与 Cloudflare 公网隧道自动选路；原生 App 支持系统悬浮球与点击通知直达会话。" data-en="Scan QR to pair with automatic LAN / Cloudflare Tunnel routing; native Android app adds a floating ball and tap-to-session notifications.">扫码即可配对本机，局域网与 Cloudflare 公网隧道自动选路；原生 App 支持系统悬浮球与点击通知直达会话。</p>
+            </div>
+            <div class="bento-viz">
+              <div class="viz-row">
+                <span data-zh="局域网直连" data-en="LAN Direct">局域网直连</span>
+                <span class="viz-pill-ok">9ms · 最快</span>
+              </div>
+              <div class="viz-row">
+                <span data-zh="Cloudflare 隧道" data-en="Cloudflare Tunnel">Cloudflare 隧道</span>
+                <span class="viz-pill-blue">26ms</span>
+              </div>
+              <div class="viz-row">
+                <span data-zh="悬浮球 &amp; 原生通知" data-en="Floating Ball &amp; Alerts">悬浮球 &amp; 原生通知</span>
+                <span class="viz-switch is-on" aria-hidden="true"></span>
+              </div>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- 交互式外观定制区（致敬 dsbot.app「名字、角色、形象，都由你定」） -->
+    <section class="section" id="customize" aria-labelledby="customizeHeading">
+      <div class="container">
+        <div class="section-head reveal">
+          <h2 class="section-title" id="customizeHeading" data-zh="主题、字体、看板娘，都由你定" data-en="Themes, fonts, and mascots — all yours">主题、字体、看板娘，都由你定</h2>
+          <p class="section-sub" data-zh="内置 6 套明暗主题、4 套字体预设、3 档字号与 5 款萌系看板娘，全 GPU 合成动效且支持一键减少动态效果。" data-en="6 curated light/dark themes, 4 font presets, 3 font scales, and 5 GPU-composited chibi mascots with instant Reduce Motion support.">内置 6 套明暗主题、4 套字体预设、3 档字号与 5 款萌系看板娘，全 GPU 合成动效且支持一键减少动态效果。</p>
+        </div>
+
+        <div class="customize-controls reveal">
+          <div class="mascot-picker" role="tablist" aria-label="看板娘样式选择">
+            <button class="mascot-pill is-active" type="button" data-pg-mascot="classic"><img src="./mascot/preview-classic.png" alt="" /><span data-zh="经典大肥鱼" data-en="Classic Fish">经典大肥鱼</span></button>
+            <button class="mascot-pill" type="button" data-pg-mascot="whale"><img src="./mascot/preview-whale.png" alt="" /><span data-zh="深海星鲸" data-en="Deep-Sea Whale">深海星鲸</span></button>
+            <button class="mascot-pill" type="button" data-pg-mascot="sakura-cat"><img src="./mascot/preview-sakura-cat.png" alt="" /><span data-zh="樱花白猫" data-en="Sakura Cat">樱花白猫</span></button>
+            <button class="mascot-pill" type="button" data-pg-mascot="kitsune"><img src="./mascot/preview-kitsune.png" alt="" /><span data-zh="翠林茶狐" data-en="Forest Kitsune">翠林茶狐</span></button>
+            <button class="mascot-pill" type="button" data-pg-mascot="cyber-fish"><img src="./mascot/preview-cyber-fish.png" alt="" /><span data-zh="星夜机娘鱼" data-en="Cyber Fish">星夜机娘鱼</span></button>
+          </div>
+
+          <div class="theme-swatches" role="radiogroup" aria-label="配色主题预览">
+            <span class="swatch-label" data-zh="切换主题" data-en="Theme">切换主题</span>
+            <button class="swatch-btn is-active" type="button" data-pg-theme="ocean" title="深海蓝" aria-label="深海蓝" style="background:linear-gradient(135deg,#e9f3fc,#3864f5)"></button>
+            <button class="swatch-btn" type="button" data-pg-theme="sand" title="暖阳沙" aria-label="暖阳沙" style="background:linear-gradient(135deg,#f6efe2,#b45309)"></button>
+            <button class="swatch-btn" type="button" data-pg-theme="forest" title="翡翠林" aria-label="翡翠林" style="background:linear-gradient(135deg,#0d1d17,#10b981)"></button>
+            <button class="swatch-btn" type="button" data-pg-theme="obsidian" title="星夜墨" aria-label="星夜墨" style="background:linear-gradient(135deg,#181920,#638cff)"></button>
+            <button class="swatch-btn" type="button" data-pg-theme="sakura" title="绯樱粉" aria-label="绯樱粉" style="background:linear-gradient(135deg,#fdf0f5,#db2777)"></button>
+            <button class="swatch-btn" type="button" data-pg-theme="mono" title="极简灰" aria-label="极简灰" style="background:linear-gradient(135deg,#f4f4f5,#18181b)"></button>
+          </div>
+        </div>
+
+        <div class="playground-stage reveal" id="playgroundStage">
+          <div class="pg-topbar">
+            <span>DSH-X <small id="pgVersion">0.2.1-rc.7</small></span>
+            <span class="pg-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+          </div>
+          <div class="pg-mascot">
+            <img id="pgMascotImg" src="./mascot/preview-classic.png" alt="DSH-X 看板娘预览" width="256" height="256" />
+          </div>
+          <div class="pg-card">
+            <div class="pg-entry">
+              <div class="pg-entry-left">
+                <div class="pg-entry-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09ZM12 15l-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2Z"/></svg></div>
+                <div>
+                  <strong>DSH-X</strong>
+                  <small>0.2.3 · web · <span data-zh="本机" data-en="Local">本机</span></small>
+                </div>
+              </div>
+              <div class="pg-play" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M7.5 5.5v13l11-6.5z"/></svg></div>
+            </div>
+            <div class="pg-entry">
+              <div class="pg-entry-left">
+                <div class="pg-entry-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg></div>
+                <div>
+                  <strong>ds-bot</strong>
+                  <small>0.2.3 · dsbot · WSL</small>
+                </div>
+              </div>
+              <div class="pg-play" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M7.5 5.5v13l11-6.5z"/></svg></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 开源与本地优先信任条 -->
+    <section class="section" aria-label="开源与隐私原则">
+      <div class="container">
+        <div class="trust-strip reveal">
+          <div class="trust-item">
+            <div class="trust-item-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg></div>
+            <h3 data-zh="开源透明" data-en="Open Source">开源透明</h3>
+            <p data-zh="MIT 协议完全开源，所有安装包与核心包均由 GitHub Actions 公开构建并附带校验清单。" data-en="MIT licensed on GitHub. Every desktop installer and core package is built publicly via GitHub Actions.">MIT 协议完全开源，所有安装包与核心包均由 GitHub Actions 公开构建并附带校验清单。</p>
+          </div>
+          <div class="trust-item">
+            <div class="trust-item-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg></div>
+            <h3 data-zh="本地优先" data-en="Local-First">本地优先</h3>
+            <p data-zh="会话、插件、密钥与配置均存放在你的设备或你自己的远端主机，不经第三方中转。" data-en="Sessions, plugins, credentials, and configs stay on your own machines — never routed through third-party clouds.">会话、插件、密钥与配置均存放在你的设备或你自己的远端主机，不经第三方中转。</p>
+          </div>
+          <div class="trust-item">
+            <div class="trust-item-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 9h18"/></svg></div>
+            <h3 data-zh="打开仍是原版 DSH" data-en="Untouched DSH Web">打开仍是原版 DSH</h3>
+            <p data-zh="不魔改、不重做 DSH 界面，启动后直接进入官方原版 Web；启动器只解决启动之前与之外的效率问题。" data-en="Never rebuilds the DSH UI — opens the official Web interface directly while handling versions, plugins, and recovery.">不魔改、不重做 DSH 界面，启动后直接进入官方原版 Web；启动器只解决启动之前与之外的效率问题。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 极简双栏 FAQ（参考 dsbot.app） -->
+    <section class="section" id="faq" aria-labelledby="faqHeading">
+      <div class="container faq-layout reveal">
+        <div class="faq-side">
+          <h2 id="faqHeading" data-zh="常见问题" data-en="FAQ">常见问题</h2>
+        </div>
+        <div class="faq-list">
+          <details class="faq-item">
+            <summary data-zh="有了官方桌面端，为什么还要 DSH-X？" data-en="The official desktop app exists — why DSH-X?">有了官方桌面端，为什么还要 DSH-X？</summary>
+            <p data-zh="官方桌面端是一份开箱即用的单实例 DSH。DSH-X 负责另一层：多版本并存、实例与用户目录拆分并行多开、WSL/SSH 远端统一管理、插件与整合包市场、数据页会话归档、启动失败自动回退与手机远程控制。" data-en="The official app gives you one clean packaged DSH. DSH-X handles the layer around it: side-by-side versions, parallel isolated instances, unified WSL/SSH remote management, plugin &amp; pack markets, session archiving, crash rollback, and mobile remote control.">官方桌面端是一份开箱即用的单实例 DSH。DSH-X 负责另一层：多版本并存、实例与用户目录拆分并行多开、WSL/SSH 远端统一管理、插件与整合包市场、数据页会话归档、启动失败自动回退与手机远程控制。</p>
+          </details>
+          <details class="faq-item">
+            <summary data-zh="可以和官方桌面端同时安装吗？" data-en="Can I install DSH-X alongside the official app?">可以和官方桌面端同时安装吗？</summary>
+            <p data-zh="可以，两者互不冲突、各开各的窗口。DSH-X 不会替换官方桌面端，也不会破坏原有数据。" data-en="Yes. Both run side by side in separate windows without replacing or modifying each other.">可以，两者互不冲突、各开各的窗口。DSH-X 不会替换官方桌面端，也不会破坏原有数据。</p>
+          </details>
+          <details class="faq-item">
+            <summary data-zh="安装包内置核心后，以后更新还要每次重下整个安装包吗？" data-en="With the bundled core, do future updates require full reinstalls?">安装包内置核心后，以后更新还要每次重下整个安装包吗？</summary>
+            <p data-zh="不需要。安装包内置核心让新装与离线环境打开即用；后续只有界面/核心代码更新而外壳无改动时，已安装的用户只通过 npm 自动更新约 12 MB 的轻量核心包。只有外壳或 Electron 升级时才会提示更新安装包，且不再同时弹两层更新。" data-en="No. The bundled core lets fresh installs launch offline immediately. Future core-only releases update automatically via a ~12 MB npm package; full installer updates appear only when the shell or Electron changes, with single-layer prompts.">不需要。安装包内置核心让新装与离线环境打开即用；后续只有界面/核心代码更新而外壳无改动时，已安装的用户只通过 npm 自动更新约 12 MB 的轻量核心包。只有外壳或 Electron 升级时才会提示更新安装包，且不再同时弹两层更新。</p>
+          </details>
+          <details class="faq-item">
+            <summary data-zh="使用国内镜像源安装刚发布的新版 DSH 报错怎么办？" data-en="What if the npm mirror lags behind a brand-new DSH release?">使用国内镜像源安装刚发布的新版 DSH 报错怎么办？</summary>
+            <p data-zh="DSH-X 已内置镜像源未同步自动回退机制：当 npmmirror 尚未同步新版本或其传递依赖而返回 notarget / 404 时，会自动回退官方 npm 源重试，无需手动切换设置。" data-en="DSH-X automatically detects mirror sync-lag errors (notarget / 404) on new versions, transitive dependencies, plugins, and core packages, and retries via the official npm registry.">DSH-X 已内置镜像源未同步自动回退机制：当 npmmirror 尚未同步新版本或其传递依赖而返回 notarget / 404 时，会自动回退官方 npm 源重试，无需手动切换设置。</p>
+          </details>
+          <details class="faq-item">
+            <summary data-zh="DSH-X 是 DeepSeek 官方产品吗？" data-en="Is DSH-X an official DeepSeek product?">DSH-X 是 DeepSeek 官方产品吗？</summary>
+            <p data-zh="不是。DSH-X 是社区开源项目，与 DeepSeek 无隶属或背书关系；但它不重做 DSH 页面，启动后打开的仍是 DeepSeek 官方原版 DSH Web 界面。" data-en="No. DSH-X is an independent community open-source project not affiliated with or endorsed by DeepSeek, and it always opens the official untouched DSH Web UI.">不是。DSH-X 是社区开源项目，与 DeepSeek 无隶属或背书关系；但它不重做 DSH 页面，启动后打开的仍是 DeepSeek 官方原版 DSH Web 界面。</p>
+          </details>
+        </div>
+      </div>
+    </section>
+
+    <!-- 收尾 CTA 卡片 -->
+    <section class="section">
+      <div class="container">
+        <div class="closing-card reveal">
+          <img class="closing-mascot" src="./mascot/preview-classic.png" alt="DSH-X" width="108" height="108" />
+          <h2 data-zh="让每次启动都更顺手" data-en="Launch DSH, your way">让每次启动都更顺手</h2>
+          <p data-zh="桌面安装包内置核心，装完即用；多实例、远端互联与手机访问全部开源免费。" data-en="Bundled core for instant launch, parallel instances, unified remote control, and mobile access — all open source.">桌面安装包内置核心，装完即用；多实例、远端互联与手机访问全部开源免费。</p>
+          <div class="closing-actions">
+            <a class="btn-primary" href="#get">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m0 0-4-4m4 4 4-4M5 19h14"/></svg>
+              <span data-zh="下载 DSH-X" data-en="Download DSH-X">下载 DSH-X</span>
+            </a>
+            <a class="btn-secondary" href="https://github.com/yyh-001/DSH-X" target="_blank" rel="noopener">
+              <span data-zh="在 GitHub 上查看" data-en="View on GitHub">在 GitHub 上查看</span>
+            </a>
+          </div>
+        </div>
+      </div>
+    </section>
   </main>
-  <section class="wrap features" aria-label="DSH-X 功能">
-    <article class="feature"><span class="feature-number">01 / LAUNCH ENTRIES</span><h2 data-zh="启动项与多实例" data-en="Launch entries & instances">启动项与多实例</h2><p data-zh="为启动项选择目录、环境、版本与端口。同一版本的不同环境也能同时运行。" data-en="Choose a home directory, profile, version and port per entry. Run different profiles of the same version together.">为启动项选择目录、环境、版本与端口。同一版本的不同环境也能同时运行。</p></article>
-    <article class="feature"><span class="feature-number">02 / PLUGINS · MODPACKS</span><h2 data-zh="插件按环境管理" data-en="Plugins by environment">插件按环境管理</h2><p data-zh="单独开关与更新插件，从市场导入整合包。默认装进当前环境，确认前可查看变更、切换目标。" data-en="Toggle and update plugins, or import a modpack from the market. Review changes and choose the target profile before installing.">单独开关与更新插件，从市场导入整合包。默认装进当前环境，确认前可查看变更、切换目标。</p></article>
-    <article class="feature"><span class="feature-number">03 / MCP · SKILLS</span><h2 data-zh="MCP 与技能" data-en="MCP & skills">MCP 与技能</h2><p data-zh="配置 MCP 服务器，导入、管理与开关技能，让常用能力随时可用。" data-en="Configure MCP servers and import, manage and toggle skills to keep your tools close at hand.">配置 MCP 服务器，导入、管理与开关技能，让常用能力随时可用。</p></article>
-    <article class="feature"><span class="feature-number">04 / ORIGINAL WEB</span><h2 data-zh="熟悉的 DSH，随你打开" data-en="DSH, opened your way">熟悉的 DSH，随你打开</h2><p data-zh="选择浏览器标签页、浏览器独立窗口或桌面窗口。原版 DSH Web 不变，启动器提供深浅主题与大肥鱼。" data-en="Choose a browser tab, standalone browser window or desktop window. Enjoy the original DSH Web UI, with light and dark launcher themes and the Big Fish.">选择浏览器标签页、浏览器独立窗口或桌面窗口。原版 DSH Web 不变，启动器提供深浅主题与大肥鱼。</p></article>
-  </section>
-  <!-- 「有官方桌面端为啥还要启动器」被问得最多，正面回答一次，省得每个新人都自己猜 -->
-  <section class="wrap faq" aria-labelledby="faq-heading">
-    <h2 class="faq-heading" id="faq-heading"><span class="faq-kicker">FAQ</span><span data-zh="常见问题" data-en="Frequently asked questions">常见问题</span></h2>
-    <div class="faq-list">
-      <details class="faq-item">
-        <summary data-zh="有了官方桌面端，为什么还要启动器？" data-en="The official desktop app exists — why a launcher?">有了官方桌面端，为什么还要启动器？</summary>
-        <p data-zh="官方桌面端是一份打包好的 DSH，稳定、开箱即用。DSH-X 管的是另一层：装哪个版本、同时跑几个环境、插件与整合包怎么管、启动坏了怎么退。界面不另做。" data-en="The official app is one packaged DSH — stable and ready to use. DSH-X handles a different layer: which version to install, how many environments run at once, how plugins and modpacks are managed, and how to roll back when a launch breaks. It does not rebuild the UI.">官方桌面端是一份打包好的 DSH，稳定、开箱即用。DSH-X 管的是另一层：装哪个版本、同时跑几个环境、插件与整合包怎么管、启动坏了怎么退。界面不另做。</p>
-      </details>
-      <details class="faq-item">
-        <summary data-zh="两个都装会冲突吗？" data-en="Can I install both?">两个都装会冲突吗？</summary>
-        <p data-zh="不会，可以同时装、各开各的窗口。DSH-X 只是把你本机安装的 DSH 版本启动起来，不替换官方桌面端。" data-en="Yes. They can be installed side by side, each in its own window. DSH-X only starts the DSH versions already installed on your machine; it does not replace the official app.">不会，可以同时装、各开各的窗口。DSH-X 只是把你本机安装的 DSH 版本启动起来，不替换官方桌面端。</p>
-      </details>
-      <details class="faq-item">
-        <summary data-zh="什么时候其实不需要 DSH-X？" data-en="When don't I need DSH-X?">什么时候其实不需要 DSH-X？</summary>
-        <p data-zh="只用最新版、只开一个环境、不折腾插件的话，官方桌面端就够了。需要多版本并存、多环境并行、整合包市场、启动失败回滚或手机访问时，再用启动器。" data-en="If you only use the latest version, keep one environment and don't tinker with plugins, the official desktop app is enough. Reach for the launcher when you need side-by-side versions, parallel environments, the modpack market, rollback after a failed launch, or phone access.">只用最新版、只开一个环境、不折腾插件的话，官方桌面端就够了。需要多版本并存、多环境并行、整合包市场、启动失败回滚或手机访问时，再用启动器。</p>
-      </details>
-      <details class="faq-item">
-        <summary data-zh="打开的界面是官方原版吗？" data-en="Is the UI the original DSH Web?">打开的界面是官方原版吗？</summary>
-        <p data-zh="是。DSH-X 不重做 DSH 的 Web 页面，启动后看到的就是官方原版界面；它负责的是启动之前和之外的事。DSH-X 是社区开源项目，不是 DeepSeek 官方产品。" data-en="Yes. DSH-X doesn't rebuild DSH's pages — you land on the original Web UI. It takes care of everything before and around the launch. DSH-X is a community open-source project, not an official DeepSeek product.">是。DSH-X 不重做 DSH 的 Web 页面，启动后看到的就是官方原版界面；它负责的是启动之前和之外的事。DSH-X 是社区开源项目，不是 DeepSeek 官方产品。</p>
-      </details>
+
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-grid">
+        <div class="footer-brand">
+          <a class="brand" href="#top" aria-label="DSH-X">
+            <img src="./icon-app.png" alt="" />
+            <span class="brand-name">DSH-X</span>
+          </a>
+          <p data-zh="DSH-X 是社区开源项目，并非 DeepSeek 官方产品，与 DeepSeek 无隶属或背书关系。" data-en="DSH-X is an independent community open-source project, not an official DeepSeek product and not affiliated with or endorsed by DeepSeek.">DSH-X 是社区开源项目，并非 DeepSeek 官方产品，与 DeepSeek 无隶属或背书关系。</p>
+        </div>
+        <div class="footer-col">
+          <a href="#features" data-zh="功能特性" data-en="Features">功能特性</a>
+          <a href="#get" data-zh="下载安装" data-en="Download">下载安装</a>
+          <a href="#customize" data-zh="外观与看板娘" data-en="Themes &amp; Mascots">外观与看板娘</a>
+          <a href="#faq" data-zh="常见问题" data-en="FAQ">常见问题</a>
+        </div>
+        <div class="footer-col">
+          <a href="https://github.com/yyh-001/DSH-X" target="_blank" rel="noopener">GitHub</a>
+          <a href="https://github.com/yyh-001/DSH-X/releases" target="_blank" rel="noopener" data-zh="所有版本" data-en="All Releases">所有版本</a>
+          <a href="https://qm.qq.com/q/7AD2g70HqS" target="_blank" rel="noopener" data-zh="QQ 交流群" data-en="QQ Group">QQ 交流群</a>
+          <a href="https://space.bilibili.com/32214737" target="_blank" rel="noopener" data-zh="哔哩哔哩" data-en="Bilibili">哔哩哔哩</a>
+        </div>
+      </div>
+      <div class="footer-bottom">
+        <span>© DSH-X · MIT License</span>
+        <a href="https://github.com/yyh-001/DSH-X/issues" target="_blank" rel="noopener" data-zh="问题反馈与建议" data-en="Report an Issue">问题反馈与建议</a>
+      </div>
     </div>
-  </section>
-  <footer class="wrap site-footer"><span>© DSH-X · Community open source project</span><a href="https://github.com/yyh-001/DSH-X/releases/latest" data-zh="查看全部版本与下载" data-en="All releases and downloads">查看全部版本与下载</a></footer>
-  <script defer src="./water.js"></script>
+  </footer>
+
   <script>
-    // ---- 中英切换：文案写在 data-zh / data-en 上，带数字的句子靠变量重渲染 ----
+    // ---- 顶栏滚动底线 & 轻入场动画 ----
+    const siteNav = document.getElementById('siteNav')
+    const syncNavScroll = () => siteNav.classList.toggle('is-scrolled', window.scrollY > 8)
+    window.addEventListener('scroll', syncNavScroll, { passive: true })
+    syncNavScroll()
+
+    if ('IntersectionObserver' in window) {
+      const io = new IntersectionObserver((entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting) {
+            entry.target.classList.add('is-in')
+            io.unobserve(entry.target)
+          }
+        }
+      }, { threshold: 0.08, rootMargin: '0px 0px -32px 0px' })
+      for (const el of document.querySelectorAll('.reveal')) io.observe(el)
+    } else {
+      for (const el of document.querySelectorAll('.reveal')) el.classList.add('is-in')
+    }
+
+    // ---- 中英切换与明暗主题 ----
     const LANG_KEY = 'dsh-x-lang'
     const THEME_KEY = 'dsh-x-theme'
     let lang = localStorage.getItem(LANG_KEY) === 'en' ? 'en' : 'zh'
     let starCount = null
     let downloadCount = null
+    let activeShot = 'home'
+    let activeDemoDevice = 'local'
+    let activeChannel = 'stable'
 
     const STRINGS = {
       title: {
@@ -150,12 +650,84 @@
       },
       downloads: { zh: '已有 <b>{n}</b> 次下载', en: '<b>{n}</b> downloads' },
       starsLabel: { zh: 'GitHub 仓库，{n} stars', en: 'GitHub repository, {n} stars' },
+      copied: { zh: '已复制', en: 'Copied' },
+      copyPkg: { zh: '复制包名', en: 'Copy' },
+    }
+
+    const SHOT_META = {
+      home: {
+        file: (dark, en) => `./screenshots/landing-shot-${dark ? 'dark-mode' : 'home'}${en ? '-en' : ''}.jpg`,
+        zh: '启动项主页 · 多实例一键拉起，点击右上角可随时切换明暗主题预览',
+        en: 'Launcher Home · Launch parallel environments in one click; toggle light/dark in the header',
+      },
+      remote: {
+        file: (dark, en) => `./screenshots/screenshot-remote${dark ? '-dark' : ''}${en ? '-en' : ''}.jpg`,
+        zh: '远程与手机访问 · 一键扫码配对与 Cloudflare 穿透，随时随地管理本机实例',
+        en: 'Remote & Mobile Access · One-scan QR pairing with Cloudflare Tunnel for anywhere control',
+      },
+      market: {
+        file: (dark, en) => `./screenshots/screenshot-market${dark ? '-dark' : ''}${en ? '-en' : ''}.jpg`,
+        zh: '插件与技能市场 · 精选列表、市场搜索与 .dspack 整合包一键安装',
+        en: 'Plugin & Skills Market · Curated listings, search, and one-click .dspack installation',
+      },
+      mobile: {
+        file: (dark, en) => `./screenshots/screenshot-mobile${dark ? '-dark' : ''}${en ? '-en' : ''}.jpg`,
+        zh: '手机控制台与 Android 原生 App · 局域网/公网自动测速选路、实时日志与悬浮球',
+        en: 'Mobile Console & Native Android App · Auto LAN/tunnel routing, live logs, and floating ball',
+      },
+      settings: {
+        file: (dark, en) => `./screenshots/screenshot-settings${dark ? '-dark' : ''}${en ? '-en' : ''}.jpg`,
+        zh: '外观与系统设置 · 多主题配色、字体预设、看板娘与桌面增强一键配置',
+        en: 'Settings & Appearance · Multi-theme palettes, font presets, mascots, and desktop controls',
+      },
+    }
+
+    const DEMO_DEVICES = {
+      local: {
+        latency: { zh: '本机直连 · 1ms', en: 'Local · 1ms' },
+        footer: { zh: '可一键把本机实例导出或直接推送到 WSL / SSH 远端设备', en: 'Export or push any local environment directly to WSL / SSH remotes' },
+        items: [
+          { name: 'DSH-X', sub: '0.2.3 · web · ~/.dsh', tag: { zh: '运行中', en: 'Running' }, green: true, extra: { zh: '12 插件', en: '12 plugins' } },
+          { name: 'ds-bot', sub: '0.2.3 · dsbot · ~/.dsh-bot', tag: { zh: '运行中', en: 'Running' }, green: true, extra: { zh: '6 MCP', en: '6 MCP' } },
+          { name: 'Research Lab', sub: '0.2.3 · research · D:\\dsh-lab', tag: { zh: '就绪', en: 'Ready' }, green: false, extra: { zh: '8 技能', en: '8 skills' } },
+        ],
+      },
+      wsl: {
+        latency: { zh: 'WSL 隧道在线 · 4ms', en: 'WSL Online · 4ms' },
+        footer: { zh: '已切换到 WSL · Ubuntu 作用域，新建/编辑实例与会话清理实时同步到远端', en: 'Scoped to WSL · Ubuntu — creating instances & cleaning sessions operate directly on WSL' },
+        items: [
+          { name: 'Ubuntu Dev', sub: '0.2.3 · web · wsl://Ubuntu/~/.dsh', tag: { zh: '核心运行中', en: 'Core Live' }, green: true, extra: { zh: '9 插件', en: '9 plugins' } },
+          { name: 'CI Sandbox', sub: '0.2.2 · headless · wsl://Ubuntu/~/.dsh-ci', tag: { zh: '待机', en: 'Standby' }, green: false, extra: { zh: '14 会话', en: '14 sessions' } },
+        ],
+      },
+      ssh: {
+        latency: { zh: 'SSH 已连接 · 18ms', en: 'SSH Connected · 18ms' },
+        footer: { zh: '已切换到 SSH 生产主机作用域，支持从远端拉取 .dspack 到本机复现', en: 'Scoped to SSH host — pull remote .dspack environments locally in one click' },
+        items: [
+          { name: 'Prod Agent', sub: '0.2.3 · web · root@10.0.0.8:22', tag: { zh: '运行中', en: 'Running' }, green: true, extra: { zh: '自动守护', en: 'Guarded' } },
+          { name: 'Nightly Worker', sub: '0.2.3 · acp · root@10.0.0.8:22', tag: { zh: '运行中', en: 'Running' }, green: true, extra: { zh: '32 会话', en: '32 sessions' } },
+        ],
+      },
+    }
+
+    const PG_THEMES = {
+      ocean: { bg: 'radial-gradient(ellipse at 25% 12%, #f1fbff, #d4e8fb)', card: 'rgba(255,255,255,.94)', text: '#17243b', line: 'rgba(56,100,245,.12)', accent: '#3864f5', soft: 'rgba(56,100,245,.11)', playInk: '#ffffff' },
+      sand: { bg: 'radial-gradient(ellipse at 25% 12%, #fbf6ec, #ede1cb)', card: 'rgba(255,252,246,.95)', text: '#2e2418', line: 'rgba(180,83,9,.14)', accent: '#b45309', soft: 'rgba(180,83,9,.11)', playInk: '#ffffff' },
+      forest: { bg: 'radial-gradient(ellipse at 25% 12%, #132820, #0a1511)', card: 'rgba(20,38,31,.94)', text: '#e7f5ee', line: 'rgba(52,211,153,.16)', accent: '#10b981', soft: 'rgba(16,185,129,.15)', playInk: '#062016' },
+      obsidian: { bg: 'radial-gradient(ellipse at 25% 12%, #242733, #13151c)', card: 'rgba(28,31,41,.94)', text: '#f3f4f8', line: 'rgba(255,255,255,.1)', accent: '#638cff', soft: 'rgba(99,140,255,.16)', playInk: '#ffffff' },
+      sakura: { bg: 'radial-gradient(ellipse at 25% 12%, #fff3f8, #f7dbe8)', card: 'rgba(255,255,255,.94)', text: '#351c29', line: 'rgba(219,39,119,.13)', accent: '#db2777', soft: 'rgba(219,39,119,.1)', playInk: '#ffffff' },
+      mono: { bg: 'radial-gradient(ellipse at 25% 12%, #fafafa, #e5e7eb)', card: 'rgba(255,255,255,.96)', text: '#111318', line: 'rgba(17,19,24,.1)', accent: '#18181b', soft: 'rgba(24,24,27,.08)', playInk: '#ffffff' },
     }
 
     function t(key, vars = {}) {
       let text = STRINGS[key][lang]
       for (const [name, value] of Object.entries(vars)) text = text.replace(`{${name}}`, value)
       return text
+    }
+
+    function fmtStars(n) {
+      if (n >= 1000) return (n / 1000).toFixed(1).replace(/\.0$/, '') + 'K'
+      return String(n)
     }
 
     function renderStars() {
@@ -172,21 +744,40 @@
       chip.hidden = false
     }
 
-    function applyLang(next) {
-      lang = next === 'en' ? 'en' : 'zh'
-      localStorage.setItem(LANG_KEY, lang)
-      for (const el of document.querySelectorAll('[data-zh]')) {
-        el.textContent = (lang === 'en' ? el.dataset.en : el.dataset.zh) || el.dataset.zh
+    function paintShowcase() {
+      const dark = document.documentElement.dataset.colorScheme === 'dark'
+      const en = lang === 'en'
+      const meta = SHOT_META[activeShot] || SHOT_META.home
+      const shot = document.getElementById('productShot')
+      const cap = document.getElementById('shotCaption')
+      if (shot) {
+        shot.src = meta.file(dark, en)
+        shot.alt = en ? meta.en : meta.zh
       }
-      document.documentElement.lang = lang === 'en' ? 'en' : 'zh-CN'
-      document.title = t('title')
-      document.getElementById('lang-label').textContent = lang === 'en' ? '中文' : 'EN'
-      updateThemeLabel()
-      renderStars()
-      renderDownloads()
+      if (cap) cap.textContent = en ? meta.en : meta.zh
     }
 
-    document.getElementById('lang').onclick = () => applyLang(lang === 'en' ? 'zh' : 'en')
+    function renderRemoteDemo() {
+      const spec = DEMO_DEVICES[activeDemoDevice] || DEMO_DEVICES.local
+      const list = document.getElementById('demoRemoteList')
+      const lat = document.getElementById('demoLatency')
+      const foot = document.getElementById('demoRemoteFooter')
+      if (lat) lat.textContent = spec.latency[lang]
+      if (foot) foot.firstElementChild.textContent = spec.footer[lang]
+      if (!list) return
+      list.innerHTML = spec.items.map((item) => `
+        <div class="remote-row">
+          <div class="remote-row-main">
+            <div class="remote-row-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9h10M7 13h6"/></svg></div>
+            <div class="remote-row-text"><strong>${item.name}</strong><small>${item.sub}</small></div>
+          </div>
+          <div class="remote-row-tags">
+            <span class="mini-tag">${item.extra[lang]}</span>
+            <span class="mini-tag${item.green ? ' is-green' : ''}">${item.tag[lang]}</span>
+          </div>
+        </div>
+      `).join('')
+    }
 
     function updateThemeLabel() {
       const dark = document.documentElement.dataset.colorScheme === 'dark'
@@ -196,12 +787,26 @@
       const button = document.getElementById('theme')
       button.setAttribute('aria-label', label)
       button.title = label
-      const suffix = lang === 'en' ? '-en' : ''
-      const shot = document.getElementById('productShot')
-      shot.src = `./screenshots/landing-shot-${dark ? 'dark-mode' : 'home'}${suffix}.jpg`
-      shot.alt = lang === 'en' ? 'DSH-X launch entries' : 'DSH-X 启动项主页'
+      paintShowcase()
     }
 
+    function applyLang(next) {
+      lang = next === 'en' ? 'en' : 'zh'
+      localStorage.setItem(LANG_KEY, lang)
+      for (const el of document.querySelectorAll('[data-zh]')) {
+        el.textContent = (lang === 'en' ? el.dataset.en : el.dataset.zh) || el.dataset.zh
+      }
+      document.documentElement.lang = lang === 'en' ? 'en' : 'zh-CN'
+      document.title = t('title')
+      document.getElementById('lang-label').textContent = lang === 'en' ? '简体中文' : 'EN'
+      updateThemeLabel()
+      renderStars()
+      renderDownloads()
+      renderRemoteDemo()
+      paintLinks()
+    }
+
+    document.getElementById('lang').onclick = () => applyLang(lang === 'en' ? 'zh' : 'en')
     document.getElementById('theme').onclick = () => {
       const next = document.documentElement.dataset.colorScheme === 'dark' ? 'light' : 'dark'
       document.documentElement.dataset.colorScheme = next
@@ -209,14 +814,80 @@
       updateThemeLabel()
     }
 
-    function fmtStars(n) {
-      if (n >= 1000) {
-        const k = n / 1000
-        return (k >= 10 ? k.toFixed(1) : k.toFixed(1)).replace(/\.0$/, "") + "K"
-      }
-      return String(n)
+    // 实拍场景切换
+    for (const tab of document.querySelectorAll('[data-shot]')) {
+      tab.addEventListener('click', () => {
+        activeShot = tab.dataset.shot
+        for (const other of document.querySelectorAll('[data-shot]')) {
+          const on = other === tab
+          other.classList.toggle('is-active', on)
+          other.setAttribute('aria-selected', String(on))
+        }
+        paintShowcase()
+      })
     }
-    fetch("https://api.github.com/repos/yyh-001/DSH-X")
+
+    // 互联互通设备作用域演示切换
+    for (const pill of document.querySelectorAll('[data-demo-device]')) {
+      pill.addEventListener('click', () => {
+        activeDemoDevice = pill.dataset.demoDevice
+        for (const other of document.querySelectorAll('[data-demo-device]')) {
+          other.classList.toggle('is-active', other === pill)
+        }
+        renderRemoteDemo()
+      })
+    }
+
+    // 外观与看板娘交互式演练场
+    function selectPlaygroundMascot(id) {
+      const img = document.getElementById('pgMascotImg')
+      if (img) img.src = `./mascot/preview-${id}.png`
+      for (const btn of document.querySelectorAll('[data-pg-mascot]')) {
+        btn.classList.toggle('is-active', btn.dataset.pgMascot === id)
+      }
+    }
+    function selectPlaygroundTheme(id) {
+      const palette = PG_THEMES[id] || PG_THEMES.ocean
+      const stage = document.getElementById('playgroundStage')
+      if (stage) {
+        stage.style.setProperty('--pg-bg', palette.bg)
+        stage.style.setProperty('--pg-card', palette.card)
+        stage.style.setProperty('--pg-text', palette.text)
+        stage.style.setProperty('--pg-line', palette.line)
+        stage.style.setProperty('--pg-accent', palette.accent)
+        stage.style.setProperty('--pg-soft', palette.soft)
+        stage.style.setProperty('--pg-play-ink', palette.playInk)
+      }
+      for (const btn of document.querySelectorAll('[data-pg-theme]')) {
+        btn.classList.toggle('is-active', btn.dataset.pgTheme === id)
+      }
+    }
+    for (const btn of document.querySelectorAll('[data-pg-mascot]')) {
+      btn.addEventListener('click', () => selectPlaygroundMascot(btn.dataset.pgMascot))
+    }
+    for (const btn of document.querySelectorAll('[data-pg-theme]')) {
+      btn.addEventListener('click', () => selectPlaygroundTheme(btn.dataset.pgTheme))
+    }
+    for (const orbitLink of document.querySelectorAll('[data-pick-mascot]')) {
+      orbitLink.addEventListener('click', () => selectPlaygroundMascot(orbitLink.dataset.pickMascot))
+    }
+
+    // 复制核心包名
+    const copyBtn = document.getElementById('copyCorePkg')
+    if (copyBtn) {
+      copyBtn.addEventListener('click', () => {
+        const text = copyBtn.dataset.copy || 'dsh-x-core'
+        const label = copyBtn.querySelector('span')
+        navigator.clipboard?.writeText(text).catch(() => {})
+        if (label) {
+          label.textContent = t('copied')
+          setTimeout(() => { label.textContent = t('copyPkg') }, 1400)
+        }
+      })
+    }
+
+    // ---- GitHub Stars 与全平台资产自动匹配 ----
+    fetch('https://api.github.com/repos/yyh-001/DSH-X')
       .then((r) => r.ok ? r.json() : null)
       .then((repo) => {
         if (!repo) return
@@ -224,123 +895,117 @@
         renderStars()
       })
       .catch(() => {})
-    // 一次拿整份 release 列表，三件事一起做：下载次数、版本下拉、给当前平台挑资产。
-    // 原来这里请求两次（?per_page=100 数下载量 + /latest 取资产），合成一次省一个 round trip。
-    // 下载次数要累加最近 30 个 release：0.1.27 起是 DSH-X-<版本>-<平台>-<架构>.*，
-    // 更早的是 DSH-Setup-*.exe / x86_64 / amd64 那套，两种都算。
-    const INSTALLER = /^DSH-X-.*\.(?:exe|dmg|AppImage|deb)$|^DSH-Setup(?:-.*)?\.exe$/
-    const RELEASES_PAGE = "https://github.com/yyh-001/DSH-X/releases/latest"
 
-    // 系统默认值：优先 UA-CH 的 platform，其次 navigator.platform；认不出来就当 Windows
+    const INSTALLER = /^DSH-X-.*\.(?:exe|dmg|AppImage|deb|apk)$|^DSH-Setup(?:-.*)?\.exe$/
+    const RELEASES_PAGE = 'https://github.com/yyh-001/DSH-X/releases/latest'
+
+    // Android UA 带 Linux 字样，必须在 Linux 之前判定
     const guessOS = (() => {
-      const p = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || navigator.userAgent || ""
-      if (/win/i.test(p)) return "win"
-      if (/mac/i.test(p)) return "mac"
-      if (/linux|x11/i.test(p)) return "linux"
-      return "win"
+      const p = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || ''
+      const ua = navigator.userAgent || ''
+      if (/android/i.test(p) || /android/i.test(ua)) return 'android'
+      if (/win/i.test(p)) return 'win'
+      if (/mac/i.test(p)) return 'mac'
+      if (/linux|x11/i.test(p) || /linux|x11/i.test(ua)) return 'linux'
+      return 'win'
     })()
 
-    // 按浏览器预选：系统匹配的那个按钮用实心，其余描边。
-    // mac / Linux 现在整块是下拉按钮，实心要打在 .split-trigger 上，不是 <a>。
-    if (guessOS) {
-      const current = guessOS === "win"
-        ? document.getElementById("download")
-        : document.querySelector(`#${guessOS === "mac" ? "macSplit" : "linuxSplit"} .split-trigger`)
-      if (current) {
-        for (const el of document.querySelectorAll(".cta .btn")) el.classList.replace("btn-go", "btn-alt")
-        current.classList.replace("btn-alt", "btn-go")
-      }
+    const isLinuxArm64 = guessOS === 'linux' && /arm64|aarch64/i.test((navigator.platform || '') + ' ' + (navigator.userAgent || ''))
+
+    // 自动高亮当前访问平台对应的下载卡片（类似 dsbot.app 蓝框主卡）
+    const activeCard = document.querySelector(`[data-os-card="${guessOS}"]`)
+    if (activeCard) activeCard.classList.add('is-current')
+    const activeBadge = document.querySelector(`[data-os-badge="${guessOS}"]`)
+    if (activeBadge) activeBadge.hidden = false
+    if (isLinuxArm64) {
+      const armMeta = document.getElementById('linuxArmMeta')
+      if (armMeta) armMeta.dataset.match = 'true'
     }
 
     const assetOf = {
       // Windows 优先新命名；旧版本（≤0.1.26）的 DSH-Setup-<版本>.exe 和 0.1.18 兼容桥继续兜底
       win: (as) => as.find((a) => /^DSH-X-.*-win-x64\.exe$/.test(a.name))
         || as.find((a) => /^DSH-Setup-\d.*\.exe$/.test(a.name))
-        || as.find((a) => a.name === "DSH-Setup.exe"),
-      // mac 的两种命名都带 -arm64 / -x64 后缀：新名字是 DSH-X-<版本>-mac-<架构>.dmg，
-      // 旧名字是 DSH-X-<版本>-<架构>.dmg
+        || as.find((a) => a.name === 'DSH-Setup.exe'),
+      // mac 的两种命名都带 -arm64 / -x64 后缀
       macArm: (as) => as.find((a) => /^DSH-X-.*-arm64\.dmg$/.test(a.name)),
       macX64: (as) => as.find((a) => /^DSH-X-.*-x64\.dmg$/.test(a.name)),
-      // Linux 同一版有 x64 和 arm64 两份，按钮是给 x64 的：钉死 x64，
-      // 只认后缀会按资产顺序随机拿到 arm64 包。x86_64 / amd64 是 ≤0.1.26 的旧写法。
+      // Linux 主按钮固定 x64，防止 arm64 资产排在前面时误配给 x64 用户
       appImage: (as) => as.find((a) => /-linux-x64\.AppImage$/.test(a.name))
         || as.find((a) => /-x86_64\.AppImage$/.test(a.name)),
       deb: (as) => as.find((a) => /-linux-x64\.deb$/.test(a.name))
         || as.find((a) => /-amd64\.deb$/.test(a.name)),
+      // Linux arm64 独立直链槽位
+      appImageArm64: (as) => as.find((a) => /-linux-arm64\.AppImage$/.test(a.name))
+        || as.find((a) => /-arm64\.AppImage$/.test(a.name)),
+      debArm64: (as) => as.find((a) => /-linux-arm64\.deb$/.test(a.name))
+        || as.find((a) => /-arm64\.deb$/.test(a.name)),
+      // Android 签名包：DSH-X-<版本>-android.apk
+      android: (as) => as.find((a) => /^DSH-X-.*-android\.apk$/i.test(a.name)),
     }
 
+    let stableRelease = null
+    let rcRelease = null
     let currentRelease = null
+    let androidRelease = null
 
-    function closeMenus(except) {
-      for (const root of document.querySelectorAll(".split")) {
-        if (root === except) continue
-        root.dataset.open = "false"
-        root.querySelector(".split-trigger").setAttribute("aria-expanded", "false")
-      }
+    function pickReleaseWithAsset(usable, preferred, kind) {
+      if (preferred && assetOf[kind](preferred.assets || [])) return preferred
+      const sameTrack = usable.find((rel) => Boolean(rel.prerelease) === Boolean(preferred?.prerelease) && assetOf[kind](rel.assets || []))
+      return sameTrack || usable.find((rel) => assetOf[kind](rel.assets || [])) || null
     }
 
-    /** 整块按钮就是下拉：点哪里都展开，点菜单项直接下载并收起。 */
-    function setupSplit(rootId) {
-      const root = document.getElementById(rootId)
-      if (!root) return
-      const trigger = root.querySelector(".split-trigger")
-      const menu = root.querySelector(".split-menu")
-      if (!trigger || !menu) return
-      trigger.addEventListener("click", () => {
-        const open = root.dataset.open !== "true"
-        closeMenus(root)
-        root.dataset.open = String(open)
-        trigger.setAttribute("aria-expanded", String(open))
-      })
-      for (const link of menu.querySelectorAll("a")) {
-        link.addEventListener("click", () => {
-          root.dataset.open = "false"
-          trigger.setAttribute("aria-expanded", "false")
-        })
-      }
-    }
-
-    /**
-     * 按钮和菜单项的 href：拿到 release 列表就换成那一版的资产，拿不到就**保留 HTML 里写死的那份**。
-     * GitHub API 未认证 60 次/小时/IP，用完时兜底链接仍然要能用：Windows 走稳定的
-     * DSH-Setup.exe 兼容桥（直接下安装包），mac / Linux 的资产名带版本和架构、没有稳定直链，
-     * 只能退回发布页自己挑——比写死一个旧版本号、悄悄让用户下到几版之前的包要诚实。
-     */
     function paintLinks() {
-      if (!currentRelease) return
-      const as = currentRelease.assets || []
-      const fallback = currentRelease.html_url || RELEASES_PAGE
+      const target = activeChannel === 'rc' && rcRelease ? rcRelease : (stableRelease || currentRelease)
+      if (!target) return
+      const as = target.assets || []
+      const fallback = target.html_url || RELEASES_PAGE
       const set = (el, kind) => {
         if (!el) return
         const asset = assetOf[kind](as)
         el.href = (asset && asset.browser_download_url) || fallback
       }
-      set(document.getElementById("download"), "win")
-      const mac = document.querySelectorAll("#macSplit .split-menu a")
-      set(mac[0], "macArm")
-      set(mac[1], "macX64")
-      const linux = document.querySelectorAll("#linuxSplit .split-menu a")
-      set(linux[0], "appImage")
-      set(linux[1], "deb")
-      const ver = document.getElementById("ver")
+      set(document.getElementById('download'), 'win')
+      const mac = document.querySelectorAll('#macSplit .split-menu a')
+      set(mac[0], 'macArm')
+      set(mac[1], 'macX64')
+      const linux = document.querySelectorAll('#linuxSplit .split-menu a')
+      set(linux[0], 'appImage')
+      set(linux[1], 'deb')
+      set(document.getElementById('linuxArmAppImage'), 'appImageArm64')
+      set(document.getElementById('linuxArmDeb'), 'debArm64')
+      const androidBtn = document.getElementById('downloadAndroid')
+      if (androidBtn) {
+        const apkSource = assetOf.android(as) ? target : androidRelease
+        const apkAsset = apkSource ? assetOf.android(apkSource.assets || []) : null
+        androidBtn.href = (apkAsset && apkAsset.browser_download_url)
+          || (apkSource && apkSource.html_url)
+          || fallback
+      }
+      const ver = document.getElementById('ver')
       if (ver) {
         ver.href = fallback
-        if (currentRelease.tag_name) ver.textContent = currentRelease.tag_name
+        if (target.tag_name) ver.textContent = target.tag_name
       }
+      const changelog = document.getElementById('changelogLink')
+      if (changelog) changelog.href = fallback
+      const pgVer = document.getElementById('pgVersion')
+      if (pgVer && target.tag_name) pgVer.textContent = target.tag_name.replace(/^v/, '')
     }
 
-    setupSplit("macSplit")
-    setupSplit("linuxSplit")
+    for (const btn of document.querySelectorAll('[data-channel]')) {
+      btn.addEventListener('click', () => {
+        activeChannel = btn.dataset.channel
+        for (const other of document.querySelectorAll('[data-channel]')) {
+          const on = other === btn
+          other.classList.toggle('is-active', on)
+          other.setAttribute('aria-selected', String(on))
+        }
+        paintLinks()
+      })
+    }
 
-    // 点空白处或按 Esc 收起浮层
-    document.addEventListener("click", (event) => {
-      if (!event.target.closest(".split")) closeMenus(null)
-    })
-    document.addEventListener("keydown", (event) => {
-      if (event.key === "Escape") closeMenus(null)
-    })
-
-    fetch("https://api.github.com/repos/yyh-001/DSH-X/releases?per_page=30")
+    fetch('https://api.github.com/repos/yyh-001/DSH-X/releases?per_page=30')
       .then((r) => r.ok ? r.json() : null)
       .then((list) => {
         if (!Array.isArray(list) || !list.length) return
@@ -353,16 +1018,38 @@
         }
         const usable = list.filter((rel) => !rel.draft)
         if (!usable.length) return
-        // 最新正式版：列表按时间倒序，第一个非 prerelease 的就是它
-        currentRelease = usable.find((rel) => !rel.prerelease) || usable[0]
+        // 纯核心正式版不含桌面安装包，优先选带桌面安装包资产的最新正式版
+        const hasDesktop = (rel) => Boolean(assetOf.win(rel.assets || []) || assetOf.macArm(rel.assets || []) || assetOf.appImage(rel.assets || []))
+        stableRelease = usable.find((rel) => !rel.prerelease && hasDesktop(rel)) || usable.find((rel) => !rel.prerelease) || usable[0]
+        const latestPre = usable.find((rel) => rel.prerelease && hasDesktop(rel)) || usable.find((rel) => rel.prerelease) || null
+        // 只有最新预发布排在正式版之前（更新时间更晚）时才提供 RC 通道切换
+        if (latestPre && stableRelease && usable.indexOf(latestPre) < usable.indexOf(stableRelease)) {
+          rcRelease = latestPre
+          const rcLink = document.getElementById('rcLink')
+          const rcSep = document.getElementById('rcSep')
+          const sw = document.getElementById('channelSwitch')
+          const rcBtn = document.getElementById('rcChannelBtn')
+          if (rcLink && rcSep) {
+            rcLink.href = rcRelease.html_url
+            rcLink.dataset.zh = `预览版 ${rcRelease.tag_name}`
+            rcLink.dataset.en = `Pre-release ${rcRelease.tag_name}`
+            rcLink.textContent = lang === 'en' ? rcLink.dataset.en : rcLink.dataset.zh
+            rcLink.hidden = false
+            rcSep.hidden = false
+          }
+          if (sw && rcBtn) {
+            rcBtn.dataset.zh = `预览版 (${rcRelease.tag_name})`
+            rcBtn.dataset.en = `Pre-release (${rcRelease.tag_name})`
+            rcBtn.textContent = lang === 'en' ? rcBtn.dataset.en : rcBtn.dataset.zh
+            sw.hidden = false
+          }
+        }
+        currentRelease = stableRelease
+        androidRelease = pickReleaseWithAsset(usable, currentRelease, 'android')
         paintLinks()
       })
-      .catch(() => {
-        // 拿不到列表（GitHub 未认证 60 次/小时/IP）就什么都不做：
-        // 按钮的 href 是写死在 HTML 里的，照样能下到正确的包。
-      })
+      .catch(() => {})
 
-    paintLinks()
     applyLang(lang)
   </script>
 </body>

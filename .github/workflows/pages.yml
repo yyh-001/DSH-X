@@ -11,6 +11,8 @@ on:
     branches: [master]
     paths:
       - 'docs/**'
+      # 原始看板娘设计稿（约 17.6 MB）不参与站点部署，改动它们不必重新发布
+      - '!docs/mascot-design/**'
       # 改这个文件本身也部署一次：一是让改动立刻生效，二是加进来之后第一次 push
       # 会有一版部署，避免「切换部署方式之后站点一直停在旧的一版」这种观感
       - '.github/workflows/pages.yml'
@@ -38,10 +40,18 @@ jobs:
 
       - uses: actions/configure-pages@v5
 
-      # docs/ 就是站点根目录（跟原来的 branch 部署一致，.nojekyll 也照旧生效）
+      # 组装独立发布目录并剔除 17.6 MB 的原始看板娘设计稿（docs/mascot-design/），
+      # 仓库里的设计稿原样保留；用 docs/. 确保 .nojekyll 等点文件一并带过去。
+      - name: 组装站点目录（排除 mascot-design 原始设计稿）
+        run: |
+          rm -rf _site
+          mkdir -p _site
+          cp -a docs/. _site/
+          rm -rf _site/mascot-design
+
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: docs
+          path: _site
 
       - id: deploy
         uses: actions/deploy-pages@v4
