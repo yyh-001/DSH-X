@@ -31,15 +31,55 @@ const CHANNEL_TAG = {
   [VERSION_CHANNEL.ALPHA]: 'alpha',
 }
 
+/**
+ * 核心包的 registry 候选列表：显式设置 DSH_CORE_REGISTRY 时只查它；
+ * 镜像源按「镜像优先、官方兜底」顺序查询，避免新核心包尚未同步时卡死更新。
+ */
+export function coreRegistries(source = 'official') {
+  const override = String(process.env.DSH_CORE_REGISTRY || '').trim().replace(/\/+$/, '')
+  if (override) return [override]
+  if (source === 'mirror') return [CORE_REGISTRIES.mirror, CORE_REGISTRIES.official]
+  return [CORE_REGISTRIES.official]
+}
+
 /** 测试通道可以显式指定 registry；否则按下载源在官方/镜像之间选。 */
 export function coreRegistry(source = 'official') {
-  const override = String(process.env.DSH_CORE_REGISTRY || '').trim().replace(/\/+$/, '')
-  if (override) return override
-  return CORE_REGISTRIES[source] || CORE_REGISTRIES.official
+  return coreRegistries(source)[0]
 }
 
 export function coreMetadataUrl(registry, name = CORE_PACKAGE) {
   return `${String(registry).replace(/\/+$/, '')}/${name.startsWith('@') ? name.replace('/', '%2F') : name}`
+}
+
+/** 指定版本在某个 registry 上的标准 tarball 地址（镜像 tarball 404/失败时用于换官方源重试）。 */
+export function coreTarballUrl(registry, name = CORE_PACKAGE, version = '') {
+  const base = String(registry || '').trim().replace(/\/+$/, '')
+  const pkgName = String(name || '').trim()
+  const ver = String(version || '').trim()
+  if (!base || !pkgName || !ver) return ''
+  const bare = pkgName.startsWith('@') ? pkgName.slice(pkgName.indexOf('/') + 1) : pkgName
+  return `${base}/${pkgName}/-/${bare}-${ver}.tgz`
+}
+
+function isMirrorCoreUrl(url) {
+  return /^https:\/\/(?:registry|cdn)\.npmmirror\.com\//i.test(String(url || '').trim())
+}
+
+/**
+ * 若当前核心包 tarball 来自镜像源且未设置 DSH_CORE_REGISTRY 覆盖，返回官方源的同版本 tarball 地址。
+ * 已指向官方源或非镜像源时返回空串，避免重复请求或绕开测试 registry。
+ */
+export function fallbackCoreTarballUrl(currentUrl, version, { source = 'official', registry = '', name = CORE_PACKAGE } = {}) {
+  if (String(process.env.DSH_CORE_REGISTRY || '').trim()) return ''
+  const url = String(currentUrl || '').trim()
+  const normalizedRegistry = String(registry || '').trim().replace(/\/+$/, '').toLowerCase()
+  const fromMirror = source === 'mirror'
+    || normalizedRegistry === CORE_REGISTRIES.mirror
+    || isMirrorCoreUrl(url)
+  if (!fromMirror) return ''
+  const officialUrl = coreTarballUrl(CORE_REGISTRIES.official, name, version)
+  if (!officialUrl || officialUrl === url) return ''
+  return officialUrl
 }
 
 export function coreDistTag(channel = VERSION_CHANNEL.OFFICIAL) {
@@ -99,15 +139,35 @@ export function resolveCoreRelease(metadata, channel = VERSION_CHANNEL.OFFICIAL,
   return (candidates.find(fits) || candidates[0])?.release || null
 }
 
-export async function fetchCoreMetadata({ registry = coreRegistry(), name = CORE_PACKAGE, signal } = {}) {
-  const url = coreMetadataUrl(registry, name)
-  const res = await netFetch(url, {
-    redirect: 'follow',
-    headers: { accept: 'application/json', 'user-agent': 'dsh-x' },
-    signal,
-  })
-  if (!res.ok) throw new Error(`读取 ${name} 的 npm 元数据失败：HTTP ${res.status}`)
-  return res.json()
+async function fetchCoreMetadataWithRegistry({ registry, source, name = CORE_PACKAGE, signal, fetchImpl = netFetch } = {}) {
+  const explicitRegistry = typeof registry === 'string' ? registry.trim().replace(/\/+$/, '') : ''
+  // 兼容既有单测与调用方：仅显式传了 registry 且未传 source 时，严格只查该 registry
+  const candidates = explicitRegistry && source === undefined
+    ? [explicitRegistry]
+    : coreRegistries(source)
+  let lastError = null
+  for (const base of candidates) {
+    signal?.throwIfAborted?.()
+    const url = coreMetadataUrl(base, name)
+    try {
+      const res = await fetchImpl(url, {
+        redirect: 'follow',
+        headers: { accept: 'application/json', 'user-agent': 'dsh-x' },
+        signal,
+      })
+      if (!res.ok) throw new Error(`读取 ${name} 的 npm 元数据失败：HTTP ${res.status}`)
+      return { metadata: await res.json(), registry: base }
+    } catch (error) {
+      if (signal?.aborted) throw error
+      lastError = error
+    }
+  }
+  throw lastError || new Error(`读取 ${name} 的 npm 元数据失败：没有可用的 registry`)
+}
+
+export async function fetchCoreMetadata(options = {}) {
+  const { metadata } = await fetchCoreMetadataWithRegistry(options)
+  return metadata
 }
 
 /**
@@ -115,11 +175,11 @@ export async function fetchCoreMetadata({ registry = coreRegistry(), name = CORE
  * 传了 `electron` 时优先给兼容当前外壳的版本；只有不兼容的更新时照样返回，
  * 由调用方按 release.electron 提示更新外壳。挑法和首启的 pickCoreRelease 对齐，两条路给的版本不打架。
  */
-export async function checkCoreUpdate({ current, source = 'official', channel = VERSION_CHANNEL.OFFICIAL, electron = '', signal } = {}) {
-  const metadata = await fetchCoreMetadata({ registry: coreRegistry(source), signal })
+export async function checkCoreUpdate({ current, source = 'official', channel = VERSION_CHANNEL.OFFICIAL, electron = '', signal, fetchImpl } = {}) {
+  const { metadata, registry } = await fetchCoreMetadataWithRegistry({ source, signal, fetchImpl })
   const cur = parseVer(current)
   const release = cur ? resolveCoreRelease(metadata, channel, { current, electron }) : null
-  if (release) return { available: true, current, latest: release.version, release }
+  if (release) return { available: true, current, latest: release.version, release: { ...release, registry } }
   // 没有更新时 latest 仍报通道里的最高版本，页面拿它显示「已是最新」
   const head = resolveCoreRelease(metadata, channel, { electron })
   return { available: false, current, latest: head?.version || '' }
@@ -129,8 +189,8 @@ export async function checkCoreUpdate({ current, source = 'official', channel = 
  * 一次元数据查询里看多个通道，取高于当前版本里最高的那个（「接受预览版」开关用）。
  * 只查一次 registry：三个 dist-tag 在同一份文档里，分三次查纯属浪费。
  */
-export async function checkCoreUpdateAny({ current, source = 'official', channels = [], signal } = {}) {
-  const metadata = await fetchCoreMetadata({ registry: coreRegistry(source), signal })
+export async function checkCoreUpdateAny({ current, source = 'official', channels = [], signal, fetchImpl } = {}) {
+  const { metadata, registry } = await fetchCoreMetadataWithRegistry({ source, signal, fetchImpl })
   const cur = parseVer(current)
   let best = null
   for (const channel of channels) {
@@ -140,13 +200,13 @@ export async function checkCoreUpdateAny({ current, source = 'official', channel
     if (!best || cmpVer(next, parseVer(best.version)) > 0) best = release
   }
   if (!best) return { available: false, current, latest: '' }
-  return { available: true, current, latest: best.version, release: best }
+  return { available: true, current, latest: best.version, release: { ...best, registry } }
 }
 
 /** 下载 tarball，边下边算 sha512；有 integrity 就按 npm 的 SRI 校验，否则退回 sha1。 */
-export async function downloadCoreTarball(url, dest, { integrity = '', shasum = '', signal, onProgress, limit = CORE_MAX_BYTES } = {}) {
+export async function downloadCoreTarball(url, dest, { integrity = '', shasum = '', signal, onProgress, limit = CORE_MAX_BYTES, fetchImpl = netFetch } = {}) {
   if (!url) throw new Error('核心包没有下载地址')
-  const res = await netFetch(url, { redirect: 'follow', signal })
+  const res = await fetchImpl(url, { redirect: 'follow', signal })
   if (!res.ok) throw new Error(`下载核心包失败：HTTP ${res.status}`)
   const total = Number(res.headers.get('content-length')) || 0
   if (total > limit) throw new Error(`核心包太大（${Math.round(total / 1048576)} MB，上限 ${Math.round(limit / 1048576)} MB）`)
@@ -176,6 +236,8 @@ export async function downloadCoreTarball(url, dest, { integrity = '', shasum = 
   } catch (error) {
     out.destroy()
     await closed.catch(() => {})
+    // 流式写入中断后清掉半截文件，避免 ssh-core 等调用方把残留缓存当成完整 tarball
+    rmSync(dest, { force: true })
     throw error
   }
   const digest = hash.digest('base64')

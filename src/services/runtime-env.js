@@ -523,8 +523,9 @@ export function createRuntimeEnvService(deps = {}) {
         workerCompatExists ? `--require ${nodeOptionsPath(workerCompat)}` : '',
       ].filter(Boolean).join(' '),
       npm_config_ignore_workspace_root_check: 'true',
-      // 下载源也传给 dsh 子进程：插件安装/升级是 dsh 自己跑 pnpm，全链路与启动器保持同一源。
-      npm_config_registry: currentRegistry(),
+      // 下载源也传给 dsh 子进程：插件安装/升级是 dsh 自己跑 pnpm，全链路与启动器保持同一源；
+      // 支持单次调用通过 options.registry 显式覆盖（镜像源未同步时自动回退官方源重试）。
+      npm_config_registry: options.registry || currentRegistry(),
       ...proxyEnv(),
       // 末尾追加两个目录：先是启动器写的 dsh shim（node 写死成启动器自己的），再是版本自己的 .bin。
       PATH: withVersionBin(withBundledRuntime(process.env.PATH || '', options.pnpmDir), join(getDataDir(), '.bin'), versionBinDir(version)),

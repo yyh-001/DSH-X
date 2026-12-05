@@ -29,7 +29,14 @@ import { cp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { promisify } from 'node:util'
-import { checkCoreUpdate as defaultCheckCoreUpdate, downloadCoreTarball as defaultDownloadCoreTarball, extractCoreTarball as defaultExtractCoreTarball, stagingExists as defaultStagingExists, stagingStats as defaultStagingStats } from '../core-npm.js'
+import {
+  checkCoreUpdate as defaultCheckCoreUpdate,
+  downloadCoreTarball as defaultDownloadCoreTarball,
+  extractCoreTarball as defaultExtractCoreTarball,
+  fallbackCoreTarballUrl,
+  stagingExists as defaultStagingExists,
+  stagingStats as defaultStagingStats,
+} from '../core-npm.js'
 import { APP_DIR, fileManager as defaultFileManager } from '../filemanager.js'
 import { IN_ELECTRON, IS_LINUX, IS_MAC, IS_WINDOWS, LAUNCHER_NAME, MAC_APP_NAME, PACKAGED, RUNTIME_NODE, RUNTIME_NODE_ENV } from '../platform.js'
 import { netFetch as defaultNetFetch } from '../proxy.js'
@@ -611,7 +618,13 @@ export function createSelfUpdateService(deps = {}) {
     if (release.electron && release.electron !== electronVersion) {
       return remember({ available: false, reason: 'electron', latest: result.latest, electron: release.electron })
     }
-    pendingAppUpdate = { version: result.latest, tarball: release.tarball, integrity: release.integrity, shasum: release.shasum }
+    pendingAppUpdate = {
+      version: result.latest,
+      tarball: release.tarball,
+      integrity: release.integrity,
+      shasum: release.shasum,
+      registry: release.registry || '',
+    }
     return remember({
       available: true,
       latest: result.latest,
@@ -629,11 +642,24 @@ export function createSelfUpdateService(deps = {}) {
       return { ok: true, version: stagedApp.version, reused: true }
     }
     const tarball = join(tmpdir(), `DSH-X-core-${data.version}-${process.pid}.tgz`)
-    const result = await downloadCoreTarball(pendingAppUpdate.tarball, tarball, {
+    const downloadOpts = {
       integrity: pendingAppUpdate.integrity,
       shasum: pendingAppUpdate.shasum,
       onProgress: ({ done, total }) => emit('selfUpdate', { phase: 'download', kind: 'app', done, total }),
-    })
+    }
+    let result
+    try {
+      result = await downloadCoreTarball(pendingAppUpdate.tarball, tarball, downloadOpts)
+    } catch (error) {
+      // 镜像元数据已同步但 tarball 尚未落盘（404）或拉取失败时，改走官方源同版本 tarball 并保持原完整性校验
+      const officialUrl = fallbackCoreTarballUrl(pendingAppUpdate.tarball, data.version, {
+        source: getUpdateSource(),
+        registry: pendingAppUpdate.registry,
+      })
+      if (!officialUrl) throw error
+      pushLog(`镜像源下载核心包失败（${error?.message || error}），自动回退官方源重试…`)
+      result = await downloadCoreTarball(officialUrl, tarball, downloadOpts)
+    }
     const staging = join(tmpdir(), `DSH-X-core-${data.version}-${process.pid}`)
     try {
       const pkgMeta = extractCoreTarball(tarball, staging)

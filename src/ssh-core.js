@@ -9,7 +9,13 @@ import { existsSync, readFileSync } from 'node:fs'
 import { request as httpRequest } from 'node:http'
 import { join, posix } from 'node:path'
 import { tmpdir } from 'node:os'
-import { downloadCoreTarball, fetchCoreMetadata } from './core-npm.js'
+import {
+  CORE_REGISTRIES,
+  coreRegistries,
+  downloadCoreTarball,
+  fallbackCoreTarballUrl,
+  fetchCoreMetadata,
+} from './core-npm.js'
 import { buildExportsScript, remoteError, REMOTE_REASON, shellQuote } from './remote.js'
 import { parseRemoteCoreReady } from './remote-core.js'
 import { proxyEnv } from './proxy.js'
@@ -35,8 +41,8 @@ function nodeArch(unameArch) {
   return ''
 }
 
-/** 本地 core tarball：优先 DSH_CORE_TARBALL / release 目录，否则从 npm 下载。 */
-async function resolveLocalCoreTarball(version, { cacheDir = tmpdir(), source = 'official' } = {}) {
+/** 本地 core tarball：优先 DSH_CORE_TARBALL / release 目录，否则从 npm 下载（镜像缺版本或 tarball 404 时自动回退官方源）。 */
+async function resolveLocalCoreTarball(version, { cacheDir = tmpdir(), source = 'official', fetchImpl } = {}) {
   const direct = String(process.env.DSH_CORE_TARBALL || '').trim()
   if (direct && existsSync(direct)) return direct
   const candidates = [
@@ -45,10 +51,29 @@ async function resolveLocalCoreTarball(version, { cacheDir = tmpdir(), source = 
     join(tmpdir(), `dsh-x-core-${version}.tgz`),
   ]
   for (const file of candidates) if (existsSync(file)) return file
-  const metadata = await fetchCoreMetadata({ source })
-  const info = metadata?.versions?.[version] || null
+  let metadata = await fetchCoreMetadata({ source, fetchImpl })
+  let info = metadata?.versions?.[version] || null
+  // 镜像元数据返回 200 但还没同步到刚发布的 core 版本时，再查一次官方源，避免误报「找不到安装包」
+  if (!info?.dist?.tarball) {
+    const registries = coreRegistries(source)
+    if (registries.length > 1 && registries.includes(CORE_REGISTRIES.official)) {
+      try {
+        metadata = await fetchCoreMetadata({ registry: CORE_REGISTRIES.official, fetchImpl })
+        info = metadata?.versions?.[version] || null
+      } catch {
+        // 官方源也不可达时沿用下方统一缺失报错
+      }
+    }
+  }
   if (!info?.dist?.tarball) throw remoteError(REMOTE_REASON.sshCoreInstallFailed, `找不到 core ${version} 的安装包`)
-  await downloadCoreTarball(info.dist.tarball, candidates[0], { integrity: info.dist.integrity, shasum: info.dist.shasum })
+  const downloadOpts = { integrity: info.dist.integrity, shasum: info.dist.shasum, fetchImpl }
+  try {
+    await downloadCoreTarball(info.dist.tarball, candidates[0], downloadOpts)
+  } catch (error) {
+    const officialUrl = fallbackCoreTarballUrl(info.dist.tarball, version, { source })
+    if (!officialUrl) throw error
+    await downloadCoreTarball(officialUrl, candidates[0], downloadOpts)
+  }
   return candidates[0]
 }
 
@@ -285,6 +310,12 @@ export class SshRemoteCore {
       host: `127.0.0.1:${this.port}`,
       ...(this.cookie ? { cookie: this.cookie } : {}),
     }
+    const payload = options.body === undefined
+      ? undefined
+      : (Buffer.isBuffer(options.body) || options.body instanceof Uint8Array ? Buffer.from(options.body) : Buffer.from(String(options.body), 'utf8'))
+    if (payload !== undefined && !Object.keys(headers).some((key) => key.toLowerCase() === 'content-length')) {
+      headers['content-length'] = String(payload.length)
+    }
     return new Promise((resolve, reject) => {
       const req = httpRequest(`${this.baseUrl}${path}`, {
         method: options.method || 'GET',
@@ -293,16 +324,20 @@ export class SshRemoteCore {
       }, (res) => {
         const chunks = []
         res.on('data', (chunk) => chunks.push(Buffer.from(chunk)))
-        res.on('end', () => resolve({
-          status: res.statusCode || 0,
-          ok: Boolean(res.statusCode && res.statusCode >= 200 && res.statusCode < 300),
-          headers: res.headers,
-          text: Buffer.concat(chunks).toString('utf8'),
-        }))
+        res.on('end', () => {
+          const body = Buffer.concat(chunks)
+          resolve({
+            status: res.statusCode || 0,
+            ok: Boolean(res.statusCode && res.statusCode >= 200 && res.statusCode < 300),
+            headers: res.headers,
+            body,
+            text: body.toString('utf8'),
+          })
+        })
       })
       req.on('timeout', () => req.destroy(new Error(`请求远端 core 超时（${path}）`)))
       req.on('error', reject)
-      if (options.body !== undefined) req.write(options.body)
+      if (payload !== undefined) req.write(payload)
       req.end()
     })
   }
@@ -339,16 +374,18 @@ export class SshRemoteCore {
     return response
   }
 
-  /** 统一响应格式（与 WslRemoteCore.requestPayload 对齐），让上层路由不再区分 fetch Response 与 http.request。 */
+  /** 统一响应格式（与 WslRemoteCore.requestPayload 对齐），保留原始 Buffer 以无损透传二进制 .dspack。 */
   async requestPayload(path, options = {}) {
     const response = await this.request(path, options)
     const rawContentType = response.headers?.['content-type']
+    const body = Buffer.isBuffer(response.body) ? response.body : Buffer.from(String(response.text || ''), 'utf8')
     return {
       status: response.status,
       ok: response.ok,
       contentType: Array.isArray(rawContentType) ? (rawContentType[0] || '') : String(rawContentType || ''),
       headers: response.headers || {},
-      text: String(response.text || ''),
+      body,
+      text: typeof response.text === 'string' ? response.text : body.toString('utf8'),
     }
   }
 
@@ -528,6 +565,18 @@ export async function stopAllSshRemoteCores() {
   await Promise.allSettled(list.map((core) => core.stop()))
 }
 
+/** 只读查询内存里已存在的 SSH core，不触发建链或启动（供总览接口零阻塞探测）。 */
+export function findSshRemoteCore(connectionId, version = '') {
+  const id = String(connectionId || '').trim()
+  if (!id) return null
+  if (version) return sshCores.get(`${id}\0${String(version).trim()}`) || null
+  const prefix = `${id}\0`
+  for (const [key, core] of sshCores) {
+    if (key.startsWith(prefix)) return core
+  }
+  return null
+}
+
 /** 连接被编辑/删除时，丢掉它名下的远端 core，别拿旧主机/旧凭据继续跑。 */
 export async function stopSshRemoteCore(connectionId) {
   const prefix = `${String(connectionId || '').trim()}\0`
@@ -536,4 +585,4 @@ export async function stopSshRemoteCore(connectionId) {
   await Promise.allSettled(targets.map(([, core]) => core.stop()))
 }
 
-export { resolveRemoteHomePath, ensureRemoteNode }
+export { resolveRemoteHomePath, ensureRemoteNode, resolveLocalCoreTarball }

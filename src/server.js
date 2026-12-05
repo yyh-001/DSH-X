@@ -209,6 +209,10 @@ import {
   safeOpenMode,
   safeSyncSettings,
   safeTheme,
+  safeThemePreset,
+  safeFontPreset,
+  safeFontScale,
+  safeMascotStyle,
   safeUpdateSource,
   UPDATE_SOURCES,
   updateSourceForDownload,
@@ -236,8 +240,8 @@ import {
   VERSION_RE,
 } from './settings.js'
 import { allocateWslPort, createWslBackend, inspectWslDistro, invalidateWslCache, listWslDistros, parseWslHomeKey, reapWslOrphans, resolveWslHome, readWslProfile, removeWslProfile, sameWslDistro, startWslInstance, stopWslInstance, wslAvailable, wslHomeKey, wslPath, wslPortAvailable, wslTextStream } from './wsl.js'
-import { getWslRemoteCore, resolveWslInstallRoot, stopAllRemoteCores, stopWslRemoteCore } from './remote-core.js'
-import { getSshRemoteCore, stopAllSshRemoteCores, stopSshRemoteCore } from './ssh-core.js'
+import { findWslRemoteCore, getWslRemoteCore, resolveWslInstallRoot, stopAllRemoteCores, stopWslRemoteCore } from './remote-core.js'
+import { findSshRemoteCore, getSshRemoteCore, stopAllSshRemoteCores, stopSshRemoteCore } from './ssh-core.js'
 import { createSshBackend, testSshConnection } from './ssh.js'
 import { readRemoteProfile, removeRemoteProfile } from './remote-profile.js'
 import { listSshConfigAliases } from './ssh-config.js'
@@ -256,6 +260,7 @@ import { createStorageStats } from './storage-stats.js'
 import { createProfileBackups } from './profile-backups.js'
 import { readJson as readHttpJson, send as sendHttpResponse } from './routes/http.js'
 import { createSessionsRouter, executeSessionBatch, parseSshHomeKey, partitionSessionItemsByTarget, sshHomeKey } from './routes/sessions.js'
+import { createRemoteProxyRouter, isConnectionProxyRoute, REMOTE_PROXY_ERROR } from './routes/remote-proxy.js'
 import {
   createRuntimeEnvService,
   findSystemNode,
@@ -559,6 +564,10 @@ let WSL_SETTINGS = safeWslSettings(loadSettingsSync().wsl)
 const INSTALL_LANG = join(ROOT, 'lang.txt')
 let LANG = resolveLang(loadSettingsSync().lang)
 let THEME = safeTheme(loadSettingsSync().theme)
+let THEME_PRESET = safeThemePreset(loadSettingsSync().themePreset)
+let FONT_PRESET = safeFontPreset(loadSettingsSync().fontPreset)
+let FONT_SCALE = safeFontScale(loadSettingsSync().fontScale)
+let MASCOT_STYLE = safeMascotStyle(loadSettingsSync().mascotStyle)
 let PANEL_TRANSPARENCY = safePanelTransparency(loadSettingsSync().panelTransparency)
 let REDUCE_MOTION = loadSettingsSync().reduceMotion === true
 let HIDE_BACKGROUND = loadSettingsSync().hideBackground === true
@@ -1780,10 +1789,14 @@ async function snapshotDefault() {
     // 把这一组放进状态里，页面收到推送就能自己跟，不用刷新。
     appearance: {
       theme: THEME,
+      themePreset: THEME_PRESET,
+      fontPreset: FONT_PRESET,
+      fontScale: FONT_SCALE,
       panelTransparency: PANEL_TRANSPARENCY,
       reduceMotion: REDUCE_MOTION,
       hideBackground: HIDE_BACKGROUND,
       hideBigFish: HIDE_BIG_FISH,
+      mascotStyle: MASCOT_STYLE,
     },
     health: lastHealth,
     failure: publicFailure(lastFailure),
@@ -1896,12 +1909,16 @@ async function publicSettings() {
     // 设置页下拉回显用户的偏好：system（跟随系统，默认）/ zh / en；旧设置的空值也当 system
     langPref: safeLangPref(stored.lang),
     theme: THEME,
+    themePreset: THEME_PRESET,
+    fontPreset: FONT_PRESET,
+    fontScale: FONT_SCALE,
     // 上次新建启动项选的隔离档，页面打开「添加启动项」时默认停在它上面
     launchIsolation: safeLaunchIsolation(stored.launchIsolation),
     panelTransparency: PANEL_TRANSPARENCY,
     reduceMotion: REDUCE_MOTION,
     hideBackground: HIDE_BACKGROUND,
     hideBigFish: HIDE_BIG_FISH,
+    mascotStyle: MASCOT_STYLE,
     // 桌面端系统开关的当前值。外壳直接读 settings.json（见 shell/prefs.mjs），这里只是给页面回显；
     // shellPrefs 表明当前外壳懂这组设置（旧外壳不认，页面据此提示更新）。
     hardwareAcceleration: stored.hardwareAcceleration !== false,
@@ -2291,6 +2308,13 @@ async function saveLaunchPresetNow(body) {
   const chosenEnvironment = requestedEnvironment ? environmentStore().get(safeEnvironmentId(requestedEnvironment)) : null
   if (requestedEnvironment && !chosenEnvironment) throw new Error('这个实例已不存在，请刷新后重新选择')
   const backend = body.backend === 'ssh' ? 'ssh' : body.backend === 'wsl' ? 'wsl' : 'local'
+  // 远端启动项允许可选绑定远端设备上的环境 id（environmentId），与本机 environment 分开存放避免误触发本机收养与双写。
+  const requestedRemoteEnvironmentId = backend !== 'local' && body.environmentId !== undefined
+    ? String(body.environmentId ?? '').trim()
+    : undefined
+  if (requestedRemoteEnvironmentId && !ENVIRONMENT.ID_RE.test(requestedRemoteEnvironmentId)) {
+    throw new Error('远端实例 id 不合法')
+  }
   const connectionId = safeConnectionId(body.connectionId)
   const connection = connectionId ? CONNECTIONS.find((item) => item.id === connectionId) || null : null
   if (connectionId && !connection) throw new Error('这个连接已不存在，请刷新后重新选择')
@@ -2431,6 +2455,9 @@ async function saveLaunchPresetNow(body) {
   }
   // 编辑只保存启动项，不提前改正在使用的实例参数；端口在点击启动时再应用。
   const icon = safeLaunchIcon(body.icon)
+  const remoteEnvironmentId = backend === 'local'
+    ? ''
+    : (requestedRemoteEnvironmentId === undefined ? (existingEntry?.environmentId || '') : requestedRemoteEnvironmentId)
   let entry = { id, name, version, profile, port,
     ...((body.autoLaunch === undefined ? existingEntry?.autoLaunch : body.autoLaunch === true) ? { autoLaunch: true } : {}),
     ...(updateChannel !== DEFAULT_UPDATE_CHANNEL ? { updateChannel } : {}),
@@ -2438,6 +2465,7 @@ async function saveLaunchPresetNow(body) {
     ...(existingEntry?.usedVersion ? { usedVersion: existingEntry.usedVersion } : {}),
     ...(existingEntry?.prevVersion ? { prevVersion: existingEntry.prevVersion } : {}),
     ...(connectionId ? { connectionId } : {}),
+    ...(remoteEnvironmentId ? { environmentId: remoteEnvironmentId } : {}),
     ...(backend !== 'local' ? { remoteHome, ...(workdir ? { workdir } : {}) } : {}),
     ...(backend === 'wsl'
       ? { backend: 'wsl', wslDistro, ...(wslHome ? { wslHome } : {}), ...(wslWorkdir ? { wslWorkdir } : {}), ...(wslUser ? { wslUser } : {}), wslServiceMode: DEFAULT_WSL_SERVICE_MODE }
@@ -2737,11 +2765,15 @@ async function saveManagerSettings(body) {
     ...('webBind' in body ? { webBind: safeWebBind(body.webBind) } : {}),
     ...('lang' in body ? { lang: safeLang(body.lang) } : {}),
     ...('theme' in body ? { theme: safeTheme(body.theme) } : {}),
+    ...('themePreset' in body ? { themePreset: safeThemePreset(body.themePreset) } : {}),
+    ...('fontPreset' in body ? { fontPreset: safeFontPreset(body.fontPreset) } : {}),
+    ...('fontScale' in body ? { fontScale: safeFontScale(body.fontScale) } : {}),
     ...('launchIsolation' in body ? { launchIsolation: safeLaunchIsolation(body.launchIsolation) } : {}),
     ...('panelTransparency' in body ? { panelTransparency: safePanelTransparency(body.panelTransparency) } : {}),
     ...('reduceMotion' in body ? { reduceMotion: body.reduceMotion === true } : {}),
     ...('hideBackground' in body ? { hideBackground: body.hideBackground === true } : {}),
     ...('hideBigFish' in body ? { hideBigFish: body.hideBigFish === true } : {}),
+    ...('mascotStyle' in body ? { mascotStyle: safeMascotStyle(body.mascotStyle) } : {}),
     ...('hardwareAcceleration' in body ? { hardwareAcceleration: body.hardwareAcceleration !== false } : {}),
     ...('autoUpdate' in body ? { autoUpdate: body.autoUpdate === true } : {}),
     ...('taskNotifications' in body ? { taskNotifications: body.taskNotifications !== false } : {}),
@@ -2867,10 +2899,14 @@ async function saveManagerSettings(body) {
   if ('wsl' in body) invalidateWslCache()
   if ('lang' in body) LANG = resolveLang(stored.lang)
   THEME = safeTheme(stored.theme)
+  THEME_PRESET = safeThemePreset(stored.themePreset)
+  FONT_PRESET = safeFontPreset(stored.fontPreset)
+  FONT_SCALE = safeFontScale(stored.fontScale)
   PANEL_TRANSPARENCY = safePanelTransparency(stored.panelTransparency)
   REDUCE_MOTION = stored.reduceMotion === true
   HIDE_BACKGROUND = stored.hideBackground === true
   HIDE_BIG_FISH = stored.hideBigFish === true
+  MASCOT_STYLE = safeMascotStyle(stored.mascotStyle)
   if (stored.profile && stored.profile !== PROFILE_NAME) {
     pushLog(`启动配置改为 ${stored.profile}`)
     PROFILE_NAME = stored.profile
@@ -3550,7 +3586,7 @@ function spawnDsh(version, extra, profile = '', options = {}) {
   if (SYSTEM_PATH) writeDshShims(version, { dir: systemBinDir() })
   // 统一用 RUNTIME_NODE 拉起 dsh（打包后就是 Electron 自带的 Node，见 platform.js）；#61 的诊断
   // 上下文仍要在这之前建好 env。
-  const env = { ...dshEnv(version, options), ...options.instanceLink?.env }
+  const env = { ...dshEnv(version, options), ...options.instanceLink?.env, ...(options.env || {}) }
   if (options.instanceLink) {
     env.NODE_OPTIONS = [env.NODE_OPTIONS, `--require ${nodeOptionsPath(join(ROOT, 'compat', 'instance-link.cjs'))}`].join(' ')
   }
@@ -3704,6 +3740,8 @@ async function testNetwork() {
 // ---- 插件 CLI、整合包来源与版本安装（实现收拢在 services/plugins-packs.js）----
 const {
   runPluginCommand,
+  resolveGithubPlugin,
+  resolvePluginInput,
   addPlugin,
   removePlugin,
   desktopEnhanceMissing,
@@ -3712,6 +3750,7 @@ const {
   runProfileInstall,
   repairProfileDeps,
   packsDir,
+  packInboxDir,
   emitPackProgress,
   packsPayload,
   packPluginSelection,
@@ -4753,7 +4792,9 @@ async function remoteCoreForTarget({ distro, user = '', home = '' }) {
     proxy,
   })
   await core.start({ proxy })
-  const identity = await createWslBackend({ distro, user }).resolveIdentity()
+  const identity = await (typeof core.backend?.resolveIdentity === 'function'
+    ? core.backend.resolveIdentity()
+    : createWslBackend({ distro, user }).resolveIdentity())
   const targetHome = resolveRemoteHome(home || '~/.dsh', identity.home)
   if (core.appliedHome !== targetHome) {
     await core.json('/api/settings', {
@@ -4889,9 +4930,25 @@ async function startRemoteViaCore({ requested, profile, channel = DEFAULT_UPDATE
   if (requested === 'auto') {
     try { check = await core.json('/api/versions/check') } catch { /* 读不到远端列表就只按已装版本算 */ }
   }
+  const launchId = launchScope.getStore()?.launchId || ''
+  const launchPreset = launchId ? safeLaunchPresets(loadSettingsSync().launchPresets).find((item) => item.id === launchId) : null
+  const remoteEnvId = launchPreset?.environmentId && ENVIRONMENT.ID_RE.test(launchPreset.environmentId)
+    ? launchPreset.environmentId
+    : ''
+  // 远端启动项绑定了远端实例且版本为 auto 时，尝试优先采用该远端实例钉住的版本（旧版远端 core 读不到则静默退回默认解析）。
+  let effectiveRequested = requested
+  if (remoteEnvId && requested === 'auto') {
+    try {
+      const envPayload = await core.json('/api/environments', { timeoutMs: 8000 })
+      const matchedEnv = (Array.isArray(envPayload?.environments) ? envPayload.environments : []).find((item) => item?.id === remoteEnvId)
+      if (matchedEnv?.dshVersion && matchedEnv.dshVersion !== 'auto' && VERSION_RE.test(matchedEnv.dshVersion)) {
+        effectiveRequested = matchedEnv.dshVersion
+      }
+    } catch { /* 旧版远端 core 或网络波动时不阻断启动 */ }
+  }
   const activeChannel = effectiveChannel(channel, [...remoteInstalled, ...(Array.isArray(check?.versions) ? check.versions : [])])
   let effective = resolveWslAutoVersion({
-    requested, profile, channel, installed: remoteInstalled, instances: remoteState.instances, check,
+    requested: effectiveRequested, profile, channel, installed: remoteInstalled, instances: remoteState.instances, check,
   }).version
   if (!effective && requested === 'auto') {
     // 一个版本都没有：按远端自己看到的、所选通道里的最新版装一个，别让「点启动」只报一句未安装。
@@ -4928,12 +4985,15 @@ async function startRemoteViaCore({ requested, profile, channel = DEFAULT_UPDATE
     pinned = pinnedPort(effective, profile) || (preset?.port > 0 ? preset.port : 0)
     if (pinned) pushLog(`WSL 固定端口 ${pinned}：随启动请求交给远端 core`)
   }
+  const startBody = remoteEnvId
+    ? JSON.stringify({ version: effective, profile, ...(pinned ? { port: pinned } : {}), environmentId: remoteEnvId })
+    : JSON.stringify({ version: effective, profile, ...(pinned ? { port: pinned } : {}) })
   // 真正拉起 dsh 的就是下面这个请求：前面装 dsh 也可能耗上好几分钟，紧挨着它再看一次。
   assertStartupActive()
   const started = await core.json('/api/start', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ version: effective, profile, ...(pinned ? { port: pinned } : {}) }),
+    body: startBody,
   })
   if (!started?.url) throw new Error('远端 core 没有返回 dsh 地址')
   // /api/start 返回时实例已经就绪；从 core 的 state 里取实际版本（auto 时尤其需要）。
@@ -5880,6 +5940,85 @@ const sessionsRouter = createSessionsRouter({
   pushLog,
 })
 
+function findLiveRemoteCore(connection) {
+  if (!connection) return null
+  if (connection.kind === 'wsl') {
+    return findWslRemoteCore({ distro: connection.wslDistro, user: connection.wslUser || '', version: APP_VERSION })
+  }
+  return findSshRemoteCore(connection.id, APP_VERSION)
+}
+
+/**
+ * 为设备作用域代理与跨设备环境同步获取可用的远端 core：
+ * - 已在运行的 core 直接复用；
+ * - 正在执行或等待安装确认的连接返回 remote-not-prepared，避免并发重复安装；
+ * - 未安装 dsh-x-core 的新设备通过 inspectInstall 识别并返回 remote-not-prepared，交由前端引导用户确认安装；
+ * - 已安装但休眠的 core 自动唤醒并复用。
+ */
+async function ensureRemoteCoreForConnection(connection, remoteHome = '~/.dsh') {
+  const live = findLiveRemoteCore(connection)
+  if (!live?.running) {
+    const prepare = CONNECTION_PREPARES.get(connection.id)
+    if (prepare && (prepare.status === 'running' || prepare.status === 'awaiting-install')) {
+      const error = new Error(prepare.status === 'awaiting-install'
+        ? '远程设备正在等待确认安装 dsh-x-core，请先完成连接初始化'
+        : '远程设备正在连接并初始化 dsh-x-core，请稍候')
+      error.remoteProxyCode = REMOTE_PROXY_ERROR.REMOTE_NOT_PREPARED
+      error.prepareStatus = prepare.status
+      throw error
+    }
+    const stored = loadSettingsSync()
+    const candidate = connection.kind === 'wsl'
+      ? getWslRemoteCore({
+        distro: connection.wslDistro,
+        user: connection.wslUser || '',
+        version: APP_VERSION,
+        packageSpec: String(process.env.DSH_CORE_TARBALL || '').trim() || undefined,
+        proxy: resolveProxy(),
+      })
+      : getSshRemoteCore({
+        connection,
+        version: APP_VERSION,
+        secrets: await connectionSecretsForAsync(connection),
+        source: stored.downloadSource || 'official',
+        cacheDir: DATA,
+      })
+    if (!candidate._installed) {
+      const inspected = await candidate.inspectInstall()
+      if (!inspected?.installed) {
+        const error = new Error('远程设备尚未安装 dsh-x-core，请先连接并初始化远端环境')
+        error.remoteProxyCode = REMOTE_PROXY_ERROR.REMOTE_NOT_PREPARED
+        throw error
+      }
+      candidate._installed = true
+    }
+  }
+  if (connection.kind === 'wsl') {
+    return remoteCoreForTarget({ distro: connection.wslDistro, user: connection.wslUser || '', home: remoteHome || '~/.dsh' })
+  }
+  return remoteCoreForSsh(connection, remoteHome || '~/.dsh')
+}
+
+const remoteProxyRouter = createRemoteProxyRouter({
+  send,
+  readJson: readHttpJson,
+  getConnections: () => CONNECTIONS,
+  getAppVersion: () => APP_VERSION,
+  getConnectionRuntime: () => CONNECTION_RUNTIME,
+  getConnectionPrepares: () => CONNECTION_PREPARES,
+  getConnectionTests: () => CONNECTION_TESTS,
+  instanceList,
+  findLiveCore: findLiveRemoteCore,
+  ensureRemoteCore: ensureRemoteCoreForConnection,
+  exportLocalEnvironment: (body) => ENVIRONMENT_ROUTES['/api/environments/export'](body),
+  inspectLocalEnvironmentImport: (body) => ENVIRONMENT_ROUTES['/api/environments/import/inspect'](body),
+  importLocalEnvironment: (body) => ENVIRONMENT_ROUTES['/api/environments/import'](body),
+  packInboxDir,
+  redact: (text) => redact(text, secretValues),
+  pushLog,
+  emitState,
+})
+
 /**
  * 插件桌面 API 的能力清单（GET /api/desktop）。
  *
@@ -6013,6 +6152,10 @@ async function handleApi(req, res, url) {
     send(res, 403, { error: '跨站请求被拒绝' })
     return
   }
+  // 互联互通：带 x-dsh-connection 头的管理路由无损代理到对应 WSL/SSH 设备的远端 dsh-x-core。
+  if (await remoteProxyRouter.handleConnectionScopedRequest({ req, res, url })) {
+    return
+  }
   // WSL 作用域下的版本/Profile/状态接口：本地 UI 不变，实际执行交给远端 core。
   // 要放在本地文件路由拦截之前：/api/profiles 现在由远端 core 处理，不再返回 400。
   if (launchIsRemote() && isRemoteCoreProxyRoute(url.pathname)) {
@@ -6024,6 +6167,10 @@ async function handleApi(req, res, url) {
   // 统一在这里挡住本地文件路由，避免把 wsl:// 键当成 Windows 路径。
   if (launchIsRemote() && isRemoteLocalApiRoute(url.pathname)) {
     send(res, 400, { error: 'WSL 启动项的配置、插件和整合包文件都在 WSL 内，当前版本不支持在 Windows 侧直接管理；请进入该发行版操作。' })
+    return
+  }
+  // 跨设备总览、环境镜像推送/拉取、以及二进制 .dspack 导出/上传接口（需在通用 readJson 之前拦截二进制流）
+  if (await remoteProxyRouter.handle({ req, res, url })) {
     return
   }
   if (url.pathname === '/api/remote-access' || url.pathname.startsWith('/api/remote-access/')) {
@@ -6038,14 +6185,18 @@ async function handleApi(req, res, url) {
     // refresh=1 是用户在「关于」里主动点检查更新：绕开两份缓存，重新问发布页
     const refresh = url.searchParams.get('refresh') === '1'
     const info = await checkSelfUpdate({ force: refresh })
-    // staged / downloading 让页面重载后也能知道下载进度：下载在服务端跑，和弹窗开不开无关
-    const app = await checkAppUpdate({ force: refresh }).catch((error) => ({ available: false, reason: 'error', error: error?.message || String(error) }))
     let shell = host.shellUpdate?.state() || null
     // 外壳自更新关着（mac / deb）：发布页有更新的安装包时报成 manual，页面给下载链接（见 checkManualShellUpdate）
     if (shell?.status === 'disabled') {
       const manual = await checkManualShellUpdate({ force: refresh }).catch(() => null)
       if (manual) shell = { ...shell, status: 'manual', latest: manual.latest, url: manual.asset || manual.url, releaseUrl: manual.url }
     }
+    const shellHasUpdate = Boolean(shell && ['available', 'downloading', 'ready', 'manual'].includes(shell.status))
+    // 安装包已内置最新核心：外壳有更新时只需安装新版安装包，不再同时检查或提示核心 npm 更新
+    const app = shellHasUpdate
+      ? { available: false, reason: 'shell', latest: shell.latest || '' }
+      : await checkAppUpdate({ force: refresh }).catch((error) => ({ available: false, reason: 'error', error: error?.message || String(error) }))
+    // staged / downloading 让页面重载后也能知道下载进度：下载在服务端跑，和弹窗开不开无关
     send(res, 200, { ...info, shell, ...selfUpdateStatusSummary(), app })
     return
   }
@@ -6198,6 +6349,7 @@ async function handleApi(req, res, url) {
         else await stopSshRemoteCore(connection.id)
       }
       // 断开只撤掉本机这侧的在线状态，远端 core 和任务继续跑；停止/重启才真的动远端 core。
+      remoteProxyRouter.forgetConnectionCache(connection.id)
       if (action !== 'disconnect') {
         const dropped = dropRemoteShadowInstances(connection)
         if (dropped) pushLog(`停止远端服务前撤掉本机 ${dropped} 个影子实例（${connection.name || connection.id}）`)
@@ -6286,6 +6438,7 @@ async function handleApi(req, res, url) {
     try {
       const body = await readJson(req)
       await removeConnectionById(body.id)
+      remoteProxyRouter.forgetConnectionCache(safeConnectionId(body.id))
       send(res, 200, { ok: true })
     } catch (error) {
       send(res, 400, { error: error instanceof Error ? error.message : String(error) })
@@ -6975,8 +7128,21 @@ async function handleApi(req, res, url) {
     // 不写设置。管理页自己的端口不能给 dsh（两者撞了管理页就没了）。
     const oneShotPort = body.port === undefined || body.port === 0 ? 0 : safePort(body.port)
     if (oneShotPort && oneShotPort === PORT) throw new Error(`端口 ${oneShotPort} 是管理页自己在用的，换一个`)
+    // 远端启动项可附带目标环境 id：如果本端恰好有绑定该环境+配置的启动项，借用其 launchId 触发套用环境。
+    const currentStore = launchScope.getStore() || {}
+    let extraScope = null
+    if (!currentStore.launchId && typeof body.environmentId === 'string' && ENVIRONMENT.ID_RE.test(body.environmentId.trim())) {
+      const targetEnvId = body.environmentId.trim()
+      const targetProf = body.profile ? safeProfile(body.profile) : PROFILE_NAME
+      const matchedPreset = safeLaunchPresets(loadSettingsSync().launchPresets)
+        .find((item) => (item.backend || 'local') === 'local' && item.environment === targetEnvId && item.profile === targetProf)
+      if (matchedPreset) extraScope = { launchId: matchedPreset.id }
+      else if (environmentStore().get(targetEnvId)) pushLog(`[实例] 启动请求附带实例 ${targetEnvId}`)
+    }
     const run = () => start(body.version, body.profile)
-    send(res, 200, oneShotPort ? await launchScope.run({ ...(launchScope.getStore() || {}), oneShotPort }, run) : await run())
+    send(res, 200, (oneShotPort || extraScope)
+      ? await launchScope.run({ ...currentStore, ...(extraScope || {}), ...(oneShotPort ? { oneShotPort } : {}) }, run)
+      : await run())
     return
   }
   if (req.method === 'POST' && url.pathname === '/api/profiles/rename') {
@@ -7201,7 +7367,17 @@ async function handleApi(req, res, url) {
   }
   if (req.method === 'POST' && Object.hasOwn(ENVIRONMENT_ROUTES, url.pathname)) {
     try {
-      send(res, 200, await ENVIRONMENT_ROUTES[url.pathname](body))
+      let payload = body
+      let resolved = null
+      if (url.pathname === '/api/environments/plugins/add') {
+        // 先校验实例存在再解析远端仓库，避免给不存在的实例白发网络请求
+        const envId = safeEnvironmentId(body?.id)
+        if (!environmentStore().get(envId)) throw new Error('这个实例已不存在，请刷新后重试')
+        resolved = await resolvePluginInput(body?.spec)
+        if (resolved) payload = { ...body, spec: resolved.envSpec }
+      }
+      const result = await ENVIRONMENT_ROUTES[url.pathname](payload)
+      send(res, 200, resolved ? { ...result, resolved } : result)
     } catch (error) {
       send(res, 400, { error: errorText(error) })
     }
@@ -7407,6 +7583,30 @@ async function handleApi(req, res, url) {
     send(res, 200, { ok: failed.length === 0, removed, failed, desktopEnhance: desktopEnhanceSummary(profile), ...listPlugins(profileDirOf(profile)), profile })
     return
   }
+  if (req.method === 'POST' && url.pathname === '/api/plugins/resolve') {
+    try {
+      const raw = typeof body.spec === 'string' ? body.spec.trim() : ''
+      if (!raw) throw new Error('请填写插件包名、GitHub 地址或本地路径')
+      const resolved = await resolvePluginInput(raw)
+      if (resolved) {
+        send(res, 200, { ok: true, ...resolved })
+        return
+      }
+      const spec = normalizePluginSpec(raw)
+      send(res, 200, {
+        ok: true,
+        kind: 'spec',
+        name: bundleNameOf(spec),
+        source: spec.startsWith('file:') ? 'local' : (spec.includes('://') || spec.startsWith('git@') ? 'remote' : 'npm'),
+        spec,
+        envSpec: spec,
+        installSpec: spec,
+      })
+    } catch (error) {
+      send(res, 400, { error: error instanceof Error ? error.message : String(error) })
+    }
+    return
+  }
   if (req.method === 'POST' && url.pathname === '/api/plugins/add') {
     try {
       if (pluginBusy) {
@@ -7414,8 +7614,9 @@ async function handleApi(req, res, url) {
         return
       }
       const profile = safeProfile(String(body.profile || PROFILE_NAME))
-      const spec = normalizePluginSpec(body.spec)
-      const name = bundleNameOf(spec)
+      const resolved = await resolveGithubPlugin(body.spec)
+      const spec = normalizePluginSpec(resolved ? resolved.installSpec : body.spec)
+      const name = resolved?.name || bundleNameOf(spec)
       const target = profileDirOf(profile)
       // 官方组件随 dsh 版本走，单独装/换版本会和运行时的 @deepseek-ai/* 对不上。
       if (name && name.startsWith('@deepseek-ai/')) throw new Error('官方组件随 dsh 安装，不能单独添加')
@@ -7426,7 +7627,7 @@ async function handleApi(req, res, url) {
       await addPlugin(version, spec, { profile })
       pluginUpdateCache.at = 0
       pushLog(`插件 ${name || spec} 已装进 ${profile}（重启 dsh 后生效）`)
-      send(res, 200, { ok: true, spec, name, ...packsPayload(), ...listPlugins(target), profile, autoFix: autoFixForHome(), recovery: recoveryPayload(profile) })
+      send(res, 200, { ok: true, spec, name, ...(resolved ? { resolved } : {}), ...packsPayload(), ...listPlugins(target), profile, autoFix: autoFixForHome(), recovery: recoveryPayload(profile) })
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       pushLog(`添加插件失败：${message}`)
@@ -8067,10 +8268,14 @@ export async function startServer() {
   if (fromInstall) await saveSettings({ lang: fromInstall })
   LANG = resolveLang(storedLang || fromInstall)
   THEME = safeTheme(stored.theme)
+  THEME_PRESET = safeThemePreset(stored.themePreset)
+  FONT_PRESET = safeFontPreset(stored.fontPreset)
+  FONT_SCALE = safeFontScale(stored.fontScale)
   PANEL_TRANSPARENCY = safePanelTransparency(stored.panelTransparency)
   REDUCE_MOTION = stored.reduceMotion === true
   HIDE_BACKGROUND = stored.hideBackground === true
   HIDE_BIG_FISH = stored.hideBigFish === true
+  MASCOT_STYLE = safeMascotStyle(stored.mascotStyle)
   S3_CONFIG = safeS3Config(stored.s3)
   WEBDAV_CONFIG = safeWebdavConfig(stored.webdav)
   FOLDER_CONFIG = safeFolderConfig(stored.folder)
@@ -8107,6 +8312,13 @@ export async function startServer() {
         // 由 handleApi 的 sameSiteRequest 回 403，行为和以前一致。
         if ((req.method === 'GET' || req.method === 'HEAD') && !sameSiteRequest(req) && !managerAuth?.isAuthenticated(req)) {
           send(res, 401, { error: '需要访问令牌：重新从启动时打印的地址进入管理页' })
+          return
+        }
+        // 设备作用域代理优先于本机 x-dsh-home 解析，避免 Windows safeDshHome 误拒远端 POSIX 路径。
+        const rawConnHeader = Array.isArray(req.headers['x-dsh-connection']) ? req.headers['x-dsh-connection'][0] : req.headers['x-dsh-connection']
+        const connHeaderText = String(rawConnHeader ?? '').trim()
+        if (connHeaderText && connHeaderText.toLowerCase() !== 'local' && isConnectionProxyRoute(url.pathname)) {
+          await handleApi(req, res, url)
           return
         }
         // 启动项带自己的 ID；把目录限定在这次异步请求里，并发管理不同环境不会改动全局默认目录。
@@ -8158,7 +8370,7 @@ export async function startServer() {
       // 并且不让它进条件缓存——升级后第一下就得是新页面。
       if (req.method === 'GET' && (url.pathname === '/booting' || url.pathname === '/booting/')) {
         const page = await readFile(join(PUBLIC, 'booting.html'), 'utf8')
-        send(res, 200, page.replaceAll('__APP_LANG__', LANG).replaceAll('__APP_THEME__', THEME), 'text/html; charset=utf-8', { 'cache-control': 'no-store' })
+        send(res, 200, page.replaceAll('__APP_LANG__', LANG).replaceAll('__APP_THEME__', THEME).replaceAll('__APP_THEME_PRESET__', THEME_PRESET).replaceAll('__APP_FONT_PRESET__', FONT_PRESET).replaceAll('__APP_FONT_SCALE__', FONT_SCALE), 'text/html; charset=utf-8', { 'cache-control': 'no-store' })
         return
       }
       const file = url.pathname === '/' ? 'index.html' : url.pathname.slice(1)
@@ -8196,7 +8408,7 @@ export async function startServer() {
       if (isTextFile(file)) {
         let body = await readFile(path, 'utf8')
         if (isIndex) {
-          body = body.replaceAll('__APP_VERSION__', APP_VERSION).replaceAll('__APP_LANG__', LANG).replaceAll('__APP_THEME__', THEME).replaceAll('__APP_PANEL_TRANSPARENCY__', String(PANEL_TRANSPARENCY)).replaceAll('__APP_REDUCE_MOTION__', String(REDUCE_MOTION)).replaceAll('__APP_HIDE_BACKGROUND__', String(HIDE_BACKGROUND)).replaceAll('__APP_HIDE_BIG_FISH__', String(HIDE_BIG_FISH))
+          body = body.replaceAll('__APP_VERSION__', APP_VERSION).replaceAll('__APP_LANG__', LANG).replaceAll('__APP_THEME__', THEME).replaceAll('__APP_THEME_PRESET__', THEME_PRESET).replaceAll('__APP_FONT_PRESET__', FONT_PRESET).replaceAll('__APP_FONT_SCALE__', FONT_SCALE).replaceAll('__APP_MASCOT_STYLE__', MASCOT_STYLE).replaceAll('__APP_PANEL_TRANSPARENCY__', String(PANEL_TRANSPARENCY)).replaceAll('__APP_REDUCE_MOTION__', String(REDUCE_MOTION)).replaceAll('__APP_HIDE_BACKGROUND__', String(HIDE_BACKGROUND)).replaceAll('__APP_HIDE_BIG_FISH__', String(HIDE_BIG_FISH))
           if (LANG === 'zh') {
             // 中文首屏跳过静态英文词典，切英文时由前端 ensureEnDict() 按需加载。
             body = body.replace(/<script\b[^>]*\bsrc="\/i18n-en\.js[^"]*"[^>]*><\/script>\s*/i, '')
@@ -8293,6 +8505,7 @@ export async function stopAll() {
   instances.clear()
   if (typeof stopAllRemoteCores === 'function') await stopAllRemoteCores().catch(() => {})
   if (typeof stopAllSshRemoteCores === 'function') await stopAllSshRemoteCores().catch(() => {})
+  if (typeof remoteProxyRouter !== 'undefined' && remoteProxyRouter) remoteProxyRouter.forgetConnectionCache()
   if (typeof remoteAccess !== 'undefined' && remoteAccess) {
     const controller = remoteAccess
     remoteAccess = null

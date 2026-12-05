@@ -18,6 +18,61 @@ import { CORE_VERSION } from './app-version.js'
 const APP_ROOT = dirname(fileURLToPath(import.meta.url))
 const LOCAL_NODE = join(APP_ROOT, 'node')
 
+function normalizeRegistryUrl(url) {
+  return String(url || '').trim().replace(/\/+$/, '')
+}
+
+/**
+ * 识别 npm / pnpm / HTTP 拉取中因镜像未同步引起的错误。
+ * 只认缺版本、缺包与 404 类错误，不把普通断网、权限或 pnpm store 错配误判成镜像滞后。
+ */
+const MIRROR_UNSYNCED_RE = /\b(?:notarget|ETARGET|E404|ERR_PNPM_NO_MATCHING_VERSION|ERR_PNPM_FETCH_404)\b|No matching version(?:\s+found)?|404\s+Not\s+Found|Not\s+Found\s*-\s*404|\b(?:HTTP|registry|tarball)\s+404\b|is not in this registry/i
+
+export function isMirrorUnsyncedError(errorOrText) {
+  if (!errorOrText) return false
+  if (typeof errorOrText === 'object') {
+    if (Number(errorOrText.status) === 404) return true
+    const code = String(errorOrText.code || '')
+    if (/^(?:ETARGET|E404|ERR_PNPM_NO_MATCHING_VERSION|ERR_PNPM_FETCH_404)$/i.test(code)) return true
+  }
+  const parts = typeof errorOrText === 'string'
+    ? [errorOrText]
+    : [
+        errorOrText.message,
+        errorOrText.code,
+        errorOrText.stderr,
+        ...(Array.isArray(errorOrText.tail) ? errorOrText.tail : []),
+      ]
+  const text = parts.filter(Boolean).join('\n')
+  if (!text) return false
+  // 插件兼容检查的显式拒绝不是镜像未同步，不能拿去换源重试
+  if (/installation rejected|incompatible with dsh|与当前使用的 DSH .*不兼容/i.test(text)) return false
+  return MIRROR_UNSYNCED_RE.test(text)
+}
+
+/**
+ * 仅当未通过环境变量显式覆写 npm_config_registry、且当前源为内置镜像源时，
+ * 才返回官方源作为自动回退目标；自定义或测试用的本地 registry 绝不擅自改指公网。
+ */
+export function fallbackRegistryFor(registryUrl) {
+  if (normalizeRegistryUrl(process.env.npm_config_registry)) return ''
+  const normalized = normalizeRegistryUrl(registryUrl).toLowerCase()
+  if (!normalized) return ''
+  if (normalized === normalizeRegistryUrl(DOWNLOAD_SOURCES.mirror).toLowerCase()) {
+    return DOWNLOAD_SOURCES.official
+  }
+  return ''
+}
+
+function packageTarballUrl(registryUrl, name, version) {
+  const base = normalizeRegistryUrl(registryUrl)
+  const pkgName = String(name || '').trim()
+  const ver = String(version || '').trim()
+  if (!base || !pkgName || !ver) return ''
+  const bare = pkgName.startsWith('@') ? pkgName.slice(pkgName.indexOf('/') + 1) : pkgName
+  return `${base}/${pkgName}/-/${bare}-${ver}.tgz`
+}
+
 /**
  * 下载源不再写死：环境变量（开发测试用）> 设置页的下载源 > 默认镜像。
  * 每次用时现读：设置页切换下载源后不用重启就生效。
@@ -76,6 +131,7 @@ async function registryGet(url) {
       })
       if (!res.ok) {
         const err = new Error(`registry ${res.status} ${url}`)
+        err.status = res.status
         err.retryable = isRetryableHttpStatus(res.status)
         throw err
       }
@@ -100,20 +156,56 @@ export function createPackumentReader({ get = registryGet, registry = currentReg
     cache.delete(key)
     clearTimeout(entry.timer)
   }
-  return async (name, { force = false } = {}) => {
+  return async (name, { force = false, version = '' } = {}) => {
     const base = registry()
     const key = `${base}/${name}`
+    const fallback = fallbackRegistryFor(base)
+    const wantedVersion = typeof version === 'string' ? version.trim() : ''
     const cached = cache.get(key)
     if (cached && !force) {
-      cache.delete(key)
-      cache.set(key, cached)
-      return cached.pending
+      if (!wantedVersion) {
+        cache.delete(key)
+        cache.set(key, cached)
+        return cached.pending
+      }
+      // 指定目标版本时，若缓存里已有该版本就直接复用；没有且镜像可回退，再向官方源补查一次
+      try {
+        const hit = await cached.pending
+        if (!fallback || hit?.versions?.[wantedVersion]) {
+          if (cache.get(key) === cached) {
+            cache.delete(key)
+            cache.set(key, cached)
+          }
+          return hit
+        }
+      } catch {
+        // 失败条目会自行清掉，落下去重新拉取即可
+      }
     }
     // 版本管理里的「检测版本」要立刻看到刚发布的版本：force 时丢掉这条缓存现拉一次，
     // 不然短时缓存里的旧列表会让用户以为没更新。
     if (cached) remove(key, cached)
+    const encoded = name.replace('/', '%2f')
+    const primaryUrl = `${normalizeRegistryUrl(base)}/${encoded}`
     const entry = {}
-    entry.pending = Promise.resolve().then(() => get(`${base}/${name.replace('/', '%2f')}`)).catch((error) => {
+    entry.pending = Promise.resolve().then(async () => {
+      try {
+        const data = await get(primaryUrl)
+        if (wantedVersion && fallback && !data?.versions?.[wantedVersion]) {
+          try {
+            const official = await get(`${fallback}/${encoded}`)
+            if (official?.versions?.[wantedVersion]) return official
+          } catch {
+            // 官方源不可达时保留镜像已有数据，避免把原本可用的列表弄崩
+          }
+        }
+        return data
+      } catch (error) {
+        if (!fallback) throw error
+        // 镜像源 404 或拉取失败时自动回退官方源并复用同一条缓存，避免反复打镜像
+        return await get(`${fallback}/${encoded}`)
+      }
+    }).catch((error) => {
       remove(key, entry)
       throw error
     })
@@ -148,6 +240,7 @@ async function fetchToFile(url, dest) {
       const res = await netFetch(url, { headers: { 'user-agent': USER_AGENT } })
       if (!res.ok) {
         const err = new Error(`tarball ${res.status} ${url}`)
+        err.status = res.status
         err.retryable = isRetryableHttpStatus(res.status)
         throw err
       }
@@ -349,7 +442,12 @@ function runNpm(cli, args, { cwd, onLog, env } = {}) {
     child.on('error', reject)
     child.on('close', (code) => {
       if (code === 0) resolve()
-      else reject(new Error(describeNpmFailure(err) || err.trim().split(/\r?\n/).filter(Boolean).at(-1) || `npm 退出码 ${code}`))
+      else {
+        const error = new Error(describeNpmFailure(err) || err.trim().split(/\r?\n/).filter(Boolean).at(-1) || `npm 退出码 ${code}`)
+        // 保留尾部原始输出，供 isMirrorUnsyncedError 识别被 describeNpmFailure 滤掉的 `code ETARGET/E404` 行
+        error.tail = err.trim().split(/\r?\n/).filter(Boolean).slice(-40)
+        reject(error)
+      }
     })
   })
 }
@@ -370,13 +468,23 @@ async function writeNpmShims(home) {
 }
 
 async function installNpm(home, version, onLog) {
-  const meta = await packument('npm')
+  const primary = currentRegistry()
+  const fallback = fallbackRegistryFor(primary)
+  const meta = await packument('npm', { version })
   const pack = meta.versions?.[version]
-  const tarball = pack?.dist?.tarball
+  const tarball = pack?.dist?.tarball || (fallback ? packageTarballUrl(fallback, 'npm', version) : '')
   if (!tarball) throw new Error(`找不到 npm@${version} 的 tarball`)
   onLog(`下载 npm@${version}`)
   await mkdir(home, { recursive: true })
-  await extractTarball(tarball, join(home, 'node_modules', 'npm'))
+  const dest = join(home, 'node_modules', 'npm')
+  try {
+    await extractTarball(tarball, dest)
+  } catch (error) {
+    const officialTarball = fallback ? packageTarballUrl(fallback, 'npm', version) : ''
+    if (!officialTarball || officialTarball === tarball || !isMirrorUnsyncedError(error)) throw error
+    onLog(`镜像源尚未同步 npm@${version}，自动回退官方源 ${fallback} 重试…`)
+    await extractTarball(officialTarball, dest)
+  }
   await writeNpmShims(home)
 }
 
@@ -508,69 +616,95 @@ export function parsePnpmProgress(line, state) {
   return { phase: 'resolve', done: state.resolved }
 }
 
-export async function installSpec(root, name, range, onLog = () => {}) {
-  const { cli } = await ensureNpm(onLog)
+export async function installSpec(root, name, range, onLog = () => {}, options = {}) {
+  const { cli } = options.cli ? { cli: options.cli } : await ensureNpm(onLog)
   await mkdir(root, { recursive: true })
-  await writeFile(join(root, 'package.json'), `${JSON.stringify({
+  const primary = currentRegistry()
+  const writeManifest = () => writeFile(join(root, 'package.json'), `${JSON.stringify({
     private: true,
     name: 'dsh-version',
     version: '0.0.0',
   }, null, 2)}\n`)
+  await writeManifest()
   await writeFile(join(root, '.npmrc'), `registry=${currentRegistry()}\naudit=false\nfund=false\nupdate-notifier=false\nprogress=false\n`)
   onLog(`npm install ${name}@${range}`, { phase: 'resolve' })
-  const state = { resolved: 0, fetched: 0, total: 0 }
-  let lastShown = 0
-  let lastResolve = -1
-  const pulse = setInterval(() => {
-    if (state.fetched) {
-      onLog(`已安装 ${state.fetched}/${state.total || state.fetched} 个包`, {
-        phase: 'download',
-        done: state.fetched,
-        total: state.total || state.fetched,
-      })
-      return
-    }
-    onLog(state.resolved ? `已解析 ${state.resolved} 个依赖，仍在安装…` : '正在解析依赖…', {
-      phase: 'resolve',
-      done: state.resolved,
-    })
-  }, 2500)
-  try {
-  await runNpm(cli, [
-    'install',
-    `${name}@${range}`,
-    '--prefer-dedupe',
-    '--save-exact',
-    '--omit=dev',
-    '--no-audit',
-    '--no-fund',
-    '--package-lock=false',
-    '--loglevel=http',
-    '--no-progress',
-  ], {
-    cwd: root,
-    onLog: (line) => {
-      const text = String(line).replace(/\s+$/, '')
-      const progress = parseInstallProgress(text, state)
-      const important = /^(?:npm warn|npm error|npm ERR!)|(?:^|\s)ERR!|added \d+ packages?/i.test(text)
-      const now = Date.now()
-      if (progress?.phase === 'download' && (progress.done === 1 || progress.done === progress.total || progress.done % 10 === 0)) {
-        lastShown = now
-        onLog(`已安装 ${progress.done}/${progress.total} ${progress.pkg || ''}`.trim(), progress)
-      } else if (progress?.phase === 'resolve' && progress.done && (progress.done !== lastResolve && (progress.done % 10 === 0 || now - lastShown > 800))) {
-        lastResolve = progress.done
-        lastShown = now
-        onLog(`已解析 ${progress.done} 个依赖`, progress)
-      } else if (important && text) {
-        lastShown = now
-        onLog(text, progress || undefined)
-      } else if (progress) {
-        onLog('', progress)
+
+  const runInstall = async (extraEnv) => {
+    const state = { resolved: 0, fetched: 0, total: 0 }
+    let lastShown = 0
+    let lastResolve = -1
+    const pulse = setInterval(() => {
+      if (state.fetched) {
+        onLog(`已安装 ${state.fetched}/${state.total || state.fetched} 个包`, {
+          phase: 'download',
+          done: state.fetched,
+          total: state.total || state.fetched,
+        })
+        return
       }
-    },
-  })
-  } finally {
-    clearInterval(pulse)
+      onLog(state.resolved ? `已解析 ${state.resolved} 个依赖，仍在安装…` : '正在解析依赖…', {
+        phase: 'resolve',
+        done: state.resolved,
+      })
+    }, 2500)
+    try {
+      await runNpm(cli, [
+        'install',
+        `${name}@${range}`,
+        '--prefer-dedupe',
+        '--save-exact',
+        '--omit=dev',
+        '--no-audit',
+        '--no-fund',
+        '--package-lock=false',
+        '--loglevel=http',
+        '--no-progress',
+      ], {
+        cwd: root,
+        env: extraEnv,
+        onLog: (line) => {
+          const text = String(line).replace(/\s+$/, '')
+          const progress = parseInstallProgress(text, state)
+          const important = /^(?:npm warn|npm error|npm ERR!)|(?:^|\s)ERR!|added \d+ packages?/i.test(text)
+          const now = Date.now()
+          if (progress?.phase === 'download' && (progress.done === 1 || progress.done === progress.total || progress.done % 10 === 0)) {
+            lastShown = now
+            onLog(`已安装 ${progress.done}/${progress.total} ${progress.pkg || ''}`.trim(), progress)
+          } else if (progress?.phase === 'resolve' && progress.done && (progress.done !== lastResolve && (progress.done % 10 === 0 || now - lastShown > 800))) {
+            lastResolve = progress.done
+            lastShown = now
+            onLog(`已解析 ${progress.done} 个依赖`, progress)
+          } else if (important && text) {
+            lastShown = now
+            onLog(text, progress || undefined)
+          } else if (progress) {
+            onLog('', progress)
+          }
+        },
+      })
+    } finally {
+      clearInterval(pulse)
+    }
+  }
+
+  try {
+    await runInstall()
+  } catch (error) {
+    const fallback = fallbackRegistryFor(primary)
+    if (!fallback || !isMirrorUnsyncedError(error)) throw error
+    onLog(`镜像源尚未同步完整版本或依赖，自动回退官方源 ${fallback} 重试…`, { phase: 'resolve' })
+    // 清理镜像源拉到一半留下的 node_modules，防止损坏目录或旧依赖树污染官方源重试
+    await rm(join(root, 'node_modules'), { recursive: true, force: true })
+    await writeManifest()
+    await writeFile(join(root, '.npmrc'), `registry=${fallback}\naudit=false\nfund=false\nupdate-notifier=false\nprogress=false\n`)
+    try {
+      await runInstall({ npm_config_registry: fallback })
+    } catch (fallbackError) {
+      const detail = fallbackError instanceof Error ? fallbackError.message : String(fallbackError)
+      const wrapped = new Error(`镜像源未同步，已自动回退官方源（${fallback}）重试，但仍安装失败：\n${detail}`, { cause: fallbackError })
+      if (Array.isArray(fallbackError?.tail)) wrapped.tail = fallbackError.tail
+      throw wrapped
+    }
   }
 }
 
