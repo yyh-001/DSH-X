@@ -3,14 +3,14 @@ import { join } from 'node:path'
 /**
  * electron-builder 配置：外壳/Electron 的自更新交给 electron-updater。
  *
- * 安装包里只有外壳：
+ * 安装包同时带外壳与基线核心：
  * - resources/app（release/shell-stage）：外壳，版本 = shell/package.json
- * 核心（dsh-x-core）不在安装包里：第一次启动由外壳从 npm 取到用户目录的 core/current
- * （见 shell/core-fetch.mjs），所以外壳可以很久不发版、核心照发。
+ * - resources/core（release/core-stage）：当前版本核心，新装或离线环境直接离线播种到用户目录 core/current
+ *   （见 shell/core-seed.mjs）；老用户已有兼容且更新的 core/current 时绝不覆盖。
  *
  * 两个通道各自更新自己那层：
- * - 外壳/Electron：electron-updater（NSIS/dmg），换整个安装包
- * - 核心：npm（core-npm.js），换用户目录的 core/current
+ * - 外壳/Electron：electron-updater（NSIS/dmg/AppImage），外壳有变动时才重出安装包
+ * - 核心：npm（dsh-x-core / core-npm.js），纯核心发版只推 npm，换用户目录的 core/current
  *
  * asar: false：dsh 子进程和 compat/perf 钩子要按真实路径读文件，asar 里读不到。
  * 签名：Windows 暂不签名（SmartScreen 会警告）；macOS 没有 Developer ID 时用 ad-hoc 签名
@@ -25,6 +25,12 @@ import { join } from 'node:path'
  * 配置里也没有任何 target 钉架构，所以 process.arch 就是实际产出的架构。
  */
 const LINUX_ARCH = process.arch
+// CI 的 macos 矩阵按架构拆成 arm64 / x64 两台 runner，通过 DSH_MAC_ARCH 让每台只出对应架构 dmg，
+// 避免 target.arch 写死双架构后既重复打包又只能单点上传（v0.2.1-rc.6 因 arm64 被取消导致两份 dmg 全缺）；
+// 未设置时默认同时出 ['arm64', 'x64']，兼容本地手工打包与默认配置校验。
+const MAC_ARCHES = process.env.DSH_MAC_ARCH === 'arm64' || process.env.DSH_MAC_ARCH === 'x64'
+  ? [process.env.DSH_MAC_ARCH]
+  : ['arm64', 'x64']
 
 export default {
   appId: 'io.github.yyh-001.dsh-x',
@@ -38,6 +44,14 @@ export default {
   asar: false,
   npmRebuild: false,
   files: ['**/*'],
+  extraResources: [
+    // 内置当前版本核心（release/core-stage → resources/core，macOS 为 Contents/Resources/core）：
+    // 新装或离线环境装完即用，不卡首次启动联网下载；老用户已有更新的 core/current 时绝不覆盖。
+    { from: 'release/core-stage', to: 'core' },
+    // electron-builder 的 createFilter 会硬编码跳过 matcher 根目录的 node_modules，
+    // 必须单独把 core-stage/node_modules（ssh2 及其纯 JS 传递依赖）映射进去，否则 SSH 远端后端缺包。
+    { from: 'release/core-stage/node_modules', to: 'core/node_modules' },
+  ],
   // 打包后、签名前裁剪 Electron 自带的多语言与软件渲染库（详见 scripts/electron-prune.mjs）。
   // 用动态 import 保持配置顶层只依赖 node:path（见 test/linux-arm64-release.test.mjs）。
   async afterPack(context) {
@@ -83,7 +97,7 @@ export default {
     uninstallerIcon: join('src', 'assets', 'dsh.ico'),
   },
   mac: {
-    target: [{ target: 'dmg', arch: ['arm64', 'x64'] }],
+    target: [{ target: 'dmg', arch: MAC_ARCHES }],
     icon: join('src', 'assets', 'icon.png'),
     category: 'public.app-category.developer-tools',
     // Electron 44（Chromium 152）起 macOS 12 不再受支持；显式对齐，别只靠 Electron 自带

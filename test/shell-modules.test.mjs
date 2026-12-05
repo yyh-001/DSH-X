@@ -334,6 +334,62 @@ test('shell/auto-update.mjs：遵循开关、防并发、同版只提醒一次�
   assert.equal(requests.length, countBefore)
 })
 
+test('shell/auto-update.mjs：外壳检查中或有外壳更新时不下载/不提示核心更新，外壳最新时正常下载核心更新', async () => {
+  let shellStatus = 'checking'
+  let selfResponse = { app: { available: true, latest: '1.2.4' }, appStaged: '', shell: { status: 'idle' } }
+  let clock = 200_000
+  const requests = []
+  const notifications = []
+
+  const controller = createAutoUpdateController({
+    getPrefs: () => ({ autoUpdate: true }),
+    getState: () => ({ lang: 'zh' }),
+    getServer: () => ({}),
+    getUpdater: () => ({ state: () => ({ status: shellStatus, latest: shellStatus === 'available' ? '2.0.0' : '' }), download: async () => {} }),
+    getManagerUrl: () => 'http://127.0.0.1:3780/',
+    isQuitting: () => false,
+    notifyUser: (title, body) => notifications.push({ title, body }),
+    fetchImpl: async (url, init) => {
+      requests.push({ url, method: init?.method || 'GET' })
+      if (url.endsWith('api/self')) return new Response(JSON.stringify(selfResponse), { status: 200 })
+      if (url.endsWith('api/self/app-download')) return new Response(JSON.stringify({ ok: true }), { status: 200 })
+      return new Response('{}', { status: 404 })
+    },
+    now: () => clock,
+    log: () => {},
+  })
+
+  // 外壳仍在检查中：先让路，不发 /api/self 也不下载核心
+  await controller.tick()
+  assert.equal(requests.length, 0)
+
+  // 外壳已有可用/下载中/已就绪更新：安装包自带核心，跳过核心 npm 下载
+  for (const status of ['available', 'downloading', 'ready']) {
+    shellStatus = status
+    clock += 70_000
+    await controller.tick()
+  }
+  assert.equal(requests.length, 0)
+  assert.equal(notifications.length, 0)
+
+  // macOS / deb 手动外壳更新（updater 为 disabled，/api/self 报 shell.status='manual'）：同样不下载核心
+  shellStatus = 'disabled'
+  selfResponse = { app: { available: true, latest: '1.2.4' }, appStaged: '', shell: { status: 'manual', latest: '2.0.0' } }
+  clock += 70_000
+  await controller.tick()
+  assert.equal(requests.filter((r) => r.url.endsWith('api/self/app-download')).length, 0)
+  assert.equal(notifications.length, 0)
+
+  // 外壳已是最新（current）且仅核心有更新：正常下载核心并提醒一次
+  shellStatus = 'current'
+  selfResponse = { app: { available: true, latest: '1.2.4' }, appStaged: '', shell: { status: 'current' } }
+  clock += 70_000
+  await controller.tick()
+  assert.equal(requests.filter((r) => r.url.endsWith('api/self/app-download')).length, 1)
+  assert.equal(notifications.length, 1)
+  assert.match(notifications[0].body, /1\.2\.4/)
+})
+
 /* ------------------------------------------------------------------ */
 /* shell/permissions.mjs                                              */
 /* ------------------------------------------------------------------ */

@@ -9,6 +9,10 @@
 export const AUTO_UPDATE_INTERVAL_MS = 60 * 1000
 export const AUTO_UPDATE_INITIAL_DELAY_MS = 15_000
 
+/** 有外壳更新的状态：安装包已内置最新核心，此时不再重复自动下载核心 npm 包。 */
+const SHELL_UPDATE_ACTIVE = new Set(['available', 'downloading', 'ready', 'manual'])
+const isShellUpdateActive = (shell) => Boolean(shell && SHELL_UPDATE_ACTIVE.has(shell.status))
+
 export function createAutoUpdateController({
   getPrefs,
   getState,
@@ -60,16 +64,20 @@ export function createAutoUpdateController({
     return data
   }
 
-  /** 核心（npm）自动更新：有更新就下（下载不打扰用户）；安装交给用户，不自动替换核心。 */
+  /** 核心（npm）自动更新：仅当外壳已是最新时才下载（下载不打扰用户）；外壳有更新时直接走安装包。 */
   async function autoUpdateTick() {
     if (!getPrefs().autoUpdate || !getServer() || isQuitting() || stopped || coreAutoBusy) return
     if (!getManagerUrl()) return
+    // 外壳检查中先让路，避免抢先下载核心包；外壳已有更新时安装包已自带核心，不再重复下核心 npm 包
+    const updaterState = getUpdater()?.state?.()
+    if (updaterState?.status === 'checking' || isShellUpdateActive(updaterState)) return
     const currentNow = now()
     if (coreAutoLastAt > 0 && currentNow - coreAutoLastAt < intervalMs - 5000) return
     coreAutoLastAt = currentNow
     coreAutoBusy = true
     try {
       const self = await managerRequest('api/self')
+      if (isShellUpdateActive(self.shell) || isShellUpdateActive(getUpdater()?.state?.())) return
       const target = self.appStaged || (self.app?.available ? self.app.latest : '')
       if (!target) return
       if (!self.appStaged) await managerRequest('api/self/app-download', { method: 'POST', timeout: 180_000 })

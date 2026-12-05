@@ -154,6 +154,10 @@ h1 span { display: block; }
 .dl b { color: var(--text); font-weight: 750; }
 .ver-link { text-decoration: none; color: var(--muted); transition: color .16s; }
 .ver-link:hover { color: var(--accent); }
+.meta-arch { display: inline-flex; align-items: center; gap: 5px; }
+.meta-arch-label { opacity: .82; }
+.meta-arch[data-match="true"] { padding: 2px 8px; border: 1px solid var(--line); border-radius: 999px; background: var(--accent-soft); color: var(--accent); }
+.meta-arch[data-match="true"] .ver-link { color: var(--accent); font-weight: 700; }
 .cta-note { margin: 6px 0 0; max-width: 420px; color: var(--muted); font-size: 12px; line-height: 1.6; }
 .links { display: flex; flex-wrap: wrap; align-items: center; gap: 11px; margin-top: 37px; }
 .links-label { width: 100%; margin-bottom: 1px; color: var(--muted); font-size: 11px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; }
@@ -174,7 +178,7 @@ h1 span { display: block; }
 .shot img { display: block; width: 100%; height: auto; }
 .preview-caption { display: flex; align-items: center; gap: 8px; margin: 18px 0 0; color: var(--muted); font-size: 12px; }
 .preview-caption::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
-.features { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 13px; padding-bottom: 40px; }
+.features { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 13px; padding-bottom: 40px; }
 .feature { min-height: 150px; padding: 23px 24px; border: 1px solid var(--line); border-radius: 17px; background: var(--surface); box-shadow: 0 9px 26px rgba(49, 84, 133, .045); }
 .feature-number { color: var(--accent); font-size: 11px; font-weight: 800; letter-spacing: .13em; }
 .feature h2 { margin: 13px 0 7px; font-size: 17px; letter-spacing: -.02em; }
@@ -221,6 +225,7 @@ html[data-color-scheme="dark"] .icon-control .moon { display: block; }
   .stage { grid-template-columns: 1fr; gap: 46px; min-height: 0; padding-block: 64px 56px; }
   .copy { max-width: 650px; }
   .visual { max-width: 700px; }
+  .features { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 640px) {
   .wrap { width: min(100% - 36px, 1180px); }

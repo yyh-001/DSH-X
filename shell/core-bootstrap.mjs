@@ -8,8 +8,9 @@ function registryHost(registry) {
 }
 
 /**
- * 首次启动取核心（dsh-x-core）：安装包里不再带核心，第一次启动（或核心与当前 Electron 对不上）
- * 时从 npm 取一份装进用户目录的 core/current，期间展示带节流进度的独立下载窗。
+ * 在线取核心兜底（dsh-x-core）：正常安装包已内置 resources/core 可离线播种（见 core-seed.mjs）；
+ * 仅当本地 core/current 与内置核心均不可用（缺失、与当前 Electron 不兼容或在黑名单内）时，
+ * 才从 npm 拉取一份装进用户目录的 core/current，期间展示带节流进度的独立下载窗。
  */
 export function createCoreBootstrap({
   app,
@@ -164,7 +165,7 @@ export function createCoreBootstrap({
       return activeCore
     } catch (error) {
       setup.finish()
-      showStartupError('核心下载失败', '第一次启动需要从 npm 下载运行核心。', `${error?.message || error}\n\n检查网络后重新打开 DSH-X。`)
+      showStartupError('核心下载失败', '当前本地没有可用的运行核心，需要从 npm 下载。', `${error?.message || error}\n\n检查网络后重新打开 DSH-X。`)
       return ''
     } finally {
       setup.finish()

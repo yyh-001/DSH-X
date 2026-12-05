@@ -124,3 +124,17 @@ test('元数据读取：镜像失败自动落到官方源；指定 registry 时�
   assert.equal(single[0].url, 'https://example.test/dsh-x-core')
   assert.equal(single[0].hasSignal, true, '请求要带超时信号，慢镜像才会尽快失败')
 })
+
+test('镜像返回 404 时同样自动回退官方源', async () => {
+  const calls = []
+  const fetchImpl = async (url) => {
+    calls.push(url)
+    if (url.includes('npmmirror')) return { ok: false, status: 404 }
+    return { ok: true, json: async () => ({ 'dist-tags': { latest: '0.2.1' }, versions: { '0.2.1': { dshX: { electron: '44.7.0' } } } }) }
+  }
+  const data = await fetchCoreMetadata('dsh-x-core', { fetchImpl })
+  assert.equal(calls.length, 2)
+  assert.match(calls[0], /registry\.npmmirror\.com/)
+  assert.match(calls[1], /registry\.npmjs\.org/)
+  assert.equal(data['dist-tags'].latest, '0.2.1')
+})

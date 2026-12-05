@@ -1,7 +1,8 @@
 // 核心包（dsh-x-core）的获取：查 npm 元数据 → 挑版本 → 下 tarball → 校验 sha512 → 解压。
 //
 // 用途：
-// - 安装版外壳：安装包里不再带核心，第一次启动就靠它从 npm 取到 core/current（见 shell/main.mjs）
+// - 安装版外壳：安装包内置 resources/core 可离线播种（见 shell/core-seed.mjs）；
+//   当本地与内置核心均不可用或已被拉黑时，靠它从 npm 取到 core/current（见 shell/core-bootstrap.mjs）
 // 解压用系统自带的 tar（Windows 10+ 的 System32\tar.exe、其他平台的 /usr/bin/tar），不引依赖。
 // 核心包跨平台：Windows / mac / Linux 用同一个 dsh-x-core。
 
@@ -208,6 +209,7 @@ export async function downloadCoreTarball(url, dest, { integrity = '', onProgres
   if (!url) throw new Error('核心包没有下载地址')
   const res = await doFetch(fetchImpl)(url, { redirect: 'follow', signal: AbortSignal.timeout(10 * 60 * 1000) })
   if (!res.ok) throw new Error(`下载核心包失败：HTTP ${res.status}`)
+  if (!res.body) throw new Error('下载核心包失败：响应体为空')
   const total = Number(res.headers.get('content-length')) || 0
   if (total > limit) throw new Error(`核心包太大（${Math.round(total / 1048576)} MB，上限 ${Math.round(limit / 1048576)} MB）`)
   const hash = createHash('sha512')

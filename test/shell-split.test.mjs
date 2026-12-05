@@ -29,16 +29,19 @@ test('核心更新换的是用户目录 core/current，不再碰 resources/app',
   assert.doesNotMatch(server, /chmodSync\(script, 0o755\)[\s\S]{0,200}MAC_APP_SWAP_SCRIPT/, '核心更新不再重签 mac 包')
 })
 
-test('构建把外壳和核心分成两个 stage，安装包只带外壳', () => {
+test('构建把外壳和核心分成两个 stage，安装包内置 resources/core 且独立 npm 核心包仍可单独组装', () => {
   const pack = read('scripts/pack.mjs')
   assert.match(pack, /shell-stage/)
   assert.match(pack, /core-stage/)
   assert.match(pack, /name: 'dsh-x-core'/, '核心包跨平台，只有一个名字')
   assert.match(pack, /main: 'server\.js'/, '核心 package.json 指向 server.js')
   assert.match(pack, /main: 'shell\/main\.mjs'/, '外壳 package.json 指向 shell/main.mjs')
+  assert.match(pack, /--stage-only[\s\S]*?--shell-stage-only[\s\S]*?await ensureNode\(\)[\s\S]*?await buildCoreStage\(\)[\s\S]*?await buildShellStage\(\)[\s\S]*?buildInstaller\(\)/,
+    '默认 npm run dist 先组装 core-stage，再组装 shell-stage 并打安装包')
   const builder = read('electron-builder.config.mjs')
   assert.match(builder, /app: 'release\/shell-stage'/)
-  assert.doesNotMatch(builder, /extraResources/, '安装包不再带 resources/core')
+  assert.match(builder, /extraResources:\s*\[[\s\S]*?from:\s*'release\/core-stage'[\s\S]*?to:\s*'core'/, '安装包内置 release/core-stage 到 resources/core')
+  assert.match(builder, /from:\s*'release\/core-stage\/node_modules'[\s\S]*?to:\s*'core\/node_modules'/, '必须单独映射 core-stage/node_modules，避开 electron-builder 默认过滤根目录 node_modules')
   assert.match(builder, /target: 'AppImage'/, 'Linux 出 AppImage')
   assert.match(builder, /minimumSystemVersion: '13\.0'/, 'macOS 最低版本跟 Electron 44（Chromium 152）对齐')
   const core = read('scripts/pack-core.mjs')
@@ -51,18 +54,20 @@ test('构建把外壳和核心分成两个 stage，安装包只带外壳', () =>
   assert.match(common, /filemanager-linux\.js/)
 })
 
-test('外壳第一次启动从 npm 取核心，挑和当前 Electron 兼容的版本', () => {
+test('外壳优先离线播种内置核心，本地均不可用时回退从 npm 取兼容版本', () => {
   const main = read('shell/main.mjs')
   const bootstrap = read('shell/core-bootstrap.mjs')
+  assert.match(main, /from '\.\/core-seed\.mjs'/, '外壳引入 core-seed.mjs 处理离线播种与版本决策')
+  assert.match(main, /bundledCoreDir\(process\.resourcesPath\)/, '安装版内置核心位于 process.resourcesPath/core')
+  assert.match(main, /resolvePackagedCore\(/, '打包态核心解析统一走 resolvePackagedCore')
   assert.match(main, /from '\.\/core-bootstrap\.mjs'/)
   assert.match(bootstrap, /from '\.\/core-fetch\.mjs'/)
-  assert.match(main, /await setupCore\(\)/, 'current 缺失时先下载核心再启动')
+  assert.match(main, /await setupCore\(\)/, '本地与内置核心均不可用时回退在线下载')
   assert.match(bootstrap, /pickCoreRelease\(metadata, \{[\s\S]*?electron: process\.versions\.electron/, '挑兼容版本，不盲拿 dist-tag 头部')
   assert.match(main, /previousCore: PREVIOUS_CORE/, '换核心前把旧的留一份，起不来能回滚')
   assert.match(bootstrap, /async function setupCore\(\)[\s\S]*?writeFileSync\(join\(appDir, 'core', 'pending'\)[\s\S]*?return activeCore/,
-    '首启装好的核心也写 pending：起不来时 recoverCore 才能记下坏版本，不会下载同一版死循环')
+    '在线装好的核心也写 pending：起不来时 recoverCore 才能记下坏版本，不会下载同一版死循环')
   assert.match(bootstrap, /skip: failedCoreVersions\(\)/, '起不来的版本按列表跳过，两个坏版本不会来回转')
-  assert.doesNotMatch(main, /resources\/core/, '安装包里不再有基线核心')
   const fetchCore = read('shell/core-fetch.mjs')
   assert.match(fetchCore, /registry\.npmmirror\.com[\s\S]*?registry\.npmjs\.org/, '镜像优先，失败退回官方')
   assert.match(fetchCore, /sha512/, '下载后校验 integrity')

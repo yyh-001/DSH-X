@@ -103,8 +103,8 @@ export function createCoreRecovery({ appDir, relaunch, log = console.log, now = 
         renameSync(previousCore, activeCore)
         restored = true
       }
-    } catch { /* 换不回来就下次启动重新下载 */ }
-    log(restored ? '核心启动失败，回退到上一份核心' : '核心启动失败，下次启动重新下载')
+    } catch { /* 换不回来就下次启动优先从内置核心或在线恢复 */ }
+    log(restored ? '核心启动失败，回退到上一份核心' : '核心启动失败，下次启动重新恢复核心')
     relaunch()
     return true
   }

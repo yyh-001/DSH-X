@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process'
 import { createWriteStream, existsSync, readFileSync } from 'node:fs'
-import { copyFile, cp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { copyFile, cp, mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { fileURLToPath } from 'node:url'
@@ -106,22 +106,30 @@ export function run(command, args, cwd = ROOT) {
   if (result.status !== 0) throw new Error(`${command} ${args.join(' ')} failed`)
 }
 
-export async function download(url, dest) {
-  const res = await fetch(url)
+export async function download(url, dest, { timeoutMs = 120_000 } = {}) {
+  const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) })
   if (!res.ok) throw new Error(`下载失败 HTTP ${res.status} ${url}`)
-  await pipeline(res.body, createWriteStream(dest))
+  const pending = `${dest}.${process.pid}.tmp`
+  try {
+    await pipeline(res.body, createWriteStream(pending))
+    await rename(pending, dest)
+  } finally {
+    await rm(pending, { force: true })
+  }
 }
 
-/** 依次试各个镜像下载 node 发行包的某个文件。 */
+/** 依次试各个镜像下载 node 发行包的某个文件（CI 环境优先官方源，本地优先国内镜像）。 */
 export async function downloadNodeFile(file, dest) {
+  const mirrors = process.env.CI || process.env.GITHUB_ACTIONS ? [...NODE_MIRRORS].reverse() : NODE_MIRRORS
   let last
-  for (const mirror of NODE_MIRRORS) {
+  for (const mirror of mirrors) {
     const url = `${mirror}/v${NODE_VERSION}/${file}`
     try {
       console.log(`下载 ${url}`)
       await download(url, dest)
       return
     } catch (error) {
+      console.warn(`下载失败（${url}）：${error?.message || error}`)
       last = error
     }
   }
@@ -199,8 +207,24 @@ export async function copyPnpm(nodeDir, npmCli) {
       dependencies: { pnpm: PNPM_VERSION },
     }, null, 2))
     await rm(staged, { recursive: true, force: true })
-    run(process.execPath, [npmCli, 'install',
-      '--registry=https://registry.npmmirror.com', '--no-audit', '--no-fund'], staging)
+    await rm(join(staging, 'package-lock.json'), { force: true })
+    // CI runner（海外）优先官方源、本地优先国内镜像，单源失败自动回退另一源
+    const registries = process.env.CI || process.env.GITHUB_ACTIONS
+      ? ['https://registry.npmjs.org', 'https://registry.npmmirror.com']
+      : ['https://registry.npmmirror.com', 'https://registry.npmjs.org']
+    let lastError = null
+    for (const registry of registries) {
+      try {
+        run(process.execPath, [npmCli, 'install',
+          `--registry=${registry}`, '--ignore-scripts', '--no-package-lock', '--no-audit', '--no-fund'], staging)
+        lastError = null
+        break
+      } catch (error) {
+        console.warn(`从 ${registry} 安装 pnpm@${PNPM_VERSION} 失败：${error?.message || error}`)
+        lastError = error
+      }
+    }
+    if (lastError) throw lastError
   }
   // 整目录替换：合并拷贝会把上一个版本的残留文件（pnpm 11 起 dist 是分块的）留在里面
   await rm(target, { recursive: true, force: true })

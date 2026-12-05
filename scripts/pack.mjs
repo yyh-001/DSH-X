@@ -1,14 +1,15 @@
-// Windows/macOS/Linux 打包：electron-builder 出安装包（NSIS / dmg / AppImage），
+// Windows/macOS/Linux 打包：electron-builder 出安装包（NSIS / dmg / AppImage / deb），
 // 外壳自更新交给 electron-updater。
 //
-// 安装包里只有外壳（release/shell-stage → resources/app）：Electron main/tray/updater/preload/tabs
-// + electron-updater 依赖。核心不再随安装包发——第一次启动由外壳从 npm 取 dsh-x-core，
-// 所以外壳可以很久不发版、核心照发。
+// 安装包同时包含两层：
+// - resources/app（release/shell-stage）：Electron 外壳 + electron-updater 依赖
+// - resources/core（release/core-stage）：当前版本核心，新装或离线环境装完即可直接启动，
+//   老用户已有兼容且更新的 core/current 时不覆盖；后续纯核心发版仍只推 npm 包 dsh-x-core。
 //
-// 核心层（release/core-stage）只在打 npm 核心包时才组装，见 --stage-only：
+// 单独组装核心层（供 core-package job 发 npm 包），见 --stage-only：
 //   node scripts/pack.mjs --stage-only && node scripts/pack-core.mjs
 //
-// --shell-stage-only 只组装外壳以检查文件布局；默认用 electron-builder 打包 shell-stage。
+// --shell-stage-only 只组装外壳以检查文件布局；默认先组装核心层再组装外壳并打安装包。
 
 import { createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
@@ -81,12 +82,20 @@ async function ensureNode() {
   await mkdir(VENDOR, { recursive: true })
   if (existsSync(join(EXTRACTED, IS_WINDOWS ? 'node.exe' : 'bin/node'))) return
   const archive = join(VENDOR, ARCHIVE)
-  await downloadNodeFile(ARCHIVE, archive)
-  if (IS_WINDOWS) {
-    await rm(EXTRACTED, { recursive: true, force: true })
-    run('powershell', ['-NoProfile', '-Command', `$ErrorActionPreference = 'Stop'; Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::ExtractToDirectory('${archive}', '${VENDOR}')`])
+  if (!existsSync(archive)) await downloadNodeFile(ARCHIVE, archive)
+  await rm(EXTRACTED, { recursive: true, force: true })
+  try {
+    if (IS_WINDOWS) {
+      const psQuote = (value) => String(value).replaceAll("'", "''")
+      run('powershell', ['-NoProfile', '-Command', `$ErrorActionPreference = 'Stop'; Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::ExtractToDirectory('${psQuote(archive)}', '${psQuote(VENDOR)}')`])
+    } else {
+      run('tar', ['-xzf', archive, '-C', VENDOR])
+    }
+  } catch (error) {
+    // 缓存压缩包损坏时顺手清掉，避免下次重跑继续卡在坏缓存上
+    await rm(archive, { force: true })
+    throw error
   }
-  else run('tar', ['-xzf', archive, '-C', VENDOR])
 }
 
 /**
@@ -134,7 +143,7 @@ async function copyNodeRuntime(nodeDir) {
   ].join('\r\n'))
 }
 
-/** 核心层：npm 核心包的来源（安装包里已经不再带它）。 */
+/** 核心层：既打成 npm 核心包，也内置进桌面安装包的 resources/core。 */
 async function buildCoreStage() {
   await rm(CORE_STAGE, { recursive: true, force: true })
   await mkdir(CORE_STAGE, { recursive: true })
@@ -153,13 +162,13 @@ async function buildCoreStage() {
     // SSH transport 的纯 JS 依赖；crypto 原生加速是可选的，不装也能跑
     dependencies: { ssh2: PKG.dependencies.ssh2 },
   }, null, 2)}\n`)
-  const npm = spawnSync(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['install', '--omit=dev', '--omit=optional', '--ignore-scripts', '--no-audit', '--no-fund', '--prefer-offline'], {
+  const npm = spawnSync(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['install', '--omit=dev', '--omit=optional', '--ignore-scripts', '--no-package-lock', '--no-audit', '--no-fund', '--prefer-offline'], {
     cwd: CORE_STAGE,
     stdio: 'inherit',
     windowsHide: false,
     shell: process.platform === 'win32',
   })
-  if (npm.status !== 0) throw new Error('npm install (core stage) failed')
+  if (npm.status !== 0) throw new Error(`npm install (core stage) failed${npm.error ? `: ${npm.error.message}` : ''}`)
   console.log(`核心层：${CORE_STAGE}（${PKG.version}）`)
 }
 
@@ -196,6 +205,7 @@ async function buildShellStage() {
 
 function buildInstaller() {
   if (!existsSync(ELECTRON_BUILDER)) throw new Error('缺少 electron-builder，先 npm install')
+  if (!existsSync(join(CORE_STAGE, 'server.js'))) throw new Error(`缺少核心层：${CORE_STAGE}（内置核心必须先构建 core-stage）`)
   const args = [ELECTRON_BUILDER, '--config', join(ROOT, 'electron-builder.config.mjs'), '--publish', 'never']
   if (IS_MAC) args.push('--mac', process.arch === 'arm64' ? '--arm64' : '--x64')
   else if (IS_LINUX) args.push('--linux')
@@ -208,7 +218,13 @@ if (process.argv.includes('--stage-only')) {
   await ensureNode()
   await buildCoreStage()
   console.log('--stage-only：只组装核心层，不出安装包')
-} else {
+} else if (process.argv.includes('--shell-stage-only')) {
   await buildShellStage()
-  if (!process.argv.includes('--shell-stage-only')) buildInstaller()
+  console.log('--shell-stage-only：只组装外壳层，不出安装包')
+} else {
+  // 默认打包把当前版本核心一并组装并内置进 resources/core，装完离线可直启
+  await ensureNode()
+  await buildCoreStage()
+  await buildShellStage()
+  buildInstaller()
 }

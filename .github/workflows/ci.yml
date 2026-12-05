@@ -1,16 +1,16 @@
-# 日常 CI：PR 与推向 master 时在 Linux / Windows 上跑全套单测与集成测试。
+# 日常 CI：PR 与推向 master / Staging 时在 Linux / Windows 上跑全套单测与集成测试（含手机端离线单测）。
 # 用 npm ci --ignore-scripts 跳过 100MB Electron 二进制下载（npm test 只读 electron 的 package.json 与 ssh2）。
 name: ci
 
 on:
   push:
-    branches: [master]
+    branches: [master, Staging]
   pull_request:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  # PR 上连续推送取消旧任务省额度；master 提交不取消，保留每次主干验证记录
-  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+  # PR 上连续推送取消旧任务省额度；master / Staging 提交不取消，保留每次主干与预发布分支验证记录
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' && github.ref != 'refs/heads/Staging' }}
 
 permissions:
   contents: read
@@ -36,3 +36,12 @@ jobs:
       # 按仓库约定直接跑 npm test，不把输出接管道，避免缓冲吞掉失败详情
       - name: 跑测试
         run: npm test -- --test-timeout=120000
+
+      # 手机端离线单测不依赖 Android SDK / 真机；单独装 mobile 依赖并直接跑 npm test（不接管道）
+      - name: 安装手机端依赖
+        working-directory: mobile
+        run: npm ci
+
+      - name: 跑手机端离线测试
+        working-directory: mobile
+        run: npm test

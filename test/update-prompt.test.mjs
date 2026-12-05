@@ -116,3 +116,13 @@ test('更新确认弹窗固定尺寸，版本说明长短不再改变卡片大�
   assert.match(css, /#ask \.ask-card \{[^}]*height: 560px/, '弹窗高度要固定')
   assert.match(css, /\.ask-items \{[^}]*overflow-y: auto/, '正文在卡片内滚动，不能把弹窗撑长')
 })
+
+test('外壳与核心同时有更新时只提示外壳安装包，不再同时显示核心更新', () => {
+  const server = readFileSync(fileURLToPath(new URL('../src/server.js', import.meta.url)), 'utf8')
+  assert.match(server, /const shellHasUpdate = Boolean\(shell && \['available', 'downloading', 'ready', 'manual'\]\.includes\(shell\.status\)\)/, '/api/self 检测外壳是否有更新')
+  assert.match(server, /shellHasUpdate[\s\S]{0,160}?reason: 'shell'/, '外壳有更新时 /api/self 不再同时报核心更新')
+  assert.match(html, /if \(update\.self && !shell\)/, '弹窗里只要存在外壳更新行就不再叠核心更新行')
+  assert.match(html, /showAsk\(\{ dsh: null, shell: shellState, self: null \}\)/, '关于页检查出外壳更新时只传 shell，不叠 self')
+  assert.match(html, /安装包已内置最新核心/, '外壳更新文案明确告知已内置最新核心')
+  assert.match(shellAutoUpdate, /updaterState\?\.status === 'checking' \|\| isShellUpdateActive\(updaterState\)/, '自动更新在外壳检查中或有外壳更新时让路')
+})

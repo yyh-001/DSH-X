@@ -13,6 +13,7 @@ import { WindowFade } from './window-fade.mjs'
 import { BROWSER_IPC, DesktopBrowserGuests } from './browser-guests.mjs'
 import { createCoreRecovery, isEnvironmentStartupError } from './core-recovery.mjs'
 import { createCoreBootstrap } from './core-bootstrap.mjs'
+import { bundledCoreDir, resolvePackagedCore } from './core-seed.mjs'
 import { createUpdater } from './updater.mjs'
 import { readPrefs } from './prefs.mjs'
 import { shellRelaunchOptions } from './relaunch.mjs'
@@ -26,7 +27,7 @@ import {
   installPermissionHandlers as bindPermissionHandlers,
 } from './permissions.mjs'
 import { TRAY_REQUEST_TIMEOUT_MS, createTrayController } from './tray.mjs'
-import { createWindowIpc, shortcutAction } from './window-ipc.mjs'
+import { createGuestShortcutController, createWindowIpc, shortcutAction } from './window-ipc.mjs'
 import { COMPUTER_USE_SHORTCUT, createComputerUseHost } from './computer-use.mjs'
 import {
   internalMode,
@@ -50,8 +51,9 @@ import {
  * dsh 子进程用 RUNTIME_NODE 拉起（见下）：Electron 本体加 ELECTRON_RUN_AS_NODE=1——
  * 这样不用再随包塞一份 node.exe（省 80MB+）。
  *
- * 外壳和核心是两层：安装包的 resources/app 只有这个外壳，核心在用户目录的 core/current
- * （第一次启动从 npm 取，见 core-fetch.mjs）。外壳启动时动态 import 核心的 server.js，
+ * 外壳和核心是两层：安装包的 resources/app 是外壳，resources/core 是随包内置的基线核心；
+ * 运行时核心落在用户目录的 core/current（首次启动或安装包核心更新时离线播种过去，见 core-seed.mjs；
+ * 仅当本地无可用核心时才回退从 npm 下载，见 core-bootstrap.mjs）。外壳启动时动态 import 核心的 server.js，
  * 核心更新不需要换整个安装包；外壳自己的更新才走 electron-updater（见 updater.mjs）。
  *
  * 关窗口 ≠ 退出：托盘还在、dsh 照常跑；⌘Q、托盘「退出」才真正退出。
@@ -66,12 +68,16 @@ const IS_MAC = process.platform === 'darwin'
 const IS_WINDOWS = process.platform === 'win32'
 /** 跟核心 platform.js 同一优先级：明确覆盖/系统 Node、Linux 随包 Node、Electron 本体。 */
 const RUNTIME_NODE = process.env.DSH_RUNTIME_NODE || process.env.DSH_BUNDLED_NODE || process.execPath
-/** 用户目录里的活动核心（npm 核心更新换的就是这个目录）。 */
+/** 用户目录里的活动核心（npm 核心更新与离线播种落盘的都是这个目录）。 */
 const ACTIVE_CORE = join(APP_DIR, 'core', 'current')
 /** 上一份核心：新核心起不来时 recoverCore 会把它换回来，成功启动后删掉。 */
 const PREVIOUS_CORE = join(APP_DIR, 'core', 'previous')
+/** 待验证标记：刚播种或刚下载的核心首次启动前写入，启动失败时 recoverCore 据此拉黑并回退。 */
+const PENDING_CORE = join(APP_DIR, 'core', 'pending')
+/** 安装包内置的核心目录（resources/core，macOS 为 Contents/Resources/core）。 */
+const BUNDLED_CORE = bundledCoreDir(process.resourcesPath)
 const { recoverCore, failedCoreVersions, markHealthy } = createCoreRecovery({ appDir: APP_DIR, relaunch: relaunchApp })
-/** 源码运行（npm run electron）用仓库自己的核心；安装版不带核心，靠 setupCore 从 npm 取。 */
+/** 源码运行（npm run electron）用仓库自己的核心；安装版优先用 core/current 或内置 resources/core。 */
 const SOURCE_CORE = existsSync(join(ROOT, 'src', 'server.js')) ? join(ROOT, 'src') : ''
 /** 和 preload.cjs 的 IPC_CHANNEL 一致。 */
 const IPC_CHANNEL = 'dsh-x:ipc'
@@ -135,6 +141,12 @@ const browserGuests = new DesktopBrowserGuests(() => {
   // 不随外壳轮询改写已有分区；修改设置后重启启动器对所有分区生效
   ignoreCertificateErrors: () => prefs.browserIgnoreCertificate === true,
 })
+/** 右侧栏浏览器 guest 的键盘快捷键桥：统一接管宿主标签快捷键并把 dsh 非编辑快捷键透传回宿主（#93）。 */
+const guestShortcuts = createGuestShortcutController({
+  browserIpc: BROWSER_IPC,
+  isTabDragActive: () => Boolean(tabDrag),
+  stopTabDrag,
+})
 
 /**
  * 设置文件（核心写的）与其中的系统开关。外壳直接读它，不经过管理页接口——外壳和核心
@@ -152,32 +164,23 @@ if (prefs.hardwareAcceleration === false) app.disableHardwareAcceleration()
 /** 外壳版本：源码运行（npm run electron）时 app.getVersion() 是 Electron 的版本，所以自己读 shell/package.json。 */
 const VERSION = JSON.parse(readFileSync(join(HERE, 'package.json'), 'utf8')).version
 
-/** 读一个核心目录的 package.json（拿版本和它声明的 Electron 版本）；读不到返回 null。 */
-function corePackage(dir) {
-  try {
-    return JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'))
-  } catch {
-    return null
-  }
-}
-
 /**
- * 启动哪个核心：源码运行用仓库的 src/ → 用户目录里的 core/current。
- * 安装版不再内置核心：current 不存在或声明的 Electron 和当前外壳对不上时返回空，
- * 由 setupCore 去 npm 取一份（外壳可以很久不更新，核心照发）。
+ * 启动哪个核心：DSH_CORE_DIR 最高优先 → 源码运行用仓库的 src/ → 打包态交给 resolvePackagedCore
+ * （优先复用兼容且版本不低于内置核心的 core/current；缺失/不兼容/旧于内置核心时离线从 resources/core 播种）。
+ * 只有本地与内置核心都不可用时返回空，再由 setupCore 回退到 npm 在线拉取。
  */
 function resolveCoreDir() {
   if (process.env.DSH_CORE_DIR) return process.env.DSH_CORE_DIR
   // 源码运行（npm run electron）用仓库自己的核心，不去碰用户目录里安装版更新的 core/current
   if (!app.isPackaged) return SOURCE_CORE
-  if (!existsSync(join(ACTIVE_CORE, 'server.js'))) return ''
-  const pkg = corePackage(ACTIVE_CORE)
-  const electron = pkg?.dshX?.electron
-  if (electron && String(electron) !== String(process.versions.electron)) {
-    console.log(`核心是为 Electron ${electron} 构建的，当前外壳是 ${process.versions.electron}，重新下载`)
-    return ''
-  }
-  return ACTIVE_CORE
+  return resolvePackagedCore({
+    activeDir: ACTIVE_CORE,
+    bundledDir: BUNDLED_CORE,
+    previousDir: PREVIOUS_CORE,
+    pendingFile: PENDING_CORE,
+    electronVersion: String(process.versions.electron || ''),
+    failedVersions: failedCoreVersions(),
+  })
 }
 
 /** 重启外壳：AppImage 要重启 APPIMAGE 本身，process.execPath 是挂载目录里的临时二进制。 */
@@ -357,7 +360,7 @@ async function start() {
   // Windows 的任务栏分组 / 通知要用 AppUserModelID；macOS 没有这个概念（bundle id 在 Info.plist 里）
   if (IS_WINDOWS) app.setAppUserModelId('io.github.yyh-001.dsh-x')
   if (IS_MAC) app.setAboutPanelOptions({ applicationName: 'DSH-X', applicationVersion: VERSION })
-  // 安装包里没有核心：第一次启动（或核心和当前 Electron 对不上）先下载，再启动管理服务
+  // 优先用用户目录 core/current 或离线播种安装包内置的 resources/core；两者都不可用才回退在线下载
   let coreDir = resolveCoreDir()
   if (!coreDir) {
     coreDir = await setupCore()
@@ -387,6 +390,7 @@ async function start() {
   bindPermissionHandlers({ session, BrowserWindow, dialog, getPrefs: () => prefs, getState: () => state, getMainWindow: () => mainWindow })
   bindDownloadHandler({ session, app, getState: () => state, getMainWindow: () => mainWindow })
   bindBrowserGuestIpc({ ipcMain, browserGuests, browserGuestOwners, browserIpc: BROWSER_IPC })
+  guestShortcuts.installIpc({ ipcMain, browserGuestOwners })
   // 系统深浅色在运行中变了（控制中心切换）：停止页跟着重画（#58）
   nativeTheme.on('updated', () => {
     tabs?.systemThemeChanged()
@@ -854,11 +858,30 @@ function guardManager(contents, getHost = () => tabs) {
 function createTabView(id, target = null) {
   const view = new WebContentsView({ webPreferences: remotePreferences(target) })
   const contents = view.webContents
-  // 右侧栏浏览器：这块 WebContents 是 guest 的唯一 owner，页面销毁时租约自己释放。
-  browserGuests.bind(contents)
+  const canForwardShortcut = () => {
+    const record = instanceViews.views.get(id)
+    return Boolean(record && !record.pendingClose && !record.host?.overlay)
+  }
+  const dispatchHostShortcut = (action) => {
+    const record = instanceViews.views.get(id)
+    if (!record || record.pendingClose || record.host?.overlay) return false
+    record.host.action({ action })
+    return true
+  }
+  // 右侧栏浏览器：这块 WebContents 是 guest 的唯一 owner，页面销毁时租约自己释放；
+  // attachInput 把焦点落在侧栏 webview 里的宿主标签快捷键与 dsh 非编辑快捷键桥回宿主（#93）。
+  browserGuests.bind(
+    contents,
+    (guest, lease) => guestShortcuts.attachGuest(contents, guest, lease, {
+      dispatchHostAction: dispatchHostShortcut,
+      canForward: canForwardShortcut,
+    }),
+    { onOwnerReset: (owner) => guestShortcuts.clearOwner(owner) },
+  )
   browserGuestOwners.add(contents)
   contents.on('destroyed', () => {
     browserGuestOwners.delete(contents)
+    guestShortcuts.clearOwner(contents)
     instanceViews?.disposeView(id)
   })
   contents.setWindowOpenHandler(({ url }) => {
@@ -881,11 +904,9 @@ function createTabView(id, target = null) {
   contents.on('before-input-event', (event, input) => {
     if (tabDrag && input.key === 'Escape' && input.type === 'keyDown') { event.preventDefault(); stopTabDrag(); return }
     const action = shortcutAction(input, true)
-    if (action) {
+    if (action && canForwardShortcut()) {
       event.preventDefault()
-      const record = instanceViews.views.get(id)
-      if (!record || record.pendingClose) return
-      record.host.action({ action })
+      dispatchHostShortcut(action)
     }
   })
   // 页面进程崩了只恢复这一页，登记器沿用当前实例的认证地址。

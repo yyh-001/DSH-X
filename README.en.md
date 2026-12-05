@@ -32,11 +32,11 @@
 
 ## Highlights
 
-- **Multi-instance isolation** — Pair DSH versions, user directories, plugin profiles, and pinned ports per launch item; run concurrently with standalone windows and reload-free cross-window tab drag-and-drop.
-- **Built-in Plugin, MCP & Skills markets** — Installed / Curated / Market views with automatic mirror fallback, one-click installs, per-profile toggles, and `.dspack` instance import/export.
-- **Local, WSL, SSH & Mobile access** — Manage WSL and SSH remote hosts seamlessly; built-in Mobile Access with QR pairing and Cloudflare Tunnel lets you inspect logs and start/stop/open desktop instances from a mobile PWA.
-- **Desktop enhancements** — Built-in native system notifications, Browser Use (sidebar browser), and Computer Use.
-- **Startup diagnostics & safe recovery** — Raw logs, startup time profiling, and disk usage breakdown; automatic config snapshots before launch with one-click recovery and rollback.
+- **Multi-instance & session data** — Pair DSH versions, user directories, plugin profiles, and pinned ports with concurrent standalone windows and reload-free tab drag-and-drop; the Data view adds cross-directory session indexing, archiving, batch cleanup, and storage analysis.
+- **Plugin, MCP & Skills markets** — Installed / Curated / Market views with mirror fallback, one-click installs, per-profile toggles, and `.dspack` instance import/export.
+- **Local, WSL, SSH & Mobile access** — Manage WSL and SSH remote hosts; includes **Android native app + PWA** with QR pairing, LAN/Cloudflare auto-routing, system floating ball, and native task notifications.
+- **Desktop enhancements** — Built-in native notifications, sidebar browser (Browser Use), and Computer Use.
+- **Diagnostics & safe recovery** — Raw logs and startup profiling; automatic pre-launch config snapshots with one-click recovery and rollback.
 
 ## Screenshots
 
@@ -57,7 +57,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/screenshot-mobile-dark-en.jpg" />
-    <img src="docs/screenshots/screenshot-mobile-en.jpg" alt="Mobile Web Console PWA" width="840" />
+    <img src="docs/screenshots/screenshot-mobile-en.jpg" alt="Mobile Console (Android App / PWA)" width="840" />
   </picture>
 </p>
 
@@ -97,6 +97,7 @@ Download the installer for your OS from [Releases](https://github.com/yyh-001/DS
 | **Windows** (10+ x64) | `DSH-X-<version>-win-x64.exe` | Run the installer and launch **DSH-X** |
 | **macOS** (13+, Apple Silicon / Intel) | `DSH-X-<version>-mac-arm64.dmg` / `x64.dmg` | Open the DMG and drag into Applications |
 | **Linux** (x64 / arm64) | `DSH-X-<version>-linux-<arch>.AppImage` / `.deb` | Make the AppImage executable and run, or `sudo apt install ./DSH-X-*.deb` |
+| **Android** (7.0+) | `DSH-X-<version>-android.apk` | Install the APK and scan the desktop QR code; supports verified in-app updates |
 
 With **Node.js 22.18+** or on a headless server / container, you can also run the web manager directly via npm without installing the desktop shell:
 
@@ -108,17 +109,11 @@ DSH_NO_OPEN=1 dsh-x-core       # server / container mode: start without opening 
 <details>
 <summary>First launch, OS security prompts, and SHA256 verification</summary>
 
-- **Split shell & core updates**: Installers contain only the Electron shell and fetch `dsh-x-core` from npm on first launch. Subsequent UI and backend updates apply automatically without re-downloading full installers. macOS and Linux `.deb` builds prompt on the home page when a new shell installer is available.
+- **Bundled core & lightweight updates**: Installers bundle the current runtime core so fresh installs launch directly even offline. Subsequent non-shell updates still deliver only `dsh-x-core` via npm without re-downloading full installers. macOS and Linux `.deb` builds prompt on the home page when a new shell installer is available.
 - **Windows SmartScreen**: Not Authenticode-signed yet; verify SHA256 before proceeding or report false positives to [Microsoft](https://www.microsoft.com/en-us/wdsi/filesubmission).
 - **macOS Gatekeeper**: Ad-hoc signed and unnotarized; right-click Open or run `xattr -dr com.apple.quarantine /Applications/DSH-X.app`.
 - **Linux without FUSE**: Run AppImage with `--appimage-extract-and-run`. Config is stored in `~/.config/DSH`.
-- **Verify SHA256**:
-
-```sh
-certutil -hashfile DSH-X-<version>-win-x64.exe SHA256     # Windows
-shasum -a 256 DSH-X-<version>-mac-arm64.dmg              # macOS
-sha256sum DSH-X-<version>-linux-x64.AppImage             # Linux
-```
+- **Verify SHA256**: `certutil -hashfile <file> SHA256` (Windows) · `shasum -a 256 <file>` (macOS) · `sha256sum <file>` (Linux / Android APK)
 
 </details>
 

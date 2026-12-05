@@ -32,11 +32,11 @@
 
 ## 核心特性
 
-- **多实例与环境隔离** — 自由组合 DSH 版本、用户目录、插件配置与固定端口，支持并行运行、独立窗口与标签无刷新跨窗拖放。
-- **插件、MCP 与技能一站式市场** — 内置「已安装 / 精选 / 市场」三签视图与多镜像回退，支持一键安装、按配置开关及 `.dspack` 实例镜像导入导出。
-- **全端协同：本机 · WSL · SSH · 手机** — 支持管理 WSL 与 SSH 远端主机；内置「手机访问」与 Cloudflare 外网穿透，扫码即可在手机 PWA 查看日志、启停并进入桌面实例。
-- **桌面增强** — 内置原生系统通知、Browser Use（侧栏浏览器）与 Computer Use（电脑操作）。
-- **启动诊断与安全回退** — 日志内置原始输出、耗时构成与空间占用分析；每次启动自动备份配置层，插件异常时一键安全恢复或回退。
+- **多实例与会话数据管理** — 自由组合 DSH 版本、用户目录、插件配置与固定端口，支持并行多开、独立窗口与无刷新跨窗拖放；数据页支持跨目录会话索引、归档、批量清理与空间分析。
+- **插件、MCP 与技能市场** — 内置「已安装 / 精选 / 市场」三签视图与多镜像回退，支持一键安装、按配置开关及 `.dspack` 实例镜像导入导出。
+- **全端协同：本机 · WSL · SSH · 手机** — 统一管理 WSL 与 SSH 远端主机；提供 **Android 原生 App + PWA**，支持扫码配对、局域网/Cloudflare 自动选路、系统悬浮球与原生任务通知。
+- **桌面增强** — 内置原生系统通知、侧栏浏览器（Browser Use）与 Computer Use（电脑操作）。
+- **启动诊断与安全回退** — 原始日志与启动耗时分析；每次启动自动备份配置层，插件异常时一键恢复或回退。
 
 ## 界面预览
 
@@ -57,7 +57,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/screenshot-mobile-dark.jpg" />
-    <img src="docs/screenshots/screenshot-mobile.jpg" alt="手机端控制台 PWA" width="840" />
+    <img src="docs/screenshots/screenshot-mobile.jpg" alt="手机端控制台（Android App / PWA）" width="840" />
   </picture>
 </p>
 
@@ -97,6 +97,7 @@
 | **Windows** (10+ x64) | `DSH-X-<版本>-win-x64.exe` | 运行安装程序，安装后从桌面启动 **DSH-X** |
 | **macOS** (13+, Apple Silicon / Intel) | `DSH-X-<版本>-mac-arm64.dmg` / `x64.dmg` | 打开 DMG，拖入「应用程序」文件夹 |
 | **Linux** (x64 / arm64) | `DSH-X-<版本>-linux-<架构>.AppImage` / `.deb` | 赋予 AppImage 执行权限直接运行，或 `sudo apt install ./DSH-X-*.deb` |
+| **Android** (7.0+) | `DSH-X-<版本>-android.apk` | 安装 APK 后扫码配对电脑端，支持 App 内校验更新 |
 
 已有 **Node.js 22.18+** 或在无桌面服务器 / 容器中运行，也可跳过安装包直接通过 npm 启动 Web 管理页：
 
@@ -108,17 +109,11 @@ DSH_NO_OPEN=1 dsh-x-core       # 服务器 / 容器模式：只起服务不打�
 <details>
 <summary>首次启动说明、系统安全拦截处理与 SHA256 校验</summary>
 
-- **外壳与核心分离更新**：安装包仅含 Electron 外壳，首次启动会联网从 npm 拉取 `dsh-x-core`；后续界面与后端更新直接走在线核心更新，无需重新下载完整安装包。macOS 与 Linux `.deb` 暂不提供外壳静默自更新，有新外壳时首页会提示下载。
+- **内置核心 + 在线轻更新**：安装包内置当前版本核心，装完即可离线直接启动；已安装用户的后续非外壳更新仍只通过 npm（`dsh-x-core`）增量更新核心，无需重新下载完整安装包。macOS 与 Linux `.deb` 暂不提供外壳静默自更新，有新外壳时首页会提示下载。
 - **Windows SmartScreen**：暂未购买 Authenticode 证书，如提示未知发布者可核对 SHA256 后放行，或向[微软](https://www.microsoft.com/en-us/wdsi/filesubmission)反馈误报。
 - **macOS 门禁提示**：安装包采用 ad-hoc 签名未公证，如提示已损坏或无法打开，请右键打开或执行：`xattr -dr com.apple.quarantine /Applications/DSH-X.app`。
 - **Linux 无 FUSE 环境**：AppImage 可加 `--appimage-extract-and-run` 参数运行；数据默认保存在 `~/.config/DSH`。
-- **校验 SHA256**：
-
-```sh
-certutil -hashfile DSH-X-<版本>-win-x64.exe SHA256     # Windows
-shasum -a 256 DSH-X-<版本>-mac-arm64.dmg              # macOS
-sha256sum DSH-X-<版本>-linux-x64.AppImage             # Linux
-```
+- **校验 SHA256**：`certutil -hashfile <文件> SHA256`（Windows）· `shasum -a 256 <文件>`（macOS）· `sha256sum <文件>`（Linux / Android APK）
 
 </details>
 

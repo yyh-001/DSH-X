@@ -169,7 +169,8 @@ test('electron-builder.config.mjs 的 afterPack 钩子在 win32 / darwin / linux
     // Windows 扁平布局
     const winDir = join(root, 'win-unpacked')
     mkdirSync(join(winDir, 'locales'), { recursive: true })
-    mkdirSync(join(winDir, 'resources'), { recursive: true })
+    mkdirSync(join(winDir, 'resources', 'core'), { recursive: true })
+    writeFileSync(join(winDir, 'resources', 'core', 'server.js'), 'bundled core')
     writeFileSync(join(winDir, 'locales', 'en-US.pak'), Buffer.alloc(128, 1))
     writeFileSync(join(winDir, 'locales', 'zh-CN.pak'), Buffer.alloc(128, 1))
     writeFileSync(join(winDir, 'locales', 'fr.pak'), Buffer.alloc(256, 1))
@@ -179,14 +180,18 @@ test('electron-builder.config.mjs 的 afterPack 钩子在 win32 / darwin / linux
     assert.equal(existsSync(join(winDir, 'locales', 'zh-CN.pak')), true)
     assert.equal(existsSync(join(winDir, 'locales', 'fr.pak')), false)
     assert.equal(existsSync(join(winDir, 'vk_swiftshader.dll')), false)
+    assert.equal(existsSync(join(winDir, 'resources', 'core', 'server.js')), true, 'afterPack 不能误删 Windows 内置 resources/core')
 
     // macOS .app 布局（appOutDir 是 .app 的父目录）
     const macDir = join(root, 'mac-arm64')
     const macRes = join(macDir, 'DSH-X.app', 'Contents', 'Frameworks', 'Electron Framework.framework', 'Versions', 'A', 'Resources')
     const macLib = join(macDir, 'DSH-X.app', 'Contents', 'Frameworks', 'Electron Framework.framework', 'Versions', 'A', 'Libraries')
+    const macBundledCore = join(macDir, 'DSH-X.app', 'Contents', 'Resources', 'core')
     mkdirSync(join(macRes, 'zh_CN.lproj'), { recursive: true })
     mkdirSync(join(macRes, 'de.lproj'), { recursive: true })
     mkdirSync(macLib, { recursive: true })
+    mkdirSync(macBundledCore, { recursive: true })
+    writeFileSync(join(macBundledCore, 'server.js'), 'bundled core')
     writeFileSync(join(macRes, 'zh_CN.lproj', 'locale.pak'), Buffer.alloc(128, 1))
     writeFileSync(join(macRes, 'de.lproj', 'locale.pak'), Buffer.alloc(256, 1))
     writeFileSync(join(macLib, 'libvk_swiftshader.dylib'), Buffer.alloc(512, 1))
@@ -198,10 +203,13 @@ test('electron-builder.config.mjs 的 afterPack 钩子在 win32 / darwin / linux
     assert.equal(existsSync(join(macRes, 'zh_CN.lproj')), true)
     assert.equal(existsSync(join(macRes, 'de.lproj')), false)
     assert.equal(existsSync(join(macLib, 'libvk_swiftshader.dylib')), false)
+    assert.equal(existsSync(join(macBundledCore, 'server.js')), true, 'afterPack 不能误删 macOS 内置 Contents/Resources/core')
 
-    // Linux 布局：只裁非白名单 locale，不误伤软件渲染
+    // Linux 布局：只裁非白名单 locale，不误伤软件渲染与内置核心
     const linuxDir = join(root, 'linux-unpacked')
     mkdirSync(join(linuxDir, 'locales'), { recursive: true })
+    mkdirSync(join(linuxDir, 'resources', 'core'), { recursive: true })
+    writeFileSync(join(linuxDir, 'resources', 'core', 'server.js'), 'bundled core')
     writeFileSync(join(linuxDir, 'locales', 'en-US.pak'), Buffer.alloc(128, 1))
     writeFileSync(join(linuxDir, 'locales', 'ja.pak'), Buffer.alloc(256, 1))
     writeFileSync(join(linuxDir, 'libvk_swiftshader.so'), Buffer.alloc(512, 1))
@@ -209,9 +217,23 @@ test('electron-builder.config.mjs 的 afterPack 钩子在 win32 / darwin / linux
     assert.equal(existsSync(join(linuxDir, 'locales', 'en-US.pak')), true)
     assert.equal(existsSync(join(linuxDir, 'locales', 'ja.pak')), false)
     assert.equal(existsSync(join(linuxDir, 'libvk_swiftshader.so')), true)
+    assert.equal(existsSync(join(linuxDir, 'resources', 'core', 'server.js')), true, 'afterPack 不能误删 Linux 内置 resources/core')
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
+})
+
+test('electron-builder.config.mjs 的 extraResources 完整带入内置核心及其 node_modules 依赖', async () => {
+  const config = (await import(pathToFileURL(join(ROOT, 'electron-builder.config.mjs')).href)).default
+  assert.ok(Array.isArray(config.extraResources), 'extraResources 必须是数组')
+  assert.ok(
+    config.extraResources.some((entry) => entry?.from === 'release/core-stage' && entry?.to === 'core'),
+    'extraResources 必须包含 release/core-stage → core',
+  )
+  assert.ok(
+    config.extraResources.some((entry) => entry?.from === 'release/core-stage/node_modules' && entry?.to === 'core/node_modules'),
+    'extraResources 必须显式包含 release/core-stage/node_modules → core/node_modules（避开 electron-builder 跳过根 node_modules）',
+  )
 })
 
 test('publish.yml 用草稿 Release + publish-release 门禁，监测外壳依赖变动，且无废弃 pack-mac 探测', () => {
