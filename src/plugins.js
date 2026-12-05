@@ -12,6 +12,7 @@
  */
 import { existsSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { extname, isAbsolute, join, relative, resolve, sep, win32 } from 'node:path'
+import { gunzipSync } from 'node:zlib'
 import { backupOnce } from './fs-utils.js'
 
 const ROW_ID_RE = /^[A-Za-z0-9_.-]+$/
@@ -583,4 +584,373 @@ export function parseUnresolvedBundles(text) {
     found.push(match[1])
   }
   return found
+}
+
+// ---- GitHub 仓库与本地包插件源解析（纯规则 / 仅本地文件读取，不触网）----
+
+/**
+ * 严格的 npm 包名规则：用于校验远端 GitHub 仓库或本地压缩包里读出的 package.json `name`。
+ * 远端内容不可信，必须拦截大写异常名、空白、shell 元字符、`.`/`_` 开头、路径穿越与原型键名，
+ * 避免被注入进 pnpm 参数或 dependencies 对象。
+ */
+const STRICT_NPM_NAME_RE = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/
+const RESERVED_PROP_NAMES = new Set(['__proto__', 'constructor', 'prototype'])
+
+/** GitHub 用户名 / 组织名：1-39 位，首尾只能是字母数字，避免 `-` 开头触发 CLI 参数注入。 */
+const GITHUB_OWNER_RE = /^[A-Za-z0-9](?:[A-Za-z0-9_-]{0,37}[A-Za-z0-9])?$/
+/** GitHub 仓库名：1-100 位，禁止 `-` 或 `.` 开头、禁止 `..` 与末尾 `.`。 */
+const GITHUB_REPO_RE = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,99}$/
+/** Git 分支 / 标签 / 提交号：允许斜杠（如 feat/v2），但禁止 `..`、`//` 与 `-`/`.`/`/` 开头或结尾。 */
+const GITHUB_REF_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/
+const LOCAL_ARCHIVE_EXT_RE = /\.(?:tgz|tar\.gz|zip|dspack)$/i
+const TARBALL_EXT_RE = /\.(?:tgz|tar\.gz)$/i
+const MAX_LOCAL_TARBALL_BYTES = 64 * 1024 * 1024
+const MAX_MANIFEST_BYTES = 1024 * 1024
+const TAR_BLOCK = 512
+const PAX_PATH_RE = /(?:^|\n)\d+ path=([^\n]*)\n/
+const NUL_TAIL_RE = /\0.*$/s
+
+export function isValidNpmPackageName(value) {
+  if (typeof value !== 'string') return false
+  const name = value.trim()
+  if (!name || name !== value || name.length > 214) return false
+  if (!STRICT_NPM_NAME_RE.test(name)) return false
+  if (name.includes('..') || RESERVED_PROP_NAMES.has(name)) return false
+  return true
+}
+
+export function isValidGithubOwner(value) {
+  return typeof value === 'string' && GITHUB_OWNER_RE.test(value)
+}
+
+export function isValidGithubRepo(value) {
+  if (typeof value !== 'string' || !GITHUB_REPO_RE.test(value)) return false
+  if (value === '.' || value === '..' || value.includes('..') || value.endsWith('.')) return false
+  return true
+}
+
+export function isValidGithubRef(value) {
+  if (typeof value !== 'string' || !GITHUB_REF_RE.test(value)) return false
+  if (value.includes('..') || value.includes('//') || value.endsWith('/') || value.endsWith('.')) return false
+  return true
+}
+
+function decodeSegment(segment) {
+  try {
+    return decodeURIComponent(segment)
+  } catch {
+    throw new Error('GitHub 仓库地址包含无效的百分号编码')
+  }
+}
+
+function parseGithubUrlParts(rawInput, urlText, { explicitGithub = false } = {}) {
+  if (/[\s\x00-\x1f\x7f]/.test(rawInput)) {
+    throw new Error('GitHub 仓库地址不合法：不能包含空白或控制字符')
+  }
+  // 必须在 new URL() 规范化之前检测路径穿越：URL 构造器会悄悄把 /owner/../evil 折叠掉
+  const withoutScheme = urlText.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '')
+  const slashAt = withoutScheme.indexOf('/')
+  const rawPath = slashAt >= 0 ? withoutScheme.slice(slashAt) : ''
+  if (/(?:^|\/|%2f)(?:\.|%2e){1,2}(?:\/|%2f|\?|#|$)/i.test(rawPath)) {
+    throw new Error('GitHub 仓库地址不合法：不能包含相对路径段')
+  }
+  let url
+  try {
+    url = new URL(urlText)
+  } catch {
+    throw new Error('GitHub 仓库地址格式无效，请填写形如 https://github.com/owner/repo 的地址')
+  }
+  const host = url.hostname.toLowerCase()
+  if ((url.protocol !== 'https:' && url.protocol !== 'http:') || (host !== 'github.com' && host !== 'www.github.com')) {
+    return null
+  }
+  if (url.username || url.password || url.port) {
+    throw new Error('GitHub 仓库地址不合法：不支持携带账号、密码或自定义端口')
+  }
+  const segments = url.pathname.split('/').filter(Boolean).map(decodeSegment)
+  const subKind = (segments[2] || '').toLowerCase()
+  const subNext = (segments[3] || '').toLowerCase()
+  // release 附件下载链接、源码归档包与 raw 文件链接属于直链文件，不按仓库主页解析
+  if ((subKind === 'releases' && subNext === 'download') || subKind === 'archive' || subKind === 'raw') {
+    return null
+  }
+  if (segments.length < 2) {
+    throw new Error('GitHub 仓库地址不完整：请填写包含 owner/repo 的仓库地址')
+  }
+  const owner = segments[0]
+  const repo = segments[1].replace(/\.git$/i, '')
+  if (!isValidGithubOwner(owner) || !isValidGithubRepo(repo)) {
+    throw new Error('GitHub 仓库地址不合法：仓库所有者或名称格式无效')
+  }
+  let ref = ''
+  if (segments.length === 2) {
+    const rawHash = url.hash ? decodeSegment(url.hash.slice(1)).trim() : ''
+    // 用户常直接复制带 #readme 或 ?tab=readme-ov-file 的仓库主页链接，忽略文档锚点
+    if (rawHash && !/^readme$/i.test(rawHash) && url.searchParams.get('tab') !== 'readme-ov-file') {
+      if (!isValidGithubRef(rawHash)) throw new Error('GitHub 分支或标签名不合法')
+      ref = rawHash
+    }
+  } else if (subKind === 'tree') {
+    const branch = segments.slice(3).join('/')
+    if (!branch) throw new Error('GitHub 仓库地址不合法：/tree/ 后缺少分支或标签名')
+    if (!isValidGithubRef(branch)) throw new Error('GitHub 分支或标签名不合法')
+    ref = branch
+  } else if (subKind === 'releases') {
+    if (segments.length === 3 || (segments.length === 4 && subNext === 'latest')) {
+      ref = ''
+    } else if (subNext === 'tag' && segments.length >= 5) {
+      const tag = segments.slice(4).join('/')
+      if (!isValidGithubRef(tag)) throw new Error('GitHub 标签名不合法')
+      ref = tag
+    } else {
+      throw new Error('GitHub 仓库地址不合法：请填写仓库主页、/tree/<分支> 或 /releases/tag/<标签> 链接')
+    }
+  } else if (subKind === 'commit' && segments.length === 4) {
+    const sha = segments[3]
+    if (!isValidGithubRef(sha)) throw new Error('GitHub 提交号不合法')
+    ref = sha
+  } else {
+    throw new Error('请填写 GitHub 仓库主页或分支地址（例如 https://github.com/owner/repo），不要使用具体文件、Issue 或 PR 链接')
+  }
+  return { owner, repo, ref, explicitGithub, input: rawInput }
+}
+
+/**
+ * 识别用户粘贴的 GitHub 仓库链接或 `owner/repo` 简写（纯函数，不联网）。
+ *
+ * 识别范围：
+ * - `https://github.com/owner/repo` / `http://github.com/owner/repo`（含 `www.`、`.git`、尾斜杠、`/tree/<ref>`、`/releases/tag/<tag>`、`#<ref>`）
+ * - `github.com/owner/repo`（省略协议）
+ * - `github:owner/repo` / `git+https://github.com/owner/repo.git`
+ * - `owner/repo`（不含 `@`、非本地路径 / `.tgz`、非 `pkg@spec`）
+ *
+ * 不是 GitHub 源时返回 null（例如 `@scope/pkg`、`pkg@1.0.0`、`pkg@github:o/r`、本地路径、非 GitHub 链接）；
+ * 明确长得像 GitHub 源但格式非法或疑似注入时抛出明确中文错误，避免落回「插件名不合法」。
+ */
+export function parseGithubPluginSource(input) {
+  if (typeof input !== 'string') return null
+  const text = input.trim()
+  if (!text) return null
+
+  // 1. 完整 URL 或 git+https://github.com/...
+  if (/^(?:git\+)?https?:\/\//i.test(text)) {
+    const explicitGithub = /^git\+/i.test(text)
+    const normalized = explicitGithub ? text.slice(4) : text
+    if (!/^https?:\/\/(?:[^/\s@]+@)?(?:www\.)?github\.com(?::\d+)?(?:\/|\?|#|$)/i.test(normalized)) {
+      return null
+    }
+    return parseGithubUrlParts(text, normalized, { explicitGithub })
+  }
+
+  // 2. 省略协议的 github.com/owner/repo
+  if (/^(?:www\.)?github\.com(?:\/|\?|#|$)/i.test(text)) {
+    return parseGithubUrlParts(text, `https://${text}`, { explicitGithub: false })
+  }
+
+  // 3. 裸 github:owner/repo[#ref]（带 `pkg@github:` 前缀的不会进这里，保持原样）
+  if (/^github:/i.test(text)) {
+    if (/[\s\x00-\x1f\x7f]/.test(text)) {
+      throw new Error('GitHub 仓库坐标不合法：不能包含空白或控制字符')
+    }
+    const rest = text.slice('github:'.length)
+    const hashAt = rest.indexOf('#')
+    const repoPart = hashAt >= 0 ? rest.slice(0, hashAt) : rest
+    const ref = hashAt >= 0 ? rest.slice(hashAt + 1) : ''
+    const parts = repoPart.split('/')
+    if (parts.length !== 2) {
+      throw new Error('GitHub 仓库坐标不合法：请填写形如 github:owner/repo 的格式')
+    }
+    const owner = parts[0]
+    const repo = parts[1].replace(/\.git$/i, '')
+    if (!isValidGithubOwner(owner) || !isValidGithubRepo(repo)) {
+      throw new Error('GitHub 仓库坐标不合法：仓库所有者或名称格式无效')
+    }
+    if (ref && !isValidGithubRef(ref)) {
+      throw new Error('GitHub 分支或标签名不合法')
+    }
+    return { owner, repo, ref, explicitGithub: true, input: text }
+  }
+
+  // 4. `owner/repo` 简写：先排除 npm 作用域包（@scope/pkg）、pkg@spec、本地路径与其它协议
+  if (
+    text.startsWith('@')
+    || text.startsWith('.')
+    || text.startsWith('/')
+    || text.startsWith('\\')
+    || /^[A-Za-z]:[\\/]/.test(text)
+    || text.includes('@')
+    || text.includes(':')
+    || text.includes('\\')
+    || !text.includes('/')
+  ) {
+    return null
+  }
+
+  const hashAt = text.indexOf('#')
+  const repoPart = hashAt >= 0 ? text.slice(0, hashAt) : text
+  const ref = hashAt >= 0 ? text.slice(hashAt + 1) : ''
+  // 类似 dist/plugin.tgz 的相对归档路径不能误判为 GitHub 简写
+  if (LOCAL_ARCHIVE_EXT_RE.test(repoPart)) return null
+
+  const parts = repoPart.split('/')
+  if (parts.length !== 2) return null
+  if (!parts[0] || !parts[1]) return null
+
+  const owner = parts[0]
+  const repo = parts[1].replace(/\.git$/i, '')
+  if (!isValidGithubOwner(owner) || !isValidGithubRepo(repo)) {
+    throw new Error('GitHub 仓库格式不合法：请填写形如 owner/repo 或 https://github.com/owner/repo 的地址')
+  }
+  if (ref && !isValidGithubRef(ref)) {
+    throw new Error('GitHub 分支或标签名不合法')
+  }
+  return { owner, repo, ref, explicitGithub: false, input: text }
+}
+
+/** 从 gzip 压缩的 npm tarball（.tgz）中安全提取顶层 package.json（零第三方依赖）。 */
+function readTarballPackageJson(buffer) {
+  const tar = gunzipSync(buffer, { maxOutputLength: MAX_LOCAL_TARBALL_BYTES })
+  let offset = 0
+  let paxPath = ''
+  let gnuLongName = ''
+  let fallback = null
+
+  while (offset + TAR_BLOCK <= tar.length) {
+    const header = tar.subarray(offset, offset + TAR_BLOCK)
+    if (header.every((byte) => byte === 0)) break
+    const sizeText = header.subarray(124, 136).toString('ascii').replace(NUL_TAIL_RE, '').trim()
+    const size = parseInt(sizeText || '0', 8)
+    if (!Number.isFinite(size) || size < 0) break
+    const typeFlag = String.fromCharCode(header[156] || 48)
+    const dataStart = offset + TAR_BLOCK
+    const dataEnd = dataStart + size
+    if (dataEnd > tar.length) break
+
+    if (typeFlag === 'x') {
+      const match = PAX_PATH_RE.exec(tar.subarray(dataStart, dataEnd).toString('utf8'))
+      paxPath = match ? match[1] : ''
+    } else if (typeFlag === 'L') {
+      gnuLongName = tar.subarray(dataStart, dataEnd).toString('utf8').replace(NUL_TAIL_RE, '')
+    } else if (typeFlag === 'g') {
+      // 全局 PAX 头不对应具体文件
+    } else {
+      const namePart = header.subarray(0, 100).toString('utf8').replace(NUL_TAIL_RE, '')
+      const prefixPart = header.subarray(345, 500).toString('utf8').replace(NUL_TAIL_RE, '')
+      const rawName = (paxPath || gnuLongName || (prefixPart ? `${prefixPart}/${namePart}` : namePart))
+        .replace(/\\/g, '/')
+        .replace(/^\.\//, '')
+      paxPath = ''
+      gnuLongName = ''
+
+      const isRegular = typeFlag === '0' || typeFlag === '\0'
+      if (isRegular && size > 0 && size <= MAX_MANIFEST_BYTES) {
+        const parts = rawName.split('/').filter(Boolean)
+        const isRootManifest = (parts.length === 1 && parts[0] === 'package.json')
+          || (parts.length === 2 && parts[1] === 'package.json')
+        if (isRootManifest) {
+          const text = tar.subarray(dataStart, dataEnd).toString('utf8')
+          if (rawName === 'package/package.json' || rawName === 'package.json') return JSON.parse(text)
+          if (!fallback) fallback = text
+        }
+      }
+    }
+    offset = dataStart + Math.ceil(size / TAR_BLOCK) * TAR_BLOCK
+  }
+  return fallback ? JSON.parse(fallback) : null
+}
+
+/**
+ * 识别未带 `pkg@` 前缀的裸本地插件目录或 `.tgz` 路径，并从 package.json 提取包名。
+ * 这样用户在「加入插件」弹窗里直接粘贴 `.tgz` 或本地插件目录路径时也能一键加入实例，
+ * 而不必手写 `包名@file:/绝对路径`。
+ */
+export function resolveLocalPluginSpec(input) {
+  if (typeof input !== 'string') return null
+  const text = input.trim()
+  if (!text) return null
+
+  let protocol = ''
+  let rawPath = ''
+  const protoMatch = /^(file:|link:|portal:)(.+)$/i.exec(text)
+  if (protoMatch) {
+    protocol = protoMatch[1].toLowerCase()
+    rawPath = protoMatch[2].trim()
+  } else if (isAbsolute(text) || win32.isAbsolute(text) || /^\.{1,2}[\\/]/.test(text)) {
+    protocol = 'file:'
+    rawPath = text
+  } else if (TARBALL_EXT_RE.test(text) && !text.includes('@') && !/^https?:\/\//i.test(text)) {
+    protocol = 'file:'
+    rawPath = text
+  } else {
+    return null
+  }
+
+  if (!isAbsolute(rawPath) && !win32.isAbsolute(rawPath)) {
+    throw new Error('本地插件请写绝对路径（实例会写进不同的配置目录，相对路径在每个目录里指的地方都不一样）')
+  }
+  if (/[\x00-\x1f\x7f]/.test(rawPath)) {
+    throw new Error('本地插件路径包含非法字符')
+  }
+  if (!existsSync(rawPath)) {
+    throw new Error(`找不到本地插件路径：${rawPath}`)
+  }
+
+  let stat
+  try {
+    stat = statSync(rawPath)
+  } catch {
+    throw new Error(`无法读取本地插件路径：${rawPath}`)
+  }
+
+  let manifest = null
+  if (stat.isDirectory()) {
+    const pkgFile = join(rawPath, 'package.json')
+    if (!existsSync(pkgFile)) {
+      throw new Error(`本地插件目录缺少 package.json：${rawPath}`)
+    }
+    try {
+      manifest = JSON.parse(readFileSync(pkgFile, 'utf8'))
+    } catch {
+      throw new Error(`本地插件目录的 package.json 格式无效：${pkgFile}`)
+    }
+  } else if (stat.isFile()) {
+    if (!TARBALL_EXT_RE.test(rawPath)) {
+      throw new Error('本地插件仅支持包含 package.json 的目录或 .tgz 压缩包')
+    }
+    if (stat.size > MAX_LOCAL_TARBALL_BYTES) {
+      throw new Error('本地插件压缩包过大（上限 64 MB）')
+    }
+    try {
+      manifest = readTarballPackageJson(readFileSync(rawPath))
+    } catch {
+      throw new Error(`无法从本地 .tgz 包读取 package.json：${rawPath}`)
+    }
+    if (!manifest) {
+      throw new Error(`本地 .tgz 包内找不到 package.json：${rawPath}`)
+    }
+  } else {
+    throw new Error(`本地插件路径既不是目录也不是文件：${rawPath}`)
+  }
+
+  const rawName = typeof manifest?.name === 'string' ? manifest.name.trim() : ''
+  if (!rawName) {
+    throw new Error('本地插件的 package.json 缺少有效的 name 字段')
+  }
+  if (!isValidNpmPackageName(rawName)) {
+    throw new Error(`本地插件的包名「${rawName.slice(0, 64)}」不符合 npm 包名规范`)
+  }
+  if (PROTECTED_PACKAGE_RE.test(rawName)) {
+    throw new Error('官方组件随 DSH 安装，不能单独添加')
+  }
+
+  // Windows 反斜杠换成正斜杠：file:C:\x 在 pnpm 的 URL 解析里会把盘符吃掉
+  const coord = `${protocol}${rawPath.replace(/\\/g, '/')}`
+  return {
+    kind: 'local',
+    name: rawName,
+    source: 'local',
+    spec: `${rawName}@${coord}`,
+    envSpec: `${rawName}@${coord}`,
+    installSpec: coord,
+  }
 }

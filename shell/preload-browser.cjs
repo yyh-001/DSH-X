@@ -14,6 +14,11 @@ const IPC = {
   acquire: 'dsh-x:browser-acquire',
   release: 'dsh-x:browser-release',
   openRequested: 'dsh-x:browser-open-requested',
+  shortcut: 'dsh-x:browser-shortcut',
+  shortcutsRegister: 'dsh-x:browser-shortcuts-register',
+  shortcutsUnregister: 'dsh-x:browser-shortcuts-unregister',
+  shortcutsSet: 'dsh-x:browser-shortcuts-set',
+  shortcutsList: 'dsh-x:browser-shortcuts-list',
 }
 
 // 迁移视图使用同一份预加载。只有本地占位页获得两个短命令，主进程还会核对
@@ -54,11 +59,103 @@ function createDesktopBrowserBridge() {
   }
 }
 
+/**
+ * 右侧栏浏览器 guest 转发回来的快捷键桥（#93）：
+ * - 不修改 `document.documentElement.dataset.platform`，避免触发 dsh 桌面端分支造成设置/聊天回归；
+ * - 收到主进程转发的快捷键后先释放 `<webview>` 焦点，再先通知 `dshDesktop.keyboard.onShortcut` 订阅者；
+ * - 若没有订阅者显式返回 `true` 消费该快捷键，则在宿主文档补发标准 `KeyboardEvent('keydown')`，
+ *   让原生 dsh Web 运行时的 `document` / `window` 快捷键监听无缝接住。
+ */
+function createDesktopKeyboardBridge() {
+  const listeners = new Set()
+
+  function blurActiveWebview() {
+    const doc = typeof document === 'object' && document !== null ? document : null
+    const active = doc && doc.activeElement
+    if (active && typeof active.tagName === 'string' && active.tagName.toUpperCase() === 'WEBVIEW'
+      && typeof active.blur === 'function') {
+      try { active.blur() } catch { /* 节点可能已卸载 */ }
+    }
+  }
+
+  function dispatchDomShortcut(shortcut) {
+    const doc = typeof document === 'object' && document !== null ? document : null
+    const win = typeof window === 'object' && window !== null ? window : null
+    const KeyboardEventCtor = typeof KeyboardEvent === 'function'
+      ? KeyboardEvent
+      : (win && typeof win.KeyboardEvent === 'function' ? win.KeyboardEvent : null)
+    // 从 body 向上冒泡到 document 和 window，保证捕获/冒泡两阶段的全局快捷键监听都能收到且只收一次。
+    const target = (doc && (doc.body || doc.documentElement || doc)) || win
+    if (!KeyboardEventCtor || !target || typeof target.dispatchEvent !== 'function') return false
+    const event = new KeyboardEventCtor('keydown', {
+      key: shortcut.key,
+      code: shortcut.code,
+      keyCode: shortcut.keyCode,
+      which: shortcut.keyCode,
+      ctrlKey: shortcut.ctrlKey,
+      metaKey: shortcut.metaKey,
+      shiftKey: shortcut.shiftKey,
+      altKey: shortcut.altKey,
+      repeat: shortcut.repeat,
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+    })
+    return target.dispatchEvent(event)
+  }
+
+  ipcRenderer.on(IPC.shortcut, (_event, payload) => {
+    if (typeof payload !== 'object' || payload === null
+      || typeof payload.key !== 'string' || payload.key.length === 0
+      || typeof payload.code !== 'string'
+      || typeof payload.accelerator !== 'string' || payload.accelerator.length === 0) return
+    const shortcut = {
+      key: payload.key,
+      code: payload.code,
+      keyCode: typeof payload.keyCode === 'number' ? payload.keyCode : 0,
+      ctrlKey: payload.ctrlKey === true,
+      metaKey: payload.metaKey === true,
+      shiftKey: payload.shiftKey === true,
+      altKey: payload.altKey === true,
+      repeat: payload.repeat === true,
+      accelerator: payload.accelerator,
+      source: typeof payload.source === 'string' ? payload.source : 'sidebar-browser',
+      lease: typeof payload.lease === 'string' ? payload.lease : '',
+    }
+    blurActiveWebview()
+    let handled = false
+    for (const listener of [...listeners]) {
+      try {
+        if (listener({ ...shortcut }) === true) handled = true
+      } catch (error) {
+        console.error('Desktop keyboard shortcut handler failed', error)
+      }
+    }
+    if (!handled) {
+      try { dispatchDomShortcut(shortcut) }
+      catch (error) { console.error('Desktop keyboard DOM dispatch failed', error) }
+    }
+  })
+
+  return {
+    onShortcut(listener) {
+      if (typeof listener !== 'function') return () => {}
+      listeners.add(listener)
+      return () => { listeners.delete(listener) }
+    },
+    register: (shortcuts) => ipcRenderer.invoke(IPC.shortcutsRegister, Array.isArray(shortcuts) ? shortcuts : [shortcuts]),
+    unregister: (shortcuts) => ipcRenderer.invoke(IPC.shortcutsUnregister, Array.isArray(shortcuts) ? shortcuts : [shortcuts]),
+    setShortcuts: (shortcuts) => ipcRenderer.invoke(IPC.shortcutsSet, Array.isArray(shortcuts) ? shortcuts : []),
+    list: () => ipcRenderer.invoke(IPC.shortcutsList),
+  }
+}
+
 // 官方 sidebar-browser 客户端只认 protocolVersion === 1 且带 browser 的载体；
-// 没有这个对象它会静默回退到 iframe。
+// 没有这个对象它会静默回退到 iframe。keyboard 挂在同一对象上供宿主订阅或动态登记快捷键。
 contextBridge.exposeInMainWorld('dshDesktop', {
   protocolVersion: 1,
   browser: createDesktopBrowserBridge(),
+  keyboard: createDesktopKeyboardBridge(),
 })
 
 // 本机地址的主机名，和 model.mjs 的 LOOPBACK_HOSTS、browser-guests.mjs 的 isApplicationHost

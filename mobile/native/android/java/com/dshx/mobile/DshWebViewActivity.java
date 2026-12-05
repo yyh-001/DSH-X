@@ -52,6 +52,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * 原版 DSH Web 界面全屏承载页：
@@ -67,6 +68,9 @@ public class DshWebViewActivity extends AppCompatActivity {
     public static final String EXTRA_TOKEN = "token";
     public static final String EXTRA_TITLE = "title";
     public static final String EXTRA_DARK_THEME = "darkTheme";
+    public static final String EXTRA_HOST_ID = "hostId";
+    public static final String EXTRA_HOST_NAME = "hostName";
+    public static final String EXTRA_FROM_NOTIFICATION = "fromNotification";
 
     private static final String NATIVE_UA_MARKER = "DSHXNativeApp/1";
 
@@ -128,6 +132,7 @@ public class DshWebViewActivity extends AppCompatActivity {
     }
 
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    private final AtomicInteger loadGeneration = new AtomicInteger(0);
 
     private WebView webView;
     private ProgressBar progressBar;
@@ -137,10 +142,14 @@ public class DshWebViewActivity extends AppCompatActivity {
     private ValueCallback<Uri[]> pendingFileCallback;
     private ActivityResultLauncher<Intent> fileChooserLauncher;
 
+    private String hostId = "";
+    private String hostName = "";
     private String targetOrigin = "";
     private String instanceKey = "";
     private String bearerToken = "";
+    private String instanceTitle = "";
     private boolean darkTheme = false;
+    private boolean fromNotification = false;
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -148,15 +157,12 @@ public class DshWebViewActivity extends AppCompatActivity {
         super.onCreate(savedInstanceState);
         NoticeSyncService.ensureLifecycleTracking(this);
 
-        targetOrigin = safeTrim(getIntent().getStringExtra(EXTRA_ORIGIN));
-        instanceKey = safeTrim(getIntent().getStringExtra(EXTRA_INSTANCE_KEY));
-        bearerToken = safeTrim(getIntent().getStringExtra(EXTRA_TOKEN));
+        applyIntentExtras(getIntent());
 
-        if (getIntent().hasExtra(EXTRA_DARK_THEME)) {
-            darkTheme = getIntent().getBooleanExtra(EXTRA_DARK_THEME, false);
-        } else {
-            int mask = getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
-            darkTheme = mask == Configuration.UI_MODE_NIGHT_YES;
+        // 通知未指明具体实例时直接回落到控制台，保留目标主机上下文，避免停留在缺参报错页。
+        if (fromNotification && instanceKey.isEmpty()) {
+            returnToConsole();
+            return;
         }
 
         applySystemBarColors();
@@ -219,8 +225,7 @@ public class DshWebViewActivity extends AppCompatActivity {
                 if (webView != null && webView.canGoBack()) {
                     webView.goBack();
                 } else {
-                    setResult(RESULT_OK);
-                    finish();
+                    returnToConsole();
                 }
             }
         });
@@ -230,6 +235,86 @@ public class DshWebViewActivity extends AppCompatActivity {
             return;
         }
         bootstrapAndOpen();
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        if (intent == null) {
+            return;
+        }
+        setIntent(intent);
+        String prevOrigin = targetOrigin;
+        String prevKey = instanceKey;
+        String prevToken = bearerToken;
+        applyIntentExtras(intent);
+        applySystemBarColors();
+
+        if (fromNotification && instanceKey.isEmpty()) {
+            returnToConsole();
+            return;
+        }
+        if (targetOrigin.isEmpty() || instanceKey.isEmpty() || bearerToken.isEmpty()) {
+            showError("Missing host origin, instance key, or device token.");
+            return;
+        }
+        // 已停留在同一实例且页面正常时避免整页刷新打断输入；切到新实例或处于报错状态才重新引导加载。
+        boolean targetChanged = !targetOrigin.equals(prevOrigin)
+            || !instanceKey.equals(prevKey)
+            || !bearerToken.equals(prevToken);
+        boolean showingError = errorOverlay != null && errorOverlay.getVisibility() == View.VISIBLE;
+        if (targetChanged || showingError) {
+            bootstrapAndOpen();
+        }
+    }
+
+    private void applyIntentExtras(@Nullable Intent intent) {
+        if (intent == null) {
+            return;
+        }
+        hostId = safeTrim(intent.getStringExtra(EXTRA_HOST_ID));
+        hostName = safeTrim(intent.getStringExtra(EXTRA_HOST_NAME));
+        targetOrigin = safeTrim(intent.getStringExtra(EXTRA_ORIGIN));
+        instanceKey = safeTrim(intent.getStringExtra(EXTRA_INSTANCE_KEY));
+        bearerToken = safeTrim(intent.getStringExtra(EXTRA_TOKEN));
+        instanceTitle = safeTrim(intent.getStringExtra(EXTRA_TITLE));
+        fromNotification = intent.getBooleanExtra(EXTRA_FROM_NOTIFICATION, false);
+
+        // 通知点击或外部跳转未随 Intent 携带令牌时，按 hostId 从硬件密钥库取最新凭证。
+        if (bearerToken.isEmpty() && !hostId.isEmpty()) {
+            bearerToken = safeTrim(new SecureTokenStore(this).getToken(hostId));
+        }
+
+        if (intent.hasExtra(EXTRA_DARK_THEME)) {
+            darkTheme = intent.getBooleanExtra(EXTRA_DARK_THEME, false);
+        } else {
+            int mask = getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+            darkTheme = mask == Configuration.UI_MODE_NIGHT_YES;
+        }
+    }
+
+    /**
+     * 返回控制台：从通知冷启动直达实例时栈底没有 MainActivity（isTaskRoot 为真），
+     * 直接 finish 会退出到桌面，因此主动拉起 MainActivity 并透传当前主机上下文。
+     */
+    private void returnToConsole() {
+        if (isTaskRoot()) {
+            Intent consoleIntent = new Intent(this, MainActivity.class);
+            consoleIntent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            if (!hostId.isEmpty()) {
+                consoleIntent.putExtra(EXTRA_HOST_ID, hostId);
+            }
+            if (!hostName.isEmpty()) {
+                consoleIntent.putExtra(EXTRA_HOST_NAME, hostName);
+            }
+            if (!targetOrigin.isEmpty()) {
+                consoleIntent.putExtra(EXTRA_ORIGIN, targetOrigin);
+            }
+            startActivity(consoleIntent);
+        } else {
+            setResult(RESULT_OK);
+        }
+        finish();
     }
 
     private void applySystemBarColors() {
@@ -314,8 +399,7 @@ public class DshWebViewActivity extends AppCompatActivity {
                 if (reqOrigin.equalsIgnoreCase(targetOrigin)) {
                     String path = uri.getPath() != null ? uri.getPath() : "";
                     if (path.equals("/_dshx/m") || path.startsWith("/_dshx/m/")) {
-                        setResult(RESULT_OK);
-                        finish();
+                        returnToConsole();
                         return true;
                     }
                     if (path.startsWith("/_dshx/open/")) {
@@ -349,16 +433,22 @@ public class DshWebViewActivity extends AppCompatActivity {
         errorOverlay.setVisibility(View.GONE);
         progressBar.setVisibility(View.VISIBLE);
 
+        // 递增代次号并快照目标参数，避免快速点多条通知切实例时，旧请求的回调反过来覆盖新实例页面。
+        final int gen = loadGeneration.incrementAndGet();
+        final String reqOrigin = targetOrigin;
+        final String reqKey = instanceKey;
+        final String reqToken = bearerToken;
+
         executor.execute(() -> {
             HttpURLConnection conn = null;
             try {
-                URL url = new URL(targetOrigin + "/_dshx/api/session/bootstrap");
+                URL url = new URL(reqOrigin + "/_dshx/api/session/bootstrap");
                 conn = (HttpURLConnection) url.openConnection();
                 conn.setRequestMethod("POST");
                 conn.setConnectTimeout(10_000);
                 conn.setReadTimeout(10_000);
                 conn.setDoOutput(true);
-                conn.setRequestProperty("Authorization", "Bearer " + bearerToken);
+                conn.setRequestProperty("Authorization", "Bearer " + reqToken);
                 conn.setRequestProperty("Accept", "application/json");
                 conn.setFixedLengthStreamingMode(0);
 
@@ -368,11 +458,11 @@ public class DshWebViewActivity extends AppCompatActivity {
                     // 兼容 < 0.2.1-rc.1 的旧版电脑端核心（尚无 /_dshx/api/session/bootstrap 接口）：
                     // 直接将设备 Bearer Token 写入同源 dsh-x-device 会话 Cookie 后继续进入 /_dshx/open/<key>
                     StringBuilder fallbackCookie = new StringBuilder();
-                    fallbackCookie.append("dsh-x-device=").append(bearerToken).append("; Path=/; SameSite=Lax");
-                    if (targetOrigin.toLowerCase().startsWith("https://")) {
+                    fallbackCookie.append("dsh-x-device=").append(reqToken).append("; Path=/; SameSite=Lax");
+                    if (reqOrigin.toLowerCase().startsWith("https://")) {
                         fallbackCookie.append("; Secure");
                     }
-                    cookieManager.setCookie(targetOrigin, fallbackCookie.toString());
+                    cookieManager.setCookie(reqOrigin, fallbackCookie.toString());
                     cookieManager.flush();
                 } else if (code < 200 || code >= 300) {
                     throw new IllegalStateException("Session bootstrap failed (HTTP " + code + ")");
@@ -380,24 +470,24 @@ public class DshWebViewActivity extends AppCompatActivity {
                     for (Map.Entry<String, List<String>> entry : conn.getHeaderFields().entrySet()) {
                         if (entry.getKey() != null && entry.getKey().equalsIgnoreCase("Set-Cookie") && entry.getValue() != null) {
                             for (String cookieVal : entry.getValue()) {
-                                cookieManager.setCookie(targetOrigin, cookieVal);
+                                cookieManager.setCookie(reqOrigin, cookieVal);
                             }
                         }
                     }
                     cookieManager.flush();
                 }
 
-                String encodedKey = URLEncoder.encode(instanceKey, StandardCharsets.UTF_8.name()).replace("+", "%20");
-                String openUrl = targetOrigin + "/_dshx/open/" + encodedKey;
+                String encodedKey = URLEncoder.encode(reqKey, StandardCharsets.UTF_8.name()).replace("+", "%20");
+                String openUrl = reqOrigin + "/_dshx/open/" + encodedKey;
                 runOnUiThread(() -> {
-                    if (!isFinishing() && !isDestroyed()) {
+                    if (!isFinishing() && !isDestroyed() && loadGeneration.get() == gen) {
                         webView.loadUrl(openUrl);
                     }
                 });
             } catch (Exception ex) {
                 String msg = ex.getMessage() != null ? ex.getMessage() : "Connection failed";
                 runOnUiThread(() -> {
-                    if (!isFinishing() && !isDestroyed()) {
+                    if (!isFinishing() && !isDestroyed() && loadGeneration.get() == gen) {
                         showError(msg);
                     }
                 });
@@ -490,10 +580,7 @@ public class DshWebViewActivity extends AppCompatActivity {
         backBtn.setClickable(true);
         backBtn.setFocusable(true);
         backBtn.setBackground(makeRippleDrawable(colorPillBg(), dp(12), dp(1), colorDivider()));
-        backBtn.setOnClickListener(v -> {
-            setResult(RESULT_OK);
-            finish();
-        });
+        backBtn.setOnClickListener(v -> returnToConsole());
         LinearLayout.LayoutParams backParams = new LinearLayout.LayoutParams(0, dp(42), 1f);
         backParams.rightMargin = dp(5);
         btnRow.addView(backBtn, backParams);

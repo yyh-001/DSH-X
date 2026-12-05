@@ -144,7 +144,7 @@
       await nativePlugin.deleteHostToken({ hostId: String(hostId) })
     },
 
-    async openDshInstance({ origin, instanceKey, token, hostName = '', instanceTitle = '', darkTheme } = {}) {
+    async openDshInstance({ origin, instanceKey, token, hostId = '', hostName = '', instanceTitle = '', darkTheme } = {}) {
       if (!nativePlugin || typeof nativePlugin.openDshInstance !== 'function') {
         throw new Error('Native WebView launcher unavailable')
       }
@@ -152,6 +152,7 @@
         origin: String(origin || ''),
         instanceKey: String(instanceKey || ''),
         token: String(token || ''),
+        hostId: String(hostId || ''),
         hostName: String(hostName || ''),
         instanceTitle: String(instanceTitle || ''),
       }
@@ -159,6 +160,32 @@
         payload.darkTheme = darkTheme
       }
       return nativePlugin.openDshInstance(payload)
+    },
+
+    async consumeLaunchTarget() {
+      if (!nativePlugin || typeof nativePlugin.consumeLaunchTarget !== 'function') {
+        return { hasTarget: false }
+      }
+      return nativePlugin.consumeLaunchTarget()
+    },
+
+    onNotificationTarget(handler) {
+      if (!nativePlugin || typeof nativePlugin.addListener !== 'function' || typeof handler !== 'function') {
+        return () => {}
+      }
+      const handlePromise = nativePlugin.addListener('notificationTarget', (event) => {
+        if (event && event.hasTarget !== false) handler(event)
+      })
+      return () => {
+        Promise.resolve(handlePromise).then((h) => h?.remove?.()).catch(() => {})
+      }
+    },
+
+    async notifyNetworkOnline() {
+      if (!nativePlugin || typeof nativePlugin.notifyNetworkOnline !== 'function') {
+        return { ok: false }
+      }
+      return nativePlugin.notifyNetworkOnline()
     },
 
     onDeepLink(handler) {
@@ -273,5 +300,69 @@
       window.open(String(url || ''), '_blank', 'noopener')
       return {}
     },
+  }
+
+  // 通知点击落在控制台时自动对齐活跃主机上下文，无需改动前端主控逻辑即可切回目标主机。
+  let pendingHostObserver = null
+  let pendingHostTimer = null
+
+  function clearPendingHostObserver() {
+    if (pendingHostObserver) {
+      pendingHostObserver.disconnect()
+      pendingHostObserver = null
+    }
+    if (pendingHostTimer) {
+      clearTimeout(pendingHostTimer)
+      pendingHostTimer = null
+    }
+  }
+
+  function trySelectHostOption(hostSelect, hostId) {
+    if (!hostSelect) return false
+    const hasOption = Array.from(hostSelect.options || []).some((opt) => opt.value === hostId)
+    if (!hasOption) return false
+    if (hostSelect.value !== hostId) {
+      hostSelect.value = hostId
+      hostSelect.dispatchEvent(new Event('change'))
+    }
+    return true
+  }
+
+  function applyNotificationHostContext(target) {
+    const hostId = String(target?.hostId || '').trim()
+    if (!hostId) return
+    clearPendingHostObserver()
+    try {
+      localStorage.setItem('dshx_mobile_active_host_id', hostId)
+    } catch {
+      // 忽略存储受限异常
+    }
+    if (typeof document === 'undefined' || typeof document.getElementById !== 'function') return
+    const hostSelect = document.getElementById('hostSelect')
+    if (trySelectHostOption(hostSelect, hostId)) return
+    // 冷启动阶段 app.js 可能晚于 consumeLaunchTarget 才填充下拉项：短时监听一次 DOM 填充，就位即切。
+    if (hostSelect && typeof MutationObserver === 'function') {
+      pendingHostObserver = new MutationObserver(() => {
+        if (trySelectHostOption(hostSelect, hostId)) {
+          clearPendingHostObserver()
+        }
+      })
+      pendingHostObserver.observe(hostSelect, { childList: true })
+      pendingHostTimer = setTimeout(clearPendingHostObserver, 5000)
+    }
+  }
+
+  window.DSHXNative.onNotificationTarget(applyNotificationHostContext)
+  window.DSHXNative.consumeLaunchTarget()
+    .then((target) => {
+      if (target && target.hasTarget) applyNotificationHostContext(target)
+    })
+    .catch(() => {})
+
+  // 网络从离线恢复时主动告知原生后台通知服务清零指数退避并立即补拉。
+  if (typeof window.addEventListener === 'function') {
+    window.addEventListener('online', () => {
+      window.DSHXNative.notifyNetworkOnline().catch(() => {})
+    })
   }
 })()

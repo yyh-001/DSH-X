@@ -137,8 +137,11 @@ export class BrowserTabs {
     if (this.window.isDestroyed()) return
     // 拖出后管理页还会回传 present；后台窗口的绘制回执只能更新画面，不能抢回焦点。
     if (!this.dragHold && this.window.isFocused?.() !== false) {
-      if (shown) tab?.view.webContents.focus()
-      else this.manager.focus()
+      if (shown) {
+        if (tab && !tab.view.webContents.isDestroyed?.()) tab.view.webContents.focus()
+      } else if (!this.manager.isDestroyed?.()) {
+        this.manager.focus()
+      }
     }
     // 页面刚显示出来才画得准：采一次它的底色，给选中的标签用（标签要和下面那块页面同色才连得起来）。
     if (tab) this.sampleSurface(tab)
@@ -264,8 +267,11 @@ export class BrowserTabs {
       }
       case 'reload': {
         const tab = this.tabs.find((item) => item.target.id === this.selected)
-        if (tab) tab.view.webContents.reload()
-        else this.manager.reload()
+        if (tab) {
+          if (!tab.view.webContents.isDestroyed?.()) tab.view.webContents.reload()
+        } else if (!this.manager.isDestroyed?.()) {
+          this.manager.reload()
+        }
         break
       }
       case 'layout':

@@ -12,11 +12,16 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { app, session } from 'electron'
 
-/** 外壳 ↔ dsh 页面的 IPC 频道：preload-browser.cjs 和 main.mjs 共用。 */
+/** 外壳 ↔ dsh 页面的 IPC 频道：preload-browser.cjs、window-ipc.mjs 和 main.mjs 共用。 */
 export const BROWSER_IPC = Object.freeze({
   acquire: 'dsh-x:browser-acquire',
   release: 'dsh-x:browser-release',
   openRequested: 'dsh-x:browser-open-requested',
+  shortcut: 'dsh-x:browser-shortcut',
+  shortcutsRegister: 'dsh-x:browser-shortcuts-register',
+  shortcutsUnregister: 'dsh-x:browser-shortcuts-unregister',
+  shortcutsSet: 'dsh-x:browser-shortcuts-set',
+  shortcutsList: 'dsh-x:browser-shortcuts-list',
 })
 
 /** Owns workspace storage partitions independently from individual tab guests. */
@@ -66,7 +71,10 @@ export class DesktopBrowserGuests {
     const lease = this.leases.get(id)
     if (lease === undefined) return
     if (lease.owner !== owner) throw new Error('desktop browser: guest belongs to another window')
-    lease.releaseInput?.()
+    // 先置空再释放输入监听：下面 guest.close() 随后会触发 destroyed，防止清理回调执行两次。
+    const releaseInput = lease.releaseInput
+    lease.releaseInput = undefined
+    releaseInput?.()
     this.leases.delete(id)
     const guest = lease.guest
     if (guest !== undefined && !guest.isDestroyed()) {
@@ -80,8 +88,9 @@ export class DesktopBrowserGuests {
    * Install attachment checks before the dsh document can create a webview.
    * @param {import('electron').WebContents} owner dsh tab WebContents.
    * @param {(guest: import('electron').WebContents, name: string) => () => void} [attachInput]
+   * @param {{ onOwnerReset?: (owner: import('electron').WebContents) => void }} [options]
    */
-  bind(owner, attachInput = () => () => {}) {
+  bind(owner, attachInput = () => () => {}, { onOwnerReset } = {}) {
     owner.on('will-attach-webview', (event, preferences, params) => {
       const id = typeof params.src === 'string' && params.src.startsWith('about:blank#')
         ? params.src.slice('about:blank#'.length) : ''
@@ -116,10 +125,17 @@ export class DesktopBrowserGuests {
           guest.close({ waitForBeforeUnload: false })
           return
         }
+        if (guest.isDestroyed()) return
         lease.guest = guest
         attachedLease = id
-        lease.releaseInput = attachInput(guest, id)
-        guest.once('destroyed', () => { lease.releaseInput?.(); this.leases.delete(id) })
+        const releaseInput = attachInput(guest, id)
+        if (typeof releaseInput === 'function') lease.releaseInput = releaseInput
+        guest.once('destroyed', () => {
+          const cleanup = lease.releaseInput
+          lease.releaseInput = undefined
+          cleanup?.()
+          this.leases.delete(id)
+        })
       })
       guest.setWindowOpenHandler(({ url, postBody }) => {
         const lease = attachedLease === undefined ? undefined : this.leases.get(attachedLease)
@@ -142,6 +158,8 @@ export class DesktopBrowserGuests {
       for (const [id, lease] of this.leases) {
         if (lease.owner === owner) void this.release(owner, id).catch((error) => { console.error(error) })
       }
+      // 宿主页面整页跳转、崩溃或销毁时，连同该页动态登记的快捷键一并清掉，避免旧文档状态残留。
+      onOwnerReset?.(owner)
     }
     owner.on('did-start-navigation', (_event, _url, inPlace, mainFrame) => {
       if (mainFrame && !inPlace) releaseAll()

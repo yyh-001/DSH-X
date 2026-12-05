@@ -45,6 +45,9 @@ import java.util.concurrent.Executors;
 public class DshxNativePlugin extends Plugin {
     private static final String UPDATE_APK_FILENAME = "dsh-x-update.apk";
     private final ExecutorService updateExecutor = Executors.newSingleThreadExecutor();
+    private final Object launchTargetLock = new Object();
+    private JSObject pendingLaunchTarget;
+    private Intent lastCapturedIntent;
     private SecureTokenStore tokenStore;
 
     @Override
@@ -55,12 +58,105 @@ public class DshxNativePlugin extends Plugin {
         if (FloatingWindowService.isEnabled(getContext()) && FloatingWindowService.canDrawOverlays(getContext())) {
             FloatingWindowService.start(getContext());
         }
+        // 冷启动时显式捕获启动 Intent，不依赖 BridgeActivity 内部是否顺带回调 onNewIntent。
+        Activity activity = getActivity();
+        if (activity != null) {
+            captureLaunchTarget(activity.getIntent());
+        }
+    }
+
+    @Override
+    protected void handleOnNewIntent(Intent intent) {
+        super.handleOnNewIntent(intent);
+        captureLaunchTarget(intent);
     }
 
     @Override
     protected void handleOnDestroy() {
         updateExecutor.shutdownNow();
         super.handleOnDestroy();
+    }
+
+    /**
+     * 捕获由通知或 DshWebViewActivity 返回透传给 MainActivity 的主机/实例上下文，
+     * 同时写入待消费槽位并走 retainUntilConsumed 事件通知前端，确保冷/热启动都不丢上下文。
+     */
+    private void captureLaunchTarget(Intent intent) {
+        if (intent == null) {
+            return;
+        }
+        String hostId = safeTrim(intent.getStringExtra(DshWebViewActivity.EXTRA_HOST_ID));
+        String hostName = safeTrim(intent.getStringExtra(DshWebViewActivity.EXTRA_HOST_NAME));
+        String origin = safeTrim(intent.getStringExtra(DshWebViewActivity.EXTRA_ORIGIN));
+        String instanceKey = safeTrim(intent.getStringExtra(DshWebViewActivity.EXTRA_INSTANCE_KEY));
+        String title = safeTrim(intent.getStringExtra(DshWebViewActivity.EXTRA_TITLE));
+        boolean fromNotification = intent.getBooleanExtra(DshWebViewActivity.EXTRA_FROM_NOTIFICATION, false);
+        if (!fromNotification && hostId.isEmpty() && origin.isEmpty() && instanceKey.isEmpty()) {
+            return;
+        }
+        JSObject target = new JSObject();
+        target.put("hasTarget", true);
+        target.put("hostId", hostId);
+        target.put("hostName", hostName);
+        target.put("origin", origin);
+        target.put("instanceKey", instanceKey);
+        target.put("title", title);
+        target.put("fromNotification", fromNotification);
+        synchronized (launchTargetLock) {
+            // BridgeActivity.load() 在冷启动时会依次触发 load() 与 onNewIntent(getIntent())，
+            // 对同一个未消费的 Intent 实例去重，避免重复入队 notificationTarget 事件。
+            if (intent == lastCapturedIntent && pendingLaunchTarget != null) {
+                return;
+            }
+            pendingLaunchTarget = target;
+            lastCapturedIntent = intent;
+        }
+        notifyListeners("notificationTarget", target, true);
+    }
+
+    @PluginMethod
+    public void consumeLaunchTarget(PluginCall call) {
+        JSObject target;
+        synchronized (launchTargetLock) {
+            target = pendingLaunchTarget;
+            pendingLaunchTarget = null;
+            lastCapturedIntent = null;
+        }
+        Activity activity = getActivity();
+        if (activity != null) {
+            clearLaunchTargetExtras(activity.getIntent());
+        }
+        if (target != null) {
+            call.resolve(target);
+            return;
+        }
+        JSObject empty = new JSObject();
+        empty.put("hasTarget", false);
+        call.resolve(empty);
+    }
+
+    private static void clearLaunchTargetExtras(Intent intent) {
+        if (intent == null) {
+            return;
+        }
+        intent.removeExtra(DshWebViewActivity.EXTRA_HOST_ID);
+        intent.removeExtra(DshWebViewActivity.EXTRA_HOST_NAME);
+        intent.removeExtra(DshWebViewActivity.EXTRA_ORIGIN);
+        intent.removeExtra(DshWebViewActivity.EXTRA_INSTANCE_KEY);
+        intent.removeExtra(DshWebViewActivity.EXTRA_TITLE);
+        intent.removeExtra(DshWebViewActivity.EXTRA_FROM_NOTIFICATION);
+    }
+
+    @PluginMethod
+    public void notifyNetworkOnline(PluginCall call) {
+        NoticeSyncService.notifyNetworkRestored();
+        JSObject ret = new JSObject();
+        ret.put("ok", true);
+        call.resolve(ret);
+    }
+
+    private static String safeTrim(String value) {
+        return value == null ? "" : value.trim();
     }
 
     @PluginMethod
@@ -357,6 +453,8 @@ public class DshxNativePlugin extends Plugin {
         String origin = call.getString("origin", "");
         String instanceKey = call.getString("instanceKey", "");
         String token = call.getString("token", "");
+        String hostId = call.getString("hostId", "");
+        String hostName = call.getString("hostName", "");
         String instanceTitle = call.getString("instanceTitle", "");
         Boolean darkTheme = call.getBoolean("darkTheme");
         if (origin == null || origin.isEmpty() || instanceKey == null || instanceKey.isEmpty() || token == null || token.isEmpty()) {
@@ -364,6 +462,8 @@ public class DshxNativePlugin extends Plugin {
             return;
         }
         Intent intent = new Intent(getContext(), DshWebViewActivity.class);
+        intent.putExtra(DshWebViewActivity.EXTRA_HOST_ID, hostId != null ? hostId : "");
+        intent.putExtra(DshWebViewActivity.EXTRA_HOST_NAME, hostName != null ? hostName : "");
         intent.putExtra(DshWebViewActivity.EXTRA_ORIGIN, origin);
         intent.putExtra(DshWebViewActivity.EXTRA_INSTANCE_KEY, instanceKey);
         intent.putExtra(DshWebViewActivity.EXTRA_TOKEN, token);
