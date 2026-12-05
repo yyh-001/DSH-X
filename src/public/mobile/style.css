@@ -89,6 +89,18 @@ html[data-color-scheme="dark"] {
   --overlay: rgba(0, 0, 0, 0.7);
 }
 
+/* 与桌面端 6 套色彩主题预设轻度对齐（不改变未设 preset 时的默认观感） */
+html[data-theme-preset="graphite"] { --bg: #f3f4f6; --bg-subtle: #eaecf0; --accent: #18191e; --accent-hover: #2d3039; --accent-soft: rgba(24, 25, 30, 0.09); --accent-dim: rgba(24, 25, 30, 0.16); }
+html[data-theme-preset="sakura"]   { --bg: #fbf3f5; --bg-subtle: #f5e9ec; --accent: #c9466d; --accent-hover: #b1365c; --accent-soft: rgba(201, 70, 109, 0.10); --accent-dim: rgba(201, 70, 109, 0.18); }
+html[data-theme-preset="forest"]   { --bg: #eff6f2; --bg-subtle: #e4efe9; --accent: #1d7f57; --accent-hover: #166846; --accent-soft: rgba(29, 127, 87, 0.10); --accent-dim: rgba(29, 127, 87, 0.18); }
+html[data-theme-preset="amber"]    { --bg: #f8f3ea; --bg-subtle: #f0e8da; --accent: #a65a0e; --accent-hover: #8d4b0a; --accent-soft: rgba(166, 90, 14, 0.10); --accent-dim: rgba(166, 90, 14, 0.18); }
+html[data-theme-preset="violet"]   { --bg: #f3f0fc; --bg-subtle: #eae5f8; --accent: #6d4aff; --accent-hover: #5835eb; --accent-soft: rgba(109, 74, 255, 0.10); --accent-dim: rgba(109, 74, 255, 0.18); }
+html[data-color-scheme="dark"][data-theme-preset="ocean"]    { --bg: #0f1624; --bg-subtle: #141d2e; --card: #172236; --accent: #5b9dff; --accent-hover: #79b0ff; --accent-contrast: #081224; --accent-soft: rgba(91, 157, 255, 0.15); }
+html[data-color-scheme="dark"][data-theme-preset="sakura"]   { --bg: #1a1218; --bg-subtle: #221720; --card: #261b24; --accent: #f07fa1; --accent-hover: #f79ab6; --accent-contrast: #240a14; --accent-soft: rgba(240, 127, 161, 0.16); }
+html[data-color-scheme="dark"][data-theme-preset="forest"]   { --bg: #0f1915; --bg-subtle: #14221c; --card: #172720; --accent: #4ad295; --accent-hover: #69dfa9; --accent-contrast: #071e14; --accent-soft: rgba(74, 210, 149, 0.15); }
+html[data-color-scheme="dark"][data-theme-preset="amber"]    { --bg: #181410; --bg-subtle: #211b15; --card: #251e18; --accent: #f0ab4c; --accent-hover: #f7bf6f; --accent-contrast: #211304; --accent-soft: rgba(240, 171, 76, 0.16); }
+html[data-color-scheme="dark"][data-theme-preset="violet"]   { --bg: #121020; --bg-subtle: #18152b; --card: #1d1a33; --accent: #a78bfa; --accent-hover: #bfa7fd; --accent-contrast: #120a2e; --accent-soft: rgba(167, 139, 250, 0.16); }
+
 *, *::before, *::after {
   box-sizing: border-box;
   -webkit-tap-highlight-color: transparent;

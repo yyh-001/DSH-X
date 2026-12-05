@@ -1,4 +1,4 @@
-/* Layered character rig. The UI cards stay above the character. */
+/* Layered & multi-style character rig. The UI cards stay above the character. */
 .backdrop-character { display: none; }
 .mascot {
   position: fixed; left: -2vh; bottom: -1vh;
@@ -13,18 +13,101 @@
   100% { opacity: 1; transform: none; }
 }
 .mascot-puppet {
-  display: block; width: 100%; height: 100%; padding: 0; border: 0;
+  position: relative; display: block; width: 100%; height: 100%; padding: 0; border: 0;
   background: none; color: inherit; pointer-events: auto; cursor: pointer;
   -webkit-tap-highlight-color: transparent;
 }
 .mascot-puppet:active { cursor: pointer; }
 .mascot-puppet:focus-visible { outline: 2px solid #3b6fe0; outline-offset: -14px; border-radius: 45%; }
-.mascot svg { display: block; width: 100%; height: 100%; overflow: visible; opacity: .9; }
-/* 浅色用 v8 蓝发套图，深色用 v9 黑白套图（同位矩形，切换无跳动）。两套图透明度相同，透明度不再按配色分档。 */
+/* GPU 合成舞台：统一承担透明度，让位图、腮红与极简胶囊眼作为一个整体柔和融进页面。 */
+.mascot-stage {
+  position: relative; width: 100%; height: 100%;
+  opacity: .9; pointer-events: none;
+}
+.mascot[data-mascot-kind="portrait"] .mascot-stage { opacity: .96; }
+.mascot-head,
+.mascot-layer,
+.mascot-blush,
+.mascot-gaze {
+  position: absolute; inset: 0;
+  will-change: transform;
+  backface-visibility: hidden;
+  pointer-events: none;
+}
+.mascot-blush { will-change: opacity; }
+.mascot-blush-spot {
+  position: absolute; border-radius: 50%;
+  pointer-events: none;
+}
+.mascot-art {
+  position: absolute; display: block;
+  object-fit: contain;
+  user-select: none;
+  pointer-events: none;
+  backface-visibility: hidden;
+}
+/* 极简深墨胶囊眼与零 Layout 几何上睑裁切层 */
+.mascot-socket {
+  position: absolute;
+  pointer-events: none;
+}
+.mascot-eye {
+  position: absolute; inset: 0;
+  will-change: transform, opacity;
+  backface-visibility: hidden;
+  pointer-events: none;
+}
+.mascot-lid-clip {
+  position: absolute; left: -100%; top: 0; width: 300%; height: 200%;
+  transform-origin: 50% 0%;
+  pointer-events: none;
+}
+.mascot-lid-unclip {
+  position: absolute; left: 33.3333%; top: 0; width: 33.3333%; height: 50%;
+  transform-origin: 50% 0%;
+  pointer-events: none;
+}
+.mascot-pill {
+  width: 100%; height: 100%;
+  border-radius: 9999px;
+  pointer-events: none;
+}
+.mascot-lid {
+  position: absolute; left: 50%; top: 50%;
+  transform: translate(-50%, -50%);
+  will-change: transform, opacity;
+  pointer-events: none;
+}
+.mascot-lid-layer {
+  position: absolute; inset: 0;
+  pointer-events: none;
+}
+/* 静态极轻矢量笑眼/睡眼弧（仅作为只读静态矢量，零逐帧属性写入） */
+.mascot-face-svg {
+  display: block; width: 100%; height: 100%; overflow: visible;
+  pointer-events: none;
+}
+/* 浅色用 v8 蓝发套图，深色用 v9 黑白套图（同位矩形，切换无跳动）。兼容 HTML <img> 与静态缩略图 SVG <image>。 */
 .mascot-dark-layer { display: none; }
-html[data-color-scheme="dark"] .mascot-light-layer { display: none; }
-html[data-color-scheme="dark"] .mascot-dark-layer { display: inline; }
-.mascot [data-part] { will-change: transform; }
+html[data-color-scheme="dark"] .mascot-light-layer,
+html[data-theme="dark"] .mascot-light-layer { display: none; }
+html[data-color-scheme="dark"] .mascot-dark-layer,
+html[data-theme="dark"] .mascot-dark-layer { display: inline; }
+html[data-color-scheme="dark"] .mascot-art.mascot-dark-layer,
+html[data-theme="dark"] .mascot-art.mascot-dark-layer { display: block; }
+/* 外观设置页 #mascotStyleGrid 静态胶囊眼缩略图（零 rAF、跟随卡片轻悬浮） */
+.mascot-thumb-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  filter: drop-shadow(0 4px 8px rgba(15, 23, 42, 0.14));
+  transition: transform var(--motion-fast, 150ms) var(--ease-standard, cubic-bezier(.2, .8, .2, 1));
+  pointer-events: none;
+}
+.mascot-card:hover .mascot-thumb-svg { transform: scale(1.05) translateY(-1px); }
+html.reduce-motion .mascot-thumb-svg,
+html.reduce-motion .mascot-card:hover .mascot-thumb-svg { transition: none; transform: none; }
 .subpage-open .mascot { display: none; }
 html.big-fish-hidden .mascot,
 html.big-fish-hidden .backdrop-character { display: none !important; }

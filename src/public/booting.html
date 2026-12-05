@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN" data-lang="__APP_LANG__" data-theme="__APP_THEME__">
+<html lang="zh-CN" data-lang="__APP_LANG__" data-theme="__APP_THEME__" data-theme-preset="__APP_THEME_PRESET__" data-font-preset="__APP_FONT_PRESET__" data-font-scale="__APP_FONT_SCALE__">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -7,14 +7,24 @@
 <link rel="icon" href="/favicon.ico?v=dsh" sizes="any" />
 <link rel="icon" type="image/png" href="/favicon.png?v=dsh" />
 <script>
-  // 配色跟管理页一致：显式 light/dark 说了算，system（以及将来新增的未知值）跟系统走。
-  // 这段必须在样式之前跑，否则深色下会先闪一帧白底。
+  // 配色与字体排版跟管理页一致：显式值优先，缺失时回退 localStorage 缓存。
+  // 这段必须在样式之前跑，否则深色或其他主题下会先闪一帧默认浅蓝底。
   (() => {
     const root = document.documentElement
     const systemDark = matchMedia('(prefers-color-scheme: dark)')
+    const readCache = (key) => { try { return localStorage.getItem(key) || '' } catch { return '' } }
+    const pick = (raw, cacheKey, allowed, fallback) => {
+      const val = String(raw || '').trim().toLowerCase()
+      if (allowed.includes(val)) return val
+      const cached = String(readCache(cacheKey) || '').trim().toLowerCase()
+      return allowed.includes(cached) ? cached : fallback
+    }
     const apply = () => {
       const theme = root.dataset.theme
       root.dataset.colorScheme = theme === 'light' || theme === 'dark' ? theme : (systemDark.matches ? 'dark' : 'light')
+      root.dataset.themePreset = pick(root.dataset.themePreset, 'dsh-x-theme-preset', ['ocean', 'graphite', 'sakura', 'forest', 'amber', 'violet'], 'ocean')
+      root.dataset.fontPreset = pick(root.dataset.fontPreset, 'dsh-x-font-preset', ['system', 'editorial', 'rounded', 'mono'], 'system')
+      root.dataset.fontScale = pick(root.dataset.fontScale, 'dsh-x-font-scale', ['compact', 'default', 'comfortable'], 'default')
     }
     apply()
     systemDark.addEventListener('change', apply)
@@ -25,28 +35,43 @@
      立刻画出一张能看的页，不该再等第二个请求把几十 KB 的主样式表拉下来。 */
   :root {
     color-scheme: light;
-    --bg: #eceff5;
+    --bg: #eef3fd;
     --card: #ffffff;
-    --line: #d8dde8;
-    --text: #1b2434;
-    --muted: #667386;
-    --accent: #3b6cff;
-    --accent-soft: rgba(59, 108, 255, .12);
-    --danger: #d5484d;
-    --track: #e3e7f0;
+    --line: #d6e1f5;
+    --text: #15223b;
+    --muted: #5d7090;
+    --accent: #2f66df;
+    --accent-soft: rgba(47, 102, 223, .13);
+    --accent-fg: #ffffff;
+    --danger: #e11d48;
+    --track: #dde6f7;
+    --font-sans: "Segoe UI Variable Text", "Segoe UI", -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei UI", sans-serif;
+    --font-scale: 1;
   }
-  html[data-color-scheme="dark"] {
+  html[data-font-preset="editorial"] { --font-sans: "Newsreader", "Georgia", "Songti SC", "Noto Serif CJK SC", "Source Han Serif SC", "STSong", serif; }
+  html[data-font-preset="rounded"]   { --font-sans: "MiSans", "HarmonyOS Sans SC", "SF Pro Rounded", "Hiragino Maru Gothic ProN", "PingFang SC", "Microsoft YaHei UI", ui-rounded, sans-serif; }
+  html[data-font-preset="mono"]      { --font-sans: "JetBrains Mono", "Cascadia Code", "Fira Code", "SF Mono", Consolas, "PingFang SC", "Microsoft YaHei UI", ui-monospace, monospace; }
+  html[data-font-scale="compact"]     { --font-scale: 0.93; }
+  html[data-font-scale="default"]     { --font-scale: 1; }
+  html[data-font-scale="comfortable"] { --font-scale: 1.07; }
+
+  html[data-theme-preset="graphite"] { --bg: #f3f4f6; --card: #ffffff; --line: #dcdfe5; --text: #111318; --muted: #616773; --accent: #18191e; --accent-soft: rgba(24, 25, 30, .09); --accent-fg: #ffffff; --track: #e1e4ea; }
+  html[data-theme-preset="sakura"]   { --bg: #fbf3f5; --card: #fffdfe; --line: #ecd7de; --text: #2e1922; --muted: #7f5e6c; --accent: #c9466d; --accent-soft: rgba(201, 70, 109, .12); --accent-fg: #ffffff; --track: #f1dce3; }
+  html[data-theme-preset="forest"]   { --bg: #eff6f2; --card: #fcfefd; --line: #cfe2d7; --text: #13281f; --muted: #537163; --accent: #1d7f57; --accent-soft: rgba(29, 127, 87, .12); --accent-fg: #ffffff; --track: #d9ebe1; }
+  html[data-theme-preset="amber"]    { --bg: #f8f3ea; --card: #fffdf9; --line: #e4d7c2; --text: #2a1f12; --muted: #78644d; --accent: #a65a0e; --accent-soft: rgba(166, 90, 14, .12); --accent-fg: #ffffff; --track: #ede0cb; }
+  html[data-theme-preset="violet"]   { --bg: #f3f0fc; --card: #fdfcff; --line: #ddd5f2; --text: #1f1738; --muted: #685e8a; --accent: #6d4aff; --accent-soft: rgba(109, 74, 255, .12); --accent-fg: #ffffff; --track: #e4dcf7; }
+
+  html[data-color-scheme="dark"], html[data-theme="dark"] {
     color-scheme: dark;
-    --bg: #15161a;
-    --card: #22232a;
-    --line: #3a3c45;
-    --text: #eceef3;
-    --muted: #a3a9b6;
-    --accent: #ececee;
-    --accent-soft: rgba(236, 236, 238, .14);
-    --danger: #f2777a;
-    --track: #35373f;
+    --bg: #0f1624; --card: #172236; --line: #2a3b58; --text: #edf3fc; --muted: #93a7c7;
+    --accent: #5b9dff; --accent-soft: rgba(91, 157, 255, .16); --accent-fg: #081224; --danger: #f2797f; --track: #263652;
   }
+  html[data-color-scheme="dark"][data-theme-preset="graphite"], html[data-theme="dark"][data-theme-preset="graphite"] { --bg: #121316; --card: #1c1d22; --line: #32343d; --text: #f3f4f6; --muted: #9a9da8; --accent: #e9eaee; --accent-soft: rgba(233, 234, 238, .12); --accent-fg: #121316; --track: #31333b; }
+  html[data-color-scheme="dark"][data-theme-preset="sakura"],   html[data-theme="dark"][data-theme-preset="sakura"]   { --bg: #1a1218; --card: #261b24; --line: #473243; --text: #f9eff4; --muted: #bda0b1; --accent: #f07fa1; --accent-soft: rgba(240, 127, 161, .16); --accent-fg: #240a14; --track: #422e3f; }
+  html[data-color-scheme="dark"][data-theme-preset="forest"],   html[data-theme="dark"][data-theme-preset="forest"]   { --bg: #0f1915; --card: #172720; --line: #2c453a; --text: #eaf6f0; --muted: #93b3a4; --accent: #4ad295; --accent-soft: rgba(74, 210, 149, .16); --accent-fg: #071e14; --track: #274035; }
+  html[data-color-scheme="dark"][data-theme-preset="amber"],    html[data-theme="dark"][data-theme-preset="amber"]    { --bg: #181410; --card: #251e18; --line: #473a2d; --text: #f7efe5; --muted: #b9a690; --accent: #f0ab4c; --accent-soft: rgba(240, 171, 76, .16); --accent-fg: #211304; --track: #42362a; }
+  html[data-color-scheme="dark"][data-theme-preset="violet"],   html[data-theme="dark"][data-theme-preset="violet"]   { --bg: #121020; --card: #1d1a33; --line: #36305c; --text: #f1effc; --muted: #a49cc4; --accent: #a78bfa; --accent-soft: rgba(167, 139, 250, .16); --accent-fg: #120a2e; --track: #322c54; }
+
   * { box-sizing: border-box; }
   html, body { height: 100%; }
   body {
@@ -56,7 +81,9 @@
     padding: 28px;
     background: radial-gradient(ellipse at 50% 0%, var(--accent-soft), transparent 62%), var(--bg);
     color: var(--text);
-    font: 14px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    font-family: var(--font-sans);
+    font-size: calc(14px * var(--font-scale));
+    line-height: 1.6;
     -webkit-font-smoothing: antialiased;
   }
   .card {
@@ -103,8 +130,7 @@
     transition: background .15s ease, border-color .15s ease;
   }
   button:hover { background: var(--accent-soft); }
-  button.primary { background: var(--accent); border-color: var(--accent); color: var(--card); }
-  html[data-color-scheme="dark"] button.primary { color: #1b1c21; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
   .error { display: grid; gap: 8px; }
   .error[hidden] { display: none; }
   .error-title { margin: 0; font-size: 14.5px; font-weight: 650; color: var(--danger); }

@@ -817,6 +817,12 @@ export const DEFAULTS = {
   // 只提供首次默认值；没选过时跟随系统语言，非中文环境回退英文）
   lang: '',
   theme: 'system',
+  // 视觉配色主题与字体排版预设（与明暗模式正交，不影响外壳 nativeTheme.themeSource）
+  themePreset: 'ocean',
+  fontPreset: 'system',
+  fontScale: 'default',
+  // 看板娘（大肥鱼）形象预设：与隐藏开关解耦，脏值回退经典大肥鱼
+  mascotStyle: 'classic',
   // 上次新建启动项停在哪个隔离方式档：下次打开「添加启动项」直接落在这里，不用每次重选
   launchIsolation: 'profile',
   panelTransparency: 30,
@@ -1085,8 +1091,11 @@ export function safeLaunchPresets(value) {
     // 启动项用的环境（见 environments.js）。坏值只丢这个字段：启动时的收养会按目录、profile
     // 和版本把它接回原来的环境，不值得为它丢掉整条启动项。
     const environment = typeof item.environment === 'string' && ENVIRONMENT.ID_RE.test(item.environment) ? item.environment : ''
+    // 远端启动项可额外绑定远端设备上的环境 ID（与本机 environment 分开存放，避免本机环境收养误碰远端项）。
+    const environmentId = remote && typeof item.environmentId === 'string' && ENVIRONMENT.ID_RE.test(item.environmentId) ? item.environmentId : ''
     return [{ id, name, version, profile, port,
       ...(environment ? { environment } : {}),
+      ...(environmentId ? { environmentId } : {}),
       ...(item.autoLaunch === true ? { autoLaunch: true } : {}),
       ...(updateChannel !== DEFAULT_UPDATE_CHANNEL ? { updateChannel } : {}),
       // auto 只是启动项的取值方式，不是用过的版本；留在历史里会把清理规则带偏。
@@ -1200,6 +1209,42 @@ export function safeTheme(value) {
   return value === 'light' || value === 'dark' ? value : 'system'
 }
 
+/** 视觉色彩主题预设：仅认 6 套内置色板，脏值退回默认深海蓝。 */
+export const THEME_PRESETS = Object.freeze(['ocean', 'graphite', 'sakura', 'forest', 'amber', 'violet'])
+export const DEFAULT_THEME_PRESET = 'ocean'
+
+export function safeThemePreset(value) {
+  const name = String(value ?? '').trim().toLowerCase()
+  return THEME_PRESETS.includes(name) ? name : DEFAULT_THEME_PRESET
+}
+
+/** 界面字体预设：仅认 4 套本地字体栈（零外部字体请求），脏值退回系统默认。 */
+export const FONT_PRESETS = Object.freeze(['system', 'editorial', 'rounded', 'mono'])
+export const DEFAULT_FONT_PRESET = 'system'
+
+export function safeFontPreset(value) {
+  const name = String(value ?? '').trim().toLowerCase()
+  return FONT_PRESETS.includes(name) ? name : DEFAULT_FONT_PRESET
+}
+
+/** 字号密度：三档等比微调，脏值退回标准档，避免撑坏顶栏与标签高度。 */
+export const FONT_SCALES = Object.freeze(['compact', 'default', 'comfortable'])
+export const DEFAULT_FONT_SCALE = 'default'
+
+export function safeFontScale(value) {
+  const name = String(value ?? '').trim().toLowerCase()
+  return FONT_SCALES.includes(name) ? name : DEFAULT_FONT_SCALE
+}
+
+/** 看板娘（大肥鱼）样式预设：5 套内置形象，历史脏值回退经典款。 */
+export const MASCOT_STYLES = Object.freeze(['classic', 'whale', 'sakura-cat', 'kitsune', 'cyber-fish'])
+export const DEFAULT_MASCOT_STYLE = 'classic'
+
+export function safeMascotStyle(value) {
+  const name = String(value ?? '').trim().toLowerCase()
+  return MASCOT_STYLES.includes(name) ? name : DEFAULT_MASCOT_STYLE
+}
+
 /** 上次新建启动项选的隔离方式：只认三档，其余回到 Profile 隔离。 */
 export function safeLaunchIsolation(value) {
   return value === 'home' || value === 'custom' ? value : 'profile'
@@ -1308,6 +1353,11 @@ function mergeStoredSettings(stored) {
   const migrated = migrateLegacyWslPresets(merged.launchPresets, merged.connections, merged.wsl)
   merged.launchPresets = migrated.presets
   merged.connections = safeConnections(migrated.connections)
+  merged.theme = safeTheme(merged.theme)
+  merged.themePreset = safeThemePreset(merged.themePreset)
+  merged.fontPreset = safeFontPreset(merged.fontPreset)
+  merged.fontScale = safeFontScale(merged.fontScale)
+  merged.mascotStyle = safeMascotStyle(merged.mascotStyle)
   merged.remoteAccess = safeRemoteAccess(merged.remoteAccess)
   return merged
 }
@@ -1444,6 +1494,10 @@ async function saveSettingsNow(patch) {
   merged.remoteDshHomes = safeRemoteDshHomes(merged.remoteDshHomes)
   merged.lang = 'lang' in patch ? safeLang(patch.lang) : safeLang(merged.lang)
   merged.theme = safeTheme(merged.theme)
+  merged.themePreset = safeThemePreset('themePreset' in patch ? patch.themePreset : merged.themePreset)
+  merged.fontPreset = safeFontPreset('fontPreset' in patch ? patch.fontPreset : merged.fontPreset)
+  merged.fontScale = safeFontScale('fontScale' in patch ? patch.fontScale : merged.fontScale)
+  merged.mascotStyle = safeMascotStyle('mascotStyle' in patch ? patch.mascotStyle : merged.mascotStyle)
   merged.nodeRuntime = 'nodeRuntime' in patch ? safeNodeRuntime(patch.nodeRuntime) : safeNodeRuntime(merged.nodeRuntime)
   merged.systemNodePath = 'systemNodePath' in patch ? safeSystemNodePath(patch.systemNodePath) : safeSystemNodePath(merged.systemNodePath)
   merged.launchIsolation = safeLaunchIsolation(merged.launchIsolation)

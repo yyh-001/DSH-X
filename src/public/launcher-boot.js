@@ -1,5 +1,22 @@
 (() => {
   const root = document.documentElement
+  // 兜底恢复缓存在 localStorage 的主题色板与字体排版，防止任意入口或首屏过渡帧闪回默认蓝/默认字体。
+  try {
+    const readCache = (key) => (typeof localStorage !== 'undefined' ? localStorage.getItem(key) : '') || ''
+    const pick = (current, cached, valid, fallback) => {
+      if (valid.includes(current)) return current
+      if (valid.includes(cached)) return cached
+      return fallback
+    }
+    const preset = pick(root.dataset.themePreset, readCache('dsh-x-theme-preset'), ['ocean', 'graphite', 'sakura', 'forest', 'amber', 'violet'], 'ocean')
+    const font = pick(root.dataset.fontPreset, readCache('dsh-x-font-preset'), ['system', 'editorial', 'rounded', 'mono'], 'system')
+    const scale = pick(root.dataset.fontScale, readCache('dsh-x-font-scale'), ['compact', 'default', 'comfortable'], 'default')
+    const mascot = pick(root.dataset.mascotStyle, readCache('dsh-x-mascot-style'), ['classic', 'whale', 'sakura-cat', 'kitsune', 'cyber-fish'], 'classic')
+    if (root.dataset.themePreset !== preset) root.dataset.themePreset = preset
+    if (root.dataset.fontPreset !== font) root.dataset.fontPreset = font
+    if (root.dataset.fontScale !== scale) root.dataset.fontScale = scale
+    if (root.dataset.mascotStyle !== mascot) root.dataset.mascotStyle = mascot
+  } catch { /* 无存储权限或测试沙箱跳过 */ }
   const screen = document.getElementById('launcherBoot')
   if (!screen) return
   const shared = globalThis.launcherMotion

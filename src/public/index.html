@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-lang="__APP_LANG__" data-theme="__APP_THEME__" data-panel-transparency="__APP_PANEL_TRANSPARENCY__" data-reduce-motion="__APP_REDUCE_MOTION__" data-hide-background="__APP_HIDE_BACKGROUND__" data-hide-big-fish="__APP_HIDE_BIG_FISH__">
+<html lang="zh-CN" data-lang="__APP_LANG__" data-theme="__APP_THEME__" data-theme-preset="__APP_THEME_PRESET__" data-font-preset="__APP_FONT_PRESET__" data-font-scale="__APP_FONT_SCALE__" data-mascot-style="__APP_MASCOT_STYLE__" data-panel-transparency="__APP_PANEL_TRANSPARENCY__" data-reduce-motion="__APP_REDUCE_MOTION__" data-hide-background="__APP_HIDE_BACKGROUND__" data-hide-big-fish="__APP_HIDE_BIG_FISH__">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -10,12 +10,54 @@
     (() => {
       const root = document.documentElement
       const systemDark = matchMedia('(prefers-color-scheme: dark)')
+      const THEME_PRESETS = ['ocean', 'graphite', 'sakura', 'forest', 'amber', 'violet']
+      const FONT_PRESETS = ['system', 'editorial', 'rounded', 'mono']
+      const FONT_SCALES = ['compact', 'default', 'comfortable']
+      const MASCOT_STYLES = ['classic', 'whale', 'sakura-cat', 'kitsune', 'cyber-fish']
+      const readCache = (key) => { try { return localStorage.getItem(key) || '' } catch { return '' } }
+      const writeCache = (key, value) => { try { localStorage.setItem(key, value) } catch {} }
+      const pickValid = (raw, cacheKey, allowed, fallback) => {
+        const direct = String(raw || '').trim().toLowerCase()
+        if (allowed.includes(direct)) return direct
+        const cached = String(readCache(cacheKey) || '').trim().toLowerCase()
+        return allowed.includes(cached) ? cached : fallback
+      }
       window.setLauncherTheme = (value) => {
         const theme = value === 'light' || value === 'dark' ? value : 'system'
         root.dataset.theme = theme
         root.dataset.colorScheme = theme === 'system' ? (systemDark.matches ? 'dark' : 'light') : theme
+        writeCache('dsh-x-theme', theme)
+        return theme
+      }
+      window.setLauncherThemePreset = (value) => {
+        const preset = pickValid(value, 'dsh-x-theme-preset', THEME_PRESETS, 'ocean')
+        if (root.dataset.themePreset !== preset) root.dataset.themePreset = preset
+        writeCache('dsh-x-theme-preset', preset)
+        return preset
+      }
+      window.setLauncherFontPreset = (value) => {
+        const preset = pickValid(value, 'dsh-x-font-preset', FONT_PRESETS, 'system')
+        if (root.dataset.fontPreset !== preset) root.dataset.fontPreset = preset
+        writeCache('dsh-x-font-preset', preset)
+        return preset
+      }
+      window.setLauncherFontScale = (value) => {
+        const scale = pickValid(value, 'dsh-x-font-scale', FONT_SCALES, 'default')
+        if (root.dataset.fontScale !== scale) root.dataset.fontScale = scale
+        writeCache('dsh-x-font-scale', scale)
+        return scale
+      }
+      window.setLauncherMascotStyle = (value) => {
+        const style = pickValid(value, 'dsh-x-mascot-style', MASCOT_STYLES, 'classic')
+        if (root.dataset.mascotStyle !== style) root.dataset.mascotStyle = style
+        writeCache('dsh-x-mascot-style', style)
+        return style
       }
       window.setLauncherTheme(root.dataset.theme)
+      window.setLauncherThemePreset(root.dataset.themePreset)
+      window.setLauncherFontPreset(root.dataset.fontPreset)
+      window.setLauncherFontScale(root.dataset.fontScale)
+      window.setLauncherMascotStyle(root.dataset.mascotStyle)
       window.setPanelTransparency = (value) => {
         const number = Number(value)
         const transparency = Number.isFinite(number) ? Math.max(0, Math.min(100, Math.round(number))) : 15
@@ -40,10 +82,11 @@
       })
     })()
   </script>
-  <link rel="stylesheet" href="/launcher.css?v=20261125e" />
+  <link rel="stylesheet" href="/launcher.css?v=20261205" />
   <link rel="stylesheet" href="/mascot.css?v=20261119" />
-  <link rel="stylesheet" href="/theme.css?v=20261120e" />
-  <link rel="stylesheet" href="/launcher-boot.css?v=20261119" />
+  <link rel="stylesheet" href="/theme.css?v=20261205" />
+  <link rel="stylesheet" href="/motion.css?v=20261205" />
+  <link rel="stylesheet" href="/launcher-boot.css?v=20261205" />
 </head>
 <body>
   <div class="launcher-boot" id="launcherBoot" hidden>
@@ -904,27 +947,162 @@
             </section>
             <section class="set-section" data-category="appearance" aria-labelledby="settingsAppearanceTitle" hidden>
               <div class="set-label" id="settingsAppearanceTitle" data-i18n="外观">外观</div>
-              <div class="theme-options" role="radiogroup" aria-labelledby="settingsAppearanceTitle">
-                <label class="theme-option">
+              <div class="appearance-section-caption">
+                <span class="appearance-section-title" id="appearanceModeTitle" data-i18n="明暗模式">明暗模式</span>
+              </div>
+              <div class="theme-options" role="radiogroup" aria-labelledby="appearanceModeTitle">
+                <label class="theme-option" data-motion-spotlight>
                   <input type="radio" name="theme" value="system" checked />
                   <span class="theme-preview system" aria-hidden="true"><span class="theme-mini"></span></span>
                   <span class="theme-option-name" data-i18n="跟随系统">跟随系统</span>
                   <span class="theme-option-desc" data-i18n="随系统外观自动切换">随系统外观自动切换</span>
                 </label>
-                <label class="theme-option">
+                <label class="theme-option" data-motion-spotlight>
                   <input type="radio" name="theme" value="light" />
                   <span class="theme-preview light" aria-hidden="true"><span class="theme-mini"></span></span>
                   <span class="theme-option-name" data-i18n="浅色">浅色</span>
                   <span class="theme-option-desc" data-i18n="始终使用浅色外观">始终使用浅色外观</span>
                 </label>
-                <label class="theme-option">
+                <label class="theme-option" data-motion-spotlight>
                   <input type="radio" name="theme" value="dark" />
                   <span class="theme-preview dark" aria-hidden="true"><span class="theme-mini"></span></span>
                   <span class="theme-option-name" data-i18n="深色">深色</span>
                   <span class="theme-option-desc" data-i18n="始终使用深色外观">始终使用深色外观</span>
                 </label>
               </div>
+              <div class="appearance-section-caption">
+                <span class="appearance-section-title" id="appearancePaletteTitle" data-i18n="色彩主题">色彩主题</span>
+                <span class="appearance-section-hint" data-i18n="6 套精选浅暗双色板，点击即时切换">6 套精选浅暗双色板，点击即时切换</span>
+              </div>
+              <div class="palette-grid" id="themePresetGrid" role="radiogroup" aria-labelledby="appearancePaletteTitle">
+                <label class="palette-card" data-preset="ocean" data-motion-spotlight>
+                  <input type="radio" name="themePreset" value="ocean" checked />
+                  <span class="palette-preview" aria-hidden="true">
+                    <span class="palette-mini-rail"><span></span><span></span><span></span></span>
+                    <span class="palette-mini-canvas"><span class="palette-mini-card"><span class="palette-mini-line"></span><span class="palette-mini-line is-sub"></span><span class="palette-mini-foot"><span class="palette-mini-chip"></span><span class="palette-mini-dot"></span></span></span></span>
+                  </span>
+                  <span class="palette-meta"><span class="palette-name" data-i18n="深海蓝">深海蓝</span><span class="palette-dots" aria-hidden="true"><i></i><i></i><i></i></span></span>
+                  <span class="palette-desc" data-i18n="清透冰雾与深海藏青">清透冰雾与深海藏青</span>
+                </label>
+                <label class="palette-card" data-preset="graphite" data-motion-spotlight>
+                  <input type="radio" name="themePreset" value="graphite" />
+                  <span class="palette-preview" aria-hidden="true">
+                    <span class="palette-mini-rail"><span></span><span></span><span></span></span>
+                    <span class="palette-mini-canvas"><span class="palette-mini-card"><span class="palette-mini-line"></span><span class="palette-mini-line is-sub"></span><span class="palette-mini-foot"><span class="palette-mini-chip"></span><span class="palette-mini-dot"></span></span></span></span>
+                  </span>
+                  <span class="palette-meta"><span class="palette-name" data-i18n="极简石墨">极简石墨</span><span class="palette-dots" aria-hidden="true"><i></i><i></i><i></i></span></span>
+                  <span class="palette-desc" data-i18n="高对比中性灰与银灰高光">高对比中性灰与银灰高光</span>
+                </label>
+                <label class="palette-card" data-preset="sakura" data-motion-spotlight>
+                  <input type="radio" name="themePreset" value="sakura" />
+                  <span class="palette-preview" aria-hidden="true">
+                    <span class="palette-mini-rail"><span></span><span></span><span></span></span>
+                    <span class="palette-mini-canvas"><span class="palette-mini-card"><span class="palette-mini-line"></span><span class="palette-mini-line is-sub"></span><span class="palette-mini-foot"><span class="palette-mini-chip"></span><span class="palette-mini-dot"></span></span></span></span>
+                  </span>
+                  <span class="palette-meta"><span class="palette-name" data-i18n="浅樱暮霞">浅樱暮霞</span><span class="palette-dots" aria-hidden="true"><i></i><i></i><i></i></span></span>
+                  <span class="palette-desc" data-i18n="柔粉羊皮纸与深梅丝绒">柔粉羊皮纸与深梅丝绒</span>
+                </label>
+                <label class="palette-card" data-preset="forest" data-motion-spotlight>
+                  <input type="radio" name="themePreset" value="forest" />
+                  <span class="palette-preview" aria-hidden="true">
+                    <span class="palette-mini-rail"><span></span><span></span><span></span></span>
+                    <span class="palette-mini-canvas"><span class="palette-mini-card"><span class="palette-mini-line"></span><span class="palette-mini-line is-sub"></span><span class="palette-mini-foot"><span class="palette-mini-chip"></span><span class="palette-mini-dot"></span></span></span></span>
+                  </span>
+                  <span class="palette-meta"><span class="palette-name" data-i18n="松林苔绿">松林苔绿</span><span class="palette-dots" aria-hidden="true"><i></i><i></i><i></i></span></span>
+                  <span class="palette-desc" data-i18n="静谧鼠尾草与松针深绿">静谧鼠尾草与松针深绿</span>
+                </label>
+                <label class="palette-card" data-preset="amber" data-motion-spotlight>
+                  <input type="radio" name="themePreset" value="amber" />
+                  <span class="palette-preview" aria-hidden="true">
+                    <span class="palette-mini-rail"><span></span><span></span><span></span></span>
+                    <span class="palette-mini-canvas"><span class="palette-mini-card"><span class="palette-mini-line"></span><span class="palette-mini-line is-sub"></span><span class="palette-mini-foot"><span class="palette-mini-chip"></span><span class="palette-mini-dot"></span></span></span></span>
+                  </span>
+                  <span class="palette-meta"><span class="palette-name" data-i18n="琥珀暖纸">琥珀暖纸</span><span class="palette-dots" aria-hidden="true"><i></i><i></i><i></i></span></span>
+                  <span class="palette-desc" data-i18n="温润象牙纸与浓缩琥珀金">温润象牙纸与浓缩琥珀金</span>
+                </label>
+                <label class="palette-card" data-preset="violet" data-motion-spotlight>
+                  <input type="radio" name="themePreset" value="violet" />
+                  <span class="palette-preview" aria-hidden="true">
+                    <span class="palette-mini-rail"><span></span><span></span><span></span></span>
+                    <span class="palette-mini-canvas"><span class="palette-mini-card"><span class="palette-mini-line"></span><span class="palette-mini-line is-sub"></span><span class="palette-mini-foot"><span class="palette-mini-chip"></span><span class="palette-mini-dot"></span></span></span></span>
+                  </span>
+                  <span class="palette-meta"><span class="palette-name" data-i18n="星云紫韵">星云紫韵</span><span class="palette-dots" aria-hidden="true"><i></i><i></i><i></i></span></span>
+                  <span class="palette-desc" data-i18n="薰衣草雾与深空靛紫">薰衣草雾与深空靛紫</span>
+                </label>
+              </div>
+              <div class="appearance-section-caption">
+                <span class="appearance-section-title" id="appearanceFontTitle" data-i18n="界面字体">界面字体</span>
+                <span class="appearance-section-hint" data-i18n="使用本机精选字体栈，零网络延迟">使用本机精选字体栈，零网络延迟</span>
+              </div>
+              <div class="font-grid" id="fontPresetGrid" role="radiogroup" aria-labelledby="appearanceFontTitle">
+                <label class="font-card" data-font="system" data-motion-spotlight>
+                  <input type="radio" name="fontPreset" value="system" checked />
+                  <span class="font-specimen" aria-hidden="true">
+                    <span class="font-specimen-glyph">Aa 永</span>
+                    <span class="font-specimen-sample">DSH-X 控制台 0123</span>
+                  </span>
+                  <span class="font-card-body">
+                    <span class="font-name" data-i18n="系统默认">系统默认</span>
+                    <span class="font-desc" data-i18n="贴合当前操作系统的原生无衬线字体">贴合当前操作系统的原生无衬线字体</span>
+                  </span>
+                </label>
+                <label class="font-card" data-font="editorial" data-motion-spotlight>
+                  <input type="radio" name="fontPreset" value="editorial" />
+                  <span class="font-specimen" aria-hidden="true">
+                    <span class="font-specimen-glyph">Aa 永</span>
+                    <span class="font-specimen-sample">DSH-X 控制台 0123</span>
+                  </span>
+                  <span class="font-card-body">
+                    <span class="font-name" data-i18n="人文衬线">人文衬线</span>
+                    <span class="font-desc" data-i18n="书刊级衬线标题与正文，控件保持利落">书刊级衬线标题与正文，控件保持利落</span>
+                  </span>
+                </label>
+                <label class="font-card" data-font="rounded" data-motion-spotlight>
+                  <input type="radio" name="fontPreset" value="rounded" />
+                  <span class="font-specimen" aria-hidden="true">
+                    <span class="font-specimen-glyph">Aa 永</span>
+                    <span class="font-specimen-sample">DSH-X 控制台 0123</span>
+                  </span>
+                  <span class="font-card-body">
+                    <span class="font-name" data-i18n="圆润亲和">圆润亲和</span>
+                    <span class="font-desc" data-i18n="柔和几何圆角字形，观感轻盈舒适">柔和几何圆角字形，观感轻盈舒适</span>
+                  </span>
+                </label>
+                <label class="font-card" data-font="mono" data-motion-spotlight>
+                  <input type="radio" name="fontPreset" value="mono" />
+                  <span class="font-specimen" aria-hidden="true">
+                    <span class="font-specimen-glyph">Aa 永</span>
+                    <span class="font-specimen-sample">DSH-X 控制台 0123</span>
+                  </span>
+                  <span class="font-card-body">
+                    <span class="font-name" data-i18n="极客等宽">极客等宽</span>
+                    <span class="font-desc" data-i18n="终端代码风等宽排版，数字严格对齐">终端代码风等宽排版，数字严格对齐</span>
+                  </span>
+                </label>
+              </div>
               <div class="set-group panel-opacity-group">
+                <div class="set-row">
+                  <div class="set-text">
+                    <span class="set-name" id="appearanceScaleTitle" data-i18n="字号密度">字号密度</span>
+                    <span class="set-desc" data-i18n="等比微调界面文字大小，顶栏与标签栏高度保持稳定。">等比微调界面文字大小，顶栏与标签栏高度保持稳定。</span>
+                  </div>
+                  <div class="set-control">
+                    <div class="font-scale-seg" id="fontScaleSeg" role="radiogroup" aria-labelledby="appearanceScaleTitle" data-motion-indicator="pill">
+                      <label class="font-scale-opt">
+                        <input type="radio" name="fontScale" value="compact" />
+                        <span data-i18n="紧凑">紧凑</span>
+                      </label>
+                      <label class="font-scale-opt">
+                        <input type="radio" name="fontScale" value="default" checked />
+                        <span data-i18n="标准">标准</span>
+                      </label>
+                      <label class="font-scale-opt">
+                        <input type="radio" name="fontScale" value="comfortable" />
+                        <span data-i18n="舒适">舒适</span>
+                      </label>
+                    </div>
+                  </div>
+                </div>
                 <div class="set-row">
                   <div class="set-text">
                     <label class="set-name" for="panelTransparency" data-i18n="悬浮窗透明度">悬浮窗透明度</label>
@@ -936,6 +1114,57 @@
                   </div>
                 </div>
               </div>
+              <div class="appearance-section-caption">
+                <span class="appearance-section-title" id="appearanceMascotTitle" data-i18n="看板娘样式（大肥鱼）">看板娘样式（大肥鱼）</span>
+                <span class="appearance-section-hint" data-i18n="5 款灵动互动形象，点击即刻切换">5 款灵动互动形象，点击即刻切换</span>
+              </div>
+              <div class="mascot-grid" id="mascotStyleGrid" role="radiogroup" aria-labelledby="appearanceMascotTitle">
+                <label class="mascot-card" data-mascot-option="classic" data-motion-spotlight>
+                  <input type="radio" name="mascotStyle" value="classic" checked />
+                  <span class="mascot-thumb" aria-hidden="true">
+                    <img class="mascot-thumb-img mascot-thumb-light" src="/mascot/head-v8.png" alt="" loading="lazy" decoding="async" />
+                    <img class="mascot-thumb-img mascot-thumb-dark" src="/mascot/head-v9.png" alt="" loading="lazy" decoding="async" />
+                  </span>
+                  <span class="mascot-card-name" data-i18n="经典大肥鱼">经典大肥鱼</span>
+                  <span class="mascot-card-desc" data-i18n="原版双色灵动萌鱼">原版双色灵动萌鱼</span>
+                </label>
+                <label class="mascot-card" data-mascot-option="whale" data-motion-spotlight>
+                  <input type="radio" name="mascotStyle" value="whale" />
+                  <span class="mascot-thumb" aria-hidden="true">
+                    <img class="mascot-thumb-img" src="/mascot/style-whale.png" alt="" loading="lazy" decoding="async" />
+                  </span>
+                  <span class="mascot-card-name" data-i18n="深海星鲸">深海星鲸</span>
+                  <span class="mascot-card-desc" data-i18n="蓝白星鲸兜帽少女">蓝白星鲸兜帽少女</span>
+                </label>
+                <label class="mascot-card" data-mascot-option="sakura-cat" data-motion-spotlight>
+                  <input type="radio" name="mascotStyle" value="sakura-cat" />
+                  <span class="mascot-thumb" aria-hidden="true">
+                    <img class="mascot-thumb-img" src="/mascot/style-sakura-cat.png" alt="" loading="lazy" decoding="async" />
+                  </span>
+                  <span class="mascot-card-name" data-i18n="樱花白猫">樱花白猫</span>
+                  <span class="mascot-card-desc" data-i18n="雪白猫耳樱花发卡">雪白猫耳樱花发卡</span>
+                </label>
+                <label class="mascot-card" data-mascot-option="kitsune" data-motion-spotlight>
+                  <input type="radio" name="mascotStyle" value="kitsune" />
+                  <span class="mascot-thumb" aria-hidden="true">
+                    <img class="mascot-thumb-img" src="/mascot/style-kitsune.png" alt="" loading="lazy" decoding="async" />
+                  </span>
+                  <span class="mascot-card-name" data-i18n="翠林茶狐">翠林茶狐</span>
+                  <span class="mascot-card-desc" data-i18n="森系暖茶金铃小狐">森系暖茶金铃小狐</span>
+                </label>
+                <label class="mascot-card" data-mascot-option="cyber-fish" data-motion-spotlight>
+                  <input type="radio" name="mascotStyle" value="cyber-fish" />
+                  <span class="mascot-thumb" aria-hidden="true">
+                    <img class="mascot-thumb-img" src="/mascot/style-cyber-fish.png" alt="" loading="lazy" decoding="async" />
+                  </span>
+                  <span class="mascot-card-name" data-i18n="星夜机娘鱼">星夜机娘鱼</span>
+                  <span class="mascot-card-desc" data-i18n="深靛发光猫耳耳机">深靛发光猫耳耳机</span>
+                </label>
+              </div>
+              <p class="mascot-hidden-hint" id="mascotHiddenHint">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-info"/></svg>
+                <span data-i18n="当前已开启「关闭大肥鱼」，取消下方开关后即可在主页看到新形象。">当前已开启「关闭大肥鱼」，取消下方开关后即可在主页看到新形象。</span>
+              </p>
               <div class="set-group panel-opacity-group">
                 <label class="toggle set-row">
                   <span class="set-text">
@@ -5046,6 +5275,10 @@
         selfState.shell = state
         const aboutShellVersion = document.getElementById('aboutShellVersion')
         if (aboutShellVersion && state.current) aboutShellVersion.textContent = state.current
+        if (selfUpdateEl) {
+          if (shellActive()) selfUpdateEl.hidden = false
+          else if (!selfState.update && !selfState.app?.available) selfUpdateEl.hidden = true
+        }
         const wrap = document.getElementById('askProgress')
         const bar = document.getElementById('askProgressBar')
         if (state.status === 'downloading' && wrap && bar) {
@@ -5189,7 +5422,7 @@
     const selfUpdateEl = document.getElementById('selfUpdate')
     const appVerEl = document.getElementById('appVer')
     /** 启动器自更新的页面状态：下载在服务端跑，弹窗关掉也继续（进度走 selfUpdate 事件）。 */
-    const selfState = { current: '', latest: '', coreLatest: '', url: '', downloading: false, ready: '', app: null, appStaged: '', pct: 0, shell: null }
+    const selfState = { current: '', latest: '', coreLatest: '', url: '', update: false, downloading: false, ready: '', app: null, appStaged: '', pct: 0, shell: null }
     let askSelfButton = null
     let askShellButton = null
 
@@ -5235,21 +5468,28 @@
       selfState.latest = data.latest || selfState.latest
       selfState.coreLatest = data.app?.latest || selfState.coreLatest
       selfState.url = data.url || selfState.url
+      selfState.update = data.update === true
       selfState.downloading = data.downloading === true
       selfState.ready = data.staged || selfState.ready
       selfState.app = data.app || selfState.app
       selfState.appStaged = data.appStaged || selfState.appStaged
       if (data.shell !== undefined) selfState.shell = data.shell
-      if (!data.update && !data.app?.available && !shellActive()) { selfUpdateEl.hidden = true; return }
+      if (!selfState.update && !selfState.app?.available && !shellActive()) { selfUpdateEl.hidden = true; return }
       selfUpdateEl.hidden = false
       paintSelfPill()
+    }
+    if (selfUpdateEl) {
       selfUpdateEl.onclick = () => {
         // 先问一句再把新版本摆出来（弹窗里会拉这个版本的更新内容），
         // 而不是直接下载安装包——那会立刻弹出安装程序，用户连看都没看清
+        const hasShell = shellActive()
         showAsk({
           dsh: null,
-          self: data.update || data.app?.available ? { current: selfState.current, latest: selfState.latest || data.app?.latest, url: selfState.url } : null,
-          shell: shellActive() ? selfState.shell : null,
+          // 安装包已内置最新核心：外壳有更新时只提示外壳安装包，不再同时提示核心 npm 更新
+          self: !hasShell && (selfState.update || selfState.app?.available)
+            ? { current: selfState.current, latest: selfState.latest || selfState.app?.latest, url: selfState.url }
+            : null,
+          shell: hasShell ? selfState.shell : null,
         })
       }
     }
@@ -5402,13 +5642,14 @@
         try {
           const data = await getJson('/api/self?refresh=1')
           const shell = await post('/api/shell-update/check').catch(() => null)
-          applySelfUpdate({ ...data, shell: shell || data.shell })
-          const shellState = shell || data.shell || null
-          const shellReady = shellState && ['available', 'downloading', 'ready', 'manual'].includes(shellState.status)
-          const coreReady = Boolean(data.app?.available)
+          // macOS / deb 下 /api/shell-update/check 返回 disabled，不能覆盖 /api/self 查出的 manual 外壳更新
+          const shellState = shell && shell.status !== 'disabled' ? shell : (data.shell || shell || null)
+          applySelfUpdate({ ...data, shell: shellState })
+          const shellReady = Boolean(shellState && ['available', 'downloading', 'ready', 'manual'].includes(shellState.status))
+          const coreReady = !shellReady && Boolean(data.app?.available)
           if (shellReady) {
             aboutUpdateHintEl.textContent = t('发现外壳新版本 {latest}，正在打开更新窗口…', { latest: shellState.latest || '' })
-            showAsk({ dsh: null, shell: shellState, self: coreReady ? { current: data.current, latest: data.app?.latest, url: data.url } : null })
+            showAsk({ dsh: null, shell: shellState, self: null })
           } else if (coreReady) {
             aboutUpdateHintEl.textContent = t('发现新版本 {latest}，正在打开更新窗口…', { latest: data.app?.latest || data.latest })
             showAsk({ dsh: null, self: { current: data.current, latest: data.app?.latest || data.latest, url: data.url } })
@@ -5575,14 +5816,15 @@
             void startShellUpdate(event.currentTarget)
           },
           shell.status === 'manual'
-            ? t('这个安装形态（macOS / deb）不能自动换外壳：点按钮下载新的安装包，退出 DSH-X 后安装即可。数据和设置都会保留。')
-            : t('外壳更新会替换整个安装包（Electron 和启动器代码），安装完成后会自动打开。'),
+            ? t('这个安装形态（macOS / deb）不能自动换外壳：点按钮下载新的安装包，退出 DSH-X 后安装即可。安装包已内置最新核心，数据和设置都会保留。')
+            : t('外壳更新会替换整个安装包（已内置最新核心与 Electron），安装完成后会自动打开。'),
         )
         askShellButton = shellRow.action
         askShellButton.disabled = downloading
         rows.push(shellRow)
       }
-      if (update.self) {
+      // 安装包已内置最新核心：外壳有更新时不再同时显示核心更新行，只装新版安装包即可
+      if (update.self && !shell) {
         const app = selfState.app
         const appAvailable = Boolean(app?.available)
         const ready = Boolean(selfState.ready || selfState.appStaged)
@@ -5904,6 +6146,10 @@
     const webBindEl = document.getElementById('webBind')
     const webBindHintEl = document.getElementById('webBindHint')
     const themeEls = [...document.querySelectorAll('input[name="theme"]')]
+    const themePresetEls = [...document.querySelectorAll('input[name="themePreset"]')]
+    const fontPresetEls = [...document.querySelectorAll('input[name="fontPreset"]')]
+    const fontScaleEls = [...document.querySelectorAll('input[name="fontScale"]')]
+    const mascotStyleEls = [...document.querySelectorAll('input[name="mascotStyle"]')]
     const panelTransparencyEl = document.getElementById('panelTransparency')
     const panelTransparencyValueEl = document.getElementById('panelTransparencyValue')
     const visualSettings = [
@@ -6005,7 +6251,24 @@
     let settingsLoaded = false
     let settingsLoadPromise = null
     let savedTheme = document.documentElement.dataset.theme
+    let savedThemePreset = document.documentElement.dataset.themePreset || 'ocean'
+    let savedFontPreset = document.documentElement.dataset.fontPreset || 'system'
+    let savedFontScale = document.documentElement.dataset.fontScale || 'default'
+    let savedMascotStyle = document.documentElement.dataset.mascotStyle || 'classic'
     let savedPanelTransparency = Number(document.documentElement.dataset.panelTransparency)
+    // 首屏回显已生效的外观预设，避免等待 /api/settings 期间单选框短暂停留在默认项。
+    themeEls.forEach((input) => { input.checked = input.value === savedTheme })
+    themePresetEls.forEach((input) => { input.checked = input.value === savedThemePreset })
+    fontPresetEls.forEach((input) => { input.checked = input.value === savedFontPreset })
+    fontScaleEls.forEach((input) => { input.checked = input.value === savedFontScale })
+    mascotStyleEls.forEach((input) => { input.checked = input.value === savedMascotStyle })
+    const runWithThemeTransition = (fn, originEvent) => {
+      const motion = window.DSHMotion
+      if (motion && typeof motion.withThemeTransition === 'function') {
+        return motion.withThemeTransition(fn, originEvent)
+      }
+      return fn()
+    }
     const savedVisualSettings = Object.fromEntries(visualSettings.map(({ key }) => [key, document.documentElement.dataset[key] === 'true']))
 
     function showPanelTransparency(value) {
@@ -6086,6 +6349,30 @@
         if (!pendingSettings.has('theme')) {
           window.setLauncherTheme(savedTheme)
           themeEls.forEach((input) => { input.checked = input.value === savedTheme })
+        }
+      }
+      if ('themePreset' in data) {
+        savedThemePreset = window.setLauncherThemePreset(data.themePreset)
+        if (!pendingSettings.has('themePreset')) {
+          themePresetEls.forEach((input) => { input.checked = input.value === savedThemePreset })
+        }
+      }
+      if ('fontPreset' in data) {
+        savedFontPreset = window.setLauncherFontPreset(data.fontPreset)
+        if (!pendingSettings.has('fontPreset')) {
+          fontPresetEls.forEach((input) => { input.checked = input.value === savedFontPreset })
+        }
+      }
+      if ('fontScale' in data) {
+        savedFontScale = window.setLauncherFontScale(data.fontScale)
+        if (!pendingSettings.has('fontScale')) {
+          fontScaleEls.forEach((input) => { input.checked = input.value === savedFontScale })
+        }
+      }
+      if ('mascotStyle' in data) {
+        savedMascotStyle = window.setLauncherMascotStyle(data.mascotStyle)
+        if (!pendingSettings.has('mascotStyle')) {
+          mascotStyleEls.forEach((input) => { input.checked = input.value === savedMascotStyle })
         }
       }
       if ('launchIsolation' in data) {
@@ -6254,6 +6541,30 @@
             themeEls.forEach((input) => { input.checked = input.value === savedTheme })
           }
         }
+        if ('themePreset' in patch) {
+          savedThemePreset = window.setLauncherThemePreset('themePreset' in data ? data.themePreset : patch.themePreset)
+          if (!pendingSettings.has('themePreset')) {
+            themePresetEls.forEach((input) => { input.checked = input.value === savedThemePreset })
+          }
+        }
+        if ('fontPreset' in patch) {
+          savedFontPreset = window.setLauncherFontPreset('fontPreset' in data ? data.fontPreset : patch.fontPreset)
+          if (!pendingSettings.has('fontPreset')) {
+            fontPresetEls.forEach((input) => { input.checked = input.value === savedFontPreset })
+          }
+        }
+        if ('fontScale' in patch) {
+          savedFontScale = window.setLauncherFontScale('fontScale' in data ? data.fontScale : patch.fontScale)
+          if (!pendingSettings.has('fontScale')) {
+            fontScaleEls.forEach((input) => { input.checked = input.value === savedFontScale })
+          }
+        }
+        if ('mascotStyle' in patch) {
+          savedMascotStyle = window.setLauncherMascotStyle('mascotStyle' in data ? data.mascotStyle : patch.mascotStyle)
+          if (!pendingSettings.has('mascotStyle')) {
+            mascotStyleEls.forEach((input) => { input.checked = input.value === savedMascotStyle })
+          }
+        }
         if ('panelTransparency' in patch) {
           if (!('panelTransparency' in data)) throw new Error(t('当前启动器服务尚未更新，请重启启动器后重试。'))
           savedPanelTransparency = Number(data.panelTransparency)
@@ -6317,6 +6628,22 @@
         if ('theme' in patch && !pendingSettings.has('theme')) {
           window.setLauncherTheme(savedTheme)
           themeEls.forEach((input) => { input.checked = input.value === savedTheme })
+        }
+        if ('themePreset' in patch && !pendingSettings.has('themePreset')) {
+          window.setLauncherThemePreset(savedThemePreset)
+          themePresetEls.forEach((input) => { input.checked = input.value === savedThemePreset })
+        }
+        if ('fontPreset' in patch && !pendingSettings.has('fontPreset')) {
+          window.setLauncherFontPreset(savedFontPreset)
+          fontPresetEls.forEach((input) => { input.checked = input.value === savedFontPreset })
+        }
+        if ('fontScale' in patch && !pendingSettings.has('fontScale')) {
+          window.setLauncherFontScale(savedFontScale)
+          fontScaleEls.forEach((input) => { input.checked = input.value === savedFontScale })
+        }
+        if ('mascotStyle' in patch && !pendingSettings.has('mascotStyle')) {
+          window.setLauncherMascotStyle(savedMascotStyle)
+          mascotStyleEls.forEach((input) => { input.checked = input.value === savedMascotStyle })
         }
         if ('panelTransparency' in patch && !pendingSettings.has('panelTransparency')) showPanelTransparency(savedPanelTransparency)
         for (const { key, input, apply } of visualSettings) {
@@ -6495,10 +6822,38 @@
     }
     webBindEl.onchange = () => queueSetting('webBind', webBindEl.value)
     themeEls.forEach((input) => {
+      input.onchange = (event) => {
+        if (!input.checked) return
+        runWithThemeTransition(() => window.setLauncherTheme(input.value), event)
+        queueSetting('theme', input.value)
+      }
+    })
+    themePresetEls.forEach((input) => {
+      input.onchange = (event) => {
+        if (!input.checked) return
+        runWithThemeTransition(() => window.setLauncherThemePreset(input.value), event)
+        queueSetting('themePreset', input.value)
+      }
+    })
+    fontPresetEls.forEach((input) => {
+      input.onchange = (event) => {
+        if (!input.checked) return
+        runWithThemeTransition(() => window.setLauncherFontPreset(input.value), event)
+        queueSetting('fontPreset', input.value)
+      }
+    })
+    fontScaleEls.forEach((input) => {
+      input.onchange = (event) => {
+        if (!input.checked) return
+        runWithThemeTransition(() => window.setLauncherFontScale(input.value), event)
+        queueSetting('fontScale', input.value)
+      }
+    })
+    mascotStyleEls.forEach((input) => {
       input.onchange = () => {
         if (!input.checked) return
-        window.setLauncherTheme(input.value)
-        queueSetting('theme', input.value)
+        window.setLauncherMascotStyle(input.value)
+        queueSetting('mascotStyle', input.value)
       }
     })
     panelTransparencyEl.oninput = () => {

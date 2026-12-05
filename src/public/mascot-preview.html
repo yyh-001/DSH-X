@@ -1,33 +1,122 @@
 <!doctype html>
-<html lang="zh-CN" data-color-scheme="light">
+<html lang="zh-CN" data-color-scheme="light" data-mascot-style="classic">
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>看板娘动画预览</title>
+<title>看板娘动画与样式预览</title>
 <link rel="stylesheet" href="/mascot.css">
 <style>
-  body { margin:0; min-height:100vh; background:#e1eff7; color:#253656; font:14px system-ui; }
-  html[data-color-scheme="dark"] body { background:#191c25; color:#dce6fa; }
-  header { position:relative; padding:24px; display:flex; flex-wrap:wrap; gap:16px; }
-  header { pointer-events:auto; }
-  select { font:inherit; padding:8px; border-radius:10px; }
-  button { font:inherit; border:1px solid #8998ae; padding:8px 14px; border-radius:10px; background:transparent; color:inherit; cursor:pointer; }
-  p { margin:0; flex-basis:100%; }
+  body { margin:0; min-height:100vh; background:#e1eff7; color:#253656; font:14px/1.5 system-ui, -apple-system, sans-serif; transition:background 220ms ease, color 220ms ease; }
+  html[data-color-scheme="dark"] body { background:#161b22; color:#dce6fa; }
+  header { position:relative; z-index:4; padding:20px 24px; display:flex; flex-wrap:wrap; align-items:center; gap:10px 14px; pointer-events:auto; }
+  .toolbar-group { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+  .style-pills { display:flex; flex-wrap:wrap; gap:6px; }
+  header select, header button { font:inherit; border:1px solid rgba(120,138,166,.45); padding:7px 12px; border-radius:10px; background:rgba(255,255,255,.55); color:inherit; cursor:pointer; }
+  html[data-color-scheme="dark"] header select,
+  html[data-color-scheme="dark"] header button { background:rgba(30,37,48,.75); border-color:rgba(148,166,196,.35); }
+  .style-pill[aria-pressed="true"] { background:#3b6fe0; color:#fff; border-color:#3b6fe0; }
+  .status-line { margin:0; flex-basis:100%; font-size:13px; opacity:.82; }
+  .status-badge { display:inline-block; padding:2px 8px; border-radius:999px; background:rgba(59,111,224,.14); font-family:ui-monospace, Consolas, monospace; font-size:12px; margin-left:6px; }
   /* Keep the ear tip visible when reviewing secondary motion, without changing the homepage crop. */
   .mascot { width:min(72vh, 92vw); left:-2vh; bottom:0; }
-  .mascot svg { opacity:.9; }
-  html.preview-closed [data-part="eye-left"], html.preview-closed [data-part="eye-right"] { opacity:0; }
-  html.preview-closed [data-part="lid-left"], html.preview-closed [data-part="lid-right"] { opacity:1; }
+  html.preview-closed [data-part="eye-left"], html.preview-closed [data-part="eye-right"] { opacity:0 !important; }
+  html.preview-closed [data-part="lid-left"], html.preview-closed [data-part="lid-right"] { opacity:1 !important; }
 </style>
-<header><button id="theme">切换深浅色</button><button id="motion">暂停动画</button><select id="state" aria-label="预览状态"><option value="">自动轮播</option><option value="idle">待机</option><option value="curious">好奇</option><option value="thinking">思考</option><option value="playful">俏皮</option><option value="happy">开心</option><option value="drowsy">犯困</option><option value="sleeping">睡眠</option><option value="waking">醒来</option></select><p>移动鼠标让眼睛跟随，轻点角色查看开心表情。</p></header>
+<header>
+  <div class="toolbar-group style-pills" role="group" aria-label="快速切换样式">
+    <button class="style-pill" type="button" data-pick-style="classic" aria-pressed="true">经典大肥鱼</button>
+    <button class="style-pill" type="button" data-pick-style="whale" aria-pressed="false">深海星鲸</button>
+    <button class="style-pill" type="button" data-pick-style="sakura-cat" aria-pressed="false">樱花白猫</button>
+    <button class="style-pill" type="button" data-pick-style="kitsune" aria-pressed="false">翠林茶狐</button>
+    <button class="style-pill" type="button" data-pick-style="cyber-fish" aria-pressed="false">星夜机娘鱼</button>
+  </div>
+  <div class="toolbar-group">
+    <select id="style" aria-label="看板娘样式">
+      <option value="classic">经典大肥鱼 (classic)</option>
+      <option value="whale">深海星鲸 (whale)</option>
+      <option value="sakura-cat">樱花白猫 (sakura-cat)</option>
+      <option value="kitsune">翠林茶狐 (kitsune)</option>
+      <option value="cyber-fish">星夜机娘鱼 (cyber-fish)</option>
+    </select>
+    <select id="state" aria-label="预览状态">
+      <option value="">自动轮播</option>
+      <option value="curious">好奇 (curious)</option>
+      <option value="idle">待机 (idle)</option>
+      <option value="thinking">思考斜切 (thinking)</option>
+      <option value="playful">俏皮眨眼 (playful)</option>
+      <option value="happy">开心笑眼 (happy)</option>
+      <option value="drowsy">犯困半睑 (drowsy)</option>
+      <option value="sleeping">睡眠休息 (sleeping)</option>
+      <option value="waking">醒来 (waking)</option>
+      <option value="surprised">连戳惊喜 (surprised)</option>
+    </select>
+    <button id="theme" type="button">切换深浅色</button>
+    <button id="motion" type="button">暂停动画</button>
+    <button id="closed" type="button">检视闭眼弧</button>
+  </div>
+  <p class="status-line">移动鼠标体验 Grokbot 风格胶囊眼 3D 追视与几何眼睑裁切，轻抚头顶触发弹性压扁与脸颊腮红，单击开心笑眼，连戳两下弹跳惊喜！<span class="status-badge" id="statusBadge">classic · auto</span></p>
+</header>
 <script src="/mascot.js" defer></script>
 <script>
   const preview = new URLSearchParams(location.search);
+  const styleSelect = document.querySelector('#style');
+  const stateSelect = document.querySelector('#state');
+  const statusBadge = document.querySelector('#statusBadge');
+  const stylePills = [...document.querySelectorAll('[data-pick-style]')];
+
+  function updateStatus() {
+    const req = document.documentElement.dataset.mascotStyle || 'classic';
+    const rendered = globalThis.launcherMascot?.getRenderedStyle?.() || req;
+    const mood = stateSelect.value || 'auto';
+    const paused = document.documentElement.classList.contains('reduce-motion') ? ' · paused' : '';
+    const fb = rendered !== req ? ` (fallback: ${rendered})` : '';
+    statusBadge.textContent = `${req}${fb} · ${mood}${paused}`;
+  }
+
+  function pickStyle(next) {
+    const valid = ['classic', 'whale', 'sakura-cat', 'kitsune', 'cyber-fish'].includes(next) ? next : 'classic';
+    document.documentElement.dataset.mascotStyle = valid;
+    styleSelect.value = valid;
+    for (const btn of stylePills) {
+      btn.setAttribute('aria-pressed', String(btn.dataset.pickStyle === valid));
+    }
+    updateStatus();
+  }
+
   if (preview.get('theme') === 'dark') document.documentElement.dataset.colorScheme = 'dark';
-  if (preview.has('paused')) { document.documentElement.classList.add('reduce-motion'); document.querySelector('#motion').textContent = '恢复动画'; }
+  if (preview.get('style')) pickStyle(preview.get('style'));
+  if (preview.has('paused')) {
+    document.documentElement.classList.add('reduce-motion');
+    document.querySelector('#motion').textContent = '恢复动画';
+  }
   if (preview.has('closed')) document.documentElement.classList.add('preview-closed');
-  document.querySelector('#theme').onclick = () => { const root = document.documentElement; root.dataset.colorScheme = root.dataset.colorScheme === 'dark' ? 'light' : 'dark'; };
-  document.querySelector('#motion').onclick = event => { const paused = document.documentElement.classList.toggle('reduce-motion'); event.target.textContent = paused ? '恢复动画' : '暂停动画'; };
-  document.querySelector('#state').onchange = event => {
-    document.querySelector('.mascot')?.dispatchEvent(new CustomEvent('mascot-preview-state', { detail:event.target.value }));
+
+  for (const btn of stylePills) {
+    btn.onclick = () => pickStyle(btn.dataset.pickStyle);
+  }
+  styleSelect.onchange = (event) => pickStyle(event.target.value);
+  document.querySelector('#theme').onclick = () => {
+    const root = document.documentElement;
+    root.dataset.colorScheme = root.dataset.colorScheme === 'dark' ? 'light' : 'dark';
   };
+  document.querySelector('#motion').onclick = (event) => {
+    const paused = document.documentElement.classList.toggle('reduce-motion');
+    event.target.textContent = paused ? '恢复动画' : '暂停动画';
+    updateStatus();
+  };
+  document.querySelector('#closed').onclick = () => {
+    document.documentElement.classList.toggle('preview-closed');
+  };
+  stateSelect.onchange = (event) => {
+    document.querySelector('.mascot')?.dispatchEvent(new CustomEvent('mascot-preview-state', { detail: event.target.value }));
+    updateStatus();
+  };
+
+  window.addEventListener('DOMContentLoaded', () => {
+    const initState = preview.get('state');
+    if (initState && [...stateSelect.options].some((o) => o.value === initState)) {
+      stateSelect.value = initState;
+      document.querySelector('.mascot')?.dispatchEvent(new CustomEvent('mascot-preview-state', { detail: initState }));
+    }
+    updateStatus();
+  });
 </script>
 </html>

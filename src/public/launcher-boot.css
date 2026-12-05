@@ -1,13 +1,14 @@
 /* 开场沿用壁纸的字标展开与细线，颜色跟随控制台，避免另起一套主题。 */
 .launcher-boot {
   position: fixed; inset: 0; z-index: 60; display: grid; place-items: center;
-  background: var(--bg); color: var(--text); pointer-events: auto;
+  background: var(--bg); color: var(--text); font-family: var(--font-sans); pointer-events: auto;
 }
 .launcher-boot[hidden] { display: none; }
 .launcher-boot-copy { width: min(360px, 72vw); transform: translateY(-12px); }
-.launcher-boot-label { color: var(--muted); font-size: 11px; letter-spacing: .12em; }
+.launcher-boot-label { color: var(--muted); font-size: calc(11px * var(--font-scale, 1)); letter-spacing: .12em; }
 .launcher-boot-wordmark {
   display: block; margin: 14px 0 24px; color: var(--accent);
+  font-family: var(--font-display, var(--font-sans));
   font-size: clamp(64px, 10vw, 100px); font-weight: 750; line-height: 1; letter-spacing: -.05em;
   animation: launcher-wordmark-in 700ms var(--ease-decelerate, cubic-bezier(.22, 1, .36, 1)) both;
 }
@@ -16,7 +17,7 @@
   content: ''; display: block; width: 100%; height: 100%; background: var(--accent);
   transform: translateX(-100%); animation: launcher-loading-line 1300ms var(--ease-standard, cubic-bezier(.2, .8, .2, 1)) infinite;
 }
-.launcher-boot-status { margin: 14px 0 0; color: var(--muted); font-size: 12px; }
+.launcher-boot-status { margin: 14px 0 0; color: var(--muted); font-size: calc(12px * var(--font-scale, 1)); }
 .launcher-boot.is-leaving { pointer-events: none; animation: launcher-boot-out 300ms var(--ease-standard, cubic-bezier(.2, .8, .2, 1)) both; }
 .launcher-boot.is-leaving .launcher-boot-line::after { animation: none; transform: none; }
 

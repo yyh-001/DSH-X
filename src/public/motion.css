@@ -1,0 +1,711 @@
+/*
+ * DSH-X 动效编排与微交互样式层（紧随 theme.css 加载）。
+ * 设计原则：
+ * 1. 所有关键帧仅驱动 GPU 合成属性（transform / opacity / clip-path / filter），严禁动画 width/height/top/left；
+ * 2. 颜色全部继承语义变量（--accent / --card / --line / --status-running），在 6 套主题 × 明暗模式下保持统一质感；
+ * 3. 同时遵守 prefers-reduced-motion、html.reduce-motion 与 html[data-reduce-motion="true"|"1"] 三重熔断。
+ */
+
+:root {
+  /* 进阶物理缓动曲线：与 motion.js 保持一致 */
+  --ease-silk: cubic-bezier(.16, 1, .3, 1);
+  --ease-snappy: cubic-bezier(.2, 0, 0, 1);
+  --ease-spring-soft: cubic-bezier(.22, 1.18, .36, 1);
+  --ease-spring-crisp: cubic-bezier(.18, 1.28, .3, 1);
+
+  /* 动效编排语义时长 */
+  --motion-micro: 90ms;
+  --motion-pill: 240ms;
+  --motion-detail: 220ms;
+  --motion-theme: 260ms;
+  --motion-shimmer: 1.5s;
+  --motion-halo: 2.2s;
+  --motion-spotlight-size: 240px;
+}
+
+/* ---- 关键帧（纯 GPU 合成属性：transform / opacity） ---- */
+
+@keyframes dsh-status-halo {
+  0% {
+    transform: scale(1);
+    opacity: 0.55;
+  }
+  70% {
+    transform: scale(2.35);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(2.35);
+    opacity: 0;
+  }
+}
+
+@keyframes dsh-shimmer {
+  0% {
+    transform: translate3d(-100%, 0, 0);
+  }
+  100% {
+    transform: translate3d(100%, 0, 0);
+  }
+}
+
+@keyframes dsh-popover-down {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -5px, 0) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes dsh-popover-up {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 5px, 0) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes dsh-dialog-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes dsh-backdrop-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes dsh-toast-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -8px, 0) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes dsh-notice-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -4px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes dsh-view-fade-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes dsh-view-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* ---- 主题 / 色板 / 字体平滑切换（View Transitions API + 降级定时类） ---- */
+
+::view-transition {
+  pointer-events: none;
+}
+
+html.theme-vt-radial::view-transition-old(root),
+html.theme-vt-radial::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+html.theme-vt-radial::view-transition-old(root) {
+  z-index: 1;
+}
+
+html.theme-vt-radial::view-transition-new(root) {
+  z-index: 999;
+}
+
+html.theme-vt-fade::view-transition-old(root) {
+  animation: dsh-view-fade-out var(--motion-theme) var(--ease-silk) both;
+}
+
+html.theme-vt-fade::view-transition-new(root) {
+  animation: dsh-view-fade-in var(--motion-theme) var(--ease-silk) both;
+}
+
+/* 降级方案：仅在 260ms 切换窗口内过渡色板，结束后立即摘除，避免拖慢常规悬停反馈 */
+html.theme-transitioning,
+html.theme-transitioning body,
+html.theme-transitioning header,
+html.theme-transitioning .shell,
+html.theme-transitioning .settings-nav,
+html.theme-transitioning .card,
+html.theme-transitioning .set-group,
+html.theme-transitioning .pack-card,
+html.theme-transitioning .theme-option,
+html.theme-transitioning .theme-swatch,
+html.theme-transitioning .font-option,
+html.theme-transitioning .font-card,
+html.theme-transitioning .ask-card,
+html.theme-transitioning .plugin-list,
+html.theme-transitioning .sess-list,
+html.theme-transitioning .remote-device-card,
+html.theme-transitioning .plugin-market-card,
+html.theme-transitioning .plugin-installed-card,
+html.theme-transitioning .nav-pill,
+html.theme-transitioning .motion-indicator,
+html.theme-transitioning button,
+html.theme-transitioning input,
+html.theme-transitioning select {
+  transition:
+    background-color var(--motion-theme) var(--ease-silk),
+    color var(--motion-theme) var(--ease-silk),
+    border-color var(--motion-theme) var(--ease-silk),
+    box-shadow var(--motion-theme) var(--ease-silk),
+    fill var(--motion-theme) var(--ease-silk),
+    stroke var(--motion-theme) var(--ease-silk);
+}
+
+/* ---- 磁吸滑块指示器（由 motion.js installSlidingIndicator 驱动） ---- */
+
+.has-motion-indicator {
+  position: relative;
+  isolation: isolate;
+}
+
+.has-motion-indicator > :not(.motion-indicator) {
+  position: relative;
+  z-index: 1;
+}
+
+.motion-indicator {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 0;
+  pointer-events: none;
+  opacity: 0;
+  will-change: transform, opacity;
+  transition:
+    transform var(--motion-pill) var(--ease-spring-soft),
+    opacity var(--motion-fast, 150ms) var(--ease-silk);
+}
+
+.motion-indicator.is-ready {
+  opacity: 1;
+}
+
+.motion-indicator.is-instant {
+  transition: none !important;
+}
+
+.motion-indicator--pill {
+  border-radius: var(--mi-radius, 8px);
+  background: var(--card);
+  border: 1px solid color-mix(in srgb, var(--line) 74%, transparent);
+  box-shadow: var(--shadow-sm, 0 2px 6px rgba(15, 23, 42, 0.08));
+}
+
+.motion-indicator--underline {
+  width: 1px;
+  height: 2px;
+  border-radius: 2px 2px 0 0;
+  background: var(--accent);
+  transform-origin: 0 50%;
+}
+
+/* 针对不同分段容器的圆角与底色融合 */
+.sess-device-bar.has-motion-indicator .motion-indicator--pill,
+.env-device-bar.has-motion-indicator .motion-indicator--pill {
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 13%, var(--card));
+  border-color: color-mix(in srgb, var(--accent) 44%, var(--line));
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+.connection-kind-tabs.has-motion-indicator .motion-indicator--pill,
+.connection-auth-tabs.has-motion-indicator .motion-indicator--pill {
+  border-radius: 7px;
+  border-color: transparent;
+}
+
+.ra-pair-tabs.has-motion-indicator .motion-indicator--pill,
+.ra-mode-seg.has-motion-indicator .motion-indicator--pill,
+.font-scale-seg.has-motion-indicator .motion-indicator--pill,
+.seg.has-motion-indicator .motion-indicator--pill {
+  border-radius: 8px;
+  border-color: transparent;
+}
+
+html[data-color-scheme="dark"] .motion-indicator--pill {
+  background: color-mix(in srgb, var(--card-elevated, var(--card)) 92%, #fff 8%);
+  border-color: color-mix(in srgb, var(--line) 75%, rgba(255, 255, 255, 0.14));
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
+}
+
+html[data-color-scheme="dark"] .sess-device-bar.has-motion-indicator .motion-indicator--pill,
+html[data-color-scheme="dark"] .env-device-bar.has-motion-indicator .motion-indicator--pill {
+  background: color-mix(in srgb, var(--accent) 18%, var(--card));
+  border-color: color-mix(in srgb, var(--accent) 48%, transparent);
+}
+
+/* 仅在非减少动态状态下让选中项退回透明底，由底层滑块承接视觉；减动效下自动恢复原生静态选中样式 */
+@media (prefers-reduced-motion: no-preference) {
+  html:not(.reduce-motion):not([data-reduce-motion="true"]):not([data-reduce-motion="1"]) .has-motion-indicator > .is-active,
+  html:not(.reduce-motion):not([data-reduce-motion="true"]):not([data-reduce-motion="1"]) .has-motion-indicator > .active,
+  html:not(.reduce-motion):not([data-reduce-motion="true"]):not([data-reduce-motion="1"]) .has-motion-indicator > [aria-selected="true"],
+  html:not(.reduce-motion):not([data-reduce-motion="true"]):not([data-reduce-motion="1"]) .has-motion-indicator > [aria-pressed="true"],
+  html:not(.reduce-motion):not([data-reduce-motion="true"]):not([data-reduce-motion="1"]) .has-motion-indicator > label:has(input:checked) {
+    background: transparent !important;
+    box-shadow: none !important;
+  }
+
+  html:not(.reduce-motion):not([data-reduce-motion="true"]):not([data-reduce-motion="1"]) .sess-device-bar.has-motion-indicator > .sess-device-pill.is-active,
+  html:not(.reduce-motion):not([data-reduce-motion="true"]):not([data-reduce-motion="1"]) .env-device-bar.has-motion-indicator > .sess-device-pill.is-active,
+  html:not(.reduce-motion):not([data-reduce-motion="true"]):not([data-reduce-motion="1"]) .env-device-bar.has-motion-indicator > .env-device-pill.is-active {
+    border-color: transparent !important;
+  }
+}
+
+/* 精调既有滑块与导航胶囊的弹簧阻尼，不改其几何机制 */
+.nav-pill {
+  transition-timing-function: var(--ease-spring-soft), var(--ease-spring-soft), var(--ease-spring-soft), var(--ease-silk);
+}
+
+.environment-plugin-subtabs.has-pill::before,
+.launch-isolation-tabs::after,
+.pick-home-tabs::after {
+  transition-timing-function: var(--ease-spring-soft);
+}
+
+/* ---- 触感微交互（悬浮轻抬、按压回弹、开关弹簧与图标细节） ---- */
+
+.primary,
+.ghost,
+.remote-device-connect,
+.sess-device-pill,
+.env-device-pill,
+.conn-quick-btn,
+.sess-top-btn,
+.sess-icon-btn {
+  transition:
+    transform var(--motion-fast, 150ms) var(--ease-snappy),
+    background-color var(--motion-fast, 150ms) var(--ease-silk),
+    border-color var(--motion-fast, 150ms) var(--ease-silk),
+    color var(--motion-fast, 150ms) var(--ease-silk),
+    box-shadow var(--motion-fast, 150ms) var(--ease-silk),
+    opacity var(--motion-fast, 150ms) var(--ease-silk);
+}
+
+.primary:active:not(:disabled),
+.ghost:active:not(:disabled),
+.remote-device-connect:active:not(:disabled),
+.sess-device-pill:active:not(:disabled),
+.env-device-pill:active:not(:disabled),
+.conn-quick-btn:active:not(:disabled),
+.sess-top-btn:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+.sess-icon-btn:active:not(:disabled),
+.gear-btn:active:not(:disabled),
+.self-update:active:not(:disabled),
+.pack-detail-top .pack-back:active:not(:disabled) {
+  transform: scale(0.95);
+}
+
+/* 卡片悬浮轻抬 + 细线高光（纯 transform 合成，避免触碰首页 .launch-preset） */
+.pack-card,
+.theme-option,
+.theme-swatch,
+.font-option,
+.font-card,
+.plugin-market-card,
+.plugin-installed-card,
+.remote-device-card {
+  transition:
+    transform var(--motion-fast, 150ms) var(--ease-silk),
+    border-color var(--motion-fast, 150ms) var(--ease-silk),
+    background-color var(--motion-fast, 150ms) var(--ease-silk),
+    box-shadow var(--motion-fast, 150ms) var(--ease-silk);
+}
+
+.pack-card:hover,
+.theme-swatch:hover,
+.font-option:hover,
+.font-card:hover,
+.remote-device-card:hover {
+  transform: translate3d(0, -1.5px, 0);
+  border-color: color-mix(in srgb, var(--accent) 38%, var(--line));
+  box-shadow: var(--shadow-md, 0 10px 24px rgba(15, 23, 42, 0.08));
+}
+
+.pack-card:active,
+.theme-option:active,
+.theme-swatch:active,
+.font-option:active,
+.font-card:active {
+  transform: scale(0.988);
+}
+
+/* 开关滑钮升级柔和弹簧收敛 */
+.toggle input::after {
+  transition: transform var(--motion-base, 220ms) var(--ease-spring-soft);
+}
+
+/* 细微图标反馈：返回箭头轻左移、未激活齿轮轻旋 */
+.pack-detail-top .pack-back svg {
+  transition: transform var(--motion-fast, 150ms) var(--ease-silk);
+}
+
+.pack-detail-top .pack-back:hover:not(:disabled) svg {
+  transform: translate3d(-2px, 0, 0);
+}
+
+.gear-btn:not(.active):hover svg {
+  transform: rotate(22deg);
+}
+
+/* ---- 运行中状态呼吸光环（纯 transform + opacity） ---- */
+
+.ra-dot,
+[data-status-pulse="running"] {
+  position: relative;
+}
+
+.launch-preset[data-status="running"] .launch-status-dot::after,
+.ra-pill.is-running .ra-dot::after,
+[data-status-pulse="running"]::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: currentColor;
+  pointer-events: none;
+  will-change: transform, opacity;
+  animation: dsh-status-halo var(--motion-halo) var(--ease-silk) infinite;
+}
+
+.launch-preset[data-status="running"] .launch-status-dot::after {
+  background: var(--status-running);
+}
+
+/* 内部标签页盖住主页时暂停装饰呼吸光环，节省 GPU */
+.internal-dsh-active .launch-preset[data-status="running"] .launch-status-dot::after,
+.internal-dsh-active .ra-pill.is-running .ra-dot::after,
+.internal-dsh-active [data-status-pulse="running"]::after {
+  animation-play-state: paused;
+}
+
+/* ---- 远端 / 市场加载骨架光带（纯 GPU translate3d 扫光，替代 background-position） ---- */
+
+.dsh-skeleton,
+.motion-shimmer,
+.market-skeleton-bone {
+  position: relative;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--line) 46%, transparent);
+  animation: none;
+}
+
+html[data-color-scheme="dark"] .dsh-skeleton,
+html[data-color-scheme="dark"] .motion-shimmer,
+html[data-color-scheme="dark"] .market-skeleton-bone {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.dsh-skeleton::after,
+.motion-shimmer::after,
+.market-skeleton-bone::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    color-mix(in srgb, var(--card) 58%, transparent) 50%,
+    transparent 100%
+  );
+  will-change: transform;
+  animation: dsh-shimmer var(--motion-shimmer) var(--ease-silk) infinite;
+}
+
+html[data-color-scheme="dark"] .dsh-skeleton::after,
+html[data-color-scheme="dark"] .motion-shimmer::after,
+html[data-color-scheme="dark"] .market-skeleton-bone::after {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.11) 50%,
+    transparent 100%
+  );
+}
+
+/* ---- 锚点方向感知弹层、弹窗与轻提示入场 ---- */
+
+.select-panel,
+.ui-select-panel,
+.project-device-panel {
+  transform-origin: top center;
+  animation: dsh-popover-down var(--motion-fast, 150ms) var(--ease-silk) both;
+}
+
+.select-panel[data-placement="top"],
+.ui-select-panel[data-placement="top"],
+.project-device-panel[data-placement="top"] {
+  transform-origin: bottom center;
+  animation: dsh-popover-up var(--motion-fast, 150ms) var(--ease-silk) both;
+}
+
+.pack-more-actions,
+.remote-device-menu-panel.is-positioned {
+  transform-origin: top right;
+  animation: dsh-popover-down var(--motion-fast, 150ms) var(--ease-silk) both;
+}
+
+.launch-link-popover {
+  transform-origin: bottom right;
+  transition-timing-function: var(--ease-silk);
+}
+
+.launch-open.link-below .launch-link-popover {
+  transform-origin: top right;
+}
+
+/* 顶层弹窗轻柔背景虚化（子弹窗背景透明，不叠加二次模糊） */
+.ask:not(.is-child-dialog) {
+  backdrop-filter: blur(4px);
+}
+
+dialog[open] {
+  animation: dsh-dialog-in var(--motion-base, 220ms) var(--ease-silk) both;
+}
+
+dialog[open]::backdrop {
+  animation: dsh-backdrop-in var(--motion-fast, 150ms) var(--ease-silk) both;
+}
+
+#windowNotice:not([hidden]) {
+  animation: dsh-toast-in var(--motion-base, 220ms) var(--ease-silk) both;
+}
+
+.sess-notice:not([hidden]),
+.ra-banner:not([hidden]),
+.env-remote-banner {
+  animation: dsh-notice-in var(--motion-fast, 150ms) var(--ease-silk) both;
+}
+
+/* ---- 精细指针卡片微光（仅桌面鼠标且非减少动态时启用，安全兼容 overflow: visible） ---- */
+
+@media (hover: hover) and (pointer: fine) {
+  .theme-option,
+  .theme-swatch,
+  .font-option,
+  .font-card,
+  .pack-card,
+  .plugin-market-card,
+  .plugin-installed-card,
+  .remote-device-card,
+  .sess-ana-hero,
+  [data-motion-spotlight] {
+    position: relative;
+  }
+
+  .theme-option::before,
+  .theme-swatch::before,
+  .font-option::before,
+  .font-card::before,
+  .pack-card::before,
+  .plugin-market-card::before,
+  .plugin-installed-card::before,
+  .remote-device-card::before,
+  .sess-ana-hero::before,
+  [data-motion-spotlight]::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    pointer-events: none;
+    opacity: 0;
+    background: radial-gradient(
+      var(--motion-spotlight-size) circle at var(--mx, 50%) var(--my, 50%),
+      color-mix(in srgb, var(--accent) 9%, transparent),
+      transparent 70%
+    );
+    transition: opacity var(--motion-fast, 150ms) var(--ease-silk);
+  }
+
+  html[data-color-scheme="dark"] .theme-option::before,
+  html[data-color-scheme="dark"] .theme-swatch::before,
+  html[data-color-scheme="dark"] .font-option::before,
+  html[data-color-scheme="dark"] .font-card::before,
+  html[data-color-scheme="dark"] .pack-card::before,
+  html[data-color-scheme="dark"] .plugin-market-card::before,
+  html[data-color-scheme="dark"] .plugin-installed-card::before,
+  html[data-color-scheme="dark"] .remote-device-card::before,
+  html[data-color-scheme="dark"] .sess-ana-hero::before,
+  html[data-color-scheme="dark"] [data-motion-spotlight]::before {
+    background: radial-gradient(
+      var(--motion-spotlight-size) circle at var(--mx, 50%) var(--my, 50%),
+      color-mix(in srgb, var(--accent) 13%, transparent),
+      transparent 70%
+    );
+  }
+
+  [data-spotlight-active="true"]:hover::before {
+    opacity: 1;
+  }
+}
+
+/* ---- 铁律级「减少动态」三重熔断 ---- */
+
+html.reduce-motion,
+html[data-reduce-motion="true"],
+html[data-reduce-motion="1"] {
+  --motion-micro: 0.01ms;
+  --motion-pill: 0.01ms;
+  --motion-detail: 0.01ms;
+  --motion-theme: 0.01ms;
+}
+
+html.reduce-motion *,
+html.reduce-motion *::before,
+html.reduce-motion *::after,
+html[data-reduce-motion="true"] *,
+html[data-reduce-motion="true"] *::before,
+html[data-reduce-motion="true"] *::after,
+html[data-reduce-motion="1"] *,
+html[data-reduce-motion="1"] *::before,
+html[data-reduce-motion="1"] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}
+
+html.reduce-motion .motion-indicator,
+html[data-reduce-motion="true"] .motion-indicator,
+html[data-reduce-motion="1"] .motion-indicator {
+  display: none !important;
+}
+
+html.reduce-motion .launch-preset[data-status="running"] .launch-status-dot::after,
+html.reduce-motion .ra-pill.is-running .ra-dot::after,
+html.reduce-motion [data-status-pulse="running"]::after,
+html.reduce-motion .dsh-skeleton::after,
+html.reduce-motion .motion-shimmer::after,
+html.reduce-motion .market-skeleton-bone::after,
+html[data-reduce-motion="true"] .launch-preset[data-status="running"] .launch-status-dot::after,
+html[data-reduce-motion="true"] .ra-pill.is-running .ra-dot::after,
+html[data-reduce-motion="true"] [data-status-pulse="running"]::after,
+html[data-reduce-motion="true"] .dsh-skeleton::after,
+html[data-reduce-motion="true"] .motion-shimmer::after,
+html[data-reduce-motion="true"] .market-skeleton-bone::after,
+html[data-reduce-motion="1"] .launch-preset[data-status="running"] .launch-status-dot::after,
+html[data-reduce-motion="1"] .ra-pill.is-running .ra-dot::after,
+html[data-reduce-motion="1"] [data-status-pulse="running"]::after,
+html[data-reduce-motion="1"] .dsh-skeleton::after,
+html[data-reduce-motion="1"] .motion-shimmer::after,
+html[data-reduce-motion="1"] .market-skeleton-bone::after {
+  animation: none !important;
+  display: none !important;
+}
+
+html.reduce-motion [data-spotlight-active="true"]:hover::before,
+html[data-reduce-motion="true"] [data-spotlight-active="true"]:hover::before,
+html[data-reduce-motion="1"] [data-spotlight-active="true"]:hover::before {
+  opacity: 0 !important;
+}
+
+html.reduce-motion :is(.primary, .ghost, .pack-card, .theme-option, .theme-swatch, .font-option, .font-card, .remote-device-card, .sess-device-pill, .env-device-pill, .conn-quick-btn):is(:hover, :active),
+html[data-reduce-motion="true"] :is(.primary, .ghost, .pack-card, .theme-option, .theme-swatch, .font-option, .font-card, .remote-device-card, .sess-device-pill, .env-device-pill, .conn-quick-btn):is(:hover, :active),
+html[data-reduce-motion="1"] :is(.primary, .ghost, .pack-card, .theme-option, .theme-swatch, .font-option, .font-card, .remote-device-card, .sess-device-pill, .env-device-pill, .conn-quick-btn):is(:hover, :active) {
+  transform: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --motion-micro: 0.01ms;
+    --motion-pill: 0.01ms;
+    --motion-detail: 0.01ms;
+    --motion-theme: 0.01ms;
+  }
+
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none !important;
+  }
+
+  .motion-indicator {
+    display: none !important;
+  }
+
+  .launch-preset[data-status="running"] .launch-status-dot::after,
+  .ra-pill.is-running .ra-dot::after,
+  [data-status-pulse="running"]::after,
+  .dsh-skeleton::after,
+  .motion-shimmer::after,
+  .market-skeleton-bone::after {
+    animation: none !important;
+    display: none !important;
+  }
+
+  [data-spotlight-active="true"]:hover::before {
+    opacity: 0 !important;
+  }
+
+  .select-panel,
+  .ui-select-panel,
+  .project-device-panel,
+  .pack-more-actions,
+  .remote-device-menu-panel.is-positioned,
+  dialog[open],
+  dialog[open]::backdrop,
+  #windowNotice:not([hidden]),
+  .sess-notice:not([hidden]),
+  .ra-banner:not([hidden]),
+  .env-remote-banner {
+    animation: none !important;
+  }
+
+  :is(.primary, .ghost, .pack-card, .theme-option, .theme-swatch, .font-option, .font-card, .remote-device-card, .sess-device-pill, .env-device-pill, .conn-quick-btn):is(:hover, :active) {
+    transform: none !important;
+  }
+}

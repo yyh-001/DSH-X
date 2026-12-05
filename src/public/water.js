@@ -9,6 +9,10 @@
     uniform vec2 resolution;
     uniform float time;
     uniform float night;
+    uniform vec3 uTop;
+    uniform vec3 uMid;
+    uniform vec3 uDeep;
+    uniform vec3 uFoam;
     uniform vec3 ripples[6];
     vec2 hash(vec2 p) {
       return fract(sin(vec2(dot(p,vec2(127.1,311.7)),dot(p,vec2(269.5,183.3))))*43758.5453);
@@ -50,26 +54,27 @@
       float swell=sin(p.x*3.+p.y*2.+time*.18)*.5+.5;
       float calm=exp(-dot((uv-vec2(.5,.52))*vec2(2.,3.),(uv-vec2(.5,.52))*vec2(2.,3.)));
       if(night>.5){
-        // The same moving water catches a narrow, broken path of moonlight.
-        // 深色下焦散压得比亮色低一档：整片网纹原来偏亮，亮点只留给月光带。
+        // 深色水面从当前主题的 --water-deep / --water-mid / --water-top / --water-foam 派生，
+        // 焦散压低一档，把亮点留给月光带，六套暗色主题各有和谐夜色氛围。
         float moonPath=exp(-pow((uv.x-.64+uv.y*.08+sin(uv.y*8.+time*.12)*.018)/(.14+uv.y*.16),2.));
         float glint=pow(clamp(a*.65+b*.35,0.,1.),2.2);
         float sparkle=pow(glint,2.)*(.6+.4*sin(q.x*8.+q.y*6.+time*.9));
-        vec3 darkWater=mix(vec3(.055,.061,.073),vec3(.11,.12,.14),.28+uv.y*.23+swell*.16);
-        darkWater+=vec3(.10,.11,.12)*light*(.22+moonPath*.78);
-        darkWater+=vec3(.30,.32,.34)*glint*moonPath*.9;
-        darkWater+=vec3(.16,.17,.18)*sparkle*moonPath;
-        darkWater+=vec3(.12,.13,.15)*rings;
-        darkWater=mix(darkWater,vec3(.08,.085,.098),calm*.18);
+        vec3 baseGrad=mix(uDeep,uMid,clamp(.25+uv.y*.5,0.,1.));
+        vec3 darkWater=mix(baseGrad,uTop,.22+uv.y*.22+swell*.18);
+        darkWater+=uFoam*.15*light*(.22+moonPath*.78);
+        darkWater+=uFoam*.34*glint*moonPath*.85;
+        darkWater+=uFoam*.20*sparkle*moonPath;
+        darkWater+=uFoam*.14*rings;
+        darkWater=mix(darkWater,uMid,calm*.20);
         gl_FragColor=vec4(darkWater,1.);
         return;
       }
-      vec3 deep=vec3(.77,.86,.94),shallow=vec3(.89,.96,.98);
-      vec3 color=mix(deep,shallow,.35+uv.y*.25+swell*.15);
-      color+=vec3(.085,.075,.055)*light;
-      color+=rings;
-      // A broad quiet area behind the controls keeps the water unobtrusive.
-      color=mix(color,vec3(.91,.95,.99),calm*.35);
+      vec3 base=mix(uDeep,uMid,clamp(.35+uv.y*.38,0.,1.));
+      vec3 color=mix(base,uTop,.30+uv.y*.26+swell*.16);
+      color=mix(color,uFoam,clamp(light*.22,0.,1.));
+      color+=uFoam*rings*.55;
+      // 中央控件区背后保留柔和静水区，避免文字与涟漪争抢视线。
+      color=mix(color,uFoam,calm*.36);
       gl_FragColor=vec4(color,1.);
     }`;
   function compile(type, source) {
@@ -87,11 +92,42 @@
   const buffer=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,buffer);
   gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1,-1,1,1,-1,1,1]),gl.STATIC_DRAW);
   const position=gl.getAttribLocation(program,'position');gl.enableVertexAttribArray(position);gl.vertexAttribPointer(position,2,gl.FLOAT,false,0,0);
-  const uniforms=Object.fromEntries(['resolution','time','night','ripples[0]'].map(n=>[n,gl.getUniformLocation(program,n)]));
+  const uniforms=Object.fromEntries(['resolution','time','night','uTop','uMid','uDeep','uFoam','ripples[0]'].map(n=>[n,gl.getUniformLocation(program,n)]));
   const ripples=new Float32Array(18);for(let i=0;i<6;i++)ripples[i*3+2]=-20;
   const shared=globalThis.launcherMotion;
   const reduced=shared?null:matchMedia('(prefers-reduced-motion: reduce)');
   let frame=0,last=0,time=0,slot=0,lastRipple=-1,lost=false;
+  const palette={
+    top:[0.86,0.93,0.98],
+    mid:[0.77,0.87,0.96],
+    deep:[0.68,0.80,0.91],
+    foam:[0.95,0.98,1.0],
+  };
+  /** 把 CSS 令牌里的 #rgb / #rrggbb / rgb() 转成归一化 vec3，解析失败时回退安全值。 */
+  function parseCssColor(raw, fallback) {
+    const text = String(raw || '').trim();
+    if (!text) return fallback;
+    const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(text);
+    if (hex) {
+      const h = hex[1];
+      const v = h.length === 3
+        ? [parseInt(h[0] + h[0], 16), parseInt(h[1] + h[1], 16), parseInt(h[2] + h[2], 16)]
+        : [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
+      return [v[0] / 255, v[1] / 255, v[2] / 255];
+    }
+    const rgb = /^rgba?\(\s*(\d+(?:\.\d+)?)\s*[,\s]\s*(\d+(?:\.\d+)?)\s*[,\s]\s*(\d+(?:\.\d+)?)/i.exec(text);
+    if (rgb) return [Number(rgb[1]) / 255, Number(rgb[2]) / 255, Number(rgb[3]) / 255];
+    return fallback;
+  }
+  function readPalette() {
+    const dark = document.documentElement.dataset.colorScheme === 'dark';
+    const styles = typeof getComputedStyle === 'function' ? getComputedStyle(document.documentElement) : null;
+    const read = (name, fallback) => parseCssColor(styles?.getPropertyValue?.(name), fallback);
+    palette.top = read('--water-top', dark ? [0.09, 0.17, 0.28] : [0.86, 0.93, 0.98]);
+    palette.mid = read('--water-mid', dark ? [0.06, 0.12, 0.22] : [0.77, 0.87, 0.96]);
+    palette.deep = read('--water-deep', dark ? [0.04, 0.07, 0.14] : [0.68, 0.80, 0.91]);
+    palette.foam = read('--water-foam', dark ? [0.55, 0.74, 1.0] : [0.95, 0.98, 1.0]);
+  }
   const active=()=>!lost&&!document.hidden
     &&(shared?.reduced?!shared.reduced():(!reduced.matches&&!document.documentElement.classList.contains('reduce-motion')&&document.documentElement.dataset.reduceMotion!=='true'))
     &&!document.documentElement.classList.contains('launcher-idle')
@@ -100,6 +136,10 @@
     gl.uniform2f(uniforms.resolution,canvas.width,canvas.height);
     gl.uniform1f(uniforms.time,time);
     gl.uniform1f(uniforms.night,document.documentElement.dataset.colorScheme==='dark'?1:0);
+    gl.uniform3fv(uniforms.uTop,palette.top);
+    gl.uniform3fv(uniforms.uMid,palette.mid);
+    gl.uniform3fv(uniforms.uDeep,palette.deep);
+    gl.uniform3fv(uniforms.uFoam,palette.foam);
     gl.uniform3fv(uniforms['ripples[0]'],ripples);
     gl.drawArrays(gl.TRIANGLES,0,6);
   }
@@ -114,7 +154,12 @@
     if(now-last>=1000/24){time+=Math.min((now-last)/1000,.1);last=now;draw();}
     frame=requestAnimationFrame(tick);
   }
-  function sync(){cancelAnimationFrame(frame);frame=0;last=0;if(!lost)draw();if(active())frame=requestAnimationFrame(tick);}
+  function sync(){
+    readPalette();
+    cancelAnimationFrame(frame);frame=0;last=0;
+    if(!lost)draw();
+    if(active())frame=requestAnimationFrame(tick);
+  }
   const onPointerDown = e => {
     if(!active()||e.button!==0||time-lastRipple<.08||e.target.closest('button,a,input,select,textarea,.card,nav'))return;
     const size=Math.min(innerWidth,innerHeight);
@@ -122,7 +167,8 @@
     slot=(slot+1)%6;lastRipple=time;
   };
   window.addEventListener('pointerdown',onPointerDown,{passive:true});
-  const obs = new MutationObserver(sync);obs.observe(document.documentElement,{attributes:true,attributeFilter:['class','data-color-scheme']});
+  const obs = new MutationObserver(sync);
+  obs.observe(document.documentElement,{attributes:true,attributeFilter:['class','data-color-scheme','data-theme','data-theme-preset']});
   document.addEventListener('visibilitychange',sync);if(shared?.onReduceChange)shared.onReduceChange(sync);else reduced.addEventListener('change',sync);
   window.addEventListener('resize',resize);
   canvas.addEventListener('webglcontextlost',()=>{
@@ -132,5 +178,5 @@
     window.removeEventListener('resize',resize);
     document.removeEventListener('visibilitychange',sync);
   });
-  resize();sync();
+  readPalette();resize();sync();
 })();

@@ -4,6 +4,31 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>DSH-X</title>
+  <script>
+    // 独立标签窗口与主窗口同源：首帧样式求值前从 localStorage 同步主题与字体缓存，消除切换色板或打开新窗时的闪烁。
+    (() => {
+      const root = document.documentElement
+      const systemDark = matchMedia('(prefers-color-scheme: dark)')
+      const readCache = (key) => { try { return localStorage.getItem(key) || '' } catch { return '' } }
+      const pick = (val, allowed, fallback) => {
+        const clean = String(val || '').trim().toLowerCase()
+        return allowed.includes(clean) ? clean : fallback
+      }
+      window.applyTabWindowAppearance = (override = {}) => {
+        const mode = pick(override.theme ?? readCache('dsh-x-theme'), ['system', 'light', 'dark'], 'system')
+        root.dataset.theme = mode
+        root.dataset.colorScheme = mode === 'system' ? (systemDark.matches ? 'dark' : 'light') : mode
+        root.dataset.themePreset = pick(override.themePreset ?? readCache('dsh-x-theme-preset'), ['ocean', 'graphite', 'sakura', 'forest', 'amber', 'violet'], 'ocean')
+        root.dataset.fontPreset = pick(override.fontPreset ?? readCache('dsh-x-font-preset'), ['system', 'editorial', 'rounded', 'mono'], 'system')
+        root.dataset.fontScale = pick(override.fontScale ?? readCache('dsh-x-font-scale'), ['compact', 'default', 'comfortable'], 'default')
+      }
+      window.applyTabWindowAppearance()
+      systemDark.addEventListener('change', () => window.applyTabWindowAppearance({ theme: root.dataset.theme }))
+      window.addEventListener('storage', (event) => {
+        if (!event.key || event.key.startsWith('dsh-x-')) window.applyTabWindowAppearance()
+      })
+    })()
+  </script>
   <link rel="stylesheet" href="/launcher.css">
   <link rel="stylesheet" href="/theme.css">
 </head>
@@ -31,13 +56,14 @@
     for (const [id, action] of [['winMin','minimize'], ['winMax','maximize'], ['winClose','close'], ['windowHome','manager']]) {
       document.getElementById(id).onclick = () => send(action)
     }
-    const systemDark = matchMedia('(prefers-color-scheme: dark)')
-    let currentTheme = 'system'
-    const theme = () => { document.documentElement.dataset.colorScheme = currentTheme === 'system' ? (systemDark.matches ? 'dark' : 'light') : currentTheme }
-    systemDark.addEventListener('change', theme)
     const update = window.updateInternalTabs
     window.updateInternalTabs = (state) => {
-      currentTheme = state.theme || 'system'; theme()
+      window.applyTabWindowAppearance?.({
+        theme: state.theme || 'system',
+        ...(state.themePreset ? { themePreset: state.themePreset } : {}),
+        ...(state.fontPreset ? { fontPreset: state.fontPreset } : {}),
+        ...(state.fontScale ? { fontScale: state.fontScale } : {}),
+      })
       const en = state.lang === 'en'
       for (const [id, zh, english] of [['winMin','最小化','Minimize'], ['winMax','最大化','Maximize'], ['winClose','关闭窗口','Close window'], ['windowHome','打开启动器','Open launcher']]) {
         const button = document.getElementById(id)
