@@ -1,38 +1,137 @@
-/* Layered character rig. The UI cards stay above the character. */
+/* 落地页左下角互动看板娘（5 款 Krea 2 全 GPU 合成层，零 Layout 抖动，不遮挡页面内容点击） */
 .backdrop-character { display: none; }
 .mascot {
-  position: fixed; left: -7vh; bottom: -13vh;
-  width: min(70vh, 48vw); aspect-ratio: 1;
-  z-index: 2; pointer-events: none;
-  animation: mascot-arrive 900ms cubic-bezier(.16, 1, .3, 1) backwards;
+  position: fixed;
+  left: clamp(20px, 2.2vw, 36px);
+  bottom: -6px;
+  width: clamp(128px, 11.5vw, 176px);
+  aspect-ratio: 1;
+  z-index: 45;
+  pointer-events: none;
+  filter: drop-shadow(0 10px 22px rgba(15, 23, 42, 0.16));
+  animation: mascot-arrive 520ms cubic-bezier(.22, 1, .36, 1) backwards;
+}
+html[data-color-scheme="dark"] .mascot {
+  filter: drop-shadow(0 14px 28px rgba(0, 0, 0, 0.45));
 }
 @keyframes mascot-arrive {
-  0% { opacity: 0; transform: translate(-34%, 28%) scale(.92) rotate(-3deg); }
-  68% { opacity: 1; transform: translate(1.8%, -1.2%) scale(1.012) rotate(.35deg); }
-  84% { transform: translate(-.7%, .4%) scale(.997) rotate(-.12deg); }
+  0% { opacity: 0; transform: translate3d(-18%, 22%, 0) scale(.94); }
   100% { opacity: 1; transform: none; }
 }
 .mascot-puppet {
-  display: block; width: 100%; height: 100%; padding: 0; border: 0;
-  background: none; color: inherit; pointer-events: auto; cursor: pointer;
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  pointer-events: auto;
+  cursor: pointer;
   -webkit-tap-highlight-color: transparent;
 }
-.mascot-puppet:active { cursor: pointer; }
-.mascot-puppet:focus-visible { outline: 2px solid #3b6fe0; outline-offset: -14px; border-radius: 45%; }
-.mascot svg { display: block; width: 100%; height: 100%; overflow: visible; opacity: .78; }
-.mascot [data-part] { will-change: transform; }
-header, main { z-index: 3; }
-main, .page { pointer-events: none; }
-.page > * { pointer-events: auto; }
-@media (max-width: 600px) {
-  .mascot { width: 64vw; bottom: -5vw; }
-  .mascot svg { opacity: .58; }
+.mascot-puppet:focus-visible {
+  outline: 2px solid var(--accent, #2f66df);
+  outline-offset: -8px;
+  border-radius: 45%;
 }
+.mascot-stage {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  opacity: .98;
+  pointer-events: none;
+}
+.mascot-head,
+.mascot-layer,
+.mascot-blush,
+.mascot-gaze {
+  position: absolute;
+  inset: 0;
+  will-change: transform;
+  backface-visibility: hidden;
+  pointer-events: none;
+}
+.mascot-blush { will-change: opacity; }
+.mascot-blush-spot {
+  position: absolute;
+  border-radius: 50%;
+  pointer-events: none;
+}
+.mascot-art {
+  position: absolute;
+  display: block;
+  object-fit: contain;
+  user-select: none;
+  pointer-events: none;
+  backface-visibility: hidden;
+}
+.mascot-socket {
+  position: absolute;
+  pointer-events: none;
+}
+.mascot-eye {
+  position: absolute;
+  inset: 0;
+  will-change: transform, opacity;
+  backface-visibility: hidden;
+  pointer-events: none;
+}
+.mascot-lid-clip {
+  position: absolute;
+  left: -100%;
+  top: 0;
+  width: 300%;
+  height: 200%;
+  transform-origin: 50% 0%;
+  pointer-events: none;
+}
+.mascot-lid-unclip {
+  position: absolute;
+  left: 33.3333%;
+  top: 0;
+  width: 33.3333%;
+  height: 50%;
+  transform-origin: 50% 0%;
+  pointer-events: none;
+}
+.mascot-eye .mascot-pill {
+  width: 100%;
+  height: 100%;
+  border-radius: 9999px;
+  pointer-events: none;
+}
+.mascot-lid {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  will-change: transform, opacity;
+  pointer-events: none;
+}
+.mascot-lid-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.mascot-face-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+html.big-fish-hidden .mascot { display: none !important; }
+html.reduce-motion .mascot { animation: none; }
 @media (prefers-reduced-motion: reduce) {
   .mascot { animation: none; }
 }
-/* Pale pool water stays below the mascot and opaque control cards. */
-.backdrop { background: radial-gradient(ellipse at 25% 10%, #f1fbff, #d9eaf7 65%, #d2e3f5); }
-.backdrop::before, .backdrop::after { display: none; }
-.water-surface { display: block; width: 100%; height: 100%; pointer-events: none; opacity: .78; }
-.water-surface[hidden] { display: none; }
+@media (max-width: 760px) {
+  .mascot {
+    left: 10px;
+    bottom: -4px;
+    width: 82px;
+    opacity: .92;
+  }
+}

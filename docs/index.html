@@ -3,24 +3,43 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>DSH-X — DeepSeek Harness 启动器</title>
-  <meta name="description" content="更自由的 DeepSeek Harness 桌面启动器：多实例与目录解耦、WSL/SSH 互联互通、数据与会话管理、多主题与多款看板娘、内置核心与镜像源自动回退。" />
+  <title>DSH-X — DeepSeek Harness 多实例启动器</title>
+  <meta name="description" content="更自由的 DeepSeek Harness 桌面启动器：容器 = 实例 + 数据 解耦架构、多实例并行多开、WSL/SSH 互联互通、数据归档中心、6 套整页主题 × 4 套字体 × 5 款互动看板娘。" />
   <link rel="icon" href="./favicon.ico" sizes="any" />
   <link rel="icon" type="image/png" href="./favicon.png" />
-  <script>document.documentElement.dataset.colorScheme = localStorage.getItem('dsh-x-theme') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')</script>
+  <script>
+    (() => {
+      const r = document.documentElement
+      const pick = (k, list, fb) => { const v = localStorage.getItem(k); return list.includes(v) ? v : fb }
+      const savedScheme = localStorage.getItem('dsh-x-theme')
+      r.dataset.colorScheme = savedScheme === 'dark' || savedScheme === 'light'
+        ? savedScheme
+        : (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
+      r.dataset.themePreset = pick('dsh-x-theme-preset', ['ocean', 'amber', 'forest', 'violet', 'sakura', 'graphite'], 'ocean')
+      r.dataset.fontPreset = pick('dsh-x-font-preset', ['system', 'editorial', 'rounded', 'mono'], 'system')
+      r.dataset.fontScale = pick('dsh-x-font-scale', ['compact', 'default', 'comfortable'], 'default')
+      r.dataset.mascotStyle = pick('dsh-x-mascot-style', ['classic', 'whale', 'sakura-cat', 'kitsune', 'cyber-fish'], 'classic')
+      if (localStorage.getItem('dsh-x-hide-mascot') === '1') r.classList.add('big-fish-hidden')
+      if (localStorage.getItem('dsh-x-reduce-motion') === '1') r.classList.add('reduce-motion')
+    })()
+  </script>
   <link rel="stylesheet" href="./landing.css" />
+  <link rel="stylesheet" href="./mascot.css" />
 </head>
 <body>
+  <div class="scroll-progress" id="scrollProgress" aria-hidden="true"></div>
+
   <header class="site-nav" id="siteNav">
     <div class="container nav-inner">
       <a class="brand" href="#top" aria-label="DSH-X">
-        <img src="./icon-app.png" alt="" />
+        <img src="./mascot/preview-classic.png" alt="" />
         <span class="brand-name">DSH-X</span>
       </a>
       <div class="nav-right">
         <nav class="nav-links" aria-label="主导航">
+          <a class="nav-link" href="#architecture" data-zh="容器架构" data-en="Containers">容器架构</a>
           <a class="nav-link" href="#features" data-zh="功能" data-en="Features">功能</a>
-          <a class="nav-link" href="#customize" data-zh="外观" data-en="Themes">外观</a>
+          <a class="nav-link" href="#customize" data-zh="主题与字体" data-en="Themes &amp; Fonts">主题与字体</a>
           <a class="nav-link" href="#faq" data-zh="常见问题" data-en="FAQ">常见问题</a>
           <a class="nav-link" href="https://github.com/yyh-001/DSH-X/releases" target="_blank" rel="noopener" data-zh="更新日志" data-en="Changelog">更新日志</a>
         </nav>
@@ -49,39 +68,44 @@
   </header>
 
   <main id="top">
-    <!-- Hero 首屏：DSH-X 大肥鱼五人家族环绕中心 + 极简大字标 + 交互实拍展示窗 -->
+    <!-- Hero 首屏：5 款可点看板娘家族 + 核心定位 + 全代码活体交互展示窗 -->
     <section class="hero">
       <div class="hero-glow" aria-hidden="true"></div>
       <div class="container hero-inner">
-        <div class="mascot-orbit" aria-label="DSH-X 看板娘家族">
+        <div class="mascot-orbit" aria-label="DSH-X 看板娘家族，点击切换左下角看板娘">
           <div class="orbit-ring" aria-hidden="true"></div>
-          <div class="orbit-center">
-            <img src="./mascot/preview-classic.png" alt="DSH-X 经典大肥鱼" width="140" height="140" />
-          </div>
-          <a class="orbit-node n-tl" href="#customize" data-pick-mascot="whale" title="深海星鲸" aria-label="深海星鲸">
-            <img src="./mascot/preview-whale.png" alt="" width="58" height="58" />
-          </a>
-          <a class="orbit-node n-tr" href="#customize" data-pick-mascot="sakura-cat" title="樱花白猫" aria-label="樱花白猫">
-            <img src="./mascot/preview-sakura-cat.png" alt="" width="58" height="58" />
-          </a>
-          <a class="orbit-node n-bl" href="#customize" data-pick-mascot="kitsune" title="翠林茶狐" aria-label="翠林茶狐">
-            <img src="./mascot/preview-kitsune.png" alt="" width="58" height="58" />
-          </a>
-          <a class="orbit-node n-br" href="#customize" data-pick-mascot="cyber-fish" title="星夜机娘鱼" aria-label="星夜机娘鱼">
-            <img src="./mascot/preview-cyber-fish.png" alt="" width="58" height="58" />
-          </a>
+          <button class="orbit-center" type="button" data-pick-mascot="classic" title="点击切换为经典大肥鱼" aria-label="经典大肥鱼">
+            <img src="./mascot/preview-classic.png" alt="DSH-X 经典大肥鱼" width="134" height="134" />
+          </button>
+          <button class="orbit-node n-tl" type="button" data-pick-mascot="whale" title="点击切换为深海星鲸" aria-label="深海星鲸">
+            <img src="./mascot/preview-whale.png" alt="" width="56" height="56" />
+          </button>
+          <button class="orbit-node n-tr" type="button" data-pick-mascot="sakura-cat" title="点击切换为樱花白猫" aria-label="樱花白猫">
+            <img src="./mascot/preview-sakura-cat.png" alt="" width="56" height="56" />
+          </button>
+          <button class="orbit-node n-bl" type="button" data-pick-mascot="kitsune" title="点击切换为翠林茶狐" aria-label="翠林茶狐">
+            <img src="./mascot/preview-kitsune.png" alt="" width="56" height="56" />
+          </button>
+          <button class="orbit-node n-br" type="button" data-pick-mascot="cyber-fish" title="点击切换为星夜机娘鱼" aria-label="星夜机娘鱼">
+            <img src="./mascot/preview-cyber-fish.png" alt="" width="56" height="56" />
+          </button>
+        </div>
+
+        <div class="hero-badge">
+          <span class="pulse-dot" aria-hidden="true"></span>
+          <span data-zh="容器 = 实例 + 数据 · 自由组合多实例启动器" data-en="Container = Instance + Data · Composable Multi-Instance Launcher">容器 = 实例 + 数据 · 自由组合多实例启动器</span>
         </div>
 
         <h1 class="hero-title">DSH-X</h1>
-        <p class="hero-sub" data-zh="更自由的 DeepSeek Harness 桌面启动器——多实例并行、远端互联互通、数据管理与内置核心，打开仍是官方原版 Web。" data-en="A freer desktop launcher for DeepSeek Harness — parallel instances, unified WSL/SSH remote management, session data control, and bundled core, opening the untouched official Web UI.">更自由的 DeepSeek Harness 桌面启动器——多实例并行、远端互联互通、数据管理与内置核心，打开仍是官方原版 Web。</p>
+        <p class="hero-sub" data-zh="更自由的 DeepSeek Harness 桌面启动器——将「实例」与「数据」彻底解耦，多容器并行多开、WSL/SSH 远端互联、全代码主题字体定制，打开仍是官方原版 Web。" data-en="A freer desktop launcher for DeepSeek Harness — decouple Instances from Data to compose parallel containers, manage WSL/SSH remotes seamlessly, and customize themes &amp; fonts while opening the untouched official Web UI.">更自由的 DeepSeek Harness 桌面启动器——将「实例」与「数据」彻底解耦，多容器并行多开、WSL/SSH 远端互联、全代码主题字体定制，打开仍是官方原版 Web。</p>
 
         <div class="hero-actions">
           <a class="btn-primary" href="#get">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m0 0-4-4m4 4 4-4M5 19h14"/></svg>
             <span data-zh="免费下载" data-en="Download Free">免费下载</span>
           </a>
-          <a class="btn-secondary" href="https://github.com/yyh-001/DSH-X" target="_blank" rel="noopener">
-            <span data-zh="在 GitHub 上查看" data-en="View on GitHub">在 GitHub 上查看</span>
+          <a class="btn-secondary" href="#architecture">
+            <span data-zh="体验「容器 = 实例 + 数据」" data-en="Explore Container = Instance + Data">体验「容器 = 实例 + 数据」</span>
           </a>
         </div>
 
@@ -93,26 +117,665 @@
           <span data-zh="安装包内置核心，离线即启" data-en="Bundled core · Instant offline launch">安装包内置核心，离线即启</span>
         </div>
 
-        <!-- 多场景真实界面预览切换 -->
+        <!-- 5 大全代码活体交互展示窗（无静态模糊截图，实时同步当前整页主题、明暗、字体与看板娘！） -->
         <div class="showcase-wrap reveal">
-          <div class="showcase-tabs" role="tablist" aria-label="界面预览">
+          <div class="showcase-tabs" role="tablist" aria-label="交互界面体验">
             <button class="showcase-tab is-active" type="button" role="tab" aria-selected="true" data-shot="home" data-zh="启动项主页" data-en="Launcher Home">启动项主页</button>
             <button class="showcase-tab" type="button" role="tab" aria-selected="false" data-shot="remote" data-zh="远程与手机访问" data-en="Remote &amp; Mobile">远程与手机访问</button>
             <button class="showcase-tab" type="button" role="tab" aria-selected="false" data-shot="market" data-zh="插件与技能市场" data-en="Plugin Market">插件与技能市场</button>
-            <button class="showcase-tab" type="button" role="tab" aria-selected="false" data-shot="mobile" data-zh="Android / 手机端" data-en="Mobile Console">Android / 手机端</button>
-            <button class="showcase-tab" type="button" role="tab" aria-selected="false" data-shot="settings" data-zh="外观与设置" data-en="Settings &amp; Themes">外观与设置</button>
+            <button class="showcase-tab" type="button" role="tab" aria-selected="false" data-shot="mobile" data-zh="Android / 手机端" data-en="Android App">Android / 手机端</button>
+            <button class="showcase-tab" type="button" role="tab" aria-selected="false" data-shot="settings" data-zh="主题 · 字体 · 看板娘" data-en="Themes &amp; Fonts">主题 · 字体 · 看板娘</button>
           </div>
-          <div class="showcase-frame">
-            <div class="showcase-shot">
-              <img id="productShot" src="./screenshots/landing-shot-home.jpg" alt="DSH-X 启动项主页" width="1440" height="960" />
+
+          <div class="showcase-frame" id="showcaseFrame">
+            <div class="app-window">
+              <div class="app-chrome">
+                <div class="app-chrome-left">
+                  <span class="win-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+                  <span>DSH-X</span>
+                  <small id="mockVerBadge">0.2.1-rc.7</small>
+                </div>
+                <div class="app-chrome-right">
+                  <span class="chrome-chip"><span class="live-dot" aria-hidden="true"></span><span id="mockRunningCount" data-zh="2 个容器运行中" data-en="2 containers live">2 个容器运行中</span></span>
+                </div>
+              </div>
+
+              <div class="app-body">
+                <!-- Panel 1: 启动项主页（可点击启停） -->
+                <div class="app-panel is-active" data-panel="home">
+                  <div class="mock-home">
+                    <div class="mock-water-rings" aria-hidden="true"></div>
+                    <img class="mock-home-mascot" id="mockHomeMascot" src="./mascot/preview-classic.png" alt="" width="180" height="180" />
+                    <div class="mock-home-card" id="mockLaunchList">
+                      <div class="mock-launch-row is-running" data-mock-container="work">
+                        <div class="mock-launch-left">
+                          <div class="mock-launch-ico"><svg viewBox="0 0 24 24"><path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09ZM12 15l-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2Z"/></svg></div>
+                          <div class="mock-launch-meta">
+                            <div class="mock-launch-title"><span>DSH-X · 工作主力</span></div>
+                            <div class="mock-formula-pill"><b>v0.2.3 web</b> + ~/.dsh-work</div>
+                          </div>
+                        </div>
+                        <div class="mock-launch-right">
+                          <span class="mock-port-tag">:3001</span>
+                          <button class="mock-play-btn" type="button" data-toggle-run="work" aria-label="启停容器"><svg viewBox="0 0 24 24"><rect x="6.5" y="6.5" width="11" height="11" rx="2"/></svg></button>
+                        </div>
+                      </div>
+
+                      <div class="mock-launch-row is-running" data-mock-container="wsl">
+                        <div class="mock-launch-left">
+                          <div class="mock-launch-ico"><svg viewBox="0 0 24 24"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg></div>
+                          <div class="mock-launch-meta">
+                            <div class="mock-launch-title"><span>ds-bot · WSL Ubuntu</span></div>
+                            <div class="mock-formula-pill"><b>v0.2.3 dsbot</b> + wsl://Ubuntu</div>
+                          </div>
+                        </div>
+                        <div class="mock-launch-right">
+                          <span class="mock-port-tag">:3810</span>
+                          <button class="mock-play-btn" type="button" data-toggle-run="wsl" aria-label="启停容器"><svg viewBox="0 0 24 24"><rect x="6.5" y="6.5" width="11" height="11" rx="2"/></svg></button>
+                        </div>
+                      </div>
+
+                      <div class="mock-launch-row" data-mock-container="lab">
+                        <div class="mock-launch-left">
+                          <div class="mock-launch-ico"><svg viewBox="0 0 24 24"><path d="M9 3h6m-5 0v6l-4.5 7.5A2 2 0 0 0 7.2 19.5h9.6a2 2 0 0 0 1.7-3L14 9V3"/></svg></div>
+                          <div class="mock-launch-meta">
+                            <div class="mock-launch-title"><span>Research Lab · 独立沙箱</span></div>
+                            <div class="mock-formula-pill"><b>v0.2.2 web</b> + ~/.dsh-lab</div>
+                          </div>
+                        </div>
+                        <div class="mock-launch-right">
+                          <span class="mock-port-tag" data-zh="待机" data-en="Idle">待机</span>
+                          <button class="mock-play-btn" type="button" data-toggle-run="lab" aria-label="启停容器"><svg viewBox="0 0 24 24"><path d="M7.5 5.5v13l11-6.5z"/></svg></button>
+                        </div>
+                      </div>
+                    </div>
+                    <div class="mock-home-toast" id="mockHomeToast"><i></i><span data-zh="点击右侧按钮可实时模拟容器并行启停" data-en="Click any play/stop button to simulate parallel containers">点击右侧按钮可实时模拟容器并行启停</span></div>
+                  </div>
+                </div>
+
+                <!-- Panel 2: 远程设备与手机访问（纯图标快捷操作条） -->
+                <div class="app-panel" data-panel="remote">
+                  <div class="mock-shell">
+                    <aside class="mock-sidebar" aria-hidden="true">
+                      <div class="mock-nav-item"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/></svg><span data-zh="实例" data-en="Instances">实例</span></div>
+                      <div class="mock-nav-item"><svg viewBox="0 0 24 24"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg><span data-zh="数据" data-en="Data">数据</span></div>
+                      <div class="mock-nav-item is-active"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/></svg><span data-zh="远程" data-en="Remote">远程</span></div>
+                      <div class="mock-nav-item"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2"/></svg><span data-zh="外观" data-en="Appearance">外观</span></div>
+                    </aside>
+                    <div class="mock-content">
+                      <div class="mock-pane-head">
+                        <div>
+                          <h4 data-zh="远程设备 · 互联互通" data-en="Remote Devices · Unified Control">远程设备 · 互联互通</h4>
+                          <p data-zh="纯图标快捷入口：直管远端实例、远端数据目录与一键唤醒隧道" data-en="Compact icon actions for remote instances, remote data directories, and one-click tunnel connect">纯图标快捷入口：直管远端实例、远端数据目录与一键唤醒隧道</p>
+                        </div>
+                        <span class="mini-tag is-green" data-zh="3 台在线" data-en="3 online">3 台在线</span>
+                      </div>
+                      <div class="mock-device-list">
+                        <div class="mock-device-row">
+                          <div class="mock-device-info">
+                            <div class="mock-launch-ico"><svg viewBox="0 0 24 24"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg></div>
+                            <div><strong>Ubuntu · WSL 2</strong><small>wsl://Ubuntu · 4ms · 2 容器</small></div>
+                          </div>
+                          <div class="mock-icon-actions">
+                            <button class="mock-ico-btn" type="button" title="管理实例"><svg viewBox="0 0 24 24"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg></button>
+                            <button class="mock-ico-btn" type="button" title="管理数据"><svg viewBox="0 0 24 24"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg></button>
+                            <button class="mock-ico-btn is-online" type="button" title="已连接"><svg viewBox="0 0 24 24"><path d="M5 12l5 5L20 7"/></svg></button>
+                          </div>
+                        </div>
+                        <div class="mock-device-row">
+                          <div class="mock-device-info">
+                            <div class="mock-launch-ico"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18"/></svg></div>
+                            <div><strong>Prod GPU · SSH</strong><small>yyh@47.96.19.145:22 · 18ms · 3 容器</small></div>
+                          </div>
+                          <div class="mock-icon-actions">
+                            <button class="mock-ico-btn" type="button" title="管理实例"><svg viewBox="0 0 24 24"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg></button>
+                            <button class="mock-ico-btn" type="button" title="管理数据"><svg viewBox="0 0 24 24"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg></button>
+                            <button class="mock-ico-btn is-online" type="button" title="已连接"><svg viewBox="0 0 24 24"><path d="M5 12l5 5L20 7"/></svg></button>
+                          </div>
+                        </div>
+                        <div class="mock-device-row">
+                          <div class="mock-device-info">
+                            <div class="mock-launch-ico"><svg viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="14" rx="2"/><path d="M8 21h8M12 18v3"/></svg></div>
+                            <div><strong>Mac Studio · 局域网</strong><small>dev@192.168.1.24 · 2ms · .dspack 同步</small></div>
+                          </div>
+                          <div class="mock-icon-actions">
+                            <button class="mock-ico-btn" type="button" title="管理实例"><svg viewBox="0 0 24 24"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg></button>
+                            <button class="mock-ico-btn" type="button" title="管理数据"><svg viewBox="0 0 24 24"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg></button>
+                            <button class="mock-ico-btn" type="button" title="连接"><svg viewBox="0 0 24 24"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg></button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Panel 3: 插件、MCP 与技能市场（可交互筛选 + 开关） -->
+                <div class="app-panel" data-panel="market">
+                  <div class="mock-shell">
+                    <aside class="mock-sidebar" aria-hidden="true">
+                      <div class="mock-nav-item is-active"><svg viewBox="0 0 24 24"><path d="M12 2 3 7l9 5 9-5-9-5ZM3 17l9 5 9-5M3 12l9 5 9-5"/></svg><span data-zh="插件市场" data-en="Market">插件市场</span></div>
+                      <div class="mock-nav-item"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/></svg><span>MCP</span></div>
+                      <div class="mock-nav-item"><svg viewBox="0 0 24 24"><path d="M12 2l3 7h7l-5.5 4.2 2 7L12 16l-6.5 4.2 2-7L2 9h7z"/></svg><span data-zh="技能" data-en="Skills">技能</span></div>
+                      <div class="mock-nav-item"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/></svg><span data-zh="整合包" data-en="Packs">整合包</span></div>
+                    </aside>
+                    <div class="mock-content">
+                      <div class="mock-market-bar">
+                        <div class="mock-filter-pills">
+                          <button class="mock-filter-pill is-active" type="button" data-market-cat="all" data-zh="全部" data-en="All">全部</button>
+                          <button class="mock-filter-pill" type="button" data-market-cat="plugin" data-zh="插件" data-en="Plugins">插件</button>
+                          <button class="mock-filter-pill" type="button" data-market-cat="mcp">MCP</button>
+                          <button class="mock-filter-pill" type="button" data-market-cat="pack" data-zh="整合包" data-en="Packs">整合包</button>
+                        </div>
+                      </div>
+                      <div class="mock-smart-input">
+                        <span>github.com/yyh-001/dsh-x-memory</span>
+                        <span class="tag" data-zh="自动识别源码 / .tgz" data-en="Auto-parse URL / .tgz">自动识别源码 / .tgz</span>
+                      </div>
+                      <div class="mock-plugin-grid" id="mockPluginGrid">
+                        <div class="mock-plugin-card" data-pcat="plugin">
+                          <div>
+                            <div class="mock-plugin-top"><strong>dsh-x-memory</strong><span class="mock-plugin-kind">Plugin</span></div>
+                            <p data-zh="跨会话长期记忆与结构化知识检索，随实例独立隔离。" data-en="Cross-session long-term memory scoped cleanly to each instance.">跨会话长期记忆与结构化知识检索，随实例独立隔离。</p>
+                          </div>
+                          <div class="mock-plugin-foot"><span>v1.4.2</span><button class="mock-toggle-btn is-on" type="button" data-zh="已启用" data-en="Enabled">已启用</button></div>
+                        </div>
+                        <div class="mock-plugin-card" data-pcat="plugin">
+                          <div>
+                            <div class="mock-plugin-top"><strong>dsh-x-sync</strong><span class="mock-plugin-kind">Plugin</span></div>
+                            <p data-zh="原子写入跨机同步与一键快照回退，守护你的工作区。" data-en="Atomic cross-machine sync with one-click snapshot rollback.">原子写入跨机同步与一键快照回退，守护你的工作区。</p>
+                          </div>
+                          <div class="mock-plugin-foot"><span>v1.2.0</span><button class="mock-toggle-btn is-on" type="button" data-zh="已启用" data-en="Enabled">已启用</button></div>
+                        </div>
+                        <div class="mock-plugin-card" data-pcat="mcp">
+                          <div>
+                            <div class="mock-plugin-top"><strong>context7-mcp</strong><span class="mock-plugin-kind">MCP</span></div>
+                            <p data-zh="实时拉取最新框架与 SDK 文档，减少模型知识滞后。" data-en="Fetch up-to-date framework &amp; SDK docs directly inside sessions.">实时拉取最新框架与 SDK 文档，减少模型知识滞后。</p>
+                          </div>
+                          <div class="mock-plugin-foot"><span>stdio</span><button class="mock-toggle-btn" type="button" data-zh="+ 安装" data-en="+ Install">+ 安装</button></div>
+                        </div>
+                        <div class="mock-plugin-card" data-pcat="pack">
+                          <div>
+                            <div class="mock-plugin-top"><strong>Full-Stack Starter</strong><span class="mock-plugin-kind">.dspack</span></div>
+                            <p data-zh="开箱即用的全栈开发整合包：含精选插件、MCP 与提示词技能。" data-en="Ready-to-use dev modpack bundling curated plugins, MCPs &amp; skills.">开箱即用的全栈开发整合包：含精选插件、MCP 与提示词技能。</p>
+                          </div>
+                          <div class="mock-plugin-foot"><span>4.2 MB</span><button class="mock-toggle-btn" type="button" data-zh="一键装入" data-en="Import">一键装入</button></div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Panel 4: Android / 手机端代码实景 -->
+                <div class="app-panel" data-panel="mobile">
+                  <div class="mock-mobile-stage">
+                    <div class="mock-pair-box">
+                      <div class="mock-qr-row">
+                        <svg class="mock-qr-svg" viewBox="0 0 25 25" aria-hidden="true">
+                          <rect width="25" height="25" fill="#fff"/>
+                          <path fill="#111827" d="M2 2h7v7H2zm1 1v5h5V3zm1 1h3v3H4zm12-2h7v7h-7zm1 1v5h5V3zm1 1h3v3h-3zM2 16h7v7H2zm1 1v5h5v-5zm1 1h3v3H4zm7-14h2v2h-2zm2 3h2v3h-2zm-2 4h3v2h-3zm5 0h2v2h-2zm3 0h3v3h-3zm-9 3h2v3h-2zm4 1h3v2h-3zm4 2h2v3h-2zm-6 2h3v2h-3zm-2 3h2v2h-2zm4 0h3v2h-3zm5-1h3v3h-3z"/>
+                        </svg>
+                        <div>
+                          <strong style="display:block;font-size:15px" data-zh="扫码即连 · 自动选路" data-en="Scan QR · Smart Routing">扫码即连 · 自动选路</strong>
+                          <p style="margin:4px 0 0;font-size:12.5px;color:var(--muted)" data-zh="手机端自动并行测速局域网直连与 Cloudflare 公网隧道，切网不断线。" data-en="Automatically races LAN direct vs Cloudflare Tunnel and fails over seamlessly.">手机端自动并行测速局域网直连与 Cloudflare 公网隧道，切网不断线。</p>
+                        </div>
+                      </div>
+                      <div class="mock-route-meter">
+                        <div class="mock-route-bar">
+                          <div class="mock-route-bar-top"><span data-zh="局域网直连 (LAN)" data-en="LAN Direct">局域网直连 (LAN)</span><span style="color:var(--ok)">9ms · Active</span></div>
+                          <div class="mock-route-track"><div class="mock-route-fill" style="width:92%"></div></div>
+                        </div>
+                        <div class="mock-route-bar">
+                          <div class="mock-route-bar-top"><span data-zh="Cloudflare 公网隧道" data-en="Cloudflare Tunnel">Cloudflare 公网隧道</span><span style="color:var(--accent)">26ms · Ready</span></div>
+                          <div class="mock-route-track"><div class="mock-route-fill is-tunnel" style="width:74%"></div></div>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div class="mock-phone" aria-label="Android 手机端控制台预览">
+                      <div class="mock-phone-screen">
+                        <div class="mock-phone-notch" aria-hidden="true"></div>
+                        <div class="mock-phone-notif">
+                          <div><b data-zh="DSH-X · 任务已完成" data-en="DSH-X · Task Finished">DSH-X · 任务已完成</b><span data-zh="点击通知直达工作区会话" data-en="Tap to jump into session">点击通知直达工作区会话</span></div>
+                        </div>
+                        <div class="mock-phone-chat">
+                          <div class="mock-bubble is-me" data-zh="跑完回归测试并打包发版" data-en="Run tests and prepare build">跑完回归测试并打包发版</div>
+                          <div class="mock-bubble" data-zh="✓ 2,261 项测试全绿通过，产物已上传 GitHub Release。" data-en="✓ 2,261 tests passed. Artifacts published to GitHub Release.">✓ 2,261 项测试全绿通过，产物已上传 GitHub Release。</div>
+                          <div class="mock-bubble" style="font-family:var(--font-mono);font-size:10.5px">WSL · Ubuntu · :3810 · 4ms</div>
+                        </div>
+                        <div class="mock-float-ball" title="系统悬浮球">
+                          <img id="mockMobileMascot" src="./mascot/preview-classic.png" alt="" />
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Panel 5: 外观与设置（在展示窗里点选同样直接改变整个落地页！） -->
+                <div class="app-panel" data-panel="settings">
+                  <div class="mock-shell">
+                    <aside class="mock-sidebar" aria-hidden="true">
+                      <div class="mock-nav-item"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/></svg><span data-zh="实例" data-en="Instances">实例</span></div>
+                      <div class="mock-nav-item"><svg viewBox="0 0 24 24"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg><span data-zh="数据" data-en="Data">数据</span></div>
+                      <div class="mock-nav-item is-active"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2"/></svg><span data-zh="外观" data-en="Appearance">外观</span></div>
+                    </aside>
+                    <div class="mock-content">
+                      <div class="mock-pane-head">
+                        <div>
+                          <h4 data-zh="整页实时外观演练" data-en="Live Full-Page Appearance">整页实时外观演练</h4>
+                          <p data-zh="点下面任意主题、字体或看板娘，会直接作用于当前整个网页与左下角看板娘" data-en="Clicking any theme, font, or mascot here updates this entire website &amp; the corner mascot live">点下面任意主题、字体或看板娘，会直接作用于当前整个网页与左下角看板娘</p>
+                        </div>
+                      </div>
+                      <div class="mock-appear-grid">
+                        <div class="mock-appear-row">
+                          <span class="mock-appear-label" data-zh="6 套主题色" data-en="6 Theme Presets">6 套主题色</span>
+                          <div class="mock-swatch-row">
+                            <button class="mock-mini-pill" type="button" data-set-theme="ocean" data-zh="深海蓝" data-en="Ocean">深海蓝</button>
+                            <button class="mock-mini-pill" type="button" data-set-theme="amber" data-zh="琥珀暖纸" data-en="Amber">琥珀暖纸</button>
+                            <button class="mock-mini-pill" type="button" data-set-theme="forest" data-zh="松林苔绿" data-en="Forest">松林苔绿</button>
+                            <button class="mock-mini-pill" type="button" data-set-theme="violet" data-zh="星云紫韵" data-en="Violet">星云紫韵</button>
+                            <button class="mock-mini-pill" type="button" data-set-theme="sakura" data-zh="浅樱暮霞" data-en="Sakura">浅樱暮霞</button>
+                            <button class="mock-mini-pill" type="button" data-set-theme="graphite" data-zh="极简石墨" data-en="Graphite">极简石墨</button>
+                          </div>
+                        </div>
+                        <div class="mock-appear-row">
+                          <span class="mock-appear-label" data-zh="4 套字体预设" data-en="4 Font Presets">4 套字体预设</span>
+                          <div class="mock-font-row">
+                            <button class="mock-mini-pill" type="button" data-set-font="system" data-zh="系统无衬线" data-en="System Sans">系统无衬线</button>
+                            <button class="mock-mini-pill" type="button" data-set-font="editorial" data-zh="书卷衬线" data-en="Editorial Serif">书卷衬线</button>
+                            <button class="mock-mini-pill" type="button" data-set-font="rounded" data-zh="圆润亲和" data-en="Rounded">圆润亲和</button>
+                            <button class="mock-mini-pill" type="button" data-set-font="mono" data-zh="极客等宽" data-en="JetBrains Mono">极客等宽</button>
+                          </div>
+                        </div>
+                        <div class="mock-appear-row">
+                          <span class="mock-appear-label" data-zh="5 款左下角活体看板娘" data-en="5 Interactive Mascots">5 款左下角活体看板娘</span>
+                          <div class="mock-mascot-row">
+                            <button class="mock-mini-pill" type="button" data-pick-mascot="classic"><img src="./mascot/preview-classic.png" alt="" /><span data-zh="经典大肥鱼" data-en="Classic">经典大肥鱼</span></button>
+                            <button class="mock-mini-pill" type="button" data-pick-mascot="whale"><img src="./mascot/preview-whale.png" alt="" /><span data-zh="深海星鲸" data-en="Whale">深海星鲸</span></button>
+                            <button class="mock-mini-pill" type="button" data-pick-mascot="sakura-cat"><img src="./mascot/preview-sakura-cat.png" alt="" /><span data-zh="樱花白猫" data-en="Sakura Cat">樱花白猫</span></button>
+                            <button class="mock-mini-pill" type="button" data-pick-mascot="kitsune"><img src="./mascot/preview-kitsune.png" alt="" /><span data-zh="翠林茶狐" data-en="Kitsune">翠林茶狐</span></button>
+                            <button class="mock-mini-pill" type="button" data-pick-mascot="cyber-fish"><img src="./mascot/preview-cyber-fish.png" alt="" /><span data-zh="星夜机娘鱼" data-en="Cyber Fish">星夜机娘鱼</span></button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
-          <p class="showcase-caption" id="shotCaption" data-zh="启动项主页 · 多实例一键拉起，点击右上角可随时切换明暗主题预览" data-en="Launcher Home · Launch parallel environments in one click; toggle light/dark in the header">启动项主页 · 多实例一键拉起，点击右上角可随时切换明暗主题预览</p>
+          <p class="showcase-caption" id="shotCaption" data-zh="全代码实时渲染界面 · 试试点启停容器、切主题字体，左下角看板娘也会同步响应" data-en="Live code-rendered interface · Toggle containers, themes, fonts, and watch the live corner mascot respond">全代码实时渲染界面 · 试试点启停容器、切主题字体，左下角看板娘也会同步响应</p>
         </div>
       </div>
     </section>
 
-    <!-- 下载区（参考 dsbot.app 的 3×2 卡片网格） -->
+    <!-- 重点核心特色区：容器 = 实例 + 数据（交互式组合演练器） -->
+    <section class="section" id="architecture" aria-labelledby="archHeading">
+      <div class="container">
+        <div class="section-head reveal">
+          <div class="section-kicker" data-zh="DSH-X 核心架构" data-en="Core Architecture">DSH-X 核心架构</div>
+          <h2 class="section-title" id="archHeading" data-zh="容器 = 实例 + 数据" data-en="Container = Instance + Data">容器 = 实例 + 数据</h2>
+          <p class="section-sub" data-zh="把「引擎实例（版本 / 插件 / MCP）」和「用户数据（会话 / 记忆 / 密钥）」彻底拆开。像搭积木一样自由配对，随时多开并行、零风险试跑新版、整包跨机迁移。" data-en="Decouple the Engine Instance (version, plugins, MCP) from User Data (sessions, memory, keys). Mix and match like building blocks for parallel multi-run, zero-risk upgrades, and instant cross-machine portability.">把「引擎实例（版本 / 插件 / MCP）」和「用户数据（会话 / 记忆 / 密钥）」彻底拆开。像搭积木一样自由配对，随时多开并行、零风险试跑新版、整包跨机迁移。</p>
+        </div>
+
+        <div class="arch-stage reveal">
+          <div class="arch-formula-banner">
+            <span class="formula-chip is-container" data-zh="容器（启动项）" data-en="Container">容器（启动项）</span>
+            <span class="formula-op">=</span>
+            <span class="formula-chip is-instance" data-zh="实例（版本 + 插件 + MCP）" data-en="Instance (Engine + Plugins)">实例（版本 + 插件 + MCP）</span>
+            <span class="formula-op">+</span>
+            <span class="formula-chip is-data" data-zh="数据（会话 + 记忆 + 配置）" data-en="Data (Sessions + Config)">数据（会话 + 记忆 + 配置）</span>
+          </div>
+
+          <div class="arch-combinator">
+            <!-- 列 1：选择实例 -->
+            <div class="arch-col">
+              <div class="arch-col-head">
+                <strong data-zh="① 选择实例（Engine）" data-en="① Pick Instance">① 选择实例（Engine）</strong>
+                <span data-zh="版本与能力沙箱" data-en="Version &amp; plugins">版本与能力沙箱</span>
+              </div>
+              <button class="arch-choice is-active" type="button" data-arch-instance="web023">
+                <span class="arch-choice-title"><span>DSH Web v0.2.3</span><span class="mini-tag">Latest</span></span>
+                <span class="arch-choice-sub">12 Plugins · 4 MCP · 本机</span>
+              </button>
+              <button class="arch-choice" type="button" data-arch-instance="web022">
+                <span class="arch-choice-title"><span>DSH Web v0.2.2</span><span class="mini-tag">LTS</span></span>
+                <span class="arch-choice-sub">8 Plugins · 稳定对照版</span>
+              </button>
+              <button class="arch-choice" type="button" data-arch-instance="wslbot">
+                <span class="arch-choice-title"><span>ds-bot · WSL Ubuntu</span><span class="mini-tag">WSL</span></span>
+                <span class="arch-choice-sub">Linux 原生依赖 · 9 Skills</span>
+              </button>
+            </div>
+
+            <!-- 连接器 + -->
+            <div class="arch-connector" aria-hidden="true">
+              <svg class="arch-flow-svg" viewBox="0 0 44 18"><path class="arch-flow-line" d="M2 9 H42"/></svg>
+              <div class="arch-op-badge">+</div>
+              <svg class="arch-flow-svg" viewBox="0 0 44 18"><path class="arch-flow-line" d="M2 9 H42"/></svg>
+            </div>
+
+            <!-- 列 2：选择数据 -->
+            <div class="arch-col">
+              <div class="arch-col-head">
+                <strong data-zh="② 选择数据（Data）" data-en="② Pick Data">② 选择数据（Data）</strong>
+                <span data-zh="独立用户目录" data-en="Isolated profile">独立用户目录</span>
+              </div>
+              <button class="arch-choice is-active" type="button" data-arch-data="work">
+                <span class="arch-choice-title"><span data-zh="工作区数据" data-en="Work Data">工作区数据</span><span class="mini-tag is-green">48 会话</span></span>
+                <span class="arch-choice-sub">~/.dsh-work · 独立密钥与记忆</span>
+              </button>
+              <button class="arch-choice" type="button" data-arch-data="lab">
+                <span class="arch-choice-title"><span data-zh="实验沙箱数据" data-en="Lab Sandbox">实验沙箱数据</span><span class="mini-tag">19 会话</span></span>
+                <span class="arch-choice-sub">~/.dsh-lab · 随手试错一键清空</span>
+              </button>
+              <button class="arch-choice" type="button" data-arch-data="sync">
+                <span class="arch-choice-title"><span data-zh="跨机同步包" data-en="Synced Pack">跨机同步包</span><span class="mini-tag">.dspack</span></span>
+                <span class="arch-choice-sub">dsh-x-sync · 多机实时复现</span>
+              </button>
+            </div>
+
+            <!-- 连接器 = -->
+            <div class="arch-connector" aria-hidden="true">
+              <svg class="arch-flow-svg" viewBox="0 0 44 18"><path class="arch-flow-line" d="M2 9 H42"/></svg>
+              <div class="arch-op-badge">=</div>
+              <svg class="arch-flow-svg" viewBox="0 0 44 18"><path class="arch-flow-line" d="M2 9 H42"/></svg>
+            </div>
+
+            <!-- 列 3：实时组装出的容器 -->
+            <div class="arch-result" id="archResultCard">
+              <div>
+                <div class="arch-result-head">
+                  <span class="arch-result-name" id="archResultTitle">工作主力容器</span>
+                  <span class="arch-live-badge" data-zh="独立隔离" data-en="Isolated">独立隔离</span>
+                </div>
+                <div class="arch-result-specs" id="archResultSpecs" style="margin-top:12px"></div>
+              </div>
+              <button class="arch-launch-btn" type="button" id="archLaunchBtn">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7.5 5.5v13l11-6.5z"/></svg>
+                <span data-zh="启动并加入并行容器池" data-en="Launch into Parallel Pool">启动并加入并行容器池</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- 并行多开容器运行池 -->
+          <div class="arch-dock">
+            <div class="arch-dock-head">
+              <span data-zh="当前并行运行的独立容器（互不冲突、各自独立端口与会话）" data-en="Parallel Running Containers (Zero Conflict · Isolated Ports &amp; Sessions)">当前并行运行的独立容器（互不冲突、各自独立端口与会话）</span>
+              <small id="archDockCount">2 个运行中</small>
+            </div>
+            <div class="arch-dock-list" id="archDockList"></div>
+          </div>
+        </div>
+
+        <div class="arch-pillars reveal-stagger">
+          <article class="arch-pillar spotlight-card">
+            <h3 data-zh="多版本试跑，升级零风险" data-en="Risk-free version testing">多版本试跑，升级零风险</h3>
+            <p data-zh="把同一份「工作区数据」临时挂到新版本实例上尝鲜；遇到异常直接切回旧实例，聊天记录、配置与密钥丝毫无损。" data-en="Mount your Work Data onto a brand-new engine version to test it; switch back to the older instance in one click with zero data loss.">把同一份「工作区数据」临时挂到新版本实例上尝鲜；遇到异常直接切回旧实例，聊天记录、配置与密钥丝毫无损。</p>
+          </article>
+          <article class="arch-pillar spotlight-card">
+            <h3 data-zh="多容器并行多开，绝不串号" data-en="True parallel multi-run">多容器并行多开，绝不串号</h3>
+            <p data-zh="同一个引擎实例可同时挂载「工作」「个人」「演示」三份独立数据目录，各开各的标签页或独立窗口，端口与进程完全隔离。" data-en="Pair one engine with Work, Personal, and Demo data directories simultaneously in parallel tabs or standalone windows with isolated ports.">同一个引擎实例可同时挂载「工作」「个人」「演示」三份独立数据目录，各开各的标签页或独立窗口，端口与进程完全隔离。</p>
+          </article>
+          <article class="arch-pillar spotlight-card">
+            <h3 data-zh="数据可视化归档，实例一键迁机" data-en="Visual archiving &amp; instant migration">数据可视化归档，实例一键迁机</h3>
+            <p data-zh="无需启动 dsh 即可浏览、搜索和清理任意数据目录的会话占用；实例配置支持导出 .dspack 推送到 WSL / SSH 主机秒复现。" data-en="Browse, archive, and clean sessions across any data folder without launching dsh; push .dspack snapshots to WSL / SSH hosts in seconds.">无需启动 dsh 即可浏览、搜索和清理任意数据目录的会话占用；实例配置支持导出 .dspack 推送到 WSL / SSH 主机秒复现。</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- 焦点故事区：互联互通，远端如本机 -->
+    <section class="section" id="remote" aria-labelledby="remoteHeading">
+      <div class="container spotlight reveal">
+        <div class="spotlight-copy">
+          <div class="section-kicker" data-zh="跨设备统一管理" data-en="Cross-Device Control">跨设备统一管理</div>
+          <h2 id="remoteHeading" data-zh="互联互通，远端如本机" data-en="Remote devices, managed like local">互联互通，远端如本机</h2>
+          <p data-zh="在实例页、数据页与启动项配置里一键切换本机、WSL 与 SSH 远端主机，像操作本机一样直接管远端容器、插件、MCP、技能与会话数据。" data-en="Switch between Local, WSL, and SSH hosts directly inside Instances, Data, and Launch Configuration — manage remote containers, plugins, MCPs, skills, and sessions just like local.">在实例页、数据页与启动项配置里一键切换本机、WSL 与 SSH 远端主机，像操作本机一样直接管远端容器、插件、MCP、技能与会话数据。</p>
+          <ul class="spotlight-points">
+            <li data-zh="WSL / SSH 实例、数据目录、插件与 MCP 全链路同权管理" data-en="Full parity for WSL / SSH instances, data folders, plugins &amp; MCP">WSL / SSH 实例、数据目录、插件与 MCP 全链路同权管理</li>
+            <li data-zh="本机与远端一键互推、互拉 .dspack 实例镜像包" data-en="One-click .dspack push &amp; pull between local and remote">本机与远端一键互推、互拉 .dspack 实例镜像包</li>
+            <li data-zh="远端会话直接浏览、归档与打开，断连自动恢复隧道" data-en="Browse &amp; open remote sessions directly with auto-recovering tunnels">远端会话直接浏览、归档与打开，断连自动恢复隧道</li>
+          </ul>
+        </div>
+        <div class="remote-stage">
+          <div class="remote-window">
+            <div class="remote-scope-bar">
+              <div class="remote-pills" role="tablist" aria-label="设备作用域演示">
+                <button class="remote-pill is-active" type="button" data-demo-device="local"><span class="dot"></span><span data-zh="本机" data-en="Local">本机</span></button>
+                <button class="remote-pill" type="button" data-demo-device="wsl"><span class="dot"></span><span>WSL · Ubuntu</span></button>
+                <button class="remote-pill" type="button" data-demo-device="ssh"><span class="dot"></span><span data-zh="SSH · 生产主机" data-en="SSH · Prod Host">SSH · 生产主机</span></button>
+              </div>
+              <span class="remote-latency" id="demoLatency">本机直连 · 1ms</span>
+            </div>
+            <div class="remote-list" id="demoRemoteList"></div>
+            <div class="remote-footer-bar" id="demoRemoteFooter">
+              <span data-zh="支持一键推送本机实例包到远端，或从远端拉回本机复用" data-en="Push local .dspack environments to remote or pull them back in one click">支持一键推送本机实例包到远端，或从远端拉回本机复用</span>
+              <span>.dspack ⇄</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Bento 六宫格：一切，由你掌控（活体滚动微动效 + 可交互开关） -->
+    <section class="section" id="features" aria-labelledby="bentoHeading">
+      <div class="container">
+        <div class="section-head reveal">
+          <div class="section-kicker" data-zh="全栈工程细节" data-en="Engineered Details">全栈工程细节</div>
+          <h2 class="section-title" id="bentoHeading" data-zh="一切，由你掌控" data-en="Everything, under your control">一切，由你掌控</h2>
+          <p class="section-sub" data-zh="围绕 DSH 的版本、容器、数据、镜像加速、安全边界与移动访问，把繁琐细节都替你收干净。" data-en="Versions, isolated containers, sessions, mirror fallback, safety guardrails, and mobile access — thoughtfully engineered.">围绕 DSH 的版本、容器、数据、镜像加速、安全边界与移动访问，把繁琐细节都替你收干净。</p>
+        </div>
+
+        <div class="bento-grid reveal-stagger">
+          <article class="bento-card spotlight-card">
+            <div class="bento-copy">
+              <h3 data-zh="多标签无刷新拖放与独立窗" data-en="Parallel tabs &amp; detachable windows">多标签无刷新拖放与独立窗</h3>
+              <p data-zh="容器支持在主窗口标签栏间拖拽排序，也可一键拆出独立桌面窗口；每个容器固定独立端口，切换零重载。" data-en="Drag container tabs smoothly or pop them into standalone desktop windows with pinned ports and zero reload.">容器支持在主窗口标签栏间拖拽排序，也可一键拆出独立桌面窗口；每个容器固定独立端口，切换零重载。</p>
+            </div>
+            <div class="bento-viz">
+              <div class="viz-row"><div>DSH-X <small>v0.2.3 + work</small></div><span class="viz-pill-ok" data-zh="运行中" data-en="Live">运行中</span></div>
+              <div class="viz-row"><div>ds-bot <small>v0.2.3 + wsl</small></div><span class="viz-pill-ok" data-zh="运行中" data-en="Live">运行中</span></div>
+              <div class="viz-row"><div>Lab <small>v0.2.2 · :3812</small></div><span class="viz-pill-blue" data-zh="独立窗" data-en="Window">独立窗</span></div>
+            </div>
+          </article>
+
+          <article class="bento-card spotlight-card">
+            <div class="bento-copy">
+              <h3 data-zh="数据页与会话归档中心" data-en="Data &amp; session archive center">数据页与会话归档中心</h3>
+              <p data-zh="无需启动 dsh 即可跨本机与远端目录浏览历史会话、按工作区归档、批量清理并直观查看磁盘空间占用。" data-en="Inspect, archive, and clean up sessions across local and remote directories without even starting dsh.">无需启动 dsh 即可跨本机与远端目录浏览历史会话、按工作区归档、批量清理并直观查看磁盘空间占用。</p>
+            </div>
+            <div class="bento-viz">
+              <div class="viz-bars" aria-hidden="true">
+                <div class="viz-bar"><span class="b1" style="height:24%"></span><span class="b2" style="height:18%"></span><span class="b3" style="height:26%"></span></div>
+                <div class="viz-bar"><span class="b1" style="height:22%"></span><span class="b2" style="height:30%"></span><span class="b3" style="height:40%"></span></div>
+                <div class="viz-bar"><span class="b1" style="height:18%"></span><span class="b2" style="height:32%"></span><span class="b3" style="height:30%"></span></div>
+                <div class="viz-bar"><span class="b1" style="height:28%"></span><span class="b2" style="height:24%"></span><span class="b3" style="height:44%"></span></div>
+                <div class="viz-bar"><span class="b1" style="height:30%"></span><span class="b2" style="height:26%"></span><span class="b3" style="height:34%"></span></div>
+                <div class="viz-bar"><span class="b1" style="height:16%"></span><span class="b2" style="height:18%"></span><span class="b3" style="height:24%"></span></div>
+                <div class="viz-bar"><span class="b1" style="height:24%"></span><span class="b2" style="height:26%"></span><span class="b3" style="height:36%"></span></div>
+              </div>
+              <div class="viz-legend">
+                <span><i style="background:var(--accent)"></i><span data-zh="活跃" data-en="Active">活跃</span></span>
+                <span><i style="background:#22b8cf"></i><span data-zh="归档" data-en="Archived">归档</span></span>
+                <span><i style="background:#f97316"></i><span data-zh="可清理" data-en="Cleanable">可清理</span></span>
+              </div>
+            </div>
+          </article>
+
+          <article class="bento-card spotlight-card">
+            <div class="bento-copy">
+              <h3 data-zh="镜像源未同步自动回退" data-en="Auto mirror-lag fallback">镜像源未同步自动回退</h3>
+              <p data-zh="使用国内镜像装新版或依赖遇到 notarget / 404 时，自动切换官方源重试；桌面安装包内置核心，离线也能直启。" data-en="When the npm mirror lags on a fresh release, DSH-X retries via official npmjs automatically; bundled core launches offline.">使用国内镜像装新版或依赖遇到 notarget / 404 时，自动切换官方源重试；桌面安装包内置核心，离线也能直启。</p>
+            </div>
+            <div class="bento-viz">
+              <div class="viz-flow">
+                <div class="viz-flow-step is-warn"><span>npmmirror.com</span><span>404 / notarget</span></div>
+                <div class="viz-flow-arrow" aria-hidden="true">↓</div>
+                <div class="viz-flow-step is-ok"><span>registry.npmjs.org</span><span data-zh="✓ 自动回退成功" data-en="✓ Auto succeeded">✓ 自动回退成功</span></div>
+              </div>
+            </div>
+          </article>
+
+          <article class="bento-card spotlight-card">
+            <div class="bento-copy">
+              <h3 data-zh="插件、MCP 与技能一站管" data-en="Plugins, MCP &amp; Skills hub">插件、MCP 与技能一站管</h3>
+              <p data-zh="直接粘贴 GitHub 链接、owner/repo 或本地 .tgz 自动识别；启动失败自动快照回退，不怕装坏插件。" data-en="Paste GitHub URLs, owner/repo, or local .tgz with automatic pre-launch snapshots for safe crash recovery.">直接粘贴 GitHub 链接、owner/repo 或本地 .tgz 自动识别；启动失败自动快照回退，不怕装坏插件。</p>
+            </div>
+            <div class="bento-viz">
+              <div class="viz-row"><span>dsh-x-memory</span><button class="viz-switch is-on" type="button" data-demo-switch aria-label="切换插件"></button></div>
+              <div class="viz-row"><span>dsh-x-sync</span><button class="viz-switch is-on" type="button" data-demo-switch aria-label="切换插件"></button></div>
+              <div class="viz-row"><span>owner/repo · .tgz</span><span class="viz-pill-blue" data-zh="自动解析" data-en="Auto">自动解析</span></div>
+            </div>
+          </article>
+
+          <article class="bento-card spotlight-card">
+            <div class="bento-copy">
+              <h3 data-zh="Computer Use 与侧栏浏览器" data-en="Computer Use &amp; sidebar browser">Computer Use 与侧栏浏览器</h3>
+              <p data-zh="外壳托管电脑操作权限、审计记录与全局急停快捷键；聚焦右侧栏浏览器时宿主与 dsh 快捷键无缝直通。" data-en="Shell-hosted Computer Use permissions, audit trail, global emergency stop, and seamless sidebar browser shortcut bridge.">外壳托管电脑操作权限、审计记录与全局急停快捷键；聚焦右侧栏浏览器时宿主与 dsh 快捷键无缝直通。</p>
+            </div>
+            <div class="bento-viz">
+              <div class="viz-seg" aria-hidden="true">
+                <span data-zh="首次授权" data-en="Consent">首次授权</span>
+                <span class="is-on" data-zh="快捷键直通" data-en="Shortcuts">快捷键直通</span>
+                <span data-zh="审计记录" data-en="Audit">审计记录</span>
+              </div>
+              <div class="viz-kbd-line">
+                <span data-zh="全局急停" data-en="Emergency stop">全局急停</span>
+                <span class="viz-kbd">Ctrl + Alt + Backspace</span>
+              </div>
+            </div>
+          </article>
+
+          <article class="bento-card spotlight-card">
+            <div class="bento-copy">
+              <h3 data-zh="手机访问与 Android 原生 App" data-en="Mobile Access &amp; Android App">手机访问与 Android 原生 App</h3>
+              <p data-zh="扫码即可配对本机，局域网与 Cloudflare 公网隧道自动选路；原生 App 支持系统悬浮球与点击通知直达会话。" data-en="Scan QR to pair with auto LAN / Cloudflare Tunnel routing; native Android app adds a floating ball and tap-to-session alerts.">扫码即可配对本机，局域网与 Cloudflare 公网隧道自动选路；原生 App 支持系统悬浮球与点击通知直达会话。</p>
+            </div>
+            <div class="bento-viz">
+              <div class="viz-row"><span data-zh="局域网直连" data-en="LAN Direct">局域网直连</span><span class="viz-pill-ok">9ms</span></div>
+              <div class="viz-row"><span data-zh="Cloudflare 隧道" data-en="Cloudflare Tunnel">Cloudflare 隧道</span><span class="viz-pill-blue">26ms</span></div>
+              <div class="viz-row"><span data-zh="悬浮球 &amp; 原生通知" data-en="Floating Ball &amp; Alerts">悬浮球 &amp; 原生通知</span><button class="viz-switch is-on" type="button" data-demo-switch aria-label="切换悬浮球"></button></div>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- 实时整页外观控制台：直接切换整个落地页的 6 主题 × 明暗 × 4 字体 × 3 字号 × 5 看板娘！ -->
+    <section class="section" id="customize" aria-labelledby="customizeHeading">
+      <div class="container">
+        <div class="section-head reveal">
+          <div class="section-kicker" data-zh="实时生效 · 直接切换本页" data-en="Live · Updates This Entire Page">实时生效 · 直接切换本页</div>
+          <h2 class="section-title" id="customizeHeading" data-zh="主题、字体、看板娘，即刻试穿" data-en="Themes, fonts, and mascots — try them live">主题、字体、看板娘，即刻试穿</h2>
+          <p class="section-sub" data-zh="客户端同款 6 套明暗主题、4 套字体预设、3 档字号与 5 款 GPU 合成看板娘——现在点选就会直接切换这整个网页与左下角活体看板娘。" data-en="The exact 6 light/dark themes, 4 font presets, 3 font scales, and 5 GPU-composited mascots from the app — click any control below to transform this entire page and the live corner mascot immediately.">客户端同款 6 套明暗主题、4 套字体预设、3 档字号与 5 款 GPU 合成看板娘——现在点选就会直接切换这整个网页与左下角活体看板娘。</p>
+        </div>
+
+        <div class="custom-dock reveal">
+          <div class="custom-grid">
+            <!-- 6 套主题 + 明暗模式 -->
+            <div class="custom-group">
+              <div class="custom-group-head">
+                <strong data-zh="6 套色彩主题（整页实时切换）" data-en="6 Color Themes (Full Page)">6 套色彩主题（整页实时切换）</strong>
+                <div class="seg-group" role="group" aria-label="明暗模式">
+                  <button class="seg-btn" type="button" data-set-scheme="light" data-zh="浅色" data-en="Light">浅色</button>
+                  <button class="seg-btn" type="button" data-set-scheme="dark" data-zh="深色" data-en="Dark">深色</button>
+                </div>
+              </div>
+              <div class="palette-row" role="radiogroup" aria-label="整页配色主题">
+                <button class="palette-chip" type="button" data-set-theme="ocean">
+                  <span class="palette-dot" style="background:linear-gradient(135deg,#eef3fd 0%,#2f66df 100%)"></span>
+                  <span data-zh="深海蓝" data-en="Ocean">深海蓝</span>
+                </button>
+                <button class="palette-chip" type="button" data-set-theme="amber">
+                  <span class="palette-dot" style="background:linear-gradient(135deg,#f8f3ea 0%,#b45d0e 100%)"></span>
+                  <span data-zh="琥珀暖纸" data-en="Amber">琥珀暖纸</span>
+                </button>
+                <button class="palette-chip" type="button" data-set-theme="forest">
+                  <span class="palette-dot" style="background:linear-gradient(135deg,#eff6f2 0%,#1d7f57 100%)"></span>
+                  <span data-zh="松林苔绿" data-en="Forest">松林苔绿</span>
+                </button>
+                <button class="palette-chip" type="button" data-set-theme="violet">
+                  <span class="palette-dot" style="background:linear-gradient(135deg,#f3f0fc 0%,#6d4aff 100%)"></span>
+                  <span data-zh="星云紫韵" data-en="Violet">星云紫韵</span>
+                </button>
+                <button class="palette-chip" type="button" data-set-theme="sakura">
+                  <span class="palette-dot" style="background:linear-gradient(135deg,#fbf3f5 0%,#c9466d 100%)"></span>
+                  <span data-zh="浅樱暮霞" data-en="Sakura">浅樱暮霞</span>
+                </button>
+                <button class="palette-chip" type="button" data-set-theme="graphite">
+                  <span class="palette-dot" style="background:linear-gradient(135deg,#f3f4f6 0%,#18191e 100%)"></span>
+                  <span data-zh="极简石墨" data-en="Graphite">极简石墨</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- 4 套字体 + 3 档字号 -->
+            <div class="custom-group">
+              <div class="custom-group-head">
+                <strong data-zh="4 套字体预设 × 3 档字号（整页实时切换）" data-en="4 Fonts × 3 Scales (Full Page)">4 套字体预设 × 3 档字号（整页实时切换）</strong>
+                <div class="seg-group" role="group" aria-label="字号密度">
+                  <button class="seg-btn" type="button" data-set-scale="compact" data-zh="紧凑" data-en="S">紧凑</button>
+                  <button class="seg-btn" type="button" data-set-scale="default" data-zh="标准" data-en="M">标准</button>
+                  <button class="seg-btn" type="button" data-set-scale="comfortable" data-zh="舒展" data-en="L">舒展</button>
+                </div>
+              </div>
+              <div class="font-row" role="radiogroup" aria-label="整页字体预设">
+                <button class="font-chip" type="button" data-set-font="system" data-font-preset="system">
+                  <strong data-zh="系统无衬线" data-en="System Sans">系统无衬线</strong>
+                  <small data-zh="利落清晰 · 默认界面排版" data-en="Crisp &amp; modern UI sans">利落清晰 · 默认界面排版</small>
+                </button>
+                <button class="font-chip" type="button" data-set-font="editorial" data-font-preset="editorial">
+                  <strong data-zh="书卷衬线" data-en="Editorial Serif">书卷衬线</strong>
+                  <small data-zh="报刊与长文阅读气质" data-en="Warm book &amp; editorial serif">报刊与长文阅读气质</small>
+                </button>
+                <button class="font-chip" type="button" data-set-font="rounded" data-font-preset="rounded">
+                  <strong data-zh="圆润亲和" data-en="Rounded">圆润亲和</strong>
+                  <small data-zh="柔和轻快的桌面手感" data-en="Friendly soft rounded feel">柔和轻快的桌面手感</small>
+                </button>
+                <button class="font-chip" type="button" data-set-font="mono" data-font-preset="mono">
+                  <strong data-zh="极客等宽" data-en="Geek Mono">极客等宽</strong>
+                  <small data-zh="终端与代码对齐美学" data-en="Terminal &amp; code monospace">终端与代码对齐美学</small>
+                </button>
+              </div>
+            </div>
+
+            <!-- 5 款左下角活体看板娘 -->
+            <div class="custom-group is-wide">
+              <div class="custom-group-head">
+                <strong data-zh="5 款左下角活体看板娘（眼动追视 · 点击微笑 · 连戳惊喜 · 零悬浮抖动）" data-en="5 Live Corner Mascots (Eye Tracking · Click to Smile · Zero Hover Jitter)">5 款左下角活体看板娘（眼动追视 · 点击微笑 · 连戳惊喜 · 零悬浮抖动）</strong>
+                <span data-zh="看看屏幕左下角 ↙" data-en="Look bottom-left ↙">看看屏幕左下角 ↙</span>
+              </div>
+              <div class="mascot-picker" role="tablist" aria-label="看板娘样式选择">
+                <button class="mascot-choice" type="button" data-pick-mascot="classic"><img src="./mascot/preview-classic.png" alt="" /><span data-zh="经典大肥鱼" data-en="Classic Fish">经典大肥鱼</span></button>
+                <button class="mascot-choice" type="button" data-pick-mascot="whale"><img src="./mascot/preview-whale.png" alt="" /><span data-zh="深海星鲸" data-en="Deep-Sea Whale">深海星鲸</span></button>
+                <button class="mascot-choice" type="button" data-pick-mascot="sakura-cat"><img src="./mascot/preview-sakura-cat.png" alt="" /><span data-zh="樱花白猫" data-en="Sakura Cat">樱花白猫</span></button>
+                <button class="mascot-choice" type="button" data-pick-mascot="kitsune"><img src="./mascot/preview-kitsune.png" alt="" /><span data-zh="翠林茶狐" data-en="Forest Kitsune">翠林茶狐</span></button>
+                <button class="mascot-choice" type="button" data-pick-mascot="cyber-fish"><img src="./mascot/preview-cyber-fish.png" alt="" /><span data-zh="星夜机娘鱼" data-en="Cyber Fish">星夜机娘鱼</span></button>
+              </div>
+            </div>
+          </div>
+
+          <div class="custom-live-summary">
+            <div>
+              <span data-zh="当前整页配置：" data-en="Active page preset: ">当前整页配置：</span>
+              <strong id="livePresetReadout">深海蓝 · 浅色 · 系统无衬线 · 经典大肥鱼</strong>
+            </div>
+            <div class="custom-toggles">
+              <label class="custom-toggle-label">
+                <button class="viz-switch is-on" type="button" id="toggleMascotVis" aria-label="显示看板娘"></button>
+                <span data-zh="显示左下角看板娘" data-en="Show Corner Mascot">显示左下角看板娘</span>
+              </label>
+              <label class="custom-toggle-label">
+                <button class="viz-switch" type="button" id="toggleReduceMotion" aria-label="减少动态效果"></button>
+                <span data-zh="减少动态效果" data-en="Reduce Motion">减少动态效果</span>
+              </label>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 下载区（3×2 全平台卡片网格，严格保持 test/linux-arm64-release.test.mjs 契约） -->
     <section class="section" id="get" aria-labelledby="dlHeading">
       <div class="container">
         <div class="section-head reveal">
@@ -137,10 +800,8 @@
           </div>
         </div>
 
-        <!-- 下载按钮：href 保留稳定兜底地址，API 限流或离线时仍可直接下载或跳转发布页；
-             #macSplit / #linuxSplit 的 .split-menu 保持两条链接，兼顾直观平铺与 test/linux-arm64-release.test.mjs 契约。 -->
-        <div class="dl-grid reveal">
-          <article class="dl-card" data-os-card="win">
+        <div class="dl-grid reveal-stagger">
+          <article class="dl-card spotlight-card" data-os-card="win">
             <div>
               <div class="dl-card-head">
                 <h3>
@@ -159,7 +820,7 @@
             </div>
           </article>
 
-          <article class="dl-card" data-os-card="mac">
+          <article class="dl-card spotlight-card" data-os-card="mac">
             <div>
               <div class="dl-card-head">
                 <h3>
@@ -186,7 +847,7 @@
             </div>
           </article>
 
-          <article class="dl-card" data-os-card="linux">
+          <article class="dl-card spotlight-card" data-os-card="linux">
             <div>
               <div class="dl-card-head">
                 <h3>
@@ -221,7 +882,7 @@
             </div>
           </article>
 
-          <article class="dl-card" data-os-card="android">
+          <article class="dl-card spotlight-card" data-os-card="android">
             <div>
               <div class="dl-card-head">
                 <h3>
@@ -240,7 +901,7 @@
             </div>
           </article>
 
-          <article class="dl-card">
+          <article class="dl-card spotlight-card">
             <div>
               <div class="dl-card-head">
                 <h3>
@@ -261,7 +922,7 @@
             </div>
           </article>
 
-          <article class="dl-card">
+          <article class="dl-card spotlight-card">
             <div>
               <div class="dl-card-head">
                 <h3>
@@ -272,237 +933,11 @@
               <p data-zh="交流插件、整合包、远端互联玩法与新版本反馈，一起把 DSH-X 做得更顺手。" data-en="Share plugins, modpacks, remote setups, and feedback with the community.">交流插件、整合包、远端互联玩法与新版本反馈，一起把 DSH-X 做得更顺手。</p>
             </div>
             <div class="dl-actions">
-              <a class="dl-pill" href="https://qm.qq.com/q/7AD2g70HqS" target="_blank" rel="noopener" title="QQ 群 993579665">
-                <span data-zh="QQ 群" data-en="QQ Group">QQ 群</span>
-              </a>
-              <a class="dl-pill" href="https://space.bilibili.com/32214737" target="_blank" rel="noopener">
-                <span data-zh="哔哩哔哩" data-en="Bilibili">哔哩哔哩</span>
-              </a>
-              <a class="dl-pill" href="https://github.com/yyh-001/DSH-X/issues" target="_blank" rel="noopener">
-                <span data-zh="反馈" data-en="Issues">反馈</span>
-              </a>
+              <a class="dl-pill" href="https://qm.qq.com/q/7AD2g70HqS" target="_blank" rel="noopener" title="QQ 群 993579665"><span data-zh="QQ 群" data-en="QQ Group">QQ 群</span></a>
+              <a class="dl-pill" href="https://space.bilibili.com/32214737" target="_blank" rel="noopener"><span data-zh="哔哩哔哩" data-en="Bilibili">哔哩哔哩</span></a>
+              <a class="dl-pill" href="https://github.com/yyh-001/DSH-X/issues" target="_blank" rel="noopener"><span data-zh="反馈" data-en="Issues">反馈</span></a>
             </div>
           </article>
-        </div>
-      </div>
-    </section>
-
-    <!-- 焦点故事区 1：互联互通，远端如本机（可点击切换设备作用域） -->
-    <section class="section" id="features" aria-labelledby="remoteHeading">
-      <div class="container spotlight reveal">
-        <div class="spotlight-copy">
-          <h2 id="remoteHeading" data-zh="互联互通，远端如本机" data-en="Remote devices, managed like local">互联互通，远端如本机</h2>
-          <p data-zh="在实例页、数据页与启动项配置里一键切换本机、WSL 与 SSH 远端主机，像操作本机一样直接管远端实例、插件、MCP、技能与会话数据。" data-en="Switch between Local, WSL, and SSH hosts right inside Instances, Data, and Launch Configuration — manage remote environments, plugins, MCP servers, skills, and sessions identically to local.">在实例页、数据页与启动项配置里一键切换本机、WSL 与 SSH 远端主机，像操作本机一样直接管远端实例、插件、MCP、技能与会话数据。</p>
-          <ul class="spotlight-points">
-            <li data-zh="WSL / SSH 实例、插件、技能与 MCP 全链路同权管理" data-en="Full parity for WSL / SSH instances, plugins, skills &amp; MCP">WSL / SSH 实例、插件、技能与 MCP 全链路同权管理</li>
-            <li data-zh="本机与远端一键互推、互拉 .dspack 实例镜像包" data-en="One-click .dspack push &amp; pull between local and remote">本机与远端一键互推、互拉 .dspack 实例镜像包</li>
-            <li data-zh="远端会话直接浏览、归档与打开，断连自动恢复隧道" data-en="Browse &amp; open remote sessions directly with auto-recovering tunnels">远端会话直接浏览、归档与打开，断连自动恢复隧道</li>
-          </ul>
-        </div>
-        <div class="remote-stage">
-          <div class="remote-window">
-            <div class="remote-scope-bar">
-              <div class="remote-pills" role="tablist" aria-label="设备作用域演示">
-                <button class="remote-pill is-active" type="button" data-demo-device="local"><span class="dot"></span><span data-zh="本机" data-en="Local">本机</span></button>
-                <button class="remote-pill" type="button" data-demo-device="wsl"><span class="dot"></span><span>WSL · Ubuntu</span></button>
-                <button class="remote-pill" type="button" data-demo-device="ssh"><span class="dot"></span><span data-zh="SSH · 生产主机" data-en="SSH · Prod Host">SSH · 生产主机</span></button>
-              </div>
-              <span class="remote-latency" id="demoLatency">本机直连 · 1ms</span>
-            </div>
-            <div class="remote-list" id="demoRemoteList"></div>
-            <div class="remote-footer-bar" id="demoRemoteFooter">
-              <span data-zh="支持一键推送本机实例包到远端，或从远端拉回本机复用" data-en="Push local .dspack environments to remote or pull them back in one click">支持一键推送本机实例包到远端，或从远端拉回本机复用</span>
-              <span>.dspack ⇄</span>
-            </div>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- Bento 六宫格：一切，由你掌控 -->
-    <section class="section" aria-labelledby="bentoHeading">
-      <div class="container">
-        <div class="section-head reveal">
-          <h2 class="section-title" id="bentoHeading" data-zh="一切，由你掌控" data-en="Everything, under your control">一切，由你掌控</h2>
-          <p class="section-sub" data-zh="围绕 DSH 的版本、环境、数据、安全边界与移动访问，把繁琐细节都替你收干净。" data-en="Versions, isolated environments, sessions, safety guardrails, and mobile access — thoughtfully organized.">围绕 DSH 的版本、环境、数据、安全边界与移动访问，把繁琐细节都替你收干净。</p>
-        </div>
-
-        <div class="bento-grid reveal">
-          <!-- 1. 实例与目录解耦 -->
-          <article class="bento-card">
-            <div class="bento-copy">
-              <h3 data-zh="实例与目录解耦，并行多开" data-en="Decoupled instances &amp; multi-run">实例与目录解耦，并行多开</h3>
-              <p data-zh="每个启动项自由组合「版本 × 配置 × 用户目录」，支持独立窗口、多标签无刷新拖放与固定端口。" data-en="Mix versions, profiles, and user directories per launch entry with parallel tabs, detachable windows, and pinned ports.">每个启动项自由组合「版本 × 配置 × 用户目录」，支持独立窗口、多标签无刷新拖放与固定端口。</p>
-            </div>
-            <div class="bento-viz">
-              <div class="viz-row">
-                <div>DSH-X <small>0.2.3 · web</small></div>
-                <span class="viz-pill-ok" data-zh="运行中" data-en="Running">运行中</span>
-              </div>
-              <div class="viz-row">
-                <div>ds-bot <small>0.2.3 · dsbot</small></div>
-                <span class="viz-pill-ok" data-zh="运行中" data-en="Running">运行中</span>
-              </div>
-              <div class="viz-row">
-                <div>WSL Dev <small>Ubuntu · :3810</small></div>
-                <span class="viz-pill-blue" data-zh="独立窗" data-en="Window">独立窗</span>
-              </div>
-            </div>
-          </article>
-
-          <!-- 2. 数据页与会话空间分析 -->
-          <article class="bento-card">
-            <div class="bento-copy">
-              <h3 data-zh="数据页与会话归档中心" data-en="Data &amp; session archive center">数据页与会话归档中心</h3>
-              <p data-zh="无需启动 dsh 即可跨本机与远端目录浏览历史会话、按工作区归档、批量清理并直观查看空间占用。" data-en="Inspect, archive, and clean up sessions across local and remote directories without even starting dsh.">无需启动 dsh 即可跨本机与远端目录浏览历史会话、按工作区归档、批量清理并直观查看空间占用。</p>
-            </div>
-            <div class="bento-viz">
-              <div class="viz-bars" aria-hidden="true">
-                <div class="viz-bar"><span class="b1" style="height:22%"></span><span class="b2" style="height:18%"></span><span class="b3" style="height:24%"></span></div>
-                <div class="viz-bar"><span class="b1" style="height:20%"></span><span class="b2" style="height:28%"></span><span class="b3" style="height:40%"></span></div>
-                <div class="viz-bar"><span class="b1" style="height:16%"></span><span class="b2" style="height:30%"></span><span class="b3" style="height:32%"></span></div>
-                <div class="viz-bar"><span class="b1" style="height:24%"></span><span class="b2" style="height:22%"></span><span class="b3" style="height:46%"></span></div>
-                <div class="viz-bar"><span class="b1" style="height:28%"></span><span class="b2" style="height:26%"></span><span class="b3" style="height:36%"></span></div>
-                <div class="viz-bar"><span class="b1" style="height:12%"></span><span class="b2" style="height:16%"></span><span class="b3" style="height:22%"></span></div>
-                <div class="viz-bar"><span class="b1" style="height:22%"></span><span class="b2" style="height:24%"></span><span class="b3" style="height:34%"></span></div>
-              </div>
-              <div class="viz-legend">
-                <span><i style="background:#3864f5"></i><span data-zh="活跃" data-en="Active">活跃</span></span>
-                <span><i style="background:#22b8cf"></i><span data-zh="归档" data-en="Archived">归档</span></span>
-                <span><i style="background:#f97316"></i><span data-zh="可清理" data-en="Cleanable">可清理</span></span>
-              </div>
-            </div>
-          </article>
-
-          <!-- 3. 镜像源未同步自动回退 -->
-          <article class="bento-card">
-            <div class="bento-copy">
-              <h3 data-zh="镜像源未同步自动回退" data-en="Auto mirror-lag fallback">镜像源未同步自动回退</h3>
-              <p data-zh="使用国内镜像装新版或依赖遇到 notarget / 404 时，自动切换官方源重试；桌面安装包内置核心，离线也能直启。" data-en="When the npm mirror lags on a fresh release or dependency, DSH-X falls back to npmjs automatically; bundled core launches offline.">使用国内镜像装新版或依赖遇到 notarget / 404 时，自动切换官方源重试；桌面安装包内置核心，离线也能直启。</p>
-            </div>
-            <div class="bento-viz">
-              <div class="viz-flow">
-                <div class="viz-flow-step is-warn"><span>npmmirror.com</span><span>notarget / 404</span></div>
-                <div class="viz-flow-step is-ok"><span>→ registry.npmjs.org</span><span data-zh="✓ 自动成功" data-en="✓ Succeeded">✓ 自动成功</span></div>
-              </div>
-            </div>
-          </article>
-
-          <!-- 4. 插件、MCP 与技能市场 -->
-          <article class="bento-card">
-            <div class="bento-copy">
-              <h3 data-zh="插件、MCP 与技能一站管" data-en="Plugins, MCP &amp; Skills hub">插件、MCP 与技能一站管</h3>
-              <p data-zh="添加插件直接粘贴 GitHub 链接、owner/repo 或本地 .tgz 自动识别；启动失败自动快照回退，不怕装坏插件。" data-en="Paste GitHub URLs, owner/repo, or local .tgz when adding plugins, with automatic pre-launch snapshots for safe recovery.">添加插件直接粘贴 GitHub 链接、owner/repo 或本地 .tgz 自动识别；启动失败自动快照回退，不怕装坏插件。</p>
-            </div>
-            <div class="bento-viz">
-              <div class="viz-row"><span>dsh-x-memory</span><span class="viz-switch is-on" aria-hidden="true"></span></div>
-              <div class="viz-row"><span>dsh-x-sync</span><span class="viz-switch is-on" aria-hidden="true"></span></div>
-              <div class="viz-row"><span>owner/repo · .tgz</span><span class="viz-pill-blue" data-zh="自动解析" data-en="Auto">自动解析</span></div>
-            </div>
-          </article>
-
-          <!-- 5. Computer Use 与侧栏浏览器 -->
-          <article class="bento-card">
-            <div class="bento-copy">
-              <h3 data-zh="Computer Use 与侧栏浏览器" data-en="Computer Use &amp; sidebar browser">Computer Use 与侧栏浏览器</h3>
-              <p data-zh="外壳托管电脑操作权限、审计与全局急停快捷键；聚焦右侧栏浏览器时宿主与 dsh 快捷键无缝直通。" data-en="Shell-hosted Computer Use permissions, audit trail, and global emergency stop — plus full shortcut bridge inside the sidebar browser.">外壳托管电脑操作权限、审计与全局急停快捷键；聚焦右侧栏浏览器时宿主与 dsh 快捷键无缝直通。</p>
-            </div>
-            <div class="bento-viz">
-              <div class="viz-seg" aria-hidden="true">
-                <span data-zh="首次授权" data-en="Consent">首次授权</span>
-                <span class="is-on" data-zh="快捷键直通" data-en="Shortcuts">快捷键直通</span>
-                <span data-zh="审计记录" data-en="Audit">审计记录</span>
-              </div>
-              <div class="viz-kbd-line">
-                <span data-zh="全局急停" data-en="Emergency stop">全局急停</span>
-                <span class="viz-kbd">Ctrl + Alt + Backspace</span>
-              </div>
-            </div>
-          </article>
-
-          <!-- 6. 手机访问与 Android 原生 App -->
-          <article class="bento-card">
-            <div class="bento-copy">
-              <h3 data-zh="手机访问与 Android 原生 App" data-en="Mobile Access &amp; Android App">手机访问与 Android 原生 App</h3>
-              <p data-zh="扫码即可配对本机，局域网与 Cloudflare 公网隧道自动选路；原生 App 支持系统悬浮球与点击通知直达会话。" data-en="Scan QR to pair with automatic LAN / Cloudflare Tunnel routing; native Android app adds a floating ball and tap-to-session notifications.">扫码即可配对本机，局域网与 Cloudflare 公网隧道自动选路；原生 App 支持系统悬浮球与点击通知直达会话。</p>
-            </div>
-            <div class="bento-viz">
-              <div class="viz-row">
-                <span data-zh="局域网直连" data-en="LAN Direct">局域网直连</span>
-                <span class="viz-pill-ok">9ms · 最快</span>
-              </div>
-              <div class="viz-row">
-                <span data-zh="Cloudflare 隧道" data-en="Cloudflare Tunnel">Cloudflare 隧道</span>
-                <span class="viz-pill-blue">26ms</span>
-              </div>
-              <div class="viz-row">
-                <span data-zh="悬浮球 &amp; 原生通知" data-en="Floating Ball &amp; Alerts">悬浮球 &amp; 原生通知</span>
-                <span class="viz-switch is-on" aria-hidden="true"></span>
-              </div>
-            </div>
-          </article>
-        </div>
-      </div>
-    </section>
-
-    <!-- 交互式外观定制区（致敬 dsbot.app「名字、角色、形象，都由你定」） -->
-    <section class="section" id="customize" aria-labelledby="customizeHeading">
-      <div class="container">
-        <div class="section-head reveal">
-          <h2 class="section-title" id="customizeHeading" data-zh="主题、字体、看板娘，都由你定" data-en="Themes, fonts, and mascots — all yours">主题、字体、看板娘，都由你定</h2>
-          <p class="section-sub" data-zh="内置 6 套明暗主题、4 套字体预设、3 档字号与 5 款萌系看板娘，全 GPU 合成动效且支持一键减少动态效果。" data-en="6 curated light/dark themes, 4 font presets, 3 font scales, and 5 GPU-composited chibi mascots with instant Reduce Motion support.">内置 6 套明暗主题、4 套字体预设、3 档字号与 5 款萌系看板娘，全 GPU 合成动效且支持一键减少动态效果。</p>
-        </div>
-
-        <div class="customize-controls reveal">
-          <div class="mascot-picker" role="tablist" aria-label="看板娘样式选择">
-            <button class="mascot-pill is-active" type="button" data-pg-mascot="classic"><img src="./mascot/preview-classic.png" alt="" /><span data-zh="经典大肥鱼" data-en="Classic Fish">经典大肥鱼</span></button>
-            <button class="mascot-pill" type="button" data-pg-mascot="whale"><img src="./mascot/preview-whale.png" alt="" /><span data-zh="深海星鲸" data-en="Deep-Sea Whale">深海星鲸</span></button>
-            <button class="mascot-pill" type="button" data-pg-mascot="sakura-cat"><img src="./mascot/preview-sakura-cat.png" alt="" /><span data-zh="樱花白猫" data-en="Sakura Cat">樱花白猫</span></button>
-            <button class="mascot-pill" type="button" data-pg-mascot="kitsune"><img src="./mascot/preview-kitsune.png" alt="" /><span data-zh="翠林茶狐" data-en="Forest Kitsune">翠林茶狐</span></button>
-            <button class="mascot-pill" type="button" data-pg-mascot="cyber-fish"><img src="./mascot/preview-cyber-fish.png" alt="" /><span data-zh="星夜机娘鱼" data-en="Cyber Fish">星夜机娘鱼</span></button>
-          </div>
-
-          <div class="theme-swatches" role="radiogroup" aria-label="配色主题预览">
-            <span class="swatch-label" data-zh="切换主题" data-en="Theme">切换主题</span>
-            <button class="swatch-btn is-active" type="button" data-pg-theme="ocean" title="深海蓝" aria-label="深海蓝" style="background:linear-gradient(135deg,#e9f3fc,#3864f5)"></button>
-            <button class="swatch-btn" type="button" data-pg-theme="sand" title="暖阳沙" aria-label="暖阳沙" style="background:linear-gradient(135deg,#f6efe2,#b45309)"></button>
-            <button class="swatch-btn" type="button" data-pg-theme="forest" title="翡翠林" aria-label="翡翠林" style="background:linear-gradient(135deg,#0d1d17,#10b981)"></button>
-            <button class="swatch-btn" type="button" data-pg-theme="obsidian" title="星夜墨" aria-label="星夜墨" style="background:linear-gradient(135deg,#181920,#638cff)"></button>
-            <button class="swatch-btn" type="button" data-pg-theme="sakura" title="绯樱粉" aria-label="绯樱粉" style="background:linear-gradient(135deg,#fdf0f5,#db2777)"></button>
-            <button class="swatch-btn" type="button" data-pg-theme="mono" title="极简灰" aria-label="极简灰" style="background:linear-gradient(135deg,#f4f4f5,#18181b)"></button>
-          </div>
-        </div>
-
-        <div class="playground-stage reveal" id="playgroundStage">
-          <div class="pg-topbar">
-            <span>DSH-X <small id="pgVersion">0.2.1-rc.7</small></span>
-            <span class="pg-dots" aria-hidden="true"><i></i><i></i><i></i></span>
-          </div>
-          <div class="pg-mascot">
-            <img id="pgMascotImg" src="./mascot/preview-classic.png" alt="DSH-X 看板娘预览" width="256" height="256" />
-          </div>
-          <div class="pg-card">
-            <div class="pg-entry">
-              <div class="pg-entry-left">
-                <div class="pg-entry-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09ZM12 15l-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2Z"/></svg></div>
-                <div>
-                  <strong>DSH-X</strong>
-                  <small>0.2.3 · web · <span data-zh="本机" data-en="Local">本机</span></small>
-                </div>
-              </div>
-              <div class="pg-play" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M7.5 5.5v13l11-6.5z"/></svg></div>
-            </div>
-            <div class="pg-entry">
-              <div class="pg-entry-left">
-                <div class="pg-entry-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg></div>
-                <div>
-                  <strong>ds-bot</strong>
-                  <small>0.2.3 · dsbot · WSL</small>
-                </div>
-              </div>
-              <div class="pg-play" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M7.5 5.5v13l11-6.5z"/></svg></div>
-            </div>
-          </div>
         </div>
       </div>
     </section>
@@ -510,36 +945,36 @@
     <!-- 开源与本地优先信任条 -->
     <section class="section" aria-label="开源与隐私原则">
       <div class="container">
-        <div class="trust-strip reveal">
-          <div class="trust-item">
+        <div class="trust-strip reveal-stagger">
+          <div class="trust-item spotlight-card">
             <div class="trust-item-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg></div>
             <h3 data-zh="开源透明" data-en="Open Source">开源透明</h3>
             <p data-zh="MIT 协议完全开源，所有安装包与核心包均由 GitHub Actions 公开构建并附带校验清单。" data-en="MIT licensed on GitHub. Every desktop installer and core package is built publicly via GitHub Actions.">MIT 协议完全开源，所有安装包与核心包均由 GitHub Actions 公开构建并附带校验清单。</p>
           </div>
-          <div class="trust-item">
+          <div class="trust-item spotlight-card">
             <div class="trust-item-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg></div>
             <h3 data-zh="本地优先" data-en="Local-First">本地优先</h3>
             <p data-zh="会话、插件、密钥与配置均存放在你的设备或你自己的远端主机，不经第三方中转。" data-en="Sessions, plugins, credentials, and configs stay on your own machines — never routed through third-party clouds.">会话、插件、密钥与配置均存放在你的设备或你自己的远端主机，不经第三方中转。</p>
           </div>
-          <div class="trust-item">
+          <div class="trust-item spotlight-card">
             <div class="trust-item-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 9h18"/></svg></div>
             <h3 data-zh="打开仍是原版 DSH" data-en="Untouched DSH Web">打开仍是原版 DSH</h3>
-            <p data-zh="不魔改、不重做 DSH 界面，启动后直接进入官方原版 Web；启动器只解决启动之前与之外的效率问题。" data-en="Never rebuilds the DSH UI — opens the official Web interface directly while handling versions, plugins, and recovery.">不魔改、不重做 DSH 界面，启动后直接进入官方原版 Web；启动器只解决启动之前与之外的效率问题。</p>
+            <p data-zh="不魔改、不重做 DSH 界面，启动后直接进入官方原版 Web；启动器只解决多实例、数据与远端效率问题。" data-en="Never rebuilds the DSH UI — opens the official Web interface directly while handling containers, plugins, and recovery.">不魔改、不重做 DSH 界面，启动后直接进入官方原版 Web；启动器只解决多实例、数据与远端效率问题。</p>
           </div>
         </div>
       </div>
     </section>
 
-    <!-- 极简双栏 FAQ（参考 dsbot.app） -->
+    <!-- 常见问题 -->
     <section class="section" id="faq" aria-labelledby="faqHeading">
       <div class="container faq-layout reveal">
         <div class="faq-side">
           <h2 id="faqHeading" data-zh="常见问题" data-en="FAQ">常见问题</h2>
         </div>
         <div class="faq-list">
-          <details class="faq-item">
-            <summary data-zh="有了官方桌面端，为什么还要 DSH-X？" data-en="The official desktop app exists — why DSH-X?">有了官方桌面端，为什么还要 DSH-X？</summary>
-            <p data-zh="官方桌面端是一份开箱即用的单实例 DSH。DSH-X 负责另一层：多版本并存、实例与用户目录拆分并行多开、WSL/SSH 远端统一管理、插件与整合包市场、数据页会话归档、启动失败自动回退与手机远程控制。" data-en="The official app gives you one clean packaged DSH. DSH-X handles the layer around it: side-by-side versions, parallel isolated instances, unified WSL/SSH remote management, plugin &amp; pack markets, session archiving, crash rollback, and mobile remote control.">官方桌面端是一份开箱即用的单实例 DSH。DSH-X 负责另一层：多版本并存、实例与用户目录拆分并行多开、WSL/SSH 远端统一管理、插件与整合包市场、数据页会话归档、启动失败自动回退与手机远程控制。</p>
+          <details class="faq-item" open>
+            <summary data-zh="「容器 = 实例 + 数据」具体有什么好处？" data-en="Why does 'Container = Instance + Data' matter?">「容器 = 实例 + 数据」具体有什么好处？</summary>
+            <p data-zh="普通单实例把程序版本、插件和聊天数据揉在一起，升级或装坏插件都可能影响日常使用。DSH-X 把它们拆开后，同一份数据可以挂载新版与旧版实例零风险对照试跑，同一个实例也能同时挂工作/个人/实验多份数据目录并行多开。" data-en="Traditional single-instance installs tangle engine versions, plugins, and session data together. Decoupling them lets you test a new engine version on existing data risk-free, or run Work, Personal, and Lab data folders side by side on the same engine.">普通单实例把程序版本、插件和聊天数据揉在一起，升级或装坏插件都可能影响日常使用。DSH-X 把它们拆开后，同一份数据可以挂载新版与旧版实例零风险对照试跑，同一个实例也能同时挂工作/个人/实验多份数据目录并行多开。</p>
           </details>
           <details class="faq-item">
             <summary data-zh="可以和官方桌面端同时安装吗？" data-en="Can I install DSH-X alongside the official app?">可以和官方桌面端同时安装吗？</summary>
@@ -547,10 +982,10 @@
           </details>
           <details class="faq-item">
             <summary data-zh="安装包内置核心后，以后更新还要每次重下整个安装包吗？" data-en="With the bundled core, do future updates require full reinstalls?">安装包内置核心后，以后更新还要每次重下整个安装包吗？</summary>
-            <p data-zh="不需要。安装包内置核心让新装与离线环境打开即用；后续只有界面/核心代码更新而外壳无改动时，已安装的用户只通过 npm 自动更新约 12 MB 的轻量核心包。只有外壳或 Electron 升级时才会提示更新安装包，且不再同时弹两层更新。" data-en="No. The bundled core lets fresh installs launch offline immediately. Future core-only releases update automatically via a ~12 MB npm package; full installer updates appear only when the shell or Electron changes, with single-layer prompts.">不需要。安装包内置核心让新装与离线环境打开即用；后续只有界面/核心代码更新而外壳无改动时，已安装的用户只通过 npm 自动更新约 12 MB 的轻量核心包。只有外壳或 Electron 升级时才会提示更新安装包，且不再同时弹两层更新。</p>
+            <p data-zh="不需要。安装包内置核心让新装与离线环境打开即用；后续只有界面/核心代码更新而外壳无改动时，老用户只通过 npm 自动更新轻量核心包。只有外壳升级时才会提示更新安装包，且不再同时弹两层更新。" data-en="No. Bundled core lets fresh installs launch offline immediately. Future core-only releases update automatically via npm; full installer prompts appear only when the shell changes.">不需要。安装包内置核心让新装与离线环境打开即用；后续只有界面/核心代码更新而外壳无改动时，老用户只通过 npm 自动更新轻量核心包。只有外壳升级时才会提示更新安装包，且不再同时弹两层更新。</p>
           </details>
           <details class="faq-item">
-            <summary data-zh="使用国内镜像源安装刚发布的新版 DSH 报错怎么办？" data-en="What if the npm mirror lags behind a brand-new DSH release?">使用国内镜像源安装刚发布的新版 DSH 报错怎么办？</summary>
+            <summary data-zh="使用国内镜像源安装刚发布的新版 DSH 报错怎么办？" data-en="What if the npm mirror lags behind a fresh DSH release?">使用国内镜像源安装刚发布的新版 DSH 报错怎么办？</summary>
             <p data-zh="DSH-X 已内置镜像源未同步自动回退机制：当 npmmirror 尚未同步新版本或其传递依赖而返回 notarget / 404 时，会自动回退官方 npm 源重试，无需手动切换设置。" data-en="DSH-X automatically detects mirror sync-lag errors (notarget / 404) on new versions, transitive dependencies, plugins, and core packages, and retries via the official npm registry.">DSH-X 已内置镜像源未同步自动回退机制：当 npmmirror 尚未同步新版本或其传递依赖而返回 notarget / 404 时，会自动回退官方 npm 源重试，无需手动切换设置。</p>
           </details>
           <details class="faq-item">
@@ -561,13 +996,13 @@
       </div>
     </section>
 
-    <!-- 收尾 CTA 卡片 -->
+    <!-- 收尾 CTA -->
     <section class="section">
       <div class="container">
         <div class="closing-card reveal">
-          <img class="closing-mascot" src="./mascot/preview-classic.png" alt="DSH-X" width="108" height="108" />
+          <img class="closing-mascot" id="closingMascotImg" src="./mascot/preview-classic.png" alt="DSH-X" width="108" height="108" />
           <h2 data-zh="让每次启动都更顺手" data-en="Launch DSH, your way">让每次启动都更顺手</h2>
-          <p data-zh="桌面安装包内置核心，装完即用；多实例、远端互联与手机访问全部开源免费。" data-en="Bundled core for instant launch, parallel instances, unified remote control, and mobile access — all open source.">桌面安装包内置核心，装完即用；多实例、远端互联与手机访问全部开源免费。</p>
+          <p data-zh="容器 = 实例 + 数据，装完即用；多实例并行、远端互联与手机访问全部开源免费。" data-en="Container = Instance + Data. Bundled core, parallel multi-run, unified remotes, and mobile access — all open source.">容器 = 实例 + 数据，装完即用；多实例并行、远端互联与手机访问全部开源免费。</p>
           <div class="closing-actions">
             <a class="btn-primary" href="#get">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m0 0-4-4m4 4 4-4M5 19h14"/></svg>
@@ -587,16 +1022,16 @@
       <div class="footer-grid">
         <div class="footer-brand">
           <a class="brand" href="#top" aria-label="DSH-X">
-            <img src="./icon-app.png" alt="" />
+            <img src="./mascot/preview-classic.png" alt="" />
             <span class="brand-name">DSH-X</span>
           </a>
           <p data-zh="DSH-X 是社区开源项目，并非 DeepSeek 官方产品，与 DeepSeek 无隶属或背书关系。" data-en="DSH-X is an independent community open-source project, not an official DeepSeek product and not affiliated with or endorsed by DeepSeek.">DSH-X 是社区开源项目，并非 DeepSeek 官方产品，与 DeepSeek 无隶属或背书关系。</p>
         </div>
         <div class="footer-col">
+          <a href="#architecture" data-zh="容器架构" data-en="Containers">容器架构</a>
           <a href="#features" data-zh="功能特性" data-en="Features">功能特性</a>
+          <a href="#customize" data-zh="主题与字体" data-en="Themes &amp; Fonts">主题与字体</a>
           <a href="#get" data-zh="下载安装" data-en="Download">下载安装</a>
-          <a href="#customize" data-zh="外观与看板娘" data-en="Themes &amp; Mascots">外观与看板娘</a>
-          <a href="#faq" data-zh="常见问题" data-en="FAQ">常见问题</a>
         </div>
         <div class="footer-col">
           <a href="https://github.com/yyh-001/DSH-X" target="_blank" rel="noopener">GitHub</a>
@@ -612,13 +1047,49 @@
     </div>
   </footer>
 
+  <script src="./mascot.js" defer></script>
   <script>
-    // ---- 顶栏滚动底线 & 轻入场动画 ----
+    const rootEl = document.documentElement
     const siteNav = document.getElementById('siteNav')
-    const syncNavScroll = () => siteNav.classList.toggle('is-scrolled', window.scrollY > 8)
-    window.addEventListener('scroll', syncNavScroll, { passive: true })
-    syncNavScroll()
+    const scrollProgress = document.getElementById('scrollProgress')
+    const showcaseFrame = document.getElementById('showcaseFrame')
 
+    // ---- 1. 滚动进度条 + 首屏展示窗丝滑 3D 透视落位（全 GPU transform，遵循减动效） ----
+    let scrollTicking = false
+    const isReducedMotion = () => rootEl.classList.contains('reduce-motion') || matchMedia('(prefers-reduced-motion: reduce)').matches
+
+    function updateScrollEffects() {
+      scrollTicking = false
+      const y = window.scrollY || 0
+      siteNav.classList.toggle('is-scrolled', y > 8)
+      const maxScroll = Math.max(1, document.documentElement.scrollHeight - window.innerHeight)
+      if (scrollProgress) scrollProgress.style.transform = `scaleX(${Math.min(1, Math.max(0, y / maxScroll))})`
+
+      if (showcaseFrame) {
+        if (isReducedMotion()) {
+          showcaseFrame.style.transform = ''
+        } else {
+          const rect = showcaseFrame.getBoundingClientRect()
+          const vh = window.innerHeight || 900
+          // 进入视野上部时从轻微 4.5° 立体倾角柔和铺平至 0°
+          const progress = Math.min(1, Math.max(0, (vh * 0.92 - rect.top) / (vh * 0.65)))
+          const tiltX = (1 - progress) * 4.5
+          const scale = 0.975 + progress * 0.025
+          showcaseFrame.style.transform = `rotateX(${tiltX.toFixed(2)}deg) scale(${scale.toFixed(4)})`
+        }
+      }
+    }
+    window.addEventListener('scroll', () => {
+      if (!scrollTicking) {
+        scrollTicking = true
+        requestAnimationFrame(updateScrollEffects)
+      }
+    }, { passive: true })
+    window.addEventListener('resize', updateScrollEffects, { passive: true })
+    updateScrollEffects()
+
+    // ---- 2. 滚动触发入场与级联揭示 ----
+    const revealNodes = document.querySelectorAll('.reveal, .reveal-stagger')
     if ('IntersectionObserver' in window) {
       const io = new IntersectionObserver((entries) => {
         for (const entry of entries) {
@@ -627,15 +1098,30 @@
             io.unobserve(entry.target)
           }
         }
-      }, { threshold: 0.08, rootMargin: '0px 0px -32px 0px' })
-      for (const el of document.querySelectorAll('.reveal')) io.observe(el)
+      }, { threshold: 0.08, rootMargin: '0px 0px -36px 0px' })
+      for (const el of revealNodes) io.observe(el)
     } else {
-      for (const el of document.querySelectorAll('.reveal')) el.classList.add('is-in')
+      for (const el of revealNodes) el.classList.add('is-in')
     }
 
-    // ---- 中英切换与明暗主题 ----
+    // 卡片指针柔光追随
+    for (const card of document.querySelectorAll('.spotlight-card')) {
+      card.addEventListener('pointermove', (e) => {
+        if (isReducedMotion()) return
+        const r = card.getBoundingClientRect()
+        card.style.setProperty('--mx', `${Math.round(e.clientX - r.left)}px`)
+        card.style.setProperty('--my', `${Math.round(e.clientY - r.top)}px`)
+      }, { passive: true })
+    }
+
+    // ---- 3. 整页主题 × 明暗 × 4 字体 × 3 字号 × 5 看板娘 实时同步系统 ----
     const LANG_KEY = 'dsh-x-lang'
     const THEME_KEY = 'dsh-x-theme'
+    const PRESET_KEY = 'dsh-x-theme-preset'
+    const FONT_KEY = 'dsh-x-font-preset'
+    const SCALE_KEY = 'dsh-x-font-scale'
+    const MASCOT_KEY = 'dsh-x-mascot-style'
+
     let lang = localStorage.getItem(LANG_KEY) === 'en' ? 'en' : 'zh'
     let starCount = null
     let downloadCount = null
@@ -643,118 +1129,376 @@
     let activeDemoDevice = 'local'
     let activeChannel = 'stable'
 
-    const STRINGS = {
-      title: {
-        zh: 'DSH-X — DeepSeek Harness 启动器',
-        en: 'DSH-X — a DeepSeek Harness launcher',
+    const NAMES = {
+      theme: {
+        ocean: { zh: '深海蓝', en: 'Ocean' },
+        amber: { zh: '琥珀暖纸', en: 'Amber' },
+        forest: { zh: '松林苔绿', en: 'Forest' },
+        violet: { zh: '星云紫韵', en: 'Violet' },
+        sakura: { zh: '浅樱暮霞', en: 'Sakura' },
+        graphite: { zh: '极简石墨', en: 'Graphite' },
       },
-      downloads: { zh: '已有 <b>{n}</b> 次下载', en: '<b>{n}</b> downloads' },
-      starsLabel: { zh: 'GitHub 仓库，{n} stars', en: 'GitHub repository, {n} stars' },
-      copied: { zh: '已复制', en: 'Copied' },
-      copyPkg: { zh: '复制包名', en: 'Copy' },
+      scheme: {
+        light: { zh: '浅色', en: 'Light' },
+        dark: { zh: '深色', en: 'Dark' },
+      },
+      font: {
+        system: { zh: '系统无衬线', en: 'System Sans' },
+        editorial: { zh: '书卷衬线', en: 'Editorial Serif' },
+        rounded: { zh: '圆润亲和', en: 'Rounded' },
+        mono: { zh: '极客等宽', en: 'Geek Mono' },
+      },
+      mascot: {
+        classic: { zh: '经典大肥鱼', en: 'Classic Fish' },
+        whale: { zh: '深海星鲸', en: 'Deep-Sea Whale' },
+        'sakura-cat': { zh: '樱花白猫', en: 'Sakura Cat' },
+        kitsune: { zh: '翠林茶狐', en: 'Forest Kitsune' },
+        'cyber-fish': { zh: '星夜机娘鱼', en: 'Cyber Fish' },
+      },
     }
 
-    const SHOT_META = {
+    function withTransition(fn) {
+      if (typeof document.startViewTransition === 'function' && !isReducedMotion()) {
+        try {
+          const vt = document.startViewTransition(fn)
+          vt?.ready?.catch?.(() => {})
+          vt?.finished?.catch?.(() => {})
+          return
+        } catch {}
+      }
+      fn()
+    }
+
+    function syncAppearanceUI() {
+      const scheme = rootEl.dataset.colorScheme === 'dark' ? 'dark' : 'light'
+      const preset = rootEl.dataset.themePreset || 'ocean'
+      const font = rootEl.dataset.fontPreset || 'system'
+      const scale = rootEl.dataset.fontScale || 'default'
+      const mascot = rootEl.dataset.mascotStyle || 'classic'
+
+      for (const el of document.querySelectorAll('[data-set-theme]')) {
+        el.classList.toggle('is-active', el.dataset.setTheme === preset)
+      }
+      for (const el of document.querySelectorAll('[data-set-scheme]')) {
+        el.classList.toggle('is-active', el.dataset.setScheme === scheme)
+      }
+      for (const el of document.querySelectorAll('[data-set-font]')) {
+        el.classList.toggle('is-active', el.dataset.setFont === font)
+      }
+      for (const el of document.querySelectorAll('[data-set-scale]')) {
+        el.classList.toggle('is-active', el.dataset.setScale === scale)
+      }
+      for (const el of document.querySelectorAll('[data-pick-mascot]')) {
+        el.classList.toggle('is-active', el.dataset.pickMascot === mascot)
+      }
+
+      const mascotSrc = `./mascot/preview-${mascot}.png`
+      for (const id of ['mockHomeMascot', 'mockMobileMascot', 'closingMascotImg']) {
+        const img = document.getElementById(id)
+        if (img) img.src = mascotSrc
+      }
+
+      const navThemeBtn = document.getElementById('theme')
+      if (navThemeBtn) {
+        const label = scheme === 'dark'
+          ? (lang === 'en' ? 'Switch to light mode' : '切换到浅色模式')
+          : (lang === 'en' ? 'Switch to dark mode' : '切换到深色模式')
+        navThemeBtn.setAttribute('aria-label', label)
+        navThemeBtn.title = label
+      }
+
+      const readout = document.getElementById('livePresetReadout')
+      if (readout) {
+        const parts = [
+          NAMES.theme[preset]?.[lang] || preset,
+          NAMES.scheme[scheme]?.[lang] || scheme,
+          NAMES.font[font]?.[lang] || font,
+          NAMES.mascot[mascot]?.[lang] || mascot,
+        ]
+        readout.textContent = parts.join(' · ')
+      }
+
+      const visBtn = document.getElementById('toggleMascotVis')
+      if (visBtn) visBtn.classList.toggle('is-on', !rootEl.classList.contains('big-fish-hidden'))
+      const redBtn = document.getElementById('toggleReduceMotion')
+      if (redBtn) redBtn.classList.toggle('is-on', rootEl.classList.contains('reduce-motion'))
+    }
+
+    function setScheme(next) {
+      const v = next === 'dark' ? 'dark' : 'light'
+      withTransition(() => {
+        rootEl.dataset.colorScheme = v
+        localStorage.setItem(THEME_KEY, v)
+        syncAppearanceUI()
+      })
+    }
+    function setThemePreset(next) {
+      withTransition(() => {
+        rootEl.dataset.themePreset = next
+        localStorage.setItem(PRESET_KEY, next)
+        syncAppearanceUI()
+      })
+    }
+    function setFontPreset(next) {
+      withTransition(() => {
+        rootEl.dataset.fontPreset = next
+        localStorage.setItem(FONT_KEY, next)
+        syncAppearanceUI()
+      })
+    }
+    function setFontScale(next) {
+      rootEl.dataset.fontScale = next
+      localStorage.setItem(SCALE_KEY, next)
+      syncAppearanceUI()
+    }
+    function setMascotStyle(next) {
+      rootEl.dataset.mascotStyle = next
+      localStorage.setItem(MASCOT_KEY, next)
+      if (rootEl.classList.contains('big-fish-hidden')) {
+        rootEl.classList.remove('big-fish-hidden')
+        localStorage.setItem('dsh-x-hide-mascot', '0')
+      }
+      if (globalThis.launcherMascot?.setStyle) globalThis.launcherMascot.setStyle(next)
+      syncAppearanceUI()
+    }
+
+    document.getElementById('theme').onclick = () => setScheme(rootEl.dataset.colorScheme === 'dark' ? 'light' : 'dark')
+    for (const btn of document.querySelectorAll('[data-set-theme]')) {
+      btn.addEventListener('click', () => setThemePreset(btn.dataset.setTheme))
+    }
+    for (const btn of document.querySelectorAll('[data-set-scheme]')) {
+      btn.addEventListener('click', () => setScheme(btn.dataset.setScheme))
+    }
+    for (const btn of document.querySelectorAll('[data-set-font]')) {
+      btn.addEventListener('click', () => setFontPreset(btn.dataset.setFont))
+    }
+    for (const btn of document.querySelectorAll('[data-set-scale]')) {
+      btn.addEventListener('click', () => setFontScale(btn.dataset.setScale))
+    }
+    for (const btn of document.querySelectorAll('[data-pick-mascot]')) {
+      btn.addEventListener('click', () => setMascotStyle(btn.dataset.pickMascot))
+    }
+
+    document.getElementById('toggleMascotVis')?.addEventListener('click', () => {
+      const hidden = rootEl.classList.toggle('big-fish-hidden')
+      localStorage.setItem('dsh-x-hide-mascot', hidden ? '1' : '0')
+      syncAppearanceUI()
+    })
+    document.getElementById('toggleReduceMotion')?.addEventListener('click', () => {
+      const reduced = rootEl.classList.toggle('reduce-motion')
+      localStorage.setItem('dsh-x-reduce-motion', reduced ? '1' : '0')
+      updateScrollEffects()
+      syncAppearanceUI()
+    })
+
+    // ---- 4. 首屏 5 大全代码活体交互展示窗 ----
+    const SHOT_CAPTIONS = {
       home: {
-        file: (dark, en) => `./screenshots/landing-shot-${dark ? 'dark-mode' : 'home'}${en ? '-en' : ''}.jpg`,
-        zh: '启动项主页 · 多实例一键拉起，点击右上角可随时切换明暗主题预览',
-        en: 'Launcher Home · Launch parallel environments in one click; toggle light/dark in the header',
+        zh: '启动项主页 · 点击右侧按钮即可实时体验多容器并行启停，整页主题与字体同步生效',
+        en: 'Launcher Home · Toggle containers live; adapts automatically to your active theme & font',
       },
       remote: {
-        file: (dark, en) => `./screenshots/screenshot-remote${dark ? '-dark' : ''}${en ? '-en' : ''}.jpg`,
-        zh: '远程与手机访问 · 一键扫码配对与 Cloudflare 穿透，随时随地管理本机实例',
-        en: 'Remote & Mobile Access · One-scan QR pairing with Cloudflare Tunnel for anywhere control',
+        zh: '远程设备管理 · 极简纯图标快捷入口，一眼掌控本机、WSL 与 SSH 远端主机',
+        en: 'Remote Devices · Compact icon quick actions across Local, WSL, and SSH hosts',
       },
       market: {
-        file: (dark, en) => `./screenshots/screenshot-market${dark ? '-dark' : ''}${en ? '-en' : ''}.jpg`,
-        zh: '插件与技能市场 · 精选列表、市场搜索与 .dspack 整合包一键安装',
-        en: 'Plugin & Skills Market · Curated listings, search, and one-click .dspack installation',
+        zh: '插件、MCP 与技能市场 · 可按类别筛选，直接粘贴 GitHub 链接或 .tgz 自动识别安装',
+        en: 'Plugins, MCP & Skills · Filter by category or paste any GitHub URL / .tgz to auto-install',
       },
       mobile: {
-        file: (dark, en) => `./screenshots/screenshot-mobile${dark ? '-dark' : ''}${en ? '-en' : ''}.jpg`,
-        zh: '手机控制台与 Android 原生 App · 局域网/公网自动测速选路、实时日志与悬浮球',
-        en: 'Mobile Console & Native Android App · Auto LAN/tunnel routing, live logs, and floating ball',
+        zh: 'Android 原生 App 与手机控制台 · 局域网 / Cloudflare 隧道自动测速选路，悬浮球常驻',
+        en: 'Android App & Mobile Console · Smart LAN vs Cloudflare Tunnel routing with floating ball',
       },
       settings: {
-        file: (dark, en) => `./screenshots/screenshot-settings${dark ? '-dark' : ''}${en ? '-en' : ''}.jpg`,
-        zh: '外观与系统设置 · 多主题配色、字体预设、看板娘与桌面增强一键配置',
-        en: 'Settings & Appearance · Multi-theme palettes, font presets, mascots, and desktop controls',
+        zh: '实时外观控制台 · 在预览窗里点击同样直接切换整个网页的主题、字体与左下角看板娘',
+        en: 'Live Appearance · Controls inside this preview transform this entire page & mascot live',
       },
     }
 
+    for (const tab of document.querySelectorAll('[data-shot]')) {
+      tab.addEventListener('click', () => {
+        activeShot = tab.dataset.shot
+        for (const other of document.querySelectorAll('[data-shot]')) {
+          const on = other === tab
+          other.classList.toggle('is-active', on)
+          other.setAttribute('aria-selected', String(on))
+        }
+        for (const panel of document.querySelectorAll('[data-panel]')) {
+          panel.classList.toggle('is-active', panel.dataset.panel === activeShot)
+        }
+        const cap = document.getElementById('shotCaption')
+        if (cap && SHOT_CAPTIONS[activeShot]) cap.textContent = SHOT_CAPTIONS[activeShot][lang]
+      })
+    }
+
+    // Panel 1 可点击启停容器
+    const MOCK_PORTS = { work: ':3001', wsl: ':3810', lab: ':3002' }
+    function updateMockRunningBadge() {
+      const count = document.querySelectorAll('#mockLaunchList .mock-launch-row.is-running').length
+      const badge = document.getElementById('mockRunningCount')
+      if (badge) badge.textContent = lang === 'en' ? `${count} containers live` : `${count} 个容器运行中`
+    }
+    for (const btn of document.querySelectorAll('[data-toggle-run]')) {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.toggleRun
+        const row = btn.closest('.mock-launch-row')
+        const running = row.classList.toggle('is-running')
+        const portTag = row.querySelector('.mock-port-tag')
+        if (portTag) portTag.textContent = running ? MOCK_PORTS[id] : (lang === 'en' ? 'Idle' : '待机')
+        btn.innerHTML = running
+          ? '<svg viewBox="0 0 24 24"><rect x="6.5" y="6.5" width="11" height="11" rx="2"/></svg>'
+          : '<svg viewBox="0 0 24 24"><path d="M7.5 5.5v13l11-6.5z"/></svg>'
+        const toast = document.getElementById('mockHomeToast')?.querySelector('span')
+        if (toast) {
+          toast.textContent = running
+            ? (lang === 'en' ? `Started container on ${MOCK_PORTS[id]}` : `已并行拉起独立容器 ${MOCK_PORTS[id]}`)
+            : (lang === 'en' ? 'Container stopped cleanly' : '已安全停止容器，数据目录完好保留')
+        }
+        updateMockRunningBadge()
+      })
+    }
+
+    // Panel 3 市场筛选与开关
+    for (const btn of document.querySelectorAll('[data-market-cat]')) {
+      btn.addEventListener('click', () => {
+        const cat = btn.dataset.marketCat
+        for (const o of document.querySelectorAll('[data-market-cat]')) o.classList.toggle('is-active', o === btn)
+        for (const card of document.querySelectorAll('#mockPluginGrid .mock-plugin-card')) {
+          card.hidden = cat !== 'all' && card.dataset.pcat !== cat
+        }
+      })
+    }
+    for (const btn of document.querySelectorAll('.mock-toggle-btn')) {
+      btn.addEventListener('click', () => {
+        const on = btn.classList.toggle('is-on')
+        btn.textContent = on ? (lang === 'en' ? 'Enabled' : '已启用') : (lang === 'en' ? '+ Install' : '+ 安装')
+      })
+    }
+    for (const sw of document.querySelectorAll('[data-demo-switch]')) {
+      sw.addEventListener('click', () => sw.classList.toggle('is-on'))
+    }
+
+    // ---- 5. 核心特色区：「容器 = 实例 + 数据」实时组合演练器 ----
+    const ARCH_INSTANCES = {
+      web023: { label: 'DSH Web v0.2.3', env: { zh: '本机 · 12 插件 · 4 MCP', en: 'Local · 12 Plugins · 4 MCP' }, portBase: 3001 },
+      web022: { label: 'DSH Web v0.2.2', env: { zh: '本机 · 稳定对照版', en: 'Local · Stable LTS' }, portBase: 3012 },
+      wslbot: { label: 'ds-bot · WSL Ubuntu', env: { zh: 'WSL · 9 技能 · Linux', en: 'WSL · 9 Skills · Linux' }, portBase: 3810 },
+    }
+    const ARCH_DATA = {
+      work: { name: { zh: '工作区数据', en: 'Work Data' }, path: '~/.dsh-work', sessions: { zh: '48 条会话 · 工作密钥', en: '48 sessions · Work keys' }, offset: 0 },
+      lab: { name: { zh: '实验沙箱', en: 'Lab Sandbox' }, path: '~/.dsh-lab', sessions: { zh: '19 条会话 · 可清空', en: '19 sessions · Disposable' }, offset: 1 },
+      sync: { name: { zh: '同步快照', en: 'Synced Pack' }, path: 'team-env.dspack', sessions: { zh: '跨机加密复现包', en: 'Cross-machine snapshot' }, offset: 2 },
+    }
+    let archInstKey = 'web023'
+    let archDataKey = 'work'
+    let runningContainers = [
+      { key: 'web023+work', title: { zh: '工作主力容器', en: 'Work Primary' }, formula: 'v0.2.3 + ~/.dsh-work', port: ':3001' },
+      { key: 'wslbot+lab', title: { zh: 'WSL 实验容器', en: 'WSL Sandbox' }, formula: 'ds-bot + ~/.dsh-lab', port: ':3811' },
+    ]
+
+    function renderArchCombinator() {
+      const inst = ARCH_INSTANCES[archInstKey]
+      const data = ARCH_DATA[archDataKey]
+      const port = `:${inst.portBase + data.offset}`
+      const titleEl = document.getElementById('archResultTitle')
+      const specsEl = document.getElementById('archResultSpecs')
+      if (titleEl) {
+        titleEl.textContent = lang === 'en'
+          ? `${inst.label.split(' ')[0]} × ${data.name.en}`
+          : `${data.name.zh} × ${inst.label.replace('DSH ', '')}`
+      }
+      if (specsEl) {
+        specsEl.innerHTML = `
+          <div class="arch-spec-row"><span>${lang === 'en' ? 'Instance Engine' : '绑定实例'}</span><code>${inst.label}</code></div>
+          <div class="arch-spec-row"><span>${lang === 'en' ? 'Data Directory' : '挂载数据目录'}</span><code>${data.path}</code></div>
+          <div class="arch-spec-row"><span>${lang === 'en' ? 'Isolated Port' : '独立运行端口'}</span><code>127.0.0.1${port}</code></div>
+          <div class="arch-spec-row"><span>${lang === 'en' ? 'Sandbox Scope' : '隔离边界'}</span><code>${inst.env[lang]}</code></div>
+        `
+      }
+      renderArchDock()
+    }
+
+    function renderArchDock() {
+      const list = document.getElementById('archDockList')
+      const cnt = document.getElementById('archDockCount')
+      if (cnt) cnt.textContent = lang === 'en' ? `${runningContainers.length} running` : `${runningContainers.length} 个运行中`
+      if (!list) return
+      list.innerHTML = runningContainers.map((c, idx) => `
+        <span class="arch-running-pill">
+          <i></i>
+          <b>${typeof c.title === 'string' ? c.title : c.title[lang]}</b>
+          <code>${c.formula} · ${c.port}</code>
+          <button type="button" data-stop-arch="${idx}" aria-label="停止容器">×</button>
+        </span>
+      `).join('')
+      for (const b of list.querySelectorAll('[data-stop-arch]')) {
+        b.addEventListener('click', () => {
+          runningContainers.splice(Number(b.dataset.stopArch), 1)
+          renderArchDock()
+        })
+      }
+    }
+
+    for (const btn of document.querySelectorAll('[data-arch-instance]')) {
+      btn.addEventListener('click', () => {
+        archInstKey = btn.dataset.archInstance
+        for (const o of document.querySelectorAll('[data-arch-instance]')) o.classList.toggle('is-active', o === btn)
+        renderArchCombinator()
+      })
+    }
+    for (const btn of document.querySelectorAll('[data-arch-data]')) {
+      btn.addEventListener('click', () => {
+        archDataKey = btn.dataset.archData
+        for (const o of document.querySelectorAll('[data-arch-data]')) o.classList.toggle('is-active', o === btn)
+        renderArchCombinator()
+      })
+    }
+    document.getElementById('archLaunchBtn')?.addEventListener('click', () => {
+      const inst = ARCH_INSTANCES[archInstKey]
+      const data = ARCH_DATA[archDataKey]
+      const key = `${archInstKey}+${archDataKey}`
+      const port = `:${inst.portBase + data.offset}`
+      if (!runningContainers.some((c) => c.key === key)) {
+        runningContainers.push({
+          key,
+          title: {
+            zh: `${data.name.zh}容器`,
+            en: `${data.name.en} Container`,
+          },
+          formula: `${inst.label.replace('DSH Web ', '')} + ${data.path}`,
+          port,
+        })
+        renderArchDock()
+      }
+    })
+
+    // ---- 6. 远端互联演示 ----
     const DEMO_DEVICES = {
       local: {
         latency: { zh: '本机直连 · 1ms', en: 'Local · 1ms' },
-        footer: { zh: '可一键把本机实例导出或直接推送到 WSL / SSH 远端设备', en: 'Export or push any local environment directly to WSL / SSH remotes' },
+        footer: { zh: '可一键把本机容器导出或直接推送到 WSL / SSH 远端设备', en: 'Export or push any local container directly to WSL / SSH remotes' },
         items: [
-          { name: 'DSH-X', sub: '0.2.3 · web · ~/.dsh', tag: { zh: '运行中', en: 'Running' }, green: true, extra: { zh: '12 插件', en: '12 plugins' } },
-          { name: 'ds-bot', sub: '0.2.3 · dsbot · ~/.dsh-bot', tag: { zh: '运行中', en: 'Running' }, green: true, extra: { zh: '6 MCP', en: '6 MCP' } },
-          { name: 'Research Lab', sub: '0.2.3 · research · D:\\dsh-lab', tag: { zh: '就绪', en: 'Ready' }, green: false, extra: { zh: '8 技能', en: '8 skills' } },
+          { name: 'DSH-X · 工作主力', sub: 'v0.2.3 + ~/.dsh-work', tag: { zh: '运行中', en: 'Running' }, green: true, extra: { zh: '12 插件', en: '12 plugins' } },
+          { name: 'ds-bot · 自动化', sub: 'v0.2.3 + ~/.dsh-bot', tag: { zh: '运行中', en: 'Running' }, green: true, extra: { zh: '6 MCP', en: '6 MCP' } },
+          { name: 'Research Lab', sub: 'v0.2.2 + D:\\dsh-lab', tag: { zh: '就绪', en: 'Ready' }, green: false, extra: { zh: '8 技能', en: '8 skills' } },
         ],
       },
       wsl: {
         latency: { zh: 'WSL 隧道在线 · 4ms', en: 'WSL Online · 4ms' },
-        footer: { zh: '已切换到 WSL · Ubuntu 作用域，新建/编辑实例与会话清理实时同步到远端', en: 'Scoped to WSL · Ubuntu — creating instances & cleaning sessions operate directly on WSL' },
+        footer: { zh: '已切换到 WSL · Ubuntu 作用域，新建容器与会话清理实时同步到远端', en: 'Scoped to WSL · Ubuntu — container creation & session cleanup operate live on WSL' },
         items: [
-          { name: 'Ubuntu Dev', sub: '0.2.3 · web · wsl://Ubuntu/~/.dsh', tag: { zh: '核心运行中', en: 'Core Live' }, green: true, extra: { zh: '9 插件', en: '9 plugins' } },
-          { name: 'CI Sandbox', sub: '0.2.2 · headless · wsl://Ubuntu/~/.dsh-ci', tag: { zh: '待机', en: 'Standby' }, green: false, extra: { zh: '14 会话', en: '14 sessions' } },
+          { name: 'Ubuntu Dev', sub: 'v0.2.3 + wsl://Ubuntu/~/.dsh', tag: { zh: '核心运行中', en: 'Core Live' }, green: true, extra: { zh: '9 插件', en: '9 plugins' } },
+          { name: 'CI Sandbox', sub: 'v0.2.2 + wsl://Ubuntu/~/.dsh-ci', tag: { zh: '待机', en: 'Standby' }, green: false, extra: { zh: '14 会话', en: '14 sessions' } },
         ],
       },
       ssh: {
         latency: { zh: 'SSH 已连接 · 18ms', en: 'SSH Connected · 18ms' },
-        footer: { zh: '已切换到 SSH 生产主机作用域，支持从远端拉取 .dspack 到本机复现', en: 'Scoped to SSH host — pull remote .dspack environments locally in one click' },
+        footer: { zh: '已切换到 SSH 生产主机作用域，支持从远端拉取 .dspack 到本机复现', en: 'Scoped to SSH host — pull remote .dspack containers locally in one click' },
         items: [
-          { name: 'Prod Agent', sub: '0.2.3 · web · root@10.0.0.8:22', tag: { zh: '运行中', en: 'Running' }, green: true, extra: { zh: '自动守护', en: 'Guarded' } },
-          { name: 'Nightly Worker', sub: '0.2.3 · acp · root@10.0.0.8:22', tag: { zh: '运行中', en: 'Running' }, green: true, extra: { zh: '32 会话', en: '32 sessions' } },
+          { name: 'Prod Agent', sub: 'v0.2.3 + root@10.0.0.8:22', tag: { zh: '运行中', en: 'Running' }, green: true, extra: { zh: '自动守护', en: 'Guarded' } },
+          { name: 'Nightly Worker', sub: 'v0.2.3 + root@10.0.0.8:22', tag: { zh: '运行中', en: 'Running' }, green: true, extra: { zh: '32 会话', en: '32 sessions' } },
         ],
       },
-    }
-
-    const PG_THEMES = {
-      ocean: { bg: 'radial-gradient(ellipse at 25% 12%, #f1fbff, #d4e8fb)', card: 'rgba(255,255,255,.94)', text: '#17243b', line: 'rgba(56,100,245,.12)', accent: '#3864f5', soft: 'rgba(56,100,245,.11)', playInk: '#ffffff' },
-      sand: { bg: 'radial-gradient(ellipse at 25% 12%, #fbf6ec, #ede1cb)', card: 'rgba(255,252,246,.95)', text: '#2e2418', line: 'rgba(180,83,9,.14)', accent: '#b45309', soft: 'rgba(180,83,9,.11)', playInk: '#ffffff' },
-      forest: { bg: 'radial-gradient(ellipse at 25% 12%, #132820, #0a1511)', card: 'rgba(20,38,31,.94)', text: '#e7f5ee', line: 'rgba(52,211,153,.16)', accent: '#10b981', soft: 'rgba(16,185,129,.15)', playInk: '#062016' },
-      obsidian: { bg: 'radial-gradient(ellipse at 25% 12%, #242733, #13151c)', card: 'rgba(28,31,41,.94)', text: '#f3f4f8', line: 'rgba(255,255,255,.1)', accent: '#638cff', soft: 'rgba(99,140,255,.16)', playInk: '#ffffff' },
-      sakura: { bg: 'radial-gradient(ellipse at 25% 12%, #fff3f8, #f7dbe8)', card: 'rgba(255,255,255,.94)', text: '#351c29', line: 'rgba(219,39,119,.13)', accent: '#db2777', soft: 'rgba(219,39,119,.1)', playInk: '#ffffff' },
-      mono: { bg: 'radial-gradient(ellipse at 25% 12%, #fafafa, #e5e7eb)', card: 'rgba(255,255,255,.96)', text: '#111318', line: 'rgba(17,19,24,.1)', accent: '#18181b', soft: 'rgba(24,24,27,.08)', playInk: '#ffffff' },
-    }
-
-    function t(key, vars = {}) {
-      let text = STRINGS[key][lang]
-      for (const [name, value] of Object.entries(vars)) text = text.replace(`{${name}}`, value)
-      return text
-    }
-
-    function fmtStars(n) {
-      if (n >= 1000) return (n / 1000).toFixed(1).replace(/\.0$/, '') + 'K'
-      return String(n)
-    }
-
-    function renderStars() {
-      if (starCount === null) return
-      document.getElementById('star-count').textContent = fmtStars(starCount)
-      document.getElementById('gh').setAttribute('aria-label', t('starsLabel', { n: starCount.toLocaleString() }))
-      document.getElementById('stars').title = starCount.toLocaleString() + ' GitHub stars'
-    }
-
-    function renderDownloads() {
-      const chip = document.getElementById('dlCount')
-      if (downloadCount === null || !chip) return
-      document.getElementById('dlText').innerHTML = t('downloads', { n: downloadCount.toLocaleString() })
-      chip.hidden = false
-    }
-
-    function paintShowcase() {
-      const dark = document.documentElement.dataset.colorScheme === 'dark'
-      const en = lang === 'en'
-      const meta = SHOT_META[activeShot] || SHOT_META.home
-      const shot = document.getElementById('productShot')
-      const cap = document.getElementById('shotCaption')
-      if (shot) {
-        shot.src = meta.file(dark, en)
-        shot.alt = en ? meta.en : meta.zh
-      }
-      if (cap) cap.textContent = en ? meta.en : meta.zh
     }
 
     function renderRemoteDemo() {
@@ -779,55 +1523,6 @@
       `).join('')
     }
 
-    function updateThemeLabel() {
-      const dark = document.documentElement.dataset.colorScheme === 'dark'
-      const label = dark
-        ? (lang === 'en' ? 'Switch to light mode' : '切换到浅色模式')
-        : (lang === 'en' ? 'Switch to dark mode' : '切换到深色模式')
-      const button = document.getElementById('theme')
-      button.setAttribute('aria-label', label)
-      button.title = label
-      paintShowcase()
-    }
-
-    function applyLang(next) {
-      lang = next === 'en' ? 'en' : 'zh'
-      localStorage.setItem(LANG_KEY, lang)
-      for (const el of document.querySelectorAll('[data-zh]')) {
-        el.textContent = (lang === 'en' ? el.dataset.en : el.dataset.zh) || el.dataset.zh
-      }
-      document.documentElement.lang = lang === 'en' ? 'en' : 'zh-CN'
-      document.title = t('title')
-      document.getElementById('lang-label').textContent = lang === 'en' ? '简体中文' : 'EN'
-      updateThemeLabel()
-      renderStars()
-      renderDownloads()
-      renderRemoteDemo()
-      paintLinks()
-    }
-
-    document.getElementById('lang').onclick = () => applyLang(lang === 'en' ? 'zh' : 'en')
-    document.getElementById('theme').onclick = () => {
-      const next = document.documentElement.dataset.colorScheme === 'dark' ? 'light' : 'dark'
-      document.documentElement.dataset.colorScheme = next
-      localStorage.setItem(THEME_KEY, next)
-      updateThemeLabel()
-    }
-
-    // 实拍场景切换
-    for (const tab of document.querySelectorAll('[data-shot]')) {
-      tab.addEventListener('click', () => {
-        activeShot = tab.dataset.shot
-        for (const other of document.querySelectorAll('[data-shot]')) {
-          const on = other === tab
-          other.classList.toggle('is-active', on)
-          other.setAttribute('aria-selected', String(on))
-        }
-        paintShowcase()
-      })
-    }
-
-    // 互联互通设备作用域演示切换
     for (const pill of document.querySelectorAll('[data-demo-device]')) {
       pill.addEventListener('click', () => {
         activeDemoDevice = pill.dataset.demoDevice
@@ -838,39 +1533,59 @@
       })
     }
 
-    // 外观与看板娘交互式演练场
-    function selectPlaygroundMascot(id) {
-      const img = document.getElementById('pgMascotImg')
-      if (img) img.src = `./mascot/preview-${id}.png`
-      for (const btn of document.querySelectorAll('[data-pg-mascot]')) {
-        btn.classList.toggle('is-active', btn.dataset.pgMascot === id)
+    // ---- 7. 中英文切换 ----
+    const STRINGS = {
+      title: {
+        zh: 'DSH-X — DeepSeek Harness 多实例启动器',
+        en: 'DSH-X — Composable Multi-Instance DeepSeek Harness Launcher',
+      },
+      downloads: { zh: '已有 <b>{n}</b> 次下载', en: '<b>{n}</b> downloads' },
+      starsLabel: { zh: 'GitHub 仓库，{n} stars', en: 'GitHub repository, {n} stars' },
+      copied: { zh: '已复制', en: 'Copied' },
+      copyPkg: { zh: '复制包名', en: 'Copy' },
+    }
+    function tr(key, vars = {}) {
+      let text = STRINGS[key]?.[lang] ?? key
+      for (const [name, value] of Object.entries(vars)) text = text.replace(`{${name}}`, value)
+      return text
+    }
+    function fmtStars(n) {
+      if (n >= 1000) return (n / 1000).toFixed(1).replace(/\.0$/, '') + 'K'
+      return String(n)
+    }
+    function renderStars() {
+      if (starCount === null) return
+      document.getElementById('star-count').textContent = fmtStars(starCount)
+      document.getElementById('gh').setAttribute('aria-label', tr('starsLabel', { n: starCount.toLocaleString() }))
+      document.getElementById('stars').title = starCount.toLocaleString() + ' GitHub stars'
+    }
+    function renderDownloads() {
+      const chip = document.getElementById('dlCount')
+      if (downloadCount === null || !chip) return
+      document.getElementById('dlText').innerHTML = tr('downloads', { n: downloadCount.toLocaleString() })
+      chip.hidden = false
+    }
+
+    function applyLang(next) {
+      lang = next === 'en' ? 'en' : 'zh'
+      localStorage.setItem(LANG_KEY, lang)
+      for (const el of document.querySelectorAll('[data-zh]')) {
+        el.textContent = (lang === 'en' ? el.dataset.en : el.dataset.zh) || el.dataset.zh
       }
+      rootEl.lang = lang === 'en' ? 'en' : 'zh-CN'
+      document.title = tr('title')
+      document.getElementById('lang-label').textContent = lang === 'en' ? '简体中文' : 'EN'
+      const cap = document.getElementById('shotCaption')
+      if (cap && SHOT_CAPTIONS[activeShot]) cap.textContent = SHOT_CAPTIONS[activeShot][lang]
+      updateMockRunningBadge()
+      syncAppearanceUI()
+      renderStars()
+      renderDownloads()
+      renderArchCombinator()
+      renderRemoteDemo()
+      paintLinks()
     }
-    function selectPlaygroundTheme(id) {
-      const palette = PG_THEMES[id] || PG_THEMES.ocean
-      const stage = document.getElementById('playgroundStage')
-      if (stage) {
-        stage.style.setProperty('--pg-bg', palette.bg)
-        stage.style.setProperty('--pg-card', palette.card)
-        stage.style.setProperty('--pg-text', palette.text)
-        stage.style.setProperty('--pg-line', palette.line)
-        stage.style.setProperty('--pg-accent', palette.accent)
-        stage.style.setProperty('--pg-soft', palette.soft)
-        stage.style.setProperty('--pg-play-ink', palette.playInk)
-      }
-      for (const btn of document.querySelectorAll('[data-pg-theme]')) {
-        btn.classList.toggle('is-active', btn.dataset.pgTheme === id)
-      }
-    }
-    for (const btn of document.querySelectorAll('[data-pg-mascot]')) {
-      btn.addEventListener('click', () => selectPlaygroundMascot(btn.dataset.pgMascot))
-    }
-    for (const btn of document.querySelectorAll('[data-pg-theme]')) {
-      btn.addEventListener('click', () => selectPlaygroundTheme(btn.dataset.pgTheme))
-    }
-    for (const orbitLink of document.querySelectorAll('[data-pick-mascot]')) {
-      orbitLink.addEventListener('click', () => selectPlaygroundMascot(orbitLink.dataset.pickMascot))
-    }
+    document.getElementById('lang').onclick = () => applyLang(lang === 'en' ? 'zh' : 'en')
 
     // 复制核心包名
     const copyBtn = document.getElementById('copyCorePkg')
@@ -880,13 +1595,13 @@
         const label = copyBtn.querySelector('span')
         navigator.clipboard?.writeText(text).catch(() => {})
         if (label) {
-          label.textContent = t('copied')
-          setTimeout(() => { label.textContent = t('copyPkg') }, 1400)
+          label.textContent = tr('copied')
+          setTimeout(() => { label.textContent = tr('copyPkg') }, 1400)
         }
       })
     }
 
-    // ---- GitHub Stars 与全平台资产自动匹配 ----
+    // ---- 8. GitHub Stars 与全平台资产自动匹配（保持 test/linux-arm64-release.test.mjs 契约） ----
     fetch('https://api.github.com/repos/yyh-001/DSH-X')
       .then((r) => r.ok ? r.json() : null)
       .then((repo) => {
@@ -899,7 +1614,6 @@
     const INSTALLER = /^DSH-X-.*\.(?:exe|dmg|AppImage|deb|apk)$|^DSH-Setup(?:-.*)?\.exe$/
     const RELEASES_PAGE = 'https://github.com/yyh-001/DSH-X/releases/latest'
 
-    // Android UA 带 Linux 字样，必须在 Linux 之前判定
     const guessOS = (() => {
       const p = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || ''
       const ua = navigator.userAgent || ''
@@ -911,8 +1625,6 @@
     })()
 
     const isLinuxArm64 = guessOS === 'linux' && /arm64|aarch64/i.test((navigator.platform || '') + ' ' + (navigator.userAgent || ''))
-
-    // 自动高亮当前访问平台对应的下载卡片（类似 dsbot.app 蓝框主卡）
     const activeCard = document.querySelector(`[data-os-card="${guessOS}"]`)
     if (activeCard) activeCard.classList.add('is-current')
     const activeBadge = document.querySelector(`[data-os-badge="${guessOS}"]`)
@@ -989,8 +1701,8 @@
       }
       const changelog = document.getElementById('changelogLink')
       if (changelog) changelog.href = fallback
-      const pgVer = document.getElementById('pgVersion')
-      if (pgVer && target.tag_name) pgVer.textContent = target.tag_name.replace(/^v/, '')
+      const mockVer = document.getElementById('mockVerBadge')
+      if (mockVer && target.tag_name) mockVer.textContent = target.tag_name.replace(/^v/, '')
     }
 
     for (const btn of document.querySelectorAll('[data-channel]')) {
@@ -1018,11 +1730,9 @@
         }
         const usable = list.filter((rel) => !rel.draft)
         if (!usable.length) return
-        // 纯核心正式版不含桌面安装包，优先选带桌面安装包资产的最新正式版
         const hasDesktop = (rel) => Boolean(assetOf.win(rel.assets || []) || assetOf.macArm(rel.assets || []) || assetOf.appImage(rel.assets || []))
         stableRelease = usable.find((rel) => !rel.prerelease && hasDesktop(rel)) || usable.find((rel) => !rel.prerelease) || usable[0]
         const latestPre = usable.find((rel) => rel.prerelease && hasDesktop(rel)) || usable.find((rel) => rel.prerelease) || null
-        // 只有最新预发布排在正式版之前（更新时间更晚）时才提供 RC 通道切换
         if (latestPre && stableRelease && usable.indexOf(latestPre) < usable.indexOf(stableRelease)) {
           rcRelease = latestPre
           const rcLink = document.getElementById('rcLink')
