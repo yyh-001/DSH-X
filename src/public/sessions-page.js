@@ -126,6 +126,33 @@
   addDevicePanel.appendChild(addDeviceList)
   document.body.appendChild(addDevicePanel)
 
+  // 按连接筛选条（从远程页或实例页点「管理数据 / 查看数据」跳过来时显示，支持一键切回该设备实例或清除筛选）
+  const connFilterBar = el('div', 'sess-conn-filter-bar')
+  connFilterBar.id = 'sessConnFilterBar'
+  connFilterBar.hidden = true
+  if (dom.deviceFilterBar?.parentElement && typeof dom.deviceFilterBar.parentElement.insertBefore === 'function') {
+    dom.deviceFilterBar.parentElement.insertBefore(connFilterBar, dom.deviceFilterBar.nextSibling)
+  } else if (dom.overview) {
+    dom.overview.appendChild(connFilterBar)
+  }
+  dom.connFilterBar = connFilterBar
+
+  // 远端目录详情头部的「管理该设备实例」快捷按钮，在数据与实例页之间双向无缝跳转
+  const detailActionsHost = dom.detailView?.querySelector?.('.pack-detail-top .pack-detail-actions')
+  const detailManageEnvsBtn = el('button', 'ghost sess-top-btn sess-manage-envs-btn')
+  detailManageEnvsBtn.id = 'sessDetailManageEnvs'
+  detailManageEnvsBtn.type = 'button'
+  detailManageEnvsBtn.hidden = true
+  detailManageEnvsBtn.append(icon('package'), el('span', '', tr('管理该设备实例')))
+  if (detailActionsHost) {
+    if (typeof detailActionsHost.insertBefore === 'function' && detailActionsHost.firstChild) {
+      detailActionsHost.insertBefore(detailManageEnvsBtn, detailActionsHost.firstChild)
+    } else {
+      detailActionsHost.appendChild(detailManageEnvsBtn)
+    }
+  }
+  dom.detailManageEnvs = detailManageEnvsBtn
+
   const ADD_REMOTE_DEVICE_VAL = '__add_remote_device__'
   const MANAGE_REMOTE_DEVICE_VAL = '__manage_remote_device__'
 
@@ -134,6 +161,7 @@
     loaded: false,
     data: null, // { homes, workspaces, sessions, summary, scannedAt }
     deviceFilter: 'all', // 'all' | 'local' | 'wsl' | 'ssh'
+    connectionFilter: '', // 非空时仅展示该远端连接名下的用户目录
     activeHome: '', // '' = 一级卡片总览；非空 = 钻入该用户目录详情
     detailTab: 'sessions', // 'sessions' | 'analytics'
     view: 'all', // 'all' | 'archived' | 'workspaces'
@@ -348,6 +376,29 @@
 
   function isRemoteHome(h) {
     return homeKind(h) !== 'local'
+  }
+
+  function connectionIdForHome(h) {
+    if (!h || !isRemoteHome(h)) return ''
+    if (h.connectionId) return String(h.connectionId)
+    if (typeof connectionForHomeKey === 'function') {
+      const conn = connectionForHomeKey(h.home)
+      if (conn?.id) return conn.id
+    }
+    const raw = String(h.home || '')
+    if (raw.startsWith('ssh://')) {
+      const rest = raw.slice('ssh://'.length)
+      const slash = rest.indexOf('/')
+      if (slash > 0) return rest.slice(0, slash)
+    }
+    return ''
+  }
+
+  function connectionByIdSafe(id) {
+    if (!id) return null
+    if (typeof connectionById === 'function') return connectionById(id)
+    const list = typeof connectionsList === 'function' ? connectionsList() : []
+    return list.find((c) => c.id === id) || null
   }
 
   function homeDisplayPath(h) {
@@ -697,6 +748,11 @@
     const items = []
     if (!remote) {
       items.push(`<button class="ghost" type="button" data-home-open="${escHtml(h.home)}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-folder"/></svg><span>${escHtml(tr('打开目录'))}</span></button>`)
+    } else {
+      const connId = connectionIdForHome(h)
+      if (connId) {
+        items.push(`<button class="ghost" type="button" data-home-manage-envs="${escHtml(connId)}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-package"/></svg><span>${escHtml(tr('管理该设备实例'))}</span></button>`)
+      }
     }
     items.push(`<button class="ghost" type="button" data-home-rename="${escHtml(h.home)}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-pencil"/></svg><span>${escHtml(tr('重命名'))}</span></button>`)
     items.push(`<button class="ghost" type="button" data-home-analytics="${escHtml(h.home)}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-sliders-horizontal"/></svg><span>${escHtml(tr('数据分析'))}</span></button>`)
@@ -767,6 +823,36 @@
     }
   }
 
+  function paintConnFilterBar() {
+    if (!dom.connFilterBar) return
+    const connId = state.connectionFilter
+    if (!connId) {
+      dom.connFilterBar.hidden = true
+      dom.connFilterBar.textContent = ''
+      return
+    }
+    const conn = connectionByIdSafe(connId)
+    const connName = conn?.name || conn?.wslDistro || conn?.host || connId
+    const iconName = conn?.kind === 'wsl' ? 'box' : 'globe'
+    dom.connFilterBar.hidden = false
+    dom.connFilterBar.textContent = ''
+    const left = el('div', 'sess-conn-filter-label')
+    left.append(icon(iconName), el('span', '', tr('当前筛选设备：{name}', { name: connName })))
+    const actions = el('div', 'sess-conn-filter-actions')
+    const manageBtn = el('button', 'ghost sess-action-btn')
+    manageBtn.type = 'button'
+    manageBtn.append(icon('package'), el('span', '', tr('管理该设备实例')))
+    manageBtn.onclick = () => { void globalThis.openEnvironmentsForConnection?.(connId) }
+    const clearBtn = el('button', 'ghost sess-action-btn', tr('清除筛选'))
+    clearBtn.type = 'button'
+    clearBtn.onclick = () => {
+      state.connectionFilter = ''
+      paintOverview()
+    }
+    actions.append(manageBtn, clearBtn)
+    dom.connFilterBar.append(left, actions)
+  }
+
   function paintOverview() {
     if (dom.refreshBtn) dom.refreshBtn.disabled = state.loading
     if (dom.addHomeBtn) dom.addHomeBtn.disabled = state.loading || state.busy
@@ -774,6 +860,7 @@
 
     const homes = state.data?.homes || []
     updateDeviceFilterBar(homes)
+    paintConnFilterBar()
 
     if (state.loading && !state.loaded) {
       dom.homeGrid.textContent = ''
@@ -781,18 +868,23 @@
       return
     }
 
-    const visible = state.deviceFilter === 'all'
+    let visible = state.deviceFilter === 'all'
       ? homes
       : homes.filter((h) => homeKind(h) === state.deviceFilter)
+    if (state.connectionFilter) {
+      visible = visible.filter((h) => connectionIdForHome(h) === state.connectionFilter)
+    }
 
     if (!visible.length) {
       dom.homeGrid.textContent = ''
       if (dom.overviewHint) {
-        dom.overviewHint.textContent = state.deviceFilter === 'wsl'
-          ? tr('还没有登记 WSL 用户目录，点右上角「添加目录」并选择 WSL 设备。')
-          : state.deviceFilter === 'ssh'
-            ? tr('还没有登记 SSH 远端用户目录，点右上角「添加目录」并选择 SSH 设备。')
-            : tr('还没有已登记的用户目录，点右上角「添加目录」登记一个数据卷。')
+        dom.overviewHint.textContent = state.connectionFilter
+          ? tr('该远程设备还没有登记用户目录，点右上角「添加目录」即可添加。')
+          : state.deviceFilter === 'wsl'
+            ? tr('还没有登记 WSL 用户目录，点右上角「添加目录」并选择 WSL 设备。')
+            : state.deviceFilter === 'ssh'
+              ? tr('还没有登记 SSH 远端用户目录，点右上角「添加目录」并选择 SSH 设备。')
+              : tr('还没有已登记的用户目录，点右上角「添加目录」登记一个数据卷。')
       }
       return
     }
@@ -830,6 +922,9 @@
     dom.homeGrid.querySelectorAll('[data-home-open]').forEach((btn) => {
       btn.onclick = () => fromMenu(btn, () => openHomeFolder(btn.dataset.homeOpen))
     })
+    dom.homeGrid.querySelectorAll('[data-home-manage-envs]').forEach((btn) => {
+      btn.onclick = () => fromMenu(btn, () => { void globalThis.openEnvironmentsForConnection?.(btn.dataset.homeManageEnvs) })
+    })
     dom.homeGrid.querySelectorAll('[data-home-rename]').forEach((btn) => {
       btn.onclick = () => fromMenu(btn, () => openRenameDialog(homeOf(btn.dataset.homeRename)))
     })
@@ -859,6 +954,14 @@
       dom.detailPath.title = subText
     }
     if (dom.detailOpen) dom.detailOpen.hidden = remote
+    if (dom.detailManageEnvs) {
+      const connId = remote ? connectionIdForHome(h) : ''
+      dom.detailManageEnvs.hidden = !remote || !connId
+      dom.detailManageEnvs.dataset.connectionId = connId
+      const span = dom.detailManageEnvs.querySelector('span')
+      if (span) span.textContent = tr('管理该设备实例')
+      dom.detailManageEnvs.title = tr('管理该设备实例')
+    }
     if (dom.detailRefresh) dom.detailRefresh.disabled = state.loading || Boolean(remoteState?.loading) || state.statsLoadingHome === h.home
     if (dom.detailStop) {
       dom.detailStop.hidden = !h.running
@@ -1372,10 +1475,12 @@
       tr('打开实例'),
       () => openSessionInstance(s),
       {
-        disabled: s.archived || remote,
-        titleText: remote
-          ? tr('远端会话请在首页对应启动项打开')
-          : (s.archived ? tr('已归档会话不能直接打开，请先取消归档') : tr('聚焦或启动对应实例并复制 Session ID')),
+        disabled: s.archived,
+        titleText: s.archived
+          ? tr('已归档会话不能直接打开，请先取消归档')
+          : (remote
+            ? tr('聚焦或启动远端实例并复制 Session ID')
+            : tr('聚焦或启动对应实例并复制 Session ID')),
       },
     ))
 
@@ -1655,10 +1760,12 @@
       dom.addHomeError.hidden = true
       dom.addHomeError.textContent = ''
     }
-    // 按当前筛选标签预选合理设备：在 WSL / SSH 标签下有对应连接时默认选中第一个
+    // 按当前筛选连接或设备标签预选合理设备：若已按具体连接筛选，直接预选该连接
     const connections = typeof connectionsList === 'function' ? connectionsList() : []
     let initialDevice = 'local'
-    if (state.deviceFilter === 'wsl' || state.deviceFilter === 'ssh') {
+    if (state.connectionFilter && connections.some((c) => c.id === state.connectionFilter)) {
+      initialDevice = `conn:${state.connectionFilter}`
+    } else if (state.deviceFilter === 'wsl' || state.deviceFilter === 'ssh') {
       const firstMatch = connections.find((c) => c.kind === state.deviceFilter)
       if (firstMatch) initialDevice = `conn:${firstMatch.id}`
     }
@@ -1856,10 +1963,10 @@
     paint()
     try {
       const copied = await copyToClipboard(s.sessionId)
-      const res = await post('/api/sessions/open', { home: s.home, sessionId: s.sessionId })
-      const baseMsg = res.mode === 'started'
-        ? tr('已启动并打开对应实例')
-        : tr('已聚焦对应运行中的实例')
+      const res = await post('/api/sessions/open', { home: s.home, sessionId: s.sessionId, archived: Boolean(s.archived) })
+      const baseMsg = res?.remote
+        ? (res.mode === 'started' ? tr('已启动并打开远端实例') : tr('已聚焦运行中的远端实例'))
+        : (res?.mode === 'started' ? tr('已启动并打开对应实例') : tr('已聚焦对应运行中的实例'))
       showNotice(copied ? tr('{base}，Session ID 已复制便于快速定位。', { base: baseMsg }) : baseMsg, 'ok')
     } catch (error) {
       showNotice(error.message || String(error), 'error')
@@ -2191,6 +2298,7 @@
     if (!btn) return
     const next = btn.dataset.deviceFilter
     if (!['all', 'local', 'wsl', 'ssh'].includes(next)) return
+    state.connectionFilter = ''
     state.deviceFilter = next
     paintOverview()
   })
@@ -2250,6 +2358,14 @@
 
   dom.detailBack?.addEventListener('click', closeHome)
   dom.detailOpen?.addEventListener('click', () => { if (state.activeHome) void openHomeFolder(state.activeHome) })
+  dom.detailManageEnvs?.addEventListener('click', () => {
+    const connId = dom.detailManageEnvs.dataset.connectionId || connectionIdForHome(currentHomeObj())
+    if (!connId) {
+      showNotice(tr('未找到该设备对应的远程连接'), 'error')
+      return
+    }
+    void globalThis.openEnvironmentsForConnection?.(connId)
+  })
   dom.detailRename?.addEventListener('click', () => { const h = currentHomeObj(); if (h) openRenameDialog(h) })
   dom.detailRefresh?.addEventListener('click', async () => {
     showNotice('')
@@ -2334,9 +2450,33 @@
   initUiSelects()
   syncFilterOptions()
 
+  async function openSessionsForConnection(connectionId = '') {
+    const connId = connectionId && connectionId !== 'local' ? String(connectionId) : ''
+    const conn = connId ? connectionByIdSafe(connId) : null
+    state.connectionFilter = connId
+    state.deviceFilter = conn?.kind === 'wsl' || conn?.kind === 'ssh' ? conn.kind : 'all'
+    state.activeHome = ''
+    state.selected.clear()
+    showOverviewNotice('')
+    const alreadyOnSessions = paneEl.classList?.contains?.('active')
+      || (typeof currentPane !== 'undefined' && currentPane === 'sessions')
+    if (!alreadyOnSessions && typeof showPane === 'function') {
+      await showPane('sessions')
+    }
+    if (!state.loaded && !state.loading) await load()
+    else paint()
+  }
+  globalThis.openSessionsForConnection = openSessionsForConnection
+
   globalThis.sessionsUi = {
     load,
+    openForConnection: openSessionsForConnection,
+    getConnectionFilter: () => state.connectionFilter,
     syncDevices() {
+      if (state.connectionFilter && !connectionByIdSafe(state.connectionFilter)) {
+        state.connectionFilter = ''
+        if (!state.activeHome) paintOverview()
+      }
       if (dom.addHomeDialog && !dom.addHomeDialog.hidden) {
         paintAddDeviceOptions(state.addDeviceValue)
       }

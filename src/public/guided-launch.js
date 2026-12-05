@@ -608,6 +608,7 @@
     versionScopeState = null
     launchWslProfiles = []
     paintGuideTarget()
+    if (typeof syncLaunchRemoteEnvironment === 'function') syncLaunchRemoteEnvironment()
     fillGuidedLaunchName()
     paintLaunchIsolation()
   }
@@ -636,6 +637,7 @@
       setLaunchGuideDevice(`conn:${remote.dataset.guideConn}`)
     } else if (connection) {
       applyRemotePickerToLaunchForm(connection, '~/.dsh', launchProfile || 'web')
+      if (typeof syncLaunchRemoteEnvironment === 'function') syncLaunchRemoteEnvironment()
     }
     closeLaunchGuideDirPanel()
     if (connection && connectionRuntime[connection.id]?.status !== 'online') {
@@ -652,6 +654,7 @@
           if (status === 'online') {
             if (launchIsGuided()) reloadGuideScope()
             else applyRemotePickerToLaunchForm(connection, '~/.dsh', launchProfile || 'web')
+            if (typeof loadLaunchRemoteEnvironments === 'function') void loadLaunchRemoteEnvironments(connection.id, { force: true })
             return
           }
           if (!['preparing', 'awaiting-install'].includes(status)) return
@@ -688,6 +691,7 @@
     }
     paintGuideTarget()
     reloadGuideScope()
+    if (typeof syncLaunchRemoteEnvironment === 'function') syncLaunchRemoteEnvironment()
     fillGuidedLaunchName()
     paintLaunchIsolation()
   }
@@ -711,6 +715,7 @@
         fillGuidedLaunchName()
         paintLaunchHint()
       })
+      if (typeof loadLaunchRemoteEnvironments === 'function') void loadLaunchRemoteEnvironments(connection.id)
     }, 200)
   }
 
@@ -755,6 +760,7 @@
     // 新建（添加实例）隐藏「打开启动器时启动」，仅在编辑已有启动项时保留。
     if (typeof launchAutoLaunchEl !== 'undefined' && launchAutoLaunchEl?.parentElement) launchAutoLaunchEl.parentElement.hidden = creating
     if (typeof launchAutoLaunchGuidedEl !== 'undefined' && launchAutoLaunchGuidedEl?.parentElement) launchAutoLaunchGuidedEl.parentElement.hidden = true
+    if (typeof syncLaunchRemoteEnvironment === 'function') syncLaunchRemoteEnvironment()
     paintLaunchIsolation()
   }
 
@@ -884,6 +890,249 @@
     void refreshCopyTargetProfiles()
   }
 
+  // ---- 远端启动项的「远端实例（选填）」选择器（WSL / SSH 离线优雅降级） ----
+  const remoteLaunchEnvState = {
+    connectionId: '',
+    selectedId: '',
+    list: [],
+    loading: false,
+    loaded: false,
+    error: '',
+    seq: 0,
+  }
+  let launchRemoteEnvFieldEl = null
+  let launchRemoteEnvSelectEl = null
+  let launchRemoteEnvRefreshEl = null
+  let launchRemoteEnvHintEl = null
+  let launchRemoteEnvLabelEl = null
+
+  function remoteEnvVersionLabel(env) {
+    if (!env) return ''
+    if (env.dshVersion === 'auto') {
+      const ch = env.updateChannel || 'official'
+      const label = (typeof UPDATE_CHANNEL_NAMES === 'object' && UPDATE_CHANNEL_NAMES?.[ch]) || ch
+      return t('自动（{channel}）', { channel: t(label) })
+    }
+    return String(env.dshVersion || '')
+  }
+
+  function ensureLaunchRemoteEnvField() {
+    if (launchRemoteEnvFieldEl) return launchRemoteEnvFieldEl
+    const host = document.getElementById('launchCustomFields') || document.getElementById('launchSourceNamePanel')
+    if (!host) return null
+    const field = document.createElement('div')
+    field.className = 'home-field launch-remote-env-field'
+    field.id = 'launchRemoteEnvField'
+    field.hidden = true
+    field.innerHTML = `
+      <label for="launchRemoteEnvSelect" id="launchRemoteEnvLabel">${escapeHtml(t('远端实例（选填）'))}</label>
+      <div class="control-row launch-remote-env-row">
+        <select id="launchRemoteEnvSelect" aria-label="${escapeHtml(t('远端实例（选填）'))}"></select>
+        <button class="ghost icon-btn" id="launchRemoteEnvRefresh" type="button" title="${escapeHtml(t('重新读取'))}" aria-label="${escapeHtml(t('重新读取'))}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-refresh-cw"/></svg></button>
+      </div>
+      <p class="hint" id="launchRemoteEnvHint" hidden></p>
+    `
+    host.appendChild(field)
+    launchRemoteEnvFieldEl = field
+    launchRemoteEnvSelectEl = field.querySelector('#launchRemoteEnvSelect')
+    launchRemoteEnvRefreshEl = field.querySelector('#launchRemoteEnvRefresh')
+    launchRemoteEnvHintEl = field.querySelector('#launchRemoteEnvHint')
+    launchRemoteEnvLabelEl = field.querySelector('#launchRemoteEnvLabel')
+    if (launchRemoteEnvSelectEl) {
+      launchRemoteEnvSelectEl.onchange = () => {
+        remoteLaunchEnvState.selectedId = launchRemoteEnvSelectEl.value || ''
+      }
+    }
+    if (launchRemoteEnvRefreshEl) {
+      launchRemoteEnvRefreshEl.onclick = () => {
+        if (remoteLaunchEnvState.connectionId) {
+          void loadLaunchRemoteEnvironments(remoteLaunchEnvState.connectionId, { force: true })
+        }
+      }
+    }
+    return field
+  }
+
+  function mountLaunchRemoteEnvField(guided) {
+    const field = ensureLaunchRemoteEnvField()
+    if (!field) return
+    const targetParent = guided
+      ? document.getElementById('launchSourceNamePanel')
+      : document.getElementById('launchCustomFields')
+    if (!targetParent) return
+    const anchor = guided
+      ? document.getElementById('launchGuideTargetHint')
+      : document.getElementById('launchEnvironmentField')
+    if (anchor && anchor.parentElement === targetParent && typeof targetParent.insertBefore === 'function') {
+      if (field.previousSibling !== anchor) targetParent.insertBefore(field, anchor.nextSibling)
+    } else if (field.parentElement !== targetParent) {
+      targetParent.appendChild(field)
+    }
+  }
+
+  function paintLaunchRemoteEnvField() {
+    if (!launchRemoteEnvFieldEl) return
+    const connId = remoteLaunchEnvState.connectionId
+    if (!connId) {
+      launchRemoteEnvFieldEl.hidden = true
+      return
+    }
+    launchRemoteEnvFieldEl.hidden = false
+    if (launchRemoteEnvLabelEl) launchRemoteEnvLabelEl.textContent = t('远端实例（选填）')
+    if (launchRemoteEnvSelectEl) {
+      launchRemoteEnvSelectEl.setAttribute('aria-label', t('远端实例（选填）'))
+      const selectedId = remoteLaunchEnvState.selectedId || ''
+      const options = [`<option value="">${escapeHtml(t('不指定实例（按远端默认）'))}</option>`]
+      const list = Array.isArray(remoteLaunchEnvState.list) ? remoteLaunchEnvState.list : []
+      for (const item of list) {
+        const ver = remoteEnvVersionLabel(item)
+        const text = ver ? `${item.name || item.id} · ${ver}` : (item.name || item.id)
+        options.push(`<option value="${escapeHtml(item.id)}">${escapeHtml(text)}</option>`)
+      }
+      if (selectedId && !list.some((item) => item.id === selectedId)) {
+        options.push(`<option value="${escapeHtml(selectedId)}">${escapeHtml(t('当前远端实例（离线保留）：{id}', { id: selectedId }))}</option>`)
+      }
+      launchRemoteEnvSelectEl.innerHTML = options.join('')
+      launchRemoteEnvSelectEl.value = selectedId
+      launchRemoteEnvSelectEl.disabled = remoteLaunchEnvState.loading
+    }
+    if (launchRemoteEnvRefreshEl) {
+      launchRemoteEnvRefreshEl.disabled = remoteLaunchEnvState.loading
+      launchRemoteEnvRefreshEl.title = launchRemoteEnvRefreshEl.ariaLabel = t('重新读取')
+    }
+    if (launchRemoteEnvHintEl) {
+      let hint = ''
+      if (remoteLaunchEnvState.loading) hint = t('正在读取远端实例…')
+      else if (remoteLaunchEnvState.error) hint = remoteLaunchEnvState.error
+      else if (remoteLaunchEnvState.loaded && !remoteLaunchEnvState.list.length) hint = t('远端还没有已保存的实例')
+      launchRemoteEnvHintEl.hidden = !hint
+      launchRemoteEnvHintEl.textContent = hint
+    }
+  }
+
+  async function fetchRemoteEnvsViaHeader(connectionId) {
+    if (typeof globalThis.environmentsUi?.fetchForConnection === 'function') {
+      return globalThis.environmentsUi.fetchForConnection(connectionId)
+    }
+    if (typeof globalThis.fetch === 'function') {
+      const res = await globalThis.fetch('/api/environments', {
+        cache: 'no-store',
+        headers: { 'x-dsh-connection': connectionId },
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        const err = new Error(t(data.error || res.statusText || `HTTP ${res.status}`))
+        err.code = data.code || ''
+        throw err
+      }
+      return Array.isArray(data?.environments) ? data.environments : []
+    }
+    return []
+  }
+
+  async function loadLaunchRemoteEnvironments(connectionId, { force = false } = {}) {
+    if (!connectionId) return
+    const seq = ++remoteLaunchEnvState.seq
+    const runtime = typeof connectionRuntime !== 'undefined' && connectionRuntime ? connectionRuntime[connectionId] : null
+    if (!force && runtime && runtime.status && runtime.status !== 'online') {
+      remoteLaunchEnvState.loading = false
+      remoteLaunchEnvState.loaded = false
+      remoteLaunchEnvState.list = []
+      remoteLaunchEnvState.error = t('远端暂未在线，无法加载实例列表；仍可保存当前设置。')
+      paintLaunchRemoteEnvField()
+      return
+    }
+    remoteLaunchEnvState.loading = true
+    remoteLaunchEnvState.error = ''
+    paintLaunchRemoteEnvField()
+    try {
+      const list = await fetchRemoteEnvsViaHeader(connectionId)
+      if (seq !== remoteLaunchEnvState.seq || remoteLaunchEnvState.connectionId !== connectionId) return
+      remoteLaunchEnvState.list = Array.isArray(list) ? list : []
+      remoteLaunchEnvState.loaded = true
+      remoteLaunchEnvState.loading = false
+      remoteLaunchEnvState.error = ''
+      paintLaunchRemoteEnvField()
+    } catch (error) {
+      if (seq !== remoteLaunchEnvState.seq || remoteLaunchEnvState.connectionId !== connectionId) return
+      remoteLaunchEnvState.loading = false
+      remoteLaunchEnvState.loaded = false
+      remoteLaunchEnvState.list = []
+      const code = error?.code || ''
+      remoteLaunchEnvState.error = (code === 'remote-offline' || code === 'remote-not-prepared')
+        ? t('远端暂未在线，无法加载实例列表；仍可保存当前设置。')
+        : t('远端实例读取失败：{error}', { error: error?.message || String(error) })
+      paintLaunchRemoteEnvField()
+    }
+  }
+
+  function syncLaunchRemoteEnvironment(entry = null) {
+    const guided = typeof launchIsGuided === 'function' && launchIsGuided()
+    const isRemote = guided
+      ? guideTargetIsRemote()
+      : (typeof launchBackendIsRemote === 'function' && launchBackendIsRemote())
+    const connId = !isRemote
+      ? ''
+      : (guided
+        ? (launchGuideConnectionId || '')
+        : (entry?.connectionId || (typeof launchConnectionIdEl !== 'undefined' ? launchConnectionIdEl?.value : '') || ''))
+    if (!connId) {
+      remoteLaunchEnvState.connectionId = ''
+      remoteLaunchEnvState.selectedId = ''
+      remoteLaunchEnvState.list = []
+      remoteLaunchEnvState.loading = false
+      remoteLaunchEnvState.loaded = false
+      remoteLaunchEnvState.error = ''
+      if (launchRemoteEnvFieldEl) launchRemoteEnvFieldEl.hidden = true
+      return
+    }
+    mountLaunchRemoteEnvField(guided)
+    const connChanged = remoteLaunchEnvState.connectionId !== connId
+    remoteLaunchEnvState.connectionId = connId
+    if (entry) {
+      remoteLaunchEnvState.selectedId = String(entry.environmentId || '')
+    } else if (connChanged) {
+      remoteLaunchEnvState.selectedId = ''
+    }
+    if (connChanged || !remoteLaunchEnvState.loaded) {
+      remoteLaunchEnvState.list = []
+      remoteLaunchEnvState.loaded = false
+      void loadLaunchRemoteEnvironments(connId)
+    } else {
+      paintLaunchRemoteEnvField()
+    }
+  }
+
+  /**
+   * version-manager.js 的远端保存分支不直接带 environmentId；在启动项编辑框打开且提交远端启动项时，
+   * 仅对 POST /api/launch-presets 补入用户选中的可选 environmentId（不改动本机请求）。
+   */
+  function installLaunchRemoteEnvSubmitHook() {
+    if (typeof globalThis.fetch !== 'function' || globalThis.fetch.__dshLaunchRemoteEnvWrapped) return
+    const prevFetch = globalThis.fetch.bind(globalThis)
+    const wrapped = function dshLaunchPresetEnvFetch(input, init) {
+      try {
+        const method = String(init?.method || 'GET').toUpperCase()
+        const rawUrl = typeof input === 'string' ? input : (input?.url || '')
+        const dlgOpen = typeof launchDialogEl !== 'undefined' && launchDialogEl && !launchDialogEl.hidden
+        if (dlgOpen && method === 'POST' && rawUrl === '/api/launch-presets' && typeof init?.body === 'string' && remoteLaunchEnvState.connectionId) {
+          const payload = JSON.parse(init.body)
+          if (payload && (payload.backend === 'wsl' || payload.backend === 'ssh') && !Object.hasOwn(payload, 'environmentId')) {
+            payload.environmentId = remoteLaunchEnvState.selectedId || ''
+            return prevFetch(input, { ...init, body: JSON.stringify(payload) })
+          }
+        }
+      } catch {
+        // 解析失败时原样放行
+      }
+      return prevFetch(input, init)
+    }
+    wrapped.__dshLaunchRemoteEnvWrapped = true
+    wrapped.__dshRemoteScopeWrapped = Boolean(prevFetch.__dshRemoteScopeWrapped)
+    globalThis.fetch = wrapped
+  }
+  installLaunchRemoteEnvSubmitHook()
+
   Object.assign(globalThis, {
     suggestIsolatedHome,
     suggestIsolatedProfile,
@@ -912,5 +1161,11 @@
     paintLaunchHint,
     paintLaunchIsolation,
     paintLaunchHomeCustom,
+    syncLaunchRemoteEnvironment,
+    loadLaunchRemoteEnvironments,
+    getLaunchRemoteEnvironmentSelection: () => ({
+      connectionId: remoteLaunchEnvState.connectionId,
+      environmentId: remoteLaunchEnvState.selectedId,
+    }),
   })
 })()

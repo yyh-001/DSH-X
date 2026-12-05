@@ -42,7 +42,11 @@
   let recoveryState = null
   let recoverySeq = 0
   let envHomeBusy = false
+  // 远端（WSL / SSH）启动项在配置框内按连接按需拉取的远端实例清单，离线时保留原 environmentId 不丢失
+  const remoteEnvState = { connectionId: '', list: [], loading: false, error: '', seq: 0 }
   const autoSave = { timer: null, inFlight: null, queued: false, override: null }
+
+  const isRemoteEntry = (entry) => Boolean(entry && (entry.backend === 'wsl' || entry.backend === 'ssh'))
 
   const effectiveLaunchHome = (entry = liveLaunchEntry()) => {
     const selected = homeEl ? homeEl.value : (entry?.dshHome || '')
@@ -51,6 +55,14 @@
 
   function paintDshHomeEnv(entry = liveLaunchEntry()) {
     if (!dshHomeEnvEl) return
+    const toggleWrap = dshHomeEnvEl.closest?.('label')
+    const remote = isRemoteEntry(entry)
+    if (toggleWrap) toggleWrap.hidden = remote
+    if (remote) {
+      dshHomeEnvEl.checked = false
+      dshHomeEnvEl.disabled = true
+      return
+    }
     const current = effectiveLaunchHome(entry)
     const envHome = state.userDshHome || ''
     dshHomeEnvEl.checked = Boolean(current && envHome && normalizeHomePath(envHome) === normalizeHomePath(current))
@@ -66,13 +78,18 @@
     return launchEntries().find((item) => item.id === ref.id) || ref
   }
 
-  const canManageLaunchEntry = (entry) => Boolean(
-    entry && entry.backend !== 'wsl' && entry.backend !== 'ssh'
-    && ((dialogEl && !dialogEl.hidden) || (launchPluginsDialogEl && !launchPluginsDialogEl.hidden)),
-  )
+  const canManageLaunchEntry = (entry) => {
+    if (!entry) return false
+    if (dialogEl && !dialogEl.hidden) return true
+    return !isRemoteEntry(entry) && Boolean(launchPluginsDialogEl && !launchPluginsDialogEl.hidden)
+  }
 
   const resolveEntryEnv = (entry) => {
     if (!entry) return null
+    if (isRemoteEntry(entry)) {
+      const list = remoteEnvState.connectionId === entry.connectionId ? remoteEnvState.list : []
+      return entry.environmentId ? (list.find((item) => item.id === entry.environmentId) || null) : null
+    }
     const list = Array.isArray(environmentState?.list) ? environmentState.list : []
     if (entry.environment) {
       const byId = list.find((item) => item.id === entry.environment)
@@ -83,6 +100,55 @@
     return list.find((item) => (item.targetProfile || item.name) === profile && (!item.targetHome || normalizeHomePath(item.targetHome) === normalizeHomePath(home)))
       || list.find((item) => (item.targetProfile || item.name) === profile)
       || null
+  }
+
+  async function loadRemoteEnvsForLaunchConfig(connectionId) {
+    if (!connectionId) return
+    const seq = ++remoteEnvState.seq
+    remoteEnvState.connectionId = connectionId
+    remoteEnvState.loading = true
+    remoteEnvState.error = ''
+    const entry = liveLaunchEntry()
+    if (entry && isRemoteEntry(entry)) paintEnvironments(entry.environmentId || '', currentEnvObj)
+    try {
+      let list = []
+      if (typeof globalThis.environmentsUi?.fetchForConnection === 'function') {
+        list = await globalThis.environmentsUi.fetchForConnection(connectionId)
+      } else if (typeof globalThis.fetch === 'function') {
+        const res = await globalThis.fetch('/api/environments', {
+          cache: 'no-store',
+          headers: { 'x-dsh-connection': connectionId },
+        })
+        const data = await res.json().catch(() => ({}))
+        if (!res.ok) {
+          const err = new Error(t(data.error || res.statusText || `HTTP ${res.status}`))
+          err.code = data.code || ''
+          throw err
+        }
+        list = Array.isArray(data?.environments) ? data.environments : []
+      }
+      if (seq !== remoteEnvState.seq || remoteEnvState.connectionId !== connectionId) return
+      remoteEnvState.list = Array.isArray(list) ? list : []
+      remoteEnvState.loading = false
+      remoteEnvState.error = ''
+      const latest = liveLaunchEntry()
+      if (latest && isRemoteEntry(latest) && latest.connectionId === connectionId) {
+        currentEnvObj = resolveEntryEnv(latest)
+        paintEnvironments(latest.environmentId || '', currentEnvObj)
+      }
+    } catch (error) {
+      if (seq !== remoteEnvState.seq || remoteEnvState.connectionId !== connectionId) return
+      remoteEnvState.list = []
+      remoteEnvState.loading = false
+      const code = error?.code || ''
+      remoteEnvState.error = (code === 'remote-offline' || code === 'remote-not-prepared')
+        ? t('远端暂未在线，无法加载实例列表；仍可保存当前设置。')
+        : t('远端实例读取失败：{error}', { error: error?.message || String(error) })
+      const latest = liveLaunchEntry()
+      if (latest && isRemoteEntry(latest) && latest.connectionId === connectionId) {
+        paintEnvironments(latest.environmentId || '', currentEnvObj)
+      }
+    }
   }
 
   const envVersionLabel = (env) => {
@@ -318,6 +384,25 @@
   }
 
   function paintHomes(selectedHome) {
+    const entry = liveLaunchEntry()
+    if (isRemoteEntry(entry)) {
+      const conn = typeof connectionById === 'function' ? connectionById(entry.connectionId || '') : null
+      const target = conn
+        ? `${conn.kind === 'ssh' ? 'SSH' : 'WSL'} · ${conn.name || conn.wslDistro || conn.host}`
+        : (entry.backend === 'ssh' ? 'SSH' : 'WSL')
+      const remoteHome = entry.remoteHome || entry.wslHome || '~/.dsh'
+      const text = `${target} · ${remoteHome}`
+      if (homePickEl && homePickValueEl) {
+        homePickEl.disabled = true
+        homePickEl.classList?.remove?.('is-placeholder')
+        homePickValueEl.textContent = text
+        homePickEl.title = text
+        homePickEl.setAttribute?.('aria-label', text)
+      }
+      paintDshHomeEnv(entry)
+      return
+    }
+    if (homePickEl) homePickEl.disabled = false
     const selected = normalizeSelectedHome(selectedHome)
     if (homeEl) {
       const homes = homeOptions(selected)
@@ -328,10 +413,18 @@
     }
     paintHomeTrigger(selected)
     if (homePanelEl && !homePanelEl.hidden) paintHomeList(selected)
-    paintDshHomeEnv()
+    paintDshHomeEnv(entry)
   }
 
   function envChoices(currentEnvId = envSelectEl?.value || '', envObj = currentEnvObj) {
+    const entry = liveLaunchEntry()
+    if (isRemoteEntry(entry)) {
+      const list = remoteEnvState.connectionId === entry.connectionId ? remoteEnvState.list : []
+      const hasSelected = Boolean(currentEnvId) && list.some((item) => item.id === currentEnvId)
+      const options = [...list]
+      if (currentEnvId && !hasSelected && envObj) options.unshift(envObj)
+      return options
+    }
     const list = Array.isArray(environmentState?.list) ? environmentState.list : []
     const hasSelected = Boolean(currentEnvId) && list.some((item) => item.id === currentEnvId)
     const options = [...list]
@@ -348,10 +441,20 @@
 
   function paintEnvTrigger(currentEnvId, envObj = null) {
     if (!envPickEl || !envPickValueEl) return
+    const entry = liveLaunchEntry()
+    const remote = isRemoteEntry(entry)
     const options = envChoices(currentEnvId, envObj)
-    const selectedId = currentEnvId || (envObj?.id || options[0]?.id || '')
+    const selectedId = remote ? String(currentEnvId || '') : (currentEnvId || (envObj?.id || options[0]?.id || ''))
     const found = options.find((item) => item.id === selectedId) || null
-    const text = found ? `${found.name || found.id} · ${envVersionLabel(found)}` : (selectedId || t('选择一个实例…'))
+    let text
+    if (remote) {
+      if (remoteEnvState.loading && !found) text = t('正在读取远端实例…')
+      else if (found) text = `${found.name || found.id} · ${envVersionLabel(found)}`
+      else if (selectedId) text = t('当前远端实例（离线保留）：{id}', { id: selectedId })
+      else text = t('不指定实例（按远端默认）')
+    } else {
+      text = found ? `${found.name || found.id} · ${envVersionLabel(found)}` : (selectedId || t('选择一个实例…'))
+    }
     envPickEl.classList?.toggle?.('is-placeholder', !found && !selectedId)
     envPickValueEl.textContent = text
     envPickEl.title = text
@@ -360,16 +463,27 @@
 
   function paintEnvList(currentEnvId = envSelectEl?.value || '', envObj = currentEnvObj) {
     if (!envListEl) return
+    const entry = liveLaunchEntry()
+    const remote = isRemoteEntry(entry)
     const options = envChoices(currentEnvId, envObj)
-    const selectedId = currentEnvId || (envObj?.id || options[0]?.id || '')
+    const selectedId = remote ? String(currentEnvId || '') : (currentEnvId || (envObj?.id || options[0]?.id || ''))
     const packageIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-package"/></svg>'
     const check = '<svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-check"/></svg>'
-    const rows = options.map((item) => {
+    const rows = []
+    if (remote) {
+      const noneSelected = !selectedId
+      rows.push(`<button class="project-device-option${noneSelected ? ' is-selected' : ''}" type="button" role="option" aria-selected="${noneSelected}" data-env-id=""><span class="project-device-option-icon">${packageIcon}</span><span class="project-device-option-text"><strong>${escapeHtml(t('不指定实例（按远端默认）'))}</strong></span><span class="project-device-option-state">${noneSelected ? `<span class="project-device-check">${check}</span>` : ''}</span></button>`)
+    }
+    for (const item of options) {
       const selected = item.id === selectedId
       const subtext = envOptionSubtext(item)
-      return `<button class="project-device-option${selected ? ' is-selected' : ''}" type="button" role="option" aria-selected="${selected}" data-env-id="${escapeHtml(item.id)}"><span class="project-device-option-icon">${packageIcon}</span><span class="project-device-option-text"><strong>${escapeHtml(item.name || item.id)}</strong>${subtext ? `<small>${escapeHtml(subtext)}</small>` : ''}</span><span class="project-device-option-state">${selected ? `<span class="project-device-check">${check}</span>` : ''}</span></button>`
-    })
-    rows.push(`<button class="project-device-option is-add" type="button" role="option" data-env-manage="1"><span class="project-device-option-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-sliders-horizontal"/></svg></span><span class="project-device-option-text"><strong>${escapeHtml(t('管理实例'))}</strong></span></button>`)
+      rows.push(`<button class="project-device-option${selected ? ' is-selected' : ''}" type="button" role="option" aria-selected="${selected}" data-env-id="${escapeHtml(item.id)}"><span class="project-device-option-icon">${packageIcon}</span><span class="project-device-option-text"><strong>${escapeHtml(item.name || item.id)}</strong>${subtext ? `<small>${escapeHtml(subtext)}</small>` : ''}</span><span class="project-device-option-state">${selected ? `<span class="project-device-check">${check}</span>` : ''}</span></button>`)
+    }
+    if (remote && remoteEnvState.error) {
+      rows.push(`<div class="hint" style="padding:6px 10px">${escapeHtml(remoteEnvState.error)}</div>`)
+      rows.push(`<button class="project-device-option" type="button" role="option" data-env-remote-reload="1"><span class="project-device-option-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-refresh-cw"/></svg></span><span class="project-device-option-text"><strong>${escapeHtml(t('重新读取'))}</strong></span></button>`)
+    }
+    rows.push(`<button class="project-device-option is-add" type="button" role="option" data-env-manage="1"><span class="project-device-option-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-sliders-horizontal"/></svg></span><span class="project-device-option-text"><strong>${escapeHtml(remote ? t('管理远端实例') : t('管理实例'))}</strong></span></button>`)
     envListEl.innerHTML = rows.join('')
   }
 
@@ -405,7 +519,17 @@
   }
 
   function selectEnvLaunchEnvironment(nextId) {
+    const entry = liveLaunchEntry()
     const clean = String(nextId || '')
+    if (isRemoteEntry(entry)) {
+      // 走原生 select.onchange 时 envSelectEl.value 已更新，必须跟已保存的 entry.environmentId 对比
+      const prevId = String(entry.environmentId || '')
+      const matched = clean ? (envChoices(clean, currentEnvObj).find((item) => item.id === clean) || null) : null
+      currentEnvObj = matched
+      paintEnvironments(clean, matched)
+      if (clean !== prevId) void flushEnvLaunchSave({ environmentId: clean })
+      return
+    }
     if (!clean) return
     const prevId = envSelectEl?.value || ''
     const matched = envChoices(clean, currentEnvObj).find((item) => item.id === clean) || null
@@ -415,12 +539,25 @@
   }
 
   function paintEnvironments(currentEnvId, envObj = null) {
+    const entry = liveLaunchEntry()
+    const remote = isRemoteEntry(entry)
     const options = envChoices(currentEnvId, envObj)
-    const selectedId = currentEnvId || (envObj?.id || options[0]?.id || '')
+    const selectedId = remote ? String(currentEnvId || '') : (currentEnvId || (envObj?.id || options[0]?.id || ''))
     if (envSelectEl) {
-      envSelectEl.innerHTML = options.length
-        ? options.map((item) => `<option value="${escapeHtml(item.id)}">${escapeHtml(`${item.name} · ${envVersionLabel(item)}`)}</option>`).join('')
-        : (currentEnvId ? `<option value="${escapeHtml(currentEnvId)}">${escapeHtml(currentEnvId)}</option>` : '')
+      if (remote) {
+        const rows = [`<option value="">${escapeHtml(t('不指定实例（按远端默认）'))}</option>`]
+        for (const item of options) {
+          rows.push(`<option value="${escapeHtml(item.id)}">${escapeHtml(`${item.name} · ${envVersionLabel(item)}`)}</option>`)
+        }
+        if (selectedId && !options.some((item) => item.id === selectedId)) {
+          rows.push(`<option value="${escapeHtml(selectedId)}">${escapeHtml(t('当前远端实例（离线保留）：{id}', { id: selectedId }))}</option>`)
+        }
+        envSelectEl.innerHTML = rows.join('')
+      } else {
+        envSelectEl.innerHTML = options.length
+          ? options.map((item) => `<option value="${escapeHtml(item.id)}">${escapeHtml(`${item.name} · ${envVersionLabel(item)}`)}</option>`).join('')
+          : (currentEnvId ? `<option value="${escapeHtml(currentEnvId)}">${escapeHtml(currentEnvId)}</option>` : '')
+      }
       envSelectEl.value = selectedId
     }
     paintEnvTrigger(selectedId, envObj)
@@ -452,7 +589,7 @@
   }
 
   async function loadRecoveryForEntry(entry) {
-    if (!canManageLaunchEntry(entry)) return
+    if (!canManageLaunchEntry(entry) || isRemoteEntry(entry)) return
     const seq = ++recoverySeq
     const profile = entry.profile || 'web'
     const home = entry.dshHome || state.dshHome || ''
@@ -597,9 +734,74 @@
     }
     const prevIcon = entry.icon || 'terminal'
     const nextIcon = override.icon !== undefined ? override.icon : iconDraft
+    const nextAutoLaunch = Boolean(autoLaunchEl?.checked)
+    if (isRemoteEntry(entry)) {
+      const nextRemoteEnvId = String(override.environmentId !== undefined ? override.environmentId : (envSelectEl?.value ?? entry.environmentId ?? ''))
+      const unchangedRemote = override.icon === undefined
+        && override.environmentId === undefined
+        && nextName === (entry.name || '')
+        && nextIcon === prevIcon
+        && nextPort === (Number(entry.port) || 0)
+        && nextRemoteEnvId === (entry.environmentId || '')
+        && nextAutoLaunch === (entry.autoLaunch === true)
+      if (unchangedRemote) {
+        paintSaveStatus('idle')
+        return
+      }
+      paintSaveStatus('saving')
+      const runRemoteSave = (async () => {
+        try {
+          const data = await post('/api/launch-presets', {
+            id: entry.id,
+            name: nextName,
+            icon: nextIcon,
+            version: entry.version || 'auto',
+            profile: entry.profile || 'web',
+            port: nextPort ? String(nextPort) : '',
+            backend: entry.backend,
+            ...(entry.connectionId ? { connectionId: entry.connectionId } : {}),
+            remoteHome: entry.remoteHome || entry.wslHome || '~/.dsh',
+            workdir: entry.workdir || entry.wslWorkdir || '',
+            ...(entry.wslDistro ? { wslDistro: entry.wslDistro } : {}),
+            ...(entry.wslHome ? { wslHome: entry.wslHome } : {}),
+            ...(entry.wslWorkdir ? { wslWorkdir: entry.wslWorkdir } : {}),
+            ...(entry.wslUser ? { wslUser: entry.wslUser } : {}),
+            environmentId: nextRemoteEnvId,
+            autoLaunch: nextAutoLaunch,
+            updateChannel: launchChannel(entry),
+          })
+          const saved = data.entry
+          if (saved) {
+            updateLaunchEntry(saved)
+            if (activeLaunchEntry?.id === saved.id) activeLaunchEntry = saved
+            iconDraft = saved.icon || 'terminal'
+            paintIcons()
+            if (document.activeElement !== nameEl && nameEl) nameEl.value = saved.name || ''
+            if (document.activeElement !== portEl && portEl) portEl.value = saved.port ? String(saved.port) : ''
+            if (autoLaunchEl) autoLaunchEl.checked = saved.autoLaunch === true
+            if (deleteEl) deleteEl.hidden = saved.id === DEFAULT_LAUNCH_ID
+            paintEnvironments(saved.environmentId || '', resolveEntryEnv(saved))
+            render()
+          }
+          paintSaveStatus('saved')
+        } catch (error) {
+          paintEnvironments(entry.environmentId || '', currentEnvObj)
+          paintSaveStatus('error', t('保存失败：{error}', { error: error.message }))
+        } finally {
+          autoSave.inFlight = null
+          if (autoSave.queued) {
+            const queuedOverride = autoSave.override || {}
+            autoSave.queued = false
+            autoSave.override = null
+            void saveEnvLaunchConfig(queuedOverride)
+          }
+        }
+      })()
+      autoSave.inFlight = runRemoteSave
+      return runRemoteSave
+    }
     const nextHome = String(override.dshHome !== undefined ? override.dshHome : (homeEl?.value ?? ''))
     const nextEnvId = String(override.environment !== undefined ? override.environment : (envSelectEl?.value ?? entry.environment ?? ''))
-    const nextAutoLaunch = Boolean(autoLaunchEl?.checked)
     const switchingEnvironment = Boolean(nextEnvId) && nextEnvId !== (entry.environment || '')
     const envList = Array.isArray(environmentState?.list) ? environmentState.list : []
     const nextEnvObj = envList.find((item) => item.id === nextEnvId) || null
@@ -770,6 +972,10 @@
   if (envSelectEl) {
     envSelectEl.onchange = () => {
       const nextId = envSelectEl.value
+      if (isRemoteEntry(liveLaunchEntry())) {
+        selectEnvLaunchEnvironment(nextId)
+        return
+      }
       const matched = envChoices(nextId, currentEnvObj).find((item) => item.id === nextId) || null
       if (matched) currentEnvObj = matched
       paintEnvTrigger(nextId, matched || currentEnvObj)
@@ -811,13 +1017,24 @@
   }
   if (envListEl) {
     envListEl.onclick = (event) => {
+      const reloadRemote = event.target?.closest?.('[data-env-remote-reload]')
+      if (reloadRemote) {
+        const entry = liveLaunchEntry()
+        if (entry?.connectionId) void loadRemoteEnvsForLaunchConfig(entry.connectionId)
+        return
+      }
       const manage = event.target?.closest?.('[data-env-manage]')
       if (manage) {
         closeEnvLaunchEnvPanel()
+        const entry = liveLaunchEntry()
         void (async () => {
           if (dialogEl && !dialogEl.hidden) await closeEnvLaunchConfig()
           if (typeof launchPluginsDialogEl !== 'undefined' && launchPluginsDialogEl && !launchPluginsDialogEl.hidden && typeof closeLaunchPlugins === 'function') {
             await closeLaunchPlugins()
+          }
+          if (isRemoteEntry(entry) && entry.connectionId && typeof globalThis.openEnvironmentsForConnection === 'function') {
+            await globalThis.openEnvironmentsForConnection(entry.connectionId)
+            return
           }
           if (typeof environmentState !== 'undefined') environmentState?.closeDetail?.()
           if (typeof showPane === 'function') await showPane('environments')
@@ -879,7 +1096,8 @@
       return
     }
     cardEl.hidden = false
-    const key = `${entry.id}:${env?.id || ''}:${entry.dshHome || ''}:${entry.environment || ''}`
+    const remote = isRemoteEntry(entry)
+    const key = `${entry.id}:${env?.id || ''}:${entry.dshHome || ''}:${entry.environment || ''}:${entry.environmentId || ''}`
     const isFresh = syncedEntryKey !== key
     syncedEntryKey = key
     iconDraft = entry.icon || 'terminal'
@@ -887,14 +1105,16 @@
     if (nameEl && (isFresh || document.activeElement !== nameEl)) nameEl.value = entry.name || ''
     if (portEl && (isFresh || document.activeElement !== portEl)) portEl.value = entry.port ? String(entry.port) : ''
     paintHomes(entry.dshHome || '')
-    paintEnvironments(entry.environment || env?.id || '', env)
+    paintEnvironments(remote ? (entry.environmentId || '') : (entry.environment || env?.id || ''), env)
     if (autoLaunchEl) autoLaunchEl.checked = entry.autoLaunch === true
+    if (recoverEl) recoverEl.hidden = remote
     if (deleteEl) deleteEl.hidden = entry.id === DEFAULT_LAUNCH_ID
     if (iconHintEl) iconHintEl.textContent = ''
     if (isFresh) {
       paintSaveStatus('idle')
-      void loadRecoveryForEntry(entry)
-    } else {
+      if (!remote) void loadRecoveryForEntry(entry)
+      else if (recoveryHintEl) recoveryHintEl.hidden = true
+    } else if (!remote) {
       paintRecovery()
     }
   }
@@ -921,9 +1141,22 @@
   globalThis.closeEnvLaunchConfig = closeEnvLaunchConfig
 
   globalThis.openEnvLaunchConfig = async (entry) => {
-    if (!entry || entry.backend === 'wsl' || entry.backend === 'ssh') return
+    if (!entry) return
     activeLaunchEntry = entry
     syncedEntryKey = ''
+    if (isRemoteEntry(entry)) {
+      remoteEnvState.connectionId = entry.connectionId || ''
+      remoteEnvState.list = []
+      remoteEnvState.error = ''
+      currentEnvObj = null
+      if (dialogEl) {
+        if (typeof showPackDialog === 'function') showPackDialog(dialogEl, nameEl)
+        else dialogEl.hidden = false
+      }
+      globalThis.syncEnvLaunchConfig(null)
+      if (entry.connectionId) await loadRemoteEnvsForLaunchConfig(entry.connectionId)
+      return
+    }
     currentEnvObj = resolveEntryEnv(entry)
     if (dialogEl) {
       if (typeof showPackDialog === 'function') showPackDialog(dialogEl, nameEl)

@@ -87,6 +87,7 @@
     updateCancel: byId('environmentUpdateCancel'),
   }
   let environments = []
+  let localEnvironments = []
   let builtin = []
   // 名字上限由服务端给（ENVIRONMENT.NAME_MAX），页面不再自己写一份
   let nameMax = 0
@@ -94,6 +95,12 @@
   let activeTab = 'plugins'
   let pluginSubTab = 'installed'
   let busy = false
+  // 远端设备作用域：空串 = 本机，非空 = 已保存的 WSL / SSH 连接 ID
+  let activeConnectionId = ''
+  let loadSeq = 0
+  const remoteEnvironmentsByConn = new Map()
+  const remoteInstalledByConn = new Map()
+  let remoteScopeState = { loading: false, error: '', errorCode: '', prepareStatus: '' }
   // 跟随上游的检查结果：环境 id → {available, installed, latest, error}（服务端缓存 10 分钟）
   let updates = {}
   let checking = false
@@ -105,6 +112,392 @@
   let updateRevision = 0
   // 兼容性检查：每次发起或作废加一，晚到的结果不画；busy 时检查钮置灰
   const compat = { request: 0, busy: false }
+
+  // 可透传 x-dsh-connection 代理到远端 core 的管理路由；市场目录与本机文件对话框留在本地
+  const REMOTE_PROXY_API_RE = /^\/api\/(?:environments(?:\/|$)|versions(?:\/|$)|install(?:\/|$)|uninstall(?:\/|$)|plugins(?:\/|$)|mcp(?:\/|$)|skills(?:\/|$)|packs(?:\/|$)|profiles(?:\/|$)|profile-backups(?:\/|$)|recover(?:\/|$)|storage\/breakdown(?:\/|$)|plugin-profile(?:\/|$))/
+  const REMOTE_LOCAL_ONLY_RE = /^\/api\/packs\/(?:pick-file|reveal)(?:\/|$)/
+
+  function safeConnectionsList() {
+    return typeof connectionsList === 'function' ? connectionsList() : []
+  }
+
+  function safeConnectionById(id) {
+    if (!id) return null
+    if (typeof connectionById === 'function') return connectionById(id)
+    return safeConnectionsList().find((item) => item.id === id) || null
+  }
+
+  function safeConnectionRuntime(id) {
+    if (!id) return {}
+    if (typeof connectionRuntime !== 'undefined' && connectionRuntime && typeof connectionRuntime === 'object') {
+      return connectionRuntime[id] || {}
+    }
+    return {}
+  }
+
+  function safeOverviewEntry(id) {
+    if (!id) return null
+    return typeof globalThis.getRemoteOverviewEntry === 'function' ? globalThis.getRemoteOverviewEntry(id) : null
+  }
+
+  function connectionDisplayName(conn, fallbackId = '') {
+    if (!conn) return fallbackId || ''
+    return conn.name || conn.wslDistro || conn.host || conn.id || fallbackId || ''
+  }
+
+  function connectionTargetText(conn) {
+    if (!conn) return ''
+    if (typeof connectionTarget === 'function') return connectionTarget(conn) || ''
+    return conn.kind === 'ssh'
+      ? `${conn.username || ''}@${conn.host || ''}:${conn.port || 22}`
+      : [conn.wslDistro, conn.wslUser].filter(Boolean).join(' · ')
+  }
+
+  function connectionLiveStatus(conn) {
+    if (!conn) return 'offline'
+    const ov = safeOverviewEntry(conn.id)
+    const rt = safeConnectionRuntime(conn.id)
+    return rt.status || ov?.status || (ov?.ready ? 'online' : 'offline')
+  }
+
+  function connectionStatusBadge(status) {
+    if (status === 'online') return { cls: 'is-online', text: t('已连接') }
+    if (status === 'awaiting-install') return { cls: 'is-preparing', text: t('需要处理 · 需要安装') }
+    if (status === 'preparing') return { cls: 'is-preparing', text: t('连接中') }
+    if (status === 'error') return { cls: 'is-error', text: t('连接失败') }
+    return { cls: '', text: t('未连接') }
+  }
+
+  /** 首页本地卡片借用 #environmentPanel 弹窗时保持本机作用域，避免误用实例页选中的远端设备。 */
+  function isHostedInLocalLaunchDialog() {
+    const host = byId('launchPluginsHost')
+    const panel = byId('environmentPanel')
+    const dlg = byId('launchPluginsDialog')
+    if (!host || !panel || !dlg || dlg.hidden) return false
+    if (panel.parentElement !== host) return false
+    const entry = typeof pluginLaunchEntry !== 'undefined' ? pluginLaunchEntry : null
+    return !entry || (entry.backend !== 'wsl' && entry.backend !== 'ssh')
+  }
+
+  function effectiveConnectionId() {
+    return isHostedInLocalLaunchDialog() ? '' : activeConnectionId
+  }
+
+  function isEnvironmentsPaneRemoteActive() {
+    const connId = effectiveConnectionId()
+    if (!connId) return false
+    const pane = byId('pane-environments')
+    if (pane?.classList?.contains?.('active')) return true
+    if (typeof currentPane !== 'undefined' && currentPane === 'environments') return true
+    return false
+  }
+
+  function readHeaderValue(headers, targetName) {
+    if (!headers) return ''
+    const lower = targetName.toLowerCase()
+    if (typeof headers.get === 'function') return headers.get(targetName) || headers.get(lower) || ''
+    if (Array.isArray(headers)) {
+      const found = headers.find(([k]) => String(k || '').toLowerCase() === lower)
+      return found ? String(found[1] || '') : ''
+    }
+    for (const [k, v] of Object.entries(headers)) {
+      if (k.toLowerCase() === lower) return String(v || '')
+    }
+    return ''
+  }
+
+  function withHeader(headers, name, value) {
+    if (typeof Headers === 'function' && headers instanceof Headers) {
+      const next = new Headers(headers)
+      next.set(name, value)
+      return next
+    }
+    if (Array.isArray(headers)) return [...headers, [name, value]]
+    return { ...(headers && typeof headers === 'object' ? headers : {}), [name]: value }
+  }
+
+  /**
+   * 拦截浏览器 fetch：在「实例」页切换到某台远端设备期间，让未显式指定连接头的管理请求
+   * （含 MCP / 技能页签、导入导出弹窗、版本管理与备份回退）自动带上 x-dsh-connection。
+   */
+  function installRemoteFetchInterceptor() {
+    if (typeof globalThis.fetch !== 'function' || globalThis.fetch.__dshRemoteScopeWrapped) return
+    const nativeFetch = globalThis.fetch.bind(globalThis)
+    const wrappedFetch = function dshScopedFetch(input, init) {
+      try {
+        if (isEnvironmentsPaneRemoteActive()) {
+          const rawUrl = typeof input === 'string'
+            ? input
+            : (input && typeof input === 'object' && 'href' in input ? input.href : (input?.url || ''))
+          if (rawUrl) {
+            const origin = (typeof location !== 'undefined' && location?.origin && location.origin !== 'null')
+              ? location.origin
+              : 'http://127.0.0.1'
+            const parsed = new URL(rawUrl, origin)
+            if (parsed.origin === origin && REMOTE_PROXY_API_RE.test(parsed.pathname) && !REMOTE_LOCAL_ONLY_RE.test(parsed.pathname)) {
+              const existingHeaders = init?.headers ?? (typeof input === 'object' && input && 'headers' in input ? input.headers : undefined)
+              const hasConn = Boolean(readHeaderValue(existingHeaders, 'x-dsh-connection'))
+              const hasLaunch = Boolean(readHeaderValue(existingHeaders, 'x-dsh-launch-id'))
+              if (!hasConn && !hasLaunch) {
+                const connId = effectiveConnectionId()
+                const nextInit = { ...(init || {}), headers: withHeader(existingHeaders, 'x-dsh-connection', connId) }
+                return nativeFetch(input, nextInit)
+              }
+            }
+          }
+        }
+      } catch {
+        // 解析失败时原样放行，绝不阻断正常请求
+      }
+      return nativeFetch(input, init)
+    }
+    wrappedFetch.__dshRemoteScopeWrapped = true
+    wrappedFetch.__dshNativeFetch = nativeFetch
+    globalThis.fetch = wrappedFetch
+  }
+  installRemoteFetchInterceptor()
+
+  /** 带结构化错误码（code / status / prepareStatus）的远端 JSON 请求；本机模式在未受远端拦截时走原 getJson / post，若当前实例页处于远端作用域则显式附带 x-dsh-connection: local 避免被 fetch 拦截器改写为远端连接。 */
+  async function remoteJsonRequest(path, { method = 'GET', body, connectionId = '', headers = {}, options } = {}) {
+    const connId = connectionId && connectionId !== 'local' ? String(connectionId) : ''
+    const explicitLocal = !connId && isEnvironmentsPaneRemoteActive()
+    if (!connId && !explicitLocal) {
+      if (method === 'POST') return options === undefined ? post(path, body ?? {}) : post(path, body ?? {}, options)
+      return options === undefined ? getJson(path) : getJson(path, options)
+    }
+    const headerConn = connId || 'local'
+    if (typeof globalThis.fetch === 'function') {
+      const reqHeaders = {
+        ...(method === 'POST' ? { 'content-type': 'application/json' } : {}),
+        ...(options?.home ? { 'x-dsh-home': encodeURIComponent(options.home) } : {}),
+        ...(headers || {}),
+        'x-dsh-connection': headerConn,
+      }
+      const res = await globalThis.fetch(path, {
+        method,
+        cache: 'no-store',
+        signal: options?.signal,
+        headers: reqHeaders,
+        ...(method === 'POST' ? { body: JSON.stringify(body ?? {}) } : {}),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        const err = new Error(t(data.error || res.statusText || `HTTP ${res.status}`))
+        err.status = res.status
+        if (data.code) err.code = data.code
+        if (data.prepareStatus) err.prepareStatus = data.prepareStatus
+        if (data.reasonCode) err.reasonCode = data.reasonCode
+        throw err
+      }
+      return data
+    }
+    const mergedOptions = {
+      ...(options || {}),
+      connectionId: headerConn,
+      headers: { ...(options?.headers || {}), ...(headers || {}), 'x-dsh-connection': headerConn },
+    }
+    return method === 'POST' ? post(path, body ?? {}, mergedOptions) : getJson(path, mergedOptions)
+  }
+
+  // 动态注入设备作用域栏、远端上下文条、未就绪引导卡与详情页推/拉按钮，不改动静态 index.html 属地
+  if (el.overview && !byId('environmentDeviceBar')) {
+    el.overview.insertAdjacentHTML('afterbegin', `
+      <div class="sess-device-bar env-device-bar" id="environmentDeviceBar" role="tablist" aria-label="${escapeHtml(t('按设备筛选'))}" data-motion-indicator="pill"></div>
+      <div class="env-remote-banner" id="environmentRemoteBanner" hidden></div>
+      <div class="sess-remote-state env-remote-state" id="environmentRemoteState" hidden></div>
+    `)
+  }
+  if (el.view && !byId('environmentViewRemoteBanner')) {
+    el.view.insertAdjacentHTML('afterbegin', '<div class="env-remote-banner is-compact" id="environmentViewRemoteBanner" hidden></div>')
+  }
+  const detailActionsEl = el.view?.querySelector?.('.pack-detail-actions')
+  if (detailActionsEl && !byId('environmentPush')) {
+    detailActionsEl.insertAdjacentHTML('afterbegin', `
+      <button class="ghost icon-btn pack-tool" id="environmentPush" type="button" title="${escapeHtml(t('推送到远程'))}" aria-label="${escapeHtml(t('推送到远程'))}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-arrow-up-to-line"/></svg></button>
+      <button class="ghost icon-btn pack-tool" id="environmentPull" type="button" title="${escapeHtml(t('拉取到本机'))}" aria-label="${escapeHtml(t('拉取到本机'))}" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-arrow-down-to-line"/></svg></button>
+    `)
+  }
+  el.deviceBar = byId('environmentDeviceBar')
+  el.remoteBanner = byId('environmentRemoteBanner')
+  el.remoteState = byId('environmentRemoteState')
+  el.viewRemoteBanner = byId('environmentViewRemoteBanner')
+  el.pushButton = byId('environmentPush')
+  el.pullButton = byId('environmentPull')
+
+  function paintDeviceBar() {
+    if (!el.deviceBar) return
+    const inLocalPopup = isHostedInLocalLaunchDialog()
+    el.deviceBar.hidden = inLocalPopup
+    if (inLocalPopup) return
+    el.deviceBar.setAttribute('aria-label', t('按设备筛选'))
+    const connId = effectiveConnectionId()
+    const conns = safeConnectionsList()
+    const localActive = !connId
+    const localCount = localEnvironments.length || (localActive ? environments.length : 0)
+    const pills = [
+      `<button type="button" class="sess-device-pill env-device-pill${localActive ? ' is-active' : ''}" role="tab" data-env-device="local" aria-selected="${localActive}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-app-window"/></svg><span>${escapeHtml(t('本机'))}</span>${localCount ? `<span class="sess-pill-mini">${localCount}</span>` : ''}</button>`,
+    ]
+    for (const conn of conns) {
+      const active = connId === conn.id
+      const status = connectionLiveStatus(conn)
+      const dotCls = status === 'online' ? 'is-online' : (status === 'preparing' || status === 'awaiting-install') ? 'is-preparing' : status === 'error' ? 'is-error' : ''
+      const iconId = conn.kind === 'wsl' ? 'lucide-box' : 'lucide-globe'
+      const ov = safeOverviewEntry(conn.id)
+      const cachedCount = remoteEnvironmentsByConn.has(conn.id)
+        ? remoteEnvironmentsByConn.get(conn.id).length
+        : (typeof ov?.counts?.environments === 'number' ? ov.counts.environments : null)
+      const titleText = [connectionDisplayName(conn), connectionTargetText(conn), connectionStatusBadge(status).text].filter(Boolean).join(' · ')
+      pills.push(`<button type="button" class="sess-device-pill env-device-pill${active ? ' is-active' : ''}" role="tab" data-env-device="${escapeHtml(conn.id)}" aria-selected="${active}" title="${escapeHtml(titleText)}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#${iconId}"/></svg><span>${escapeHtml(connectionDisplayName(conn))}</span><span class="project-device-dot env-device-dot${dotCls ? ` ${dotCls}` : ''}" aria-hidden="true"></span>${cachedCount !== null ? `<span class="sess-pill-mini">${cachedCount}</span>` : ''}</button>`)
+    }
+    if (typeof openConnectionDialog === 'function') {
+      pills.push(`<button type="button" class="sess-device-pill env-device-add" data-env-add-device="1" title="${escapeHtml(t('添加设备'))}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-plus"/></svg><span>${escapeHtml(t('添加设备'))}</span></button>`)
+    }
+    el.deviceBar.innerHTML = pills.join('')
+    el.deviceBar.querySelectorAll('[data-env-device]').forEach((button) => {
+      button.onclick = () => {
+        const next = button.dataset.envDevice === 'local' ? '' : (button.dataset.envDevice || '')
+        if (next === activeConnectionId) return
+        void switchDeviceScope(next)
+      }
+    })
+    const addBtn = el.deviceBar.querySelector('[data-env-add-device]')
+    if (addBtn) {
+      addBtn.onclick = () => { void openConnectionDialog?.() }
+    }
+  }
+
+  function buildRemoteBannerMarkup(conn, { compact = false } = {}) {
+    const name = connectionDisplayName(conn, activeConnectionId)
+    const target = connectionTargetText(conn)
+    const status = connectionLiveStatus(conn)
+    const badge = connectionStatusBadge(status)
+    const iconId = conn?.kind === 'wsl' ? 'lucide-box' : 'lucide-globe'
+    const refreshBtn = compact ? '' : `<button class="ghost" type="button" data-env-remote-refresh ${busy || remoteScopeState.loading ? 'disabled' : ''}><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-refresh-cw"/></svg><span>${escapeHtml(t('刷新'))}</span></button>`
+    const pushBtn = compact ? '' : `<button class="ghost" type="button" data-env-remote-push-local ${busy ? 'disabled' : ''}><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-arrow-up-to-line"/></svg><span>${escapeHtml(t('推送本机实例'))}</span></button>`
+    const dataBtn = typeof globalThis.openSessionsForConnection === 'function'
+      ? `<button class="ghost" type="button" data-env-remote-data><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-folder-user"/></svg><span>${escapeHtml(t('查看数据'))}</span></button>`
+      : ''
+    const localBtn = `<button class="ghost" type="button" data-env-remote-local title="${escapeHtml(t('切回本机实例'))}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-app-window"/></svg><span>${escapeHtml(t('返回本机'))}</span></button>`
+    return `
+      <div class="env-remote-banner-main">
+        <span class="env-remote-banner-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#${iconId}"/></svg></span>
+        <div class="env-remote-banner-copy">
+          <div class="env-remote-banner-title">
+            <strong>${escapeHtml(t('正在管理远程设备「{name}」', { name }))}</strong>
+            <span class="remote-device-chip ${badge.cls}">${escapeHtml(badge.text)}</span>
+          </div>
+          ${target ? `<span class="env-remote-banner-sub">${escapeHtml(target)}</span>` : ''}
+        </div>
+      </div>
+      <div class="env-remote-banner-actions">${refreshBtn}${dataBtn}${pushBtn}${localBtn}</div>
+    `
+  }
+
+  function bindRemoteBannerActions(container, connId) {
+    if (!container) return
+    const refreshBtn = container.querySelector('[data-env-remote-refresh]')
+    if (refreshBtn) refreshBtn.onclick = () => { void load() }
+    const dataBtn = container.querySelector('[data-env-remote-data]')
+    if (dataBtn) dataBtn.onclick = () => { void globalThis.openSessionsForConnection?.(connId) }
+    const pushBtn = container.querySelector('[data-env-remote-push-local]')
+    if (pushBtn) pushBtn.onclick = () => { void openPushDialog(null, connId) }
+    const localBtn = container.querySelector('[data-env-remote-local]')
+    if (localBtn) localBtn.onclick = () => { void switchDeviceScope('') }
+  }
+
+  function paintRemoteBanner() {
+    const connId = effectiveConnectionId()
+    const conn = connId ? safeConnectionById(connId) : null
+    const showOverviewBanner = Boolean(connId && !isHostedInLocalLaunchDialog())
+    if (el.remoteBanner) {
+      el.remoteBanner.hidden = !showOverviewBanner
+      if (showOverviewBanner) {
+        el.remoteBanner.innerHTML = buildRemoteBannerMarkup(conn, { compact: false })
+        bindRemoteBannerActions(el.remoteBanner, connId)
+      } else {
+        el.remoteBanner.innerHTML = ''
+      }
+    }
+    const showDetailBanner = Boolean(connId && opened() && !isHostedInLocalLaunchDialog())
+    if (el.viewRemoteBanner) {
+      el.viewRemoteBanner.hidden = !showDetailBanner
+      if (showDetailBanner) {
+        el.viewRemoteBanner.innerHTML = buildRemoteBannerMarkup(conn, { compact: true })
+        bindRemoteBannerActions(el.viewRemoteBanner, connId)
+      } else {
+        el.viewRemoteBanner.innerHTML = ''
+      }
+    }
+  }
+
+  function paintRemoteState() {
+    if (!el.remoteState) return
+    const connId = effectiveConnectionId()
+    if (!connId) {
+      el.remoteState.hidden = true
+      el.remoteState.classList.remove('is-error')
+      el.grid.hidden = false
+      el.hint.hidden = false
+      return
+    }
+    const conn = safeConnectionById(connId)
+    const name = connectionDisplayName(conn, connId)
+    const target = connectionTargetText(conn)
+    const status = connectionLiveStatus(conn)
+    if (remoteScopeState.loading && !environments.length) {
+      el.remoteState.hidden = false
+      el.remoteState.classList.remove('is-error')
+      el.grid.hidden = true
+      el.hint.hidden = true
+      const iconId = conn?.kind === 'wsl' ? 'lucide-box' : 'lucide-globe'
+      el.remoteState.innerHTML = `
+        <svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#${iconId}"/></svg>
+        <div class="sess-remote-state-title">${escapeHtml(t('正在读取远端设备「{name}」的实例…', { name }))}</div>
+        ${target ? `<div class="sess-remote-state-desc">${escapeHtml(target)}</div>` : ''}
+      `
+      return
+    }
+    if (remoteScopeState.error) {
+      const notPrepared = remoteScopeState.errorCode === 'remote-not-prepared'
+        || remoteScopeState.errorCode === 'remote-offline'
+        || status !== 'online'
+      const preparing = status === 'preparing'
+      const title = remoteScopeState.errorCode === 'remote-not-prepared'
+        ? t('远端设备「{name}」尚未连接或初始化', { name })
+        : t('无法读取远端设备「{name}」的实例', { name })
+      const desc = remoteScopeState.errorCode === 'remote-not-prepared'
+        ? t('需先在远端初始化并启动 dsh-x-core，完成后将自动加载该设备的实例列表。')
+        : (remoteScopeState.error || t('需先在远端初始化并启动 dsh-x-core，完成后将自动加载该设备的实例列表。'))
+      el.remoteState.hidden = false
+      el.remoteState.classList.toggle('is-error', !notPrepared || remoteScopeState.errorCode === 'connection-not-found')
+      el.grid.hidden = true
+      el.hint.hidden = true
+      const prepareBtn = conn && typeof startConnectionPrepare === 'function'
+        ? `<button class="primary" type="button" data-env-prepare-remote ${preparing ? 'disabled' : ''}>${escapeHtml(preparing ? t('连接中') : t('连接并初始化远端环境'))}</button>`
+        : ''
+      el.remoteState.innerHTML = `
+        <svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#${remoteScopeState.errorCode === 'remote-not-prepared' ? 'lucide-server' : 'lucide-triangle-alert'}"/></svg>
+        <div class="sess-remote-state-title">${escapeHtml(title)}</div>
+        <div class="sess-remote-state-desc">${escapeHtml(desc)}</div>
+        <div class="env-remote-state-actions">
+          ${prepareBtn}
+          <button class="ghost" type="button" data-env-retry-remote>${escapeHtml(t('重试'))}</button>
+          <button class="ghost" type="button" data-env-back-local>${escapeHtml(t('返回本机'))}</button>
+        </div>
+      `
+      const prepareEl = el.remoteState.querySelector('[data-env-prepare-remote]')
+      if (prepareEl) prepareEl.onclick = () => { void startConnectionPrepare(connId) }
+      const retryEl = el.remoteState.querySelector('[data-env-retry-remote]')
+      if (retryEl) retryEl.onclick = () => { void load() }
+      const backEl = el.remoteState.querySelector('[data-env-back-local]')
+      if (backEl) backEl.onclick = () => { void switchDeviceScope('') }
+      return
+    }
+    el.remoteState.hidden = true
+    el.remoteState.classList.remove('is-error')
+    el.grid.hidden = false
+    el.hint.hidden = false
+  }
 
   const opened = () => environments.find((env) => env.id === openedId) || null
   const versionText = (env) => (env.dshVersion === AUTO_VERSION ? t('自动（{channel}）', { channel: t(UPDATE_CHANNEL_NAMES[env.updateChannel] || env.updateChannel) }) : env.dshVersion)
@@ -132,16 +525,31 @@
     return tags
   }
 
-  // 卡片右边的「更多操作」：和详情页那排按钮是同一组动作（复制 / 导出 / 删除），不另起一套
+  // 卡片右边的「更多操作」：和详情页那排按钮是同一组动作（推送/拉取 / 复制 / 导出 / 删除），不另起一套
   function menuOf(env) {
     const inUse = env.usedBy.length > 0
+    const isRemote = typeof effectiveConnectionId === 'function' && Boolean(effectiveConnectionId())
+    const transferAction = isRemote
+      ? `<button class="ghost" type="button" data-environment-pull="${escapeHtml(env.id)}" ${busy ? 'disabled' : ''}><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-arrow-down-to-line"/></svg>${escapeHtml(t('拉取到本机'))}</button>`
+      : `<button class="ghost" type="button" data-environment-push="${escapeHtml(env.id)}" ${busy ? 'disabled' : ''}><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-arrow-up-to-line"/></svg>${escapeHtml(t('推送到远程'))}</button>`
     return `
+      ${transferAction}
       <button class="ghost" type="button" data-environment-copy="${escapeHtml(env.id)}" ${busy ? 'disabled' : ''}>${packMoreIcons.copy}${escapeHtml(t('复制实例'))}</button>
       <button class="ghost" type="button" data-environment-export="${escapeHtml(env.id)}">${packMoreIcons.export}${escapeHtml(t('导出镜像'))}</button>
       <button class="ghost danger" type="button" data-environment-delete="${escapeHtml(env.id)}" ${busy || inUse ? 'disabled' : ''} ${inUse ? `title="${escapeHtml(t('还有启动项在用，先给它们换一个实例'))}"` : ''}>${packMoreIcons.trash}${escapeHtml(t('删除实例'))}</button>`
   }
 
   function renderGrid() {
+    if (typeof paintDeviceBar === 'function') paintDeviceBar()
+    if (typeof paintRemoteBanner === 'function') paintRemoteBanner()
+    if (typeof paintRemoteState === 'function') paintRemoteState()
+    if (el.remoteState && !el.remoteState.hidden) {
+      el.grid.innerHTML = ''
+      el.hint.textContent = ''
+      return
+    }
+    const connId = typeof effectiveConnectionId === 'function' ? effectiveConnectionId() : ''
+    const conn = connId && typeof safeConnectionById === 'function' ? safeConnectionById(connId) : null
     el.grid.innerHTML = environments.map((env) => gridCardHtml({
       data: { environment: env.id },
       label: t('查看实例 {name} 的插件', { name: env.name }),
@@ -152,11 +560,21 @@
       tags: tagsOf(env),
       menu: menuOf(env),
     })).join('')
-    el.hint.textContent = environments.length ? '' : t('还没有实例。新建、导入一个，或者先保存一个启动项，启动器会按它的配置自动生成。')
+    el.hint.textContent = environments.length
+      ? ''
+      : (connId
+        ? t('远端设备「{name}」还没有实例。新建、导入，或从本机推送一个实例过来。', { name: typeof connectionDisplayName === 'function' ? connectionDisplayName(conn, connId) : connId })
+        : t('还没有实例。新建、导入一个，或者先保存一个启动项，启动器会按它的配置自动生成。'))
     const envOf = (id) => environments.find((env) => env.id === id) || null
     const fromMenu = (button, action) => { button.closest('details').open = false; action() }
     el.grid.querySelectorAll('[data-environment]').forEach((button) => {
       button.onclick = () => open(button.dataset.environment)
+    })
+    el.grid.querySelectorAll('[data-environment-push]').forEach((button) => {
+      button.onclick = () => fromMenu(button, () => { if (typeof openPushDialog === 'function') void openPushDialog(envOf(button.dataset.environmentPush)) })
+    })
+    el.grid.querySelectorAll('[data-environment-pull]').forEach((button) => {
+      button.onclick = () => fromMenu(button, () => { if (typeof openPullDialog === 'function') openPullDialog(envOf(button.dataset.environmentPull)) })
     })
     el.grid.querySelectorAll('[data-environment-copy]').forEach((button) => {
       button.onclick = () => fromMenu(button, () => duplicateEnvironment(envOf(button.dataset.environmentCopy)))
@@ -175,7 +593,11 @@
    */
   function paintVersionOptions(env) {
     const keep = el.editForm.dataset.environment === env.id ? el.version.value : env.dshVersion
-    const versions = [...new Set([AUTO_VERSION, ...installedList(), env.dshVersion, keep].filter(Boolean))]
+    const connId = typeof effectiveConnectionId === 'function' ? effectiveConnectionId() : ''
+    const installed = connId && typeof remoteInstalledByConn !== 'undefined'
+      ? (remoteInstalledByConn.get(connId) || [])
+      : installedList()
+    const versions = [...new Set([AUTO_VERSION, ...installed, env.dshVersion, keep].filter(Boolean))]
     const key = versions.join('\n')
     if (el.version.dataset.options !== key) {
       el.version.dataset.options = key
@@ -399,9 +821,22 @@
     el.checkUpdates.classList.toggle('is-checking', checking)
     el.createSave.disabled = busy
     if (!env) {
+      if (typeof paintRemoteBanner === 'function') paintRemoteBanner()
       globalThis.syncEnvLaunchConfig?.(null)
       globalThis.syncEnvironmentToolTab?.('plugins', null, 'installed')
       return
+    }
+    if (typeof paintRemoteBanner === 'function') paintRemoteBanner()
+    const isRemote = typeof effectiveConnectionId === 'function' && Boolean(effectiveConnectionId())
+    if (el.pushButton) {
+      el.pushButton.hidden = isRemote
+      el.pushButton.disabled = busy
+      el.pushButton.title = el.pushButton.ariaLabel = t('推送到远程')
+    }
+    if (el.pullButton) {
+      el.pullButton.hidden = !isRemote
+      el.pullButton.disabled = busy
+      el.pullButton.title = el.pullButton.ariaLabel = t('拉取到本机')
     }
     paintUpstream(env)
     paintHistory(env)
@@ -542,19 +977,59 @@
   }
 
   function paint() {
+    syncAddDialogCopy()
     renderGrid()
     renderView()
+    const remoteUnavailable = Boolean(effectiveConnectionId() && (remoteScopeState.loading || remoteScopeState.error))
+    if (el.create) el.create.disabled = busy || remoteUnavailable
+    if (el.importButton) el.importButton.disabled = busy || remoteUnavailable
+    if (syncDialogState?.pushOpen) paintPushDialog()
+    if (syncDialogState?.pullOpen) paintPullDialog()
   }
 
-  /** 拿一次最新列表：环境页和启动项编辑框共用；导出框的默认版本号同步给主脚本。 */
-  async function fetchEnvironments() {
-    const data = await getJson('/api/environments')
-    environments = data.environments || []
-    builtin = data.builtin || []
-    nameMax = data.limits?.nameMax || nameMax
-    if (nameMax) el.newName.maxLength = el.name.maxLength = nameMax
-    if (typeof environmentState !== 'undefined') environmentState.list = environments
-    environmentState.defaults = data.defaults || {}
+  /** 拿一次最新列表：按当前设备作用域拉取；仅本机结果写入 environmentState.list，避免远端实例串进本机启动项选择器。 */
+  async function fetchEnvironments(connId = effectiveConnectionId()) {
+    const data = await remoteJsonRequest('/api/environments', { method: 'GET', connectionId: connId })
+    const list = data.environments || []
+    if (connId) {
+      remoteEnvironmentsByConn.set(connId, list)
+    } else {
+      localEnvironments = list
+      if (typeof environmentState !== 'undefined') environmentState.list = list
+    }
+    if (connId === effectiveConnectionId()) {
+      environments = list
+      builtin = data.builtin || []
+      nameMax = data.limits?.nameMax || nameMax
+      if (nameMax) el.newName.maxLength = el.name.maxLength = nameMax
+      environmentState.defaults = data.defaults || {}
+    }
+    return data
+  }
+
+  /** 按连接 ID 拉取远端实例列表（给启动项配置或推送弹窗复用，不影响实例页当前选中设备）。 */
+  async function fetchEnvironmentsForConnection(connectionId) {
+    const connId = connectionId && connectionId !== 'local' ? String(connectionId) : ''
+    const data = await remoteJsonRequest('/api/environments', { method: 'GET', connectionId: connId })
+    const list = data.environments || []
+    if (connId) remoteEnvironmentsByConn.set(connId, list)
+    else {
+      localEnvironments = list
+      if (typeof environmentState !== 'undefined') environmentState.list = list
+    }
+    return list
+  }
+
+  /** 拉取远端已装 DSH 版本用于版本下拉，失败静默忽略。 */
+  async function refreshRemoteInstalledVersions(connId) {
+    if (!connId) return
+    try {
+      const data = await remoteJsonRequest('/api/state', { method: 'GET', connectionId: connId })
+      const raw = Array.isArray(data?.installed) ? data.installed : []
+      const names = raw.map((item) => (typeof item === 'string' ? item : item?.version || '')).filter(Boolean)
+      remoteInstalledByConn.set(connId, names)
+      if (effectiveConnectionId() === connId && opened()) paintVersionOptions(opened())
+    } catch { /* 远端版本拉不到时沿用实例自带版本 */ }
   }
 
   /** 问服务端跟随上游的环境有没有新版本（只提示，不自动应用）。force：「检查更新」按钮，跳过 10 分钟缓存。 */
@@ -572,9 +1047,37 @@
     }
   }
 
+  async function switchDeviceScope(connectionId = '') {
+    const next = connectionId && connectionId !== 'local' ? String(connectionId) : ''
+    activeConnectionId = next
+    openedId = ''
+    activeTab = 'plugins'
+    pluginSubTab = 'installed'
+    updates = {}
+    pluginUpdates = {}
+    el.editForm.dataset.environment = ''
+    remoteScopeState = { loading: Boolean(next), error: '', errorCode: '', prepareStatus: '' }
+    environments = next ? (remoteEnvironmentsByConn.get(next) || []) : localEnvironments
+    // 切换设备时立即重置 MCP / 技能子面板挂载键，防止沿用另一台设备的旧数据
+    globalThis.syncEnvironmentToolTab?.('plugins', null, 'installed')
+    paint()
+    await load()
+    void checkUpdates()
+  }
+
   async function load() {
+    const seq = ++loadSeq
+    const connId = effectiveConnectionId()
+    if (connId) {
+      remoteScopeState = { loading: true, error: '', errorCode: '', prepareStatus: '' }
+      paint()
+    } else {
+      remoteScopeState = { loading: false, error: '', errorCode: '', prepareStatus: '' }
+    }
     try {
-      await fetchEnvironments()
+      await fetchEnvironments(connId)
+      if (seq !== loadSeq || connId !== effectiveConnectionId()) return
+      remoteScopeState = { loading: false, error: '', errorCode: '', prepareStatus: '' }
       // 刚导入完或从主页点管理跳过来的：直接打开对应实例
       if (environmentState.pendingOpen) {
         const pending = environmentState.pendingOpen
@@ -595,10 +1098,24 @@
       }
       if (openedId && !opened()) openedId = ''
       paint()
+      if (connId) void refreshRemoteInstalledVersions(connId)
       if (openedId && !pluginUpdates[openedId]) void checkPluginUpdates({ silent: true, targetId: openedId })
       if (openedId && !marketState.loadedOnce && el.addMarket) void loadPluginMarket({ silent: true })
     } catch (error) {
-      el.hint.textContent = error.message
+      if (seq !== loadSeq || connId !== effectiveConnectionId()) return
+      if (connId) {
+        environments = []
+        openedId = ''
+        remoteScopeState = {
+          loading: false,
+          error: error?.message || String(error),
+          errorCode: error?.code || '',
+          prepareStatus: error?.prepareStatus || '',
+        }
+        paint()
+      } else {
+        el.hint.textContent = error.message
+      }
     }
   }
 
@@ -735,8 +1252,29 @@
       })
     }
   }
+  function syncAddDialogCopy() {
+    // 弹窗静态模板留在 index.html，由这里同步文案与 data-* 键，保证切语言后也提示支持 GitHub 链接与 .tgz 路径
+    const labelKey = '插件包名、GitHub 链接或本地路径'
+    const placeholderKey = '例如 dsh-x-memory@0.1.1、https://github.com/owner/repo、owner/repo 或本地 .tgz'
+    const subtitleKey = '支持 npm 包名（可带版本）、GitHub 链接（https://github.com/owner/repo）、owner/repo 简写，或本地目录 / .tgz 路径。'
+    const label = el.addDialog?.querySelector?.('label[for="environmentSpec"]')
+    if (label) {
+      if (label.dataset) label.dataset.i18n = labelKey
+      label.textContent = t('插件包名、GitHub 链接或本地路径')
+    }
+    if (el.spec) {
+      if (el.spec.dataset) el.spec.dataset.placeholderI18n = placeholderKey
+      el.spec.placeholder = t('例如 dsh-x-memory@0.1.1、https://github.com/owner/repo、owner/repo 或本地 .tgz')
+    }
+    const subtitle = el.addDialog?.querySelector?.('.dialog-subtitle')
+    if (subtitle) {
+      if (subtitle.dataset) subtitle.dataset.i18n = subtitleKey
+      subtitle.textContent = t('支持 npm 包名（可带版本）、GitHub 链接（https://github.com/owner/repo）、owner/repo 简写，或本地目录 / .tgz 路径。')
+    }
+  }
   function openAddDialog() {
     if (!opened() || !el.addDialog) return
+    syncAddDialogCopy()
     if (el.spec) el.spec.value = ''
     if (el.addDialogError) el.addDialogError.hidden = true
     if (typeof showPackDialog === 'function') showPackDialog(el.addDialog, el.spec)
@@ -745,6 +1283,7 @@
       el.spec?.focus?.()
     }
   }
+  syncAddDialogCopy()
   function closeAddDialog(force = false) {
     if (!el.addDialog || (!force && busy)) return
     if (typeof hidePackDialog === 'function') void hidePackDialog(el.addDialog)
@@ -879,7 +1418,12 @@
               }
           targetEnv = mergedEnv
           environments = environments.map((item) => (item.id === mergedEnv.id ? mergedEnv : item))
-          if (typeof environmentState !== 'undefined') environmentState.list = environments
+          const connId = typeof effectiveConnectionId === 'function' ? effectiveConnectionId() : ''
+          if (connId && typeof remoteEnvironmentsByConn !== 'undefined') remoteEnvironmentsByConn.set(connId, environments)
+          else {
+            if (typeof localEnvironments !== 'undefined') localEnvironments = environments
+            if (typeof environmentState !== 'undefined') environmentState.list = environments
+          }
           const stillSameEnv = opened()?.id === mergedEnv.id
           if (stillSameEnv) {
             el.detailName.textContent = mergedEnv.name
@@ -1342,9 +1886,349 @@
   }
   el.duplicate.onclick = () => duplicateEnvironment(opened())
   el.remove.onclick = () => { void removeEnvironment(opened()) }
+  if (el.pushButton) el.pushButton.onclick = () => { const env = opened(); if (env) void openPushDialog(env) }
+  if (el.pullButton) el.pullButton.onclick = () => { const env = opened(); if (env) openPullDialog(env) }
+
+  // ---- 跨设备实例推送与拉取弹窗（本机 ↔ 远端 WSL / SSH） ----
+  const syncDialogState = {
+    pushOpen: false,
+    pushBusy: false,
+    pushEnvId: '',
+    pushConnId: '',
+    pushFromRemoteBanner: false,
+    pullOpen: false,
+    pullBusy: false,
+    pullEnv: null,
+  }
+  let pushDialogEl = null
+  let pullDialogEl = null
+
+  function ensureSyncDialogs() {
+    if (!document.body) return
+    if (!pushDialogEl) {
+      document.body.insertAdjacentHTML('beforeend', `
+        <div class="ask env-sync-dialog" id="environmentPushDialog" hidden>
+          <form class="ask-card" id="environmentPushForm" role="dialog" aria-modal="true" aria-labelledby="environmentPushTitle" data-dialog-size="medium" tabindex="-1">
+            <div class="dialog-heading">
+              <h2 class="ask-title" id="environmentPushTitle"></h2>
+              <button class="ghost icon-btn dialog-close" id="environmentPushClose" type="button" title="${escapeHtml(t('关闭'))}" aria-label="${escapeHtml(t('关闭'))}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-x"/></svg></button>
+            </div>
+            <p class="dialog-subtitle" id="environmentPushSubtitle"></p>
+            <div class="home-field" id="environmentPushEnvField" hidden>
+              <label for="environmentPushEnvSelect" id="environmentPushEnvLabel"></label>
+              <select id="environmentPushEnvSelect"></select>
+            </div>
+            <div class="home-field" id="environmentPushDeviceField">
+              <label id="environmentPushDeviceLabel"></label>
+              <div class="project-device-list env-sync-device-list" id="environmentPushDeviceList" role="listbox"></div>
+            </div>
+            <div class="home-field">
+              <label for="environmentPushName" id="environmentPushNameLabel"></label>
+              <input id="environmentPushName" type="text" autocomplete="off" />
+            </div>
+            <p class="hint profile-error" id="environmentPushError" role="alert" hidden></p>
+            <div class="ask-actions">
+              <button class="ghost" id="environmentPushCancel" type="button"></button>
+              <button class="primary" id="environmentPushSubmit" type="submit"></button>
+            </div>
+          </form>
+        </div>
+      `)
+      pushDialogEl = byId('environmentPushDialog')
+      const closePush = () => {
+        if (syncDialogState.pushBusy || !pushDialogEl || pushDialogEl.hidden) return
+        syncDialogState.pushOpen = false
+        void hidePackDialog(pushDialogEl)
+      }
+      trapPackDialog(pushDialogEl, closePush)
+      byId('environmentPushClose').onclick = closePush
+      byId('environmentPushCancel').onclick = closePush
+      byId('environmentPushForm').onsubmit = (event) => { event.preventDefault(); void submitPushDialog() }
+    }
+    if (!pullDialogEl) {
+      document.body.insertAdjacentHTML('beforeend', `
+        <div class="ask env-sync-dialog" id="environmentPullDialog" hidden>
+          <form class="ask-card" id="environmentPullForm" role="dialog" aria-modal="true" aria-labelledby="environmentPullTitle" data-dialog-size="small" tabindex="-1">
+            <div class="dialog-heading">
+              <h2 class="ask-title" id="environmentPullTitle"></h2>
+              <button class="ghost icon-btn dialog-close" id="environmentPullClose" type="button" title="${escapeHtml(t('关闭'))}" aria-label="${escapeHtml(t('关闭'))}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-x"/></svg></button>
+            </div>
+            <p class="dialog-subtitle" id="environmentPullSubtitle"></p>
+            <div class="home-field">
+              <label for="environmentPullName" id="environmentPullNameLabel"></label>
+              <input id="environmentPullName" type="text" autocomplete="off" />
+            </div>
+            <p class="hint profile-error" id="environmentPullError" role="alert" hidden></p>
+            <div class="ask-actions">
+              <button class="ghost" id="environmentPullCancel" type="button"></button>
+              <button class="primary" id="environmentPullSubmit" type="submit"></button>
+            </div>
+          </form>
+        </div>
+      `)
+      pullDialogEl = byId('environmentPullDialog')
+      const closePull = () => {
+        if (syncDialogState.pullBusy || !pullDialogEl || pullDialogEl.hidden) return
+        syncDialogState.pullOpen = false
+        void hidePackDialog(pullDialogEl)
+      }
+      trapPackDialog(pullDialogEl, closePull)
+      byId('environmentPullClose').onclick = closePull
+      byId('environmentPullCancel').onclick = closePull
+      byId('environmentPullForm').onsubmit = (event) => { event.preventDefault(); void submitPullDialog() }
+    }
+  }
+
+  function paintPushDialog() {
+    if (!pushDialogEl) return
+    const titleEl = byId('environmentPushTitle')
+    const subEl = byId('environmentPushSubtitle')
+    const envField = byId('environmentPushEnvField')
+    const envLabel = byId('environmentPushEnvLabel')
+    const envSelect = byId('environmentPushEnvSelect')
+    const devLabel = byId('environmentPushDeviceLabel')
+    const devList = byId('environmentPushDeviceList')
+    const nameLabel = byId('environmentPushNameLabel')
+    const nameInput = byId('environmentPushName')
+    const cancelBtn = byId('environmentPushCancel')
+    const submitBtn = byId('environmentPushSubmit')
+    if (titleEl) titleEl.textContent = t('推送实例到远程设备')
+    if (subEl) subEl.textContent = t('选择目标远程设备，将把当前实例清单与插件配置同步到该设备。')
+    if (envLabel) envLabel.textContent = t('要推送的本机实例')
+    if (devLabel) devLabel.textContent = t('目标远程设备')
+    if (nameLabel) nameLabel.textContent = t('远端实例名称')
+    if (nameInput) {
+      nameInput.placeholder = t('留空沿用当前名称')
+      if (nameMax) nameInput.maxLength = nameMax
+      nameInput.disabled = syncDialogState.pushBusy
+    }
+    if (cancelBtn) {
+      cancelBtn.textContent = t('取消')
+      cancelBtn.disabled = syncDialogState.pushBusy
+    }
+    if (envField && envSelect) {
+      envField.hidden = !syncDialogState.pushFromRemoteBanner
+      if (syncDialogState.pushFromRemoteBanner) {
+        envSelect.innerHTML = localEnvironments.map((item) => `<option value="${escapeHtml(item.id)}">${escapeHtml(`${item.name} · ${versionText(item)}`)}</option>`).join('')
+        if (!localEnvironments.some((item) => item.id === syncDialogState.pushEnvId)) {
+          syncDialogState.pushEnvId = localEnvironments[0]?.id || ''
+        }
+        envSelect.value = syncDialogState.pushEnvId
+        envSelect.disabled = syncDialogState.pushBusy || !localEnvironments.length
+        envSelect.onchange = () => {
+          syncDialogState.pushEnvId = envSelect.value
+          const picked = localEnvironments.find((item) => item.id === envSelect.value)
+          if (picked && nameInput && !nameInput.value.trim()) nameInput.placeholder = picked.name
+        }
+      }
+    }
+    const conns = safeConnectionsList()
+    if (devList) {
+      if (!conns.length) {
+        devList.innerHTML = `<p class="hint">${escapeHtml(t('还没有可用的远程设备。先添加一个 WSL 或 SSH 连接后再推送。'))}</p>${typeof openConnectionDialog === 'function' ? `<button class="ghost" type="button" data-push-add-device>${escapeHtml(t('添加远程设备'))}</button>` : ''}`
+        const addBtn = devList.querySelector('[data-push-add-device]')
+        if (addBtn) {
+          addBtn.onclick = () => {
+            syncDialogState.pushOpen = false
+            void hidePackDialog(pushDialogEl)
+            void openConnectionDialog()
+          }
+        }
+      } else {
+        if (!conns.some((c) => c.id === syncDialogState.pushConnId)) syncDialogState.pushConnId = conns[0].id
+        const checkSvg = '<svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-check"/></svg>'
+        devList.innerHTML = conns.map((conn) => {
+          const selected = conn.id === syncDialogState.pushConnId
+          const status = connectionLiveStatus(conn)
+          const dotCls = status === 'online' ? 'is-online' : (status === 'preparing' || status === 'awaiting-install') ? 'is-preparing' : status === 'error' ? 'is-error' : ''
+          const iconId = conn.kind === 'wsl' ? 'lucide-box' : 'lucide-globe'
+          return `<button class="project-device-option${selected ? ' is-selected' : ''}" type="button" role="option" aria-selected="${selected}" data-push-conn="${escapeHtml(conn.id)}" ${syncDialogState.pushBusy ? 'disabled' : ''}><span class="project-device-option-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#${iconId}"/></svg></span><span class="project-device-option-text"><strong>${escapeHtml(connectionDisplayName(conn))}</strong><small>${escapeHtml(connectionTargetText(conn))}</small></span><span class="project-device-option-state"><span class="project-device-dot${dotCls ? ` ${dotCls}` : ''}" aria-hidden="true"></span>${selected ? `<span class="project-device-check">${checkSvg}</span>` : ''}</span></button>`
+        }).join('')
+        devList.querySelectorAll('[data-push-conn]').forEach((btn) => {
+          btn.onclick = () => {
+            syncDialogState.pushConnId = btn.dataset.pushConn || ''
+            paintPushDialog()
+          }
+        })
+      }
+    }
+    const pickedConn = safeConnectionById(syncDialogState.pushConnId)
+    if (submitBtn) {
+      submitBtn.textContent = syncDialogState.pushBusy
+        ? t('正在推送到 {device}…', { device: connectionDisplayName(pickedConn, syncDialogState.pushConnId) })
+        : t('推送')
+      submitBtn.disabled = syncDialogState.pushBusy || !conns.length || !syncDialogState.pushEnvId
+    }
+  }
+
+  async function openPushDialog(env = null, preselectConnId = '') {
+    ensureSyncDialogs()
+    if (!pushDialogEl) return
+    if (!env && !localEnvironments.length) {
+      try { await fetchEnvironmentsForConnection('') } catch { /* 留空由校验提示 */ }
+    }
+    syncDialogState.pushFromRemoteBanner = !env
+    syncDialogState.pushEnvId = env?.id || localEnvironments[0]?.id || ''
+    syncDialogState.pushConnId = preselectConnId || safeConnectionsList()[0]?.id || ''
+    syncDialogState.pushBusy = false
+    syncDialogState.pushOpen = true
+    const nameInput = byId('environmentPushName')
+    if (nameInput) nameInput.value = env?.name || ''
+    const errEl = byId('environmentPushError')
+    if (errEl) { errEl.hidden = true; errEl.textContent = '' }
+    paintPushDialog()
+    showPackDialog(pushDialogEl, nameInput)
+  }
+
+  async function submitPushDialog() {
+    if (syncDialogState.pushBusy) return
+    const errEl = byId('environmentPushError')
+    if (errEl) { errEl.hidden = true; errEl.textContent = '' }
+    const connectionId = syncDialogState.pushConnId
+    const environmentId = syncDialogState.pushEnvId
+    const customName = String(byId('environmentPushName')?.value || '').trim()
+    if (!connectionId) {
+      if (errEl) { errEl.textContent = t('先选择一个目标远程设备'); errEl.hidden = false }
+      return
+    }
+    if (!environmentId) {
+      if (errEl) { errEl.textContent = t('先选择一个本机实例'); errEl.hidden = false }
+      return
+    }
+    syncDialogState.pushBusy = true
+    paintPushDialog()
+    try {
+      const result = await post('/api/remote/environments/push', {
+        connectionId,
+        environmentId,
+        ...(customName ? { name: customName } : {}),
+      })
+      const conn = safeConnectionById(connectionId)
+      const shownName = result?.environment?.name || customName || environmentId
+      syncDialogState.pushBusy = false
+      syncDialogState.pushOpen = false
+      void hidePackDialog(pushDialogEl)
+      notify(t('已将实例「{name}」推送到 {device}', { name: shownName, device: connectionDisplayName(conn, connectionId) }))
+      void globalThis.loadRemoteOverview?.({ silent: true })
+      if (effectiveConnectionId() === connectionId) await load()
+      else remoteEnvironmentsByConn.delete(connectionId)
+    } catch (error) {
+      syncDialogState.pushBusy = false
+      if (errEl) {
+        errEl.textContent = t('推送失败：{error}', { error: error?.message || String(error) })
+        errEl.hidden = false
+      }
+      paintPushDialog()
+    }
+  }
+
+  function paintPullDialog() {
+    if (!pullDialogEl || !syncDialogState.pullEnv) return
+    const env = syncDialogState.pullEnv
+    const conn = safeConnectionById(effectiveConnectionId())
+    const device = connectionDisplayName(conn, effectiveConnectionId())
+    const titleEl = byId('environmentPullTitle')
+    const subEl = byId('environmentPullSubtitle')
+    const nameLabel = byId('environmentPullNameLabel')
+    const nameInput = byId('environmentPullName')
+    const cancelBtn = byId('environmentPullCancel')
+    const submitBtn = byId('environmentPullSubmit')
+    if (titleEl) titleEl.textContent = t('拉取远程实例到本机')
+    if (subEl) subEl.textContent = t('将把远程设备「{device}」上的实例「{name}」复制到本机。', { device, name: env.name })
+    if (nameLabel) nameLabel.textContent = t('本机实例名称')
+    if (nameInput) {
+      nameInput.placeholder = t('留空沿用当前名称')
+      if (nameMax) nameInput.maxLength = nameMax
+      nameInput.disabled = syncDialogState.pullBusy
+    }
+    if (cancelBtn) {
+      cancelBtn.textContent = t('取消')
+      cancelBtn.disabled = syncDialogState.pullBusy
+    }
+    if (submitBtn) {
+      submitBtn.textContent = syncDialogState.pullBusy ? t('正在从 {device} 拉取…', { device }) : t('拉取')
+      submitBtn.disabled = syncDialogState.pullBusy
+    }
+  }
+
+  function openPullDialog(env) {
+    if (!env || !effectiveConnectionId()) return
+    ensureSyncDialogs()
+    if (!pullDialogEl) return
+    syncDialogState.pullEnv = env
+    syncDialogState.pullBusy = false
+    syncDialogState.pullOpen = true
+    const nameInput = byId('environmentPullName')
+    if (nameInput) nameInput.value = env.name || ''
+    const errEl = byId('environmentPullError')
+    if (errEl) { errEl.hidden = true; errEl.textContent = '' }
+    paintPullDialog()
+    showPackDialog(pullDialogEl, nameInput)
+  }
+
+  async function submitPullDialog() {
+    const connId = effectiveConnectionId()
+    const env = syncDialogState.pullEnv
+    if (syncDialogState.pullBusy || !connId || !env) return
+    const errEl = byId('environmentPullError')
+    if (errEl) { errEl.hidden = true; errEl.textContent = '' }
+    const customName = String(byId('environmentPullName')?.value || '').trim()
+    syncDialogState.pullBusy = true
+    paintPullDialog()
+    try {
+      const result = await post('/api/remote/environments/pull', {
+        connectionId: connId,
+        environmentId: env.id,
+        ...(customName ? { name: customName } : {}),
+      })
+      const shownName = result?.environment?.name || customName || env.name
+      syncDialogState.pullBusy = false
+      syncDialogState.pullOpen = false
+      void hidePackDialog(pullDialogEl)
+      notify(t('已将远程实例「{name}」拉取到本机', { name: shownName }))
+      void fetchEnvironmentsForConnection('').catch(() => {})
+    } catch (error) {
+      syncDialogState.pullBusy = false
+      if (errEl) {
+        errEl.textContent = t('拉取失败：{error}', { error: error?.message || String(error) })
+        errEl.hidden = false
+      }
+      paintPullDialog()
+    }
+  }
+
+  /** 对外跳转入口：从远程页 / 数据页一键切到指定远端设备的实例管理视图。 */
+  async function openEnvironmentsForConnection(connectionId = '') {
+    const next = connectionId && connectionId !== 'local' ? String(connectionId) : ''
+    if (next && !safeConnectionById(next)) {
+      notify(t('未找到指定的远程设备连接'))
+      return
+    }
+    const alreadyOnEnvironments = byId('pane-environments')?.classList?.contains?.('active')
+      || (typeof currentPane !== 'undefined' && currentPane === 'environments')
+    activeConnectionId = next
+    openedId = ''
+    activeTab = 'plugins'
+    pluginSubTab = 'installed'
+    updates = {}
+    pluginUpdates = {}
+    el.editForm.dataset.environment = ''
+    remoteScopeState = { loading: Boolean(next), error: '', errorCode: '', prepareStatus: '' }
+    environments = next ? (remoteEnvironmentsByConn.get(next) || []) : localEnvironments
+    globalThis.syncEnvironmentToolTab?.('plugins', null, 'installed')
+    if (!alreadyOnEnvironments && typeof showPane === 'function') {
+      await showPane('environments')
+      // showPane 会触发 paneLoaders.environments；此处无需重复拉取
+      return
+    }
+    paint()
+    await load()
+    void checkUpdates()
+  }
 
   // 进环境页时查一次上游（设计稿「默认」）；列表先画出来，检查结果回来再补上标记
   paneLoaders.environments = async () => {
+    void globalThis.loadRemoteOverview?.({ silent: true })
     await load()
     void checkUpdates()
   }
@@ -1353,6 +2237,9 @@
   environmentState.repaint = () => paint()
   environmentState.closeDetail = () => { openedId = ''; activeTab = 'plugins'; pluginSubTab = 'installed'; paint() }
   environmentState.flushConfigSave = () => envAutoSave.inFlight || Promise.resolve()
+  environmentState.fetchForConnection = fetchEnvironmentsForConnection
+  environmentState.remoteByConnection = remoteEnvironmentsByConn
+  environmentState.getActiveConnectionId = () => effectiveConnectionId()
   environmentState.openId = (id, { keepTab = '' } = {}) => {
     const nextId = String(id || '').trim()
     if (!nextId) return
@@ -1363,6 +2250,36 @@
     paint()
     if (openedId && !pluginUpdates[openedId]) void checkPluginUpdates({ silent: true, targetId: openedId })
     if (openedId && !marketState.loadedOnce && el.addMarket) void loadPluginMarket({ silent: true })
+  }
+  globalThis.openEnvironmentsForConnection = openEnvironmentsForConnection
+  globalThis.environmentsUi = {
+    openForConnection: openEnvironmentsForConnection,
+    setConnection: switchDeviceScope,
+    getConnection: () => activeConnectionId,
+    fetchForConnection: fetchEnvironmentsForConnection,
+    remoteJsonRequest,
+    syncDevices() {
+      // 如果当前选中的远端连接已被删除，优雅回退到本机
+      if (activeConnectionId && !safeConnectionById(activeConnectionId)) {
+        void switchDeviceScope('')
+        return
+      }
+      paintDeviceBar()
+      paintRemoteBanner()
+      if (syncDialogState.pushOpen) paintPushDialog()
+    },
+    onConnectionStateChange(prepare) {
+      paintDeviceBar()
+      paintRemoteBanner()
+      if (prepare?.connectionId && prepare.connectionId === effectiveConnectionId()) {
+        if (prepare.status === 'ready') {
+          void load()
+        } else {
+          paintRemoteState()
+        }
+      }
+      if (syncDialogState.pushOpen) paintPushDialog()
+    },
   }
 
   // ---- 跟随上游：应用更新 ----
@@ -1489,7 +2406,7 @@
   let launchOriginal = { version: AUTO_VERSION, channel: UPDATE_CHANNELS[0], profile: 'web' }
 
   function paintLaunchHint() {
-    const env = environments.find((item) => item.id === launchSelect.value)
+    const env = localEnvironments.find((item) => item.id === launchSelect.value)
     launchHint.textContent = env
       ? t('DSH {version} · {count} 个插件。版本和插件跟着实例走，要改去「实例」页。', { version: versionText(env), count: thirdParty(env).length })
       : ''
@@ -1503,6 +2420,7 @@
   const customOption = () => `<option value="">${escapeHtml(t('自定义'))}</option>`
 
   async function fillLaunchEnvironments(entry) {
+    globalThis.syncLaunchRemoteEnvironment?.(entry || null)
     const revision = ++launchRevision
     const current = entry?.environment || ''
     launchOriginal = { version: entry?.version || AUTO_VERSION, channel: launchChannel(entry), profile: entry?.profile || 'web' }
@@ -1513,19 +2431,19 @@
     syncUiSelect(launchSelect)
     paintLaunchHint()
     try {
-      await fetchEnvironments()
+      await fetchEnvironmentsForConnection('')
     } catch {
       // 读不到就只留「自定义」和原来的实例：保存时服务端按 Profile 接回原来的实例，不会丢
     }
     if (revision !== launchRevision || launchDialog.hidden) return
     launchSelect.innerHTML = [
-      ...environments.map((env) => `<option value="${escapeHtml(env.id)}">${escapeHtml(`${env.name} · ${versionText(env)}`)}</option>`),
+      ...localEnvironments.map((env) => `<option value="${escapeHtml(env.id)}">${escapeHtml(`${env.name} · ${versionText(env)}`)}</option>`),
       customOption(),
     ].join('')
     const targetProfile = entry?.profile || 'web'
-    const exact = environments.find((env) => env.id === current)
-    const byProfile = environments.find((env) => (env.targetProfile || env.name) === targetProfile)
-    const pickedEnv = exact || byProfile || (!entry ? environments[0] : null)
+    const exact = localEnvironments.find((env) => env.id === current)
+    const byProfile = localEnvironments.find((env) => (env.targetProfile || env.name) === targetProfile)
+    const pickedEnv = exact || byProfile || (!entry ? localEnvironments[0] : null)
     launchSelect.value = pickedEnv?.id || ''
     launchSelect.dataset.saved = launchSelect.value
     syncUiSelect(launchSelect)
@@ -1533,7 +2451,7 @@
   }
 
   launchSelect.onchange = () => {
-    const env = environments.find((item) => item.id === launchSelect.value)
+    const env = localEnvironments.find((item) => item.id === launchSelect.value)
     if (launchSelect.value === launchSelect.dataset.saved) {
       setLaunchVersion(launchOriginal.version, launchOriginal.channel)
       if (typeof setLaunchProfile === 'function') setLaunchProfile(launchOriginal.profile)

@@ -65,10 +65,21 @@ test('连接 API：保存/脱敏/删除保护，SSH 密码只存密文', async (
   assert.equal(kindChange.response.status, 400)
   assert.match(kindChange.data.error, /类型/)
 
-  // SSH 连不上时给原因码，而不是 500
-  const failed = await call('/api/connections/test', 'POST', { id: sshId })
-  assert.equal(failed.response.status, 400)
-  assert.equal(failed.data.code, 'ssh-unreachable')
+  // SSH 连不上时给原因码，而不是 500（依赖 ssh2；未装依赖时明确跳过，避免报模糊的 undefined !== 'ssh-unreachable'）
+  await t.test('SSH 连不上时给原因码，而不是 500', async (st) => {
+    try {
+      await import('ssh2')
+    } catch (error) {
+      if (error?.code === 'ERR_MODULE_NOT_FOUND') {
+        st.skip('缺少测试依赖 ssh2，请先在仓库根目录运行 npm ci --ignore-scripts')
+        return
+      }
+      throw error
+    }
+    const failed = await call('/api/connections/test', 'POST', { id: sshId })
+    assert.equal(failed.response.status, 400)
+    assert.equal(failed.data.code, 'ssh-unreachable', `期望返回 ssh-unreachable，实际：${JSON.stringify(failed.data)}`)
+  })
 
   // 有启动项引用时不能删连接（保存 WSL 启动项要真的探测发行版，只在 Windows 上验）
   if (process.platform === 'win32') {

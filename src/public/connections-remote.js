@@ -21,6 +21,7 @@
     try {
       await post('/api/connections/remove', { id: connection.id })
       applyState(await getJson('/api/state'))
+      globalThis.environmentsUi?.syncDevices?.()
       const removedKey = connectionHomeKey(connection, '~/.dsh')
       closeConnectionDialog()
       if (!pickHomeAddDialogEl.hidden) paintPickHomeConnections()
@@ -399,6 +400,10 @@
     if (!connectionProgressDialogEl.hidden && activePrepareId === prepare.connectionId) renderConnectionProgress()
     if (!projectDialogEl.hidden) paintProjectDevices(projectDevicePicked)
     globalThis.sessionsUi?.syncDevices?.()
+    globalThis.environmentsUi?.onConnectionStateChange?.(prepare)
+    if (['ready', 'error', 'cancelled'].includes(prepare.status)) {
+      void loadRemoteOverview({ silent: true, force: true })
+    }
     if (currentPane === 'remote') paintRemoteSettings()
   }
 
@@ -485,6 +490,7 @@
       const wasEditing = Boolean(connectionEditingId)
       const data = await post('/api/connections', body)
       applyState(await getJson('/api/state'))
+      globalThis.environmentsUi?.syncDevices?.()
       closeConnectionDialog()
       // 从「创建项目 → 添加远程设备」新建的：回到项目弹窗并选中它。
       if (!projectDialogEl.hidden && data.connection) paintProjectDevices(`conn:${data.connection.id}`)
@@ -753,13 +759,62 @@
   })
   window.addEventListener('resize', () => { if (projectDevicePanelEl && !projectDevicePanelEl.hidden) positionProjectDevicePanel() })
 
+  // ---- 远端设备实时概览（/api/remote/overview，不阻塞离线 SSH） ----
+  const remoteOverviewById = new Map()
+  let remoteOverviewLastAt = 0
+  let remoteOverviewInFlight = null
+
+  function getRemoteOverviewEntry(id) {
+    return id ? (remoteOverviewById.get(id) || null) : null
+  }
+
+  async function loadRemoteOverview({ silent = false, force = false } = {}) {
+    if (!force && remoteOverviewInFlight) return remoteOverviewInFlight
+    if (!force && remoteOverviewLastAt && Date.now() - remoteOverviewLastAt < 4000) {
+      return remoteOverviewById
+    }
+    const task = (async () => {
+      try {
+        const data = await getJson('/api/remote/overview')
+        const list = Array.isArray(data?.connections) ? data.connections : []
+        remoteOverviewById.clear()
+        for (const item of list) {
+          if (item?.id) remoteOverviewById.set(item.id, item)
+        }
+        remoteOverviewLastAt = Date.now()
+        if (currentPane === 'remote') {
+          skipOverviewOnNextPaint = true
+          paintRemoteSettings()
+        }
+        globalThis.environmentsUi?.syncDevices?.()
+      } catch (error) {
+        if (!silent) notify(error.message, t('连接'))
+      } finally {
+        if (remoteOverviewInFlight === task) remoteOverviewInFlight = null
+      }
+      return remoteOverviewById
+    })()
+    remoteOverviewInFlight = task
+    return task
+  }
+
   function remoteDeviceStatus(connection) {
-    const status = connectionRuntime[connection.id]?.status
-    if (status === 'online') return { className: 'is-online', text: t('已连接') }
-    if (status === 'awaiting-install') return { className: 'is-preparing', text: t('需要处理 · 需要安装') }
-    if (status === 'preparing') return { className: 'is-preparing', text: t('连接中') }
-    if (status === 'error') return { className: 'is-error', text: t('连接失败') }
-    return { className: '', text: t('未连接') }
+    const runtime = connectionRuntime[connection.id] || {}
+    const overview = getRemoteOverviewEntry(connection.id)
+    const status = runtime.status || overview?.status || (overview?.ready ? 'online' : 'offline')
+    const lastError = runtime.error || overview?.lastError || ''
+    if (status === 'awaiting-install') return { className: 'is-preparing', text: t('需要处理 · 需要安装'), error: lastError, online: false }
+    if (status === 'preparing') return { className: 'is-preparing', text: t('连接中'), error: lastError, online: false }
+    if (status === 'online' || overview?.runningCore) {
+      return {
+        className: 'is-online',
+        text: overview?.runningCore ? t('核心运行中') : t('已连接'),
+        error: '',
+        online: true,
+      }
+    }
+    if (status === 'error') return { className: 'is-error', text: t('连接失败'), error: lastError, online: false }
+    return { className: '', text: overview?.coreVersion ? t('待机') : t('未连接'), error: lastError, online: false }
   }
 
   function remoteDeviceProjects(connection) {
@@ -768,7 +823,10 @@
 
   function remoteDeviceDisplayName(connection) {
     const runtime = connectionRuntime[connection.id] || {}
-    return runtime.hostname ? [runtime.hostname, runtime.osUser].filter(Boolean).join(' · ') : connection.name
+    const overview = getRemoteOverviewEntry(connection.id)
+    const host = runtime.hostname || overview?.hostname || ''
+    const user = runtime.osUser || overview?.osUser || ''
+    return host ? [host, user].filter(Boolean).join(' · ') : connection.name
   }
 
   function remoteRelativeTime(timestamp) {
@@ -780,11 +838,24 @@
     return new Date(Number(timestamp)).toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' })
   }
 
+  let skipOverviewOnNextPaint = false
+  function maybeRefreshRemoteOverview() {
+    if (skipOverviewOnNextPaint) {
+      skipOverviewOnNextPaint = false
+      return
+    }
+    if (!remoteOverviewLastAt || Date.now() - remoteOverviewLastAt > 8000) {
+      void loadRemoteOverview({ silent: true })
+    }
+  }
+
   const remoteExpanded = new Set()
   let remoteSettingsMarkup = ''
 
   function paintRemoteSettings() {
     if (!remoteDeviceListEl) return
+    if (typeof maybeRefreshRemoteOverview === 'function') maybeRefreshRemoteOverview()
+    const getOverview = typeof getRemoteOverviewEntry === 'function' ? getRemoteOverviewEntry : () => null
     const query = String(remoteDeviceSearchEl?.value || '').trim().toLowerCase()
     const connections = connectionsList().filter((connection) => {
       if (!query) return true
@@ -799,29 +870,55 @@
       const box = '<svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-box"/></svg>'
       const globe = '<svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-globe"/></svg>'
       const chevron = '<svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-chevron-right"/></svg>'
+      const pkgIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-package"/></svg>'
+      const dataIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-folder-user"/></svg>'
+      const connectIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7.5 5.5v13l11-6.5z" fill="currentColor"/></svg>'
+      const connectingIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-refresh-cw"/></svg>'
       markup = connections.map((connection) => {
         const status = remoteDeviceStatus(connection)
+        const isOnline = status.online === true || status.className === 'is-online'
         const projects = remoteDeviceProjects(connection)
         const runtime = connectionRuntime[connection.id] || {}
+        const overview = getOverview(connection.id)
         const displayTarget = connection.kind === 'wsl'
-          ? [connection.wslDistro, runtime.osUser || connection.wslUser].filter(Boolean).join(' · ')
+          ? [connection.wslDistro, runtime.osUser || overview?.osUser || connection.wslUser].filter(Boolean).join(' · ')
           : (connectionTarget(connection) || connection.name)
-        const metaText = status.className === 'is-online'
-          ? t('{n} 个项目', { n: projects.length })
-          : runtime.lastOnlineAt ? t('最近在线 {time}', { time: remoteRelativeTime(runtime.lastOnlineAt) }) : t('{n} 个项目', { n: projects.length })
-        const connectAction = status.className === 'is-online'
+        const runningInstances = Number(overview?.runningInstances ?? overview?.counts?.runningInstances ?? 0) || 0
+        const envCount = typeof overview?.counts?.environments === 'number' ? overview.counts.environments : null
+        const metaParts = []
+        if (runningInstances > 0) metaParts.push(t('{n} 个运行中', { n: runningInstances }))
+        if (envCount !== null) metaParts.push(t('{n} 个实例', { n: envCount }))
+        if (!metaParts.length) {
+          metaParts.push(isOnline
+            ? t('{n} 个项目', { n: projects.length })
+            : runtime.lastOnlineAt ? t('最近在线 {time}', { time: remoteRelativeTime(runtime.lastOnlineAt) }) : t('{n} 个项目', { n: projects.length }))
+        }
+        const metaText = metaParts.join(' · ')
+        const isPreparing = status.className === 'is-preparing'
+        const wakeLabel = isPreparing
+          ? t('连接中')
+          : (overview?.coreVersion ? t('唤醒') : t('连接'))
+        // 卡片右侧快捷操作一律采用纯图标按钮，避免长地址设备行里文字按钮折行撑高卡片
+        const connectAction = isOnline
           ? ''
-          : `<button class="remote-device-connect" type="button" data-remote-connect="${escapeHtml(connection.id)}"${status.className === 'is-preparing' ? ' disabled' : ''}>${escapeHtml(status.className === 'is-preparing' ? t('连接中') : t('连接'))}</button>`
+          : `<button class="remote-device-connect${isPreparing ? ' is-preparing' : ''}" type="button" data-remote-connect="${escapeHtml(connection.id)}" title="${escapeHtml(wakeLabel)}" aria-label="${escapeHtml(wakeLabel)}"${isPreparing ? ' disabled' : ''}>${isPreparing ? connectingIcon : connectIcon}</button>`
+        const quickActions = `<div class="conn-quick-actions"><button class="conn-quick-btn" type="button" data-remote-manage-envs="${escapeHtml(connection.id)}" title="${escapeHtml(t('管理实例'))}" aria-label="${escapeHtml(t('管理实例'))}">${pkgIcon}</button><button class="conn-quick-btn" type="button" data-remote-manage-sessions="${escapeHtml(connection.id)}" title="${escapeHtml(t('管理数据'))}" aria-label="${escapeHtml(t('管理数据'))}">${dataIcon}</button>${connectAction}</div>`
         const expanded = remoteExpanded.has(connection.id)
-        const detail = `<div class="remote-device-detail"${expanded ? '' : ' hidden'}><dl><dt>${escapeHtml(t('远端目录'))}</dt><dd>${escapeHtml(runtime.remoteHome || '~/.dsh')}</dd><dt>${escapeHtml(t('安装位置'))}</dt><dd>${escapeHtml(runtime.installPath || t('暂无法获取'))}</dd><dt>${escapeHtml(t('版本'))}</dt><dd>${escapeHtml(runtime.version || t('暂无法获取'))}</dd><dt>${escapeHtml(t('项目'))}</dt><dd>${projects.length ? projects.map((entry) => escapeHtml(entry.name)).join('、') : escapeHtml(t('还没有项目'))}</dd></dl><details class="remote-device-logs" data-remote-logs="${escapeHtml(connection.id)}"><summary><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-chevron-right"/></svg><span>${escapeHtml(t('查看最近日志'))}</span></summary><pre data-remote-logs-body>${escapeHtml(t('加载中…'))}</pre></details></div>`
+        const effectiveVersion = runtime.version || overview?.coreVersion || ''
+        const effectiveHome = runtime.remoteHome || overview?.remoteHome || '~/.dsh'
+        const lastErrorRow = status.error
+          ? `<dt>${escapeHtml(t('最近错误'))}</dt><dd class="remote-device-err-note">${escapeHtml(status.error)}</dd>`
+          : ''
+        const detail = `<div class="remote-device-detail"${expanded ? '' : ' hidden'}><dl><dt>${escapeHtml(t('远端目录'))}</dt><dd>${escapeHtml(effectiveHome)}</dd><dt>${escapeHtml(t('安装位置'))}</dt><dd>${escapeHtml(runtime.installPath || t('暂无法获取'))}</dd><dt>${escapeHtml(t('版本'))}</dt><dd>${escapeHtml(effectiveVersion || t('暂无法获取'))}</dd><dt>${escapeHtml(t('项目'))}</dt><dd>${projects.length ? projects.map((entry) => escapeHtml(entry.name)).join('、') : escapeHtml(t('还没有项目'))}</dd>${lastErrorRow}</dl><details class="remote-device-logs" data-remote-logs="${escapeHtml(connection.id)}"><summary><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-chevron-right"/></svg><span>${escapeHtml(t('查看最近日志'))}</span></summary><pre data-remote-logs-body>${escapeHtml(t('加载中…'))}</pre></details></div>`
         const infoRows = [
-          [t('版本'), runtime.version || '—'],
-          [t('主机名'), runtime.hostname || (connection.kind === 'wsl' ? connection.wslDistro : connection.host) || '—'],
-          [t('系统用户'), runtime.osUser || connection.wslUser || connection.username || '—'],
+          [t('版本'), effectiveVersion || '—'],
+          [t('主机名'), runtime.hostname || overview?.hostname || (connection.kind === 'wsl' ? connection.wslDistro : connection.host) || '—'],
+          [t('系统用户'), runtime.osUser || overview?.osUser || connection.wslUser || connection.username || '—'],
           [t('设备 ID'), connection.id],
         ].map(([label, value]) => `<p><span>${escapeHtml(label)}:</span> ${escapeHtml(value)}</p>`).join('')
-        const menu = `<details class="remote-device-menu"><summary title="${escapeHtml(t('更多'))}" aria-label="${escapeHtml(t('更多'))}">⋯</summary><div class="remote-device-menu-panel"><button type="button" data-remote-edit="${escapeHtml(connection.id)}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-pencil"/></svg>${escapeHtml(t('编辑'))}</button>${runtime.status === 'online' ? `<button type="button" data-remote-action="disconnect" data-remote-id="${escapeHtml(connection.id)}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-ban"/></svg><span>${escapeHtml(t('断开'))}<small>${escapeHtml(t('断开后，远端任务会继续运行。'))}</small></span></button>` : ''}<div class="remote-device-menu-info">${infoRows}</div><button type="button" data-remote-copy-id="${escapeHtml(connection.id)}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-copy"/></svg>${escapeHtml(t('复制设备 ID'))}</button><div class="remote-device-menu-sep"></div><button type="button" data-remote-action="restart" data-remote-id="${escapeHtml(connection.id)}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-rotate-cw"/></svg>${escapeHtml(t('重启远端服务'))}</button><button type="button" class="danger" data-remote-action="stop" data-remote-id="${escapeHtml(connection.id)}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-ban"/></svg>${escapeHtml(t('停止远端服务'))}</button><div class="remote-device-menu-sep"></div><button type="button" class="danger" data-remote-remove="${escapeHtml(connection.id)}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-trash-2"/></svg>${escapeHtml(t('移除设备'))}</button></div></details>`
-        return `<article class="remote-device-card${expanded ? ' is-expanded' : ''}" data-remote-id="${escapeHtml(connection.id)}"><div class="remote-device-row"><button class="remote-device-hit" type="button" data-remote-expand="${escapeHtml(connection.id)}" aria-expanded="${expanded}"><span class="remote-device-icon">${connection.kind === 'wsl' ? box : globe}</span><span class="remote-device-identity"><strong>${escapeHtml(remoteDeviceDisplayName(connection))}</strong><small>${escapeHtml(displayTarget)}</small></span><span class="remote-device-projects">${escapeHtml(metaText)}</span><span class="remote-device-chip ${status.className}">${escapeHtml(status.text)}</span></button>${connectAction}${menu}<button class="remote-device-chevron-btn" type="button" data-remote-expand="${escapeHtml(connection.id)}" aria-expanded="${expanded}" aria-label="${escapeHtml(t('展开'))}">${chevron}</button></div>${detail}</article>`
+        const menu = `<details class="remote-device-menu"><summary title="${escapeHtml(t('更多'))}" aria-label="${escapeHtml(t('更多'))}">⋯</summary><div class="remote-device-menu-panel"><button type="button" data-remote-manage-envs="${escapeHtml(connection.id)}">${pkgIcon}${escapeHtml(t('管理实例'))}</button><button type="button" data-remote-manage-sessions="${escapeHtml(connection.id)}">${dataIcon}${escapeHtml(t('管理数据'))}</button><div class="remote-device-menu-sep"></div><button type="button" data-remote-edit="${escapeHtml(connection.id)}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-pencil"/></svg>${escapeHtml(t('编辑'))}</button>${isOnline ? `<button type="button" data-remote-action="disconnect" data-remote-id="${escapeHtml(connection.id)}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-ban"/></svg><span>${escapeHtml(t('断开'))}<small>${escapeHtml(t('断开后，远端任务会继续运行。'))}</small></span></button>` : ''}<div class="remote-device-menu-info">${infoRows}</div><button type="button" data-remote-copy-id="${escapeHtml(connection.id)}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-copy"/></svg>${escapeHtml(t('复制设备 ID'))}</button><div class="remote-device-menu-sep"></div><button type="button" data-remote-action="restart" data-remote-id="${escapeHtml(connection.id)}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-rotate-cw"/></svg>${escapeHtml(t('重启远端服务'))}</button><button type="button" class="danger" data-remote-action="stop" data-remote-id="${escapeHtml(connection.id)}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-ban"/></svg>${escapeHtml(t('停止远端服务'))}</button><div class="remote-device-menu-sep"></div><button type="button" class="danger" data-remote-remove="${escapeHtml(connection.id)}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-trash-2"/></svg>${escapeHtml(t('移除设备'))}</button></div></details>`
+        const chipTitle = status.error ? `${status.text}：${status.error}` : status.text
+        return `<article class="remote-device-card${expanded ? ' is-expanded' : ''}" data-remote-id="${escapeHtml(connection.id)}"><div class="remote-device-row"><button class="remote-device-hit" type="button" data-remote-expand="${escapeHtml(connection.id)}" aria-expanded="${expanded}"><span class="remote-device-icon">${connection.kind === 'wsl' ? box : globe}</span><span class="remote-device-identity"><strong>${escapeHtml(remoteDeviceDisplayName(connection))}</strong><small>${escapeHtml(displayTarget)}</small></span><span class="remote-device-projects">${escapeHtml(metaText)}</span><span class="remote-device-chip ${status.className}" title="${escapeHtml(chipTitle)}">${escapeHtml(status.text)}</span></button>${quickActions}${menu}<button class="remote-device-chevron-btn" type="button" data-remote-expand="${escapeHtml(connection.id)}" aria-expanded="${expanded}" aria-label="${escapeHtml(t('展开'))}">${chevron}</button></div>${detail}</article>`
       }).join('')
     }
     // SSE 状态刷新频繁；内容未变时跳过重写 DOM，避免折掉已展开的菜单/日志或丢掉刚拉到的日志
@@ -833,7 +930,22 @@
         const id = button.dataset.remoteExpand
         if (remoteExpanded.has(id)) remoteExpanded.delete(id)
         else remoteExpanded.add(id)
+        if (typeof skipOverviewOnNextPaint !== 'undefined') skipOverviewOnNextPaint = true
         paintRemoteSettings()
+      }
+    }
+    for (const button of remoteDeviceListEl.querySelectorAll('[data-remote-manage-envs]')) {
+      button.onclick = (event) => {
+        event.stopPropagation()
+        button.closest('details')?.removeAttribute('open')
+        void globalThis.openEnvironmentsForConnection?.(button.dataset.remoteManageEnvs)
+      }
+    }
+    for (const button of remoteDeviceListEl.querySelectorAll('[data-remote-manage-sessions]')) {
+      button.onclick = (event) => {
+        event.stopPropagation()
+        button.closest('details')?.removeAttribute('open')
+        void globalThis.openSessionsForConnection?.(button.dataset.remoteManageSessions)
       }
     }
     for (const button of remoteDeviceListEl.querySelectorAll('[data-remote-edit]')) {
@@ -857,6 +969,8 @@
         try {
           await post('/api/connections/remote', { id, action })
           applyState(await getJson('/api/state'))
+          if (typeof loadRemoteOverview === 'function') await loadRemoteOverview({ silent: true, force: true })
+          if (typeof skipOverviewOnNextPaint !== 'undefined') skipOverviewOnNextPaint = true
           paintRemoteSettings()
         } catch (error) {
           notify(error.message, t('连接'))
@@ -925,6 +1039,9 @@
         try {
           await post('/api/connections/remove', { id: connection.id })
           applyState(await getJson('/api/state'))
+          globalThis.environmentsUi?.syncDevices?.()
+          if (typeof loadRemoteOverview === 'function') await loadRemoteOverview({ silent: true, force: true })
+          if (typeof skipOverviewOnNextPaint !== 'undefined') skipOverviewOnNextPaint = true
           paintRemoteSettings()
         } catch (error) {
           notify(error.message, t('连接'))
@@ -938,6 +1055,8 @@
     closeProjectDevicePanel()
     closeProjectDialog()
     setRemoteTab('devices')
+    void loadRemoteOverview({ silent: true, force: true })
+    skipOverviewOnNextPaint = true
     paintRemoteSettings()
     void showPane('remote')
   }
@@ -1073,6 +1192,8 @@
     openConnectionDialog,
     startConnectionPrepare,
     handlePrepareUpdate,
+    loadRemoteOverview,
+    getRemoteOverviewEntry,
     projectDeviceRuntime,
     projectDeviceLabel,
     projectDevicePath,

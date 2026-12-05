@@ -288,6 +288,7 @@ export function createSessionsRouter(deps) {
           name: p.name,
           profile: p.profile || defaultProfile,
           environment: '',
+          ...(p.environmentId ? { environmentId: p.environmentId } : {}),
           environmentName: '',
           running: instanceList().some((proc) => proc.home === key && proc.profile === (p.profile || defaultProfile) && ['starting', 'running'].includes(proc.status)),
         }))
@@ -672,10 +673,73 @@ export function createSessionsRouter(deps) {
       path: '/api/sessions/open',
       async handle({ res, body }) {
         try {
-          const entries = await sessionHomeEntries()
-          const canonicalHome = entries.find((e) => fileManager.samePath(e.home, body.home || ''))?.home || ''
-          if (!canonicalHome) throw new Error('只支持打开已登记用户目录里的会话')
+          const rawHome = String(body.home || '').trim()
           const sessionId = String(body.sessionId || '').trim()
+          // 远端用户目录（wsl://... / ssh://...）：优先聚焦已有本机/隧道实例，否则启动匹配的远端启动项
+          if (parseSshHomeKey(rawHome) || parseWslHomeKey(rawHome)) {
+            if (body.archived === true) throw new Error('已归档会话不能直接打开，请先取消归档')
+            const remotes = await remoteHomeEntries()
+            const remoteEntry = remotes.find((r) => r.home === rawHome) || null
+            const runningRemote = instanceList().find((proc) =>
+              proc.home === rawHome && proc.status === 'running' && proc.url)
+            if (!remoteEntry && !runningRemote) {
+              throw new Error('只支持打开已登记远端用户目录里的会话')
+            }
+            if (runningRemote) {
+              await openLocalUrl(runningRemote.url)
+              send(res, 200, {
+                ok: true,
+                mode: 'focused',
+                sessionId,
+                url: runningRemote.url,
+                remote: true,
+                connectionId: remoteEntry?.connectionId || runningRemote.connectionId || '',
+                home: rawHome,
+              })
+              return
+            }
+            const stored = await loadSettings()
+            const connections = safeConnections(stored.connections)
+            const wslSettings = getWslSettings()
+            const allPresets = safeLaunchPresets(stored.launchPresets)
+            const matched = allPresets.find((p) => {
+              if (p.backend === 'ssh') return sshHomeKey(p.connectionId, p.remoteHome || '~/.dsh') === rawHome
+              if (p.backend === 'wsl') {
+                const pConn = connections.find((c) => c.id === p.connectionId)
+                const pDistro = pConn?.wslDistro || p.wslDistro || wslSettings.defaultDistro
+                return wslHomeKey(pDistro, p.remoteHome || p.wslHome || wslSettings.defaultHome || '~/.dsh') === rawHome
+              }
+              return false
+            })
+            if (!matched) {
+              throw new Error('该远端用户目录还没有对应的启动项，请先在首页添加该设备的启动项')
+            }
+            // 带上 launchId，使远端启动链能读到启动项的 updateChannel、固定端口与远端 environmentId
+            const scope = { ...presetScope(matched), launchId: matched.id }
+            const config = await loadConfig()
+            const defaultProfile = getProfileName()
+            const targetVer = matched.version === 'auto'
+              ? 'auto'
+              : (resolvePresetVersion(matched, rawHome, config) || matched.version || 'auto')
+            const started = await launchScope.run(scope, () => start(targetVer, matched.profile || defaultProfile))
+            const live = instanceList().find((proc) =>
+              proc.home === rawHome && proc.status === 'running' && proc.url)
+            const targetUrl = started?.url || live?.url || ''
+            if (targetUrl) await openLocalUrl(targetUrl)
+            send(res, 200, {
+              ok: true,
+              mode: 'started',
+              sessionId,
+              url: targetUrl,
+              remote: true,
+              connectionId: remoteEntry?.connectionId || matched.connectionId || '',
+              home: rawHome,
+            })
+            return
+          }
+          const entries = await sessionHomeEntries()
+          const canonicalHome = entries.find((e) => fileManager.samePath(e.home, rawHome))?.home || ''
+          if (!canonicalHome) throw new Error('只支持打开已登记用户目录里的会话')
           if (sessionId) {
             const ws = await readWorkspaceStorage(canonicalHome)
             if (ws.archivedSet.has(sessionId)) throw new Error('已归档会话不能直接打开，请先取消归档')

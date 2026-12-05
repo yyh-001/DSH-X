@@ -313,16 +313,17 @@ export class WslRemoteCore {
     return response
   }
 
-  /** 统一响应格式（与 SshRemoteCore.requestPayload 对齐），避免调用方再做 response.text 鸭子类型判断。 */
+  /** 统一响应格式（与 SshRemoteCore.requestPayload 对齐），保留原始 Buffer 避免二进制 .dspack 在 UTF-8 解码中损坏。 */
   async requestPayload(path, options = {}) {
     const response = await this.request(path, options)
-    const text = await response.text()
+    const body = Buffer.from(await response.arrayBuffer())
     return {
       status: response.status,
       ok: response.ok,
       contentType: response.headers.get('content-type') || '',
       headers: Object.fromEntries(response.headers.entries()),
-      text,
+      body,
+      text: body.toString('utf8'),
     }
   }
 
@@ -370,6 +371,12 @@ export async function stopAllRemoteCores() {
   const list = [...cores.values()]
   cores.clear()
   await Promise.allSettled(list.map((core) => core.stop()))
+}
+
+/** 只读查询内存里已存在的 WSL core，不触发创建或拉起（供总览接口零阻塞探测）。 */
+export function findWslRemoteCore({ distro, user = '', version } = {}) {
+  const key = `${String(distro || '').trim()}\0${String(user || '').trim()}\0${String(version || '').trim()}`
+  return cores.get(key) || null
 }
 
 /** 停掉某个 WSL 目标上的 core（设置页断开/停止远端服务用）。 */
