@@ -24,6 +24,8 @@
   const items = new Map()
   let lastHeight = 0
   let selected = ''
+  // 外壳最近一次回报的选中标签：非空表示管理页此刻正被这张标签的原生视图盖着（selected 还算上了没回执的点击）
+  let shown = ''
   let presentation = 0
   let submittedPresentation = 0
   let nextRequest = Date.now()
@@ -121,6 +123,7 @@
     const focused = document.activeElement?.closest?.('.internal-tab')?.dataset.id
     tabStops(items.has(focused) ? focused : id || order()[0])
     if (changed) items.get(id)?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    window.onInternalTabsChange?.()
   }
   const tabStops = (id) => {
     for (const [key, item] of items) {
@@ -408,6 +411,7 @@
     // 顶栏形态由「有没有标签」决定：一个标签都没有时还是原来那条高顶栏，浏览器式扁条只在真有标签时出现。
     root.classList.toggle('has-tabs', enabled && ((state.tabs || []).length > 0 || !!state.dragging))
     root.classList.toggle('internal-dsh-active', enabled && !!active)
+    shown = enabled ? active : ''
     // 选中标签的底色跟选中那块页面走（外壳采样来的）：同色才看不出接缝，采样不到就退回主题色。
     if (state.surface) root.style.setProperty('--tab-surface', state.surface)
     else root.style.removeProperty('--tab-surface')
@@ -509,10 +513,19 @@
   document.getElementById('brandHome')?.addEventListener('click', () => {
     selectTab('')
   }, true)
-  // 先切回管理页再让原来的齿轮处理器打开设置，避免设置页被 DSH 的原生内容层盖住。
-  document.getElementById('settingsEntry')?.addEventListener('click', () => {
-    if (root.classList.contains('internal-dsh-active')) selectTab('')
-  }, true)
+  /**
+   * 给管理页（index.html 的齿轮与面板切换）用。两种「被盖着」要分开：
+   * covering —— 用户要看的是不是某张 dsh 标签，算上还没等到外壳回执的点击；齿轮的按下态和点了去哪儿按它，
+   *   否则点了标签马上点齿轮，齿轮会当成「从设置返回」，随后标签又把页面盖住。
+   * hidden —— 外壳此刻是不是真用原生视图盖着管理页（按外壳最近一次回报）；这时切面板看不见，不播动画，
+   *   揭开时已经就位。
+   * 齿轮先读 covering 定去哪儿、再调 showManager：不依赖与齿轮自己点击处理器的先后顺序。
+   */
+  window.internalTabs = {
+    covering: () => !!selected,
+    hidden: () => !!shown,
+    showManager: () => { if (selected) selectTab('') },
+  }
   new ResizeObserver(reportHeight).observe(header)
   new ResizeObserver(reportStrip).observe(list)
   list.addEventListener('scroll', reportStrip)

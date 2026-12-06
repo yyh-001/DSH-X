@@ -3261,9 +3261,10 @@
         requestAnimationFrame(() => navPillEl.classList.remove('instant'))
       }
     }
-    // 内部标签页模式下，选中 dsh 标签时外壳把它的原生视图盖在管理页上（internal-tabs.js 给根节点挂这个类）。
+    // 内部标签页模式下，选中 dsh 标签时外壳把它的原生视图盖在管理页上（两种「被盖着」见 internal-tabs.js 的 internalTabs）。
     // 那时用户看到的是 dsh，不是底下停着的设置页；齿轮的按下态与「返回 / 设置」都要按真正看得见的那层算。
-    const dshTabCovering = () => document.documentElement.classList.contains('internal-dsh-active')
+    const dshTabCovering = () => window.internalTabs?.covering() === true
+    const managerHidden = () => window.internalTabs?.hidden() === true
     const settingsShown = () => currentPane !== 'control' && !dshTabCovering()
     function paintGear() {
       const open = settingsShown()
@@ -3288,10 +3289,10 @@
       const direction = toIndex < fromIndex ? -1 : 1
       const lm = globalThis.launcherMotion
       const reduced = lm ? lm.reduced() : (matchMedia('(prefers-reduced-motion: reduce)').matches || document.documentElement.classList.contains('reduce-motion'))
-      // 从 dsh 标签点齿轮 / 品牌时，internal-tabs.js 已在捕获阶段请外壳切回管理页，外壳等管理页画完回执
-      // present 才揭开。这时切换必须当场完成：要是先播退场动画，揭开的第一帧还是底下的旧面板（主页），
-      // 一百来毫秒后才换成设置。被盖着的切换本来也看不见，不用动画。
-      const instant = dshTabCovering()
+      // 从 dsh 标签点齿轮 / 品牌时已经请外壳切回管理页，外壳等管理页画完回执 present 才揭开。
+      // 这时切换必须当场完成：要是先播退场动画，揭开的第一帧还是底下的旧面板（主页），一百来毫秒后才换成设置。
+      // 被盖着的切换本来也看不见，不用动画。
+      const instant = managerHidden()
       const motion = !reduced && !instant && typeof pane.animate === 'function'
       const paneExitDuration = lm?.duration?.paneExit ?? 90
       const paneEnterDuration = lm?.duration?.paneEnter ?? 260
@@ -3370,10 +3371,15 @@
     }
     navItems.forEach((item) => { item.onclick = () => showPane(item.dataset.pane, item.dataset.category) })
     // 齿轮按它显示的状态行事：按下（设置在前台）= 返回主页；没按下（含设置页被 dsh 标签盖着）= 打开设置。
-    gearEl.onclick = () => showPane(settingsShown() ? 'control' : 'settings', currentSettingsCategory)
+    // 先定去哪儿再请外壳切回管理页：切回会立刻改掉 covering，顺序反了就会把「打开设置」读成「返回」。
+    gearEl.onclick = () => {
+      const target = settingsShown() ? 'control' : 'settings'
+      window.internalTabs?.showManager()
+      return showPane(target, currentSettingsCategory)
+    }
     document.getElementById('brandHome').onclick = () => showPane('control')
-    // 切换标签只改根节点的类、不经过 showPane：盯着它，标签盖上 / 揭开时齿轮跟着变。
-    new MutationObserver(paintGear).observe(document.documentElement, { attributes: true, attributeFilter: ['class'] })
+    // 切换标签不经过 showPane：internal-tabs.js 每次选中变化都叫这里，标签盖上 / 揭开时齿轮跟着变。
+    window.onInternalTabsChange = paintGear
     placeNavPill({ instant: true })
     window.addEventListener('resize', () => placeNavPill({ instant: true }))
     // 条目（和装着它们的分组）一变尺寸就直接落位，不从旧位置滑过去

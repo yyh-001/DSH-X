@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import vm from 'node:vm'
+import { internalTabs } from './helpers/internal-tabs-dom.mjs'
 
 // 跑页面里真实的面板切换代码（左侧导航背板、齿轮、品牌回主页），只替换 DOM 与观察器。
 const html = readFileSync(new URL('../src/public/index.html', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
@@ -47,6 +48,19 @@ function harness({ from = 'control', category = 'general' } = {}) {
   panes[0].querySelector = () => element('rows')
   panes.find((pane) => pane.id === `pane-${from}`).classList.add('active')
   const root = element('root'), brand = element('brandHome'), gear = element('settingsEntry')
+  // internal-tabs.js 暴露的桥：covering = 用户要看 dsh 标签，hidden = 外壳此刻真盖着管理页
+  const tab = { covering: false, hidden: false, requests: [] }
+  const window = {
+    addEventListener() {},
+    internalTabs: {
+      covering: () => tab.covering,
+      hidden: () => tab.hidden,
+      showManager() { if (tab.covering) { tab.covering = false; tab.requests.push('manager') } },
+    },
+  }
+  const notify = () => window.onInternalTabsChange?.()
+  const cover = () => { tab.covering = tab.hidden = true; notify() }
+  const uncover = () => { tab.covering = tab.hidden = false; notify() }
   const ids = { brandHome: brand, settingsEntry: gear }
   for (const pane of panes) ids[pane.id] = pane
   const context = vm.createContext({
@@ -57,7 +71,7 @@ function harness({ from = 'control', category = 'general' } = {}) {
       querySelector: (selector) => selector === '.settings-nav' ? navRoot : selector === '.nav-pill' ? pill
         : selector === '.pane.active' ? panes.find((pane) => pane.classList.contains('active')) : null,
     },
-    window: { addEventListener() {} },
+    window,
     ResizeObserver: class {
       constructor(callback) { this.callback = callback; this.targets = new Set(); resizeObservers.push(this) }
       observe(target) { this.targets.add(target) }
@@ -85,13 +99,8 @@ function harness({ from = 'control', category = 'general' } = {}) {
     for (const observer of hits) observer.callback([{ target }], observer)
     return hits.length
   }
-  const rootClassChanged = () => {
-    for (const observer of mutationObservers.filter((item) => item.targets.has(root))) {
-      observer.callback([{ type: 'attributes', target: root, attributeName: 'class' }], observer)
-    }
-  }
   const shown = () => panes.find((pane) => pane.classList.contains('active')).id
-  return { context, navItems, pill, root, gear, brand, animations, resized, rootClassChanged, shown }
+  return { context, navItems, pill, root, gear, brand, animations, resized, shown, tab, cover, uncover }
 }
 
 test('字号变了导航条目跟着重排，选中背板重新量位置，不等用户再点侧栏', async () => {
@@ -112,30 +121,29 @@ test('设置页上点 dsh 标签：设置页被盖住，齿轮不再显示为按
   const h = harness()
   await h.context.showPane('settings', 'general')
   assert.equal(h.gear.classList.contains('active'), true)
-  h.root.classList.add('internal-dsh-active')
-  h.rootClassChanged()
+  h.cover()
   assert.equal(h.gear.classList.contains('active'), false, 'dsh 标签盖住时齿轮不高亮')
   assert.equal(h.gear.getAttribute('aria-pressed'), 'false')
   assert.equal(h.gear.title, '设置', '此时点齿轮是「打开设置」，不是「返回」')
   // 切回管理页：底下仍是设置页，齿轮恢复按下
-  h.root.classList.remove('internal-dsh-active')
-  h.rootClassChanged()
+  h.uncover()
   assert.equal(h.gear.classList.contains('active'), true)
   assert.equal(h.gear.getAttribute('aria-pressed'), 'true')
 })
 
 test('dsh 标签上点齿轮：外壳露出管理页之前就切到设置，不先闪一下主页', () => {
   const h = harness({ from: 'control' })
-  h.root.classList.add('internal-dsh-active')
+  h.cover()
   h.gear.onclick()
   // 同步断言：外壳收到 select 后一帧内就会露出管理页，切换不能等退场动画
   assert.equal(h.shown(), 'pane-settings', '点下去当场就是设置页')
   assert.deepEqual(h.animations, [], '被盖着时切换不播退场/入场动画，露出来的第一帧就是设置页')
+  assert.deepEqual(h.tab.requests, ['manager'], '同时请外壳切回管理页')
 })
 
 test('设置页被 dsh 标签盖着时点齿轮：打开设置，而不是当成「返回」跳回主页', async () => {
   const h = harness({ from: 'settings' })
-  h.root.classList.add('internal-dsh-active')
+  h.cover()
   await h.gear.onclick()
   assert.equal(h.context.currentPane, 'settings')
   assert.equal(h.shown(), 'pane-settings')
@@ -143,7 +151,7 @@ test('设置页被 dsh 标签盖着时点齿轮：打开设置，而不是当成
 
 test('dsh 标签上点品牌回主页：同样当场切换，不先露出底下的设置页', () => {
   const h = harness({ from: 'settings' })
-  h.root.classList.add('internal-dsh-active')
+  h.cover()
   h.brand.onclick()
   assert.equal(h.shown(), 'pane-control')
   assert.deepEqual(h.animations, [])
@@ -163,13 +171,13 @@ test('没有 dsh 标签时齿轮照旧在设置与主页之间切换', async () 
 test('被盖着切进设置：给面板和 main 打上「已就位」标记，揭开时 motion.js 与导航滑入都不再补动画', async () => {
   const h = harness({ from: 'control' })
   const settings = h.context.panes.find((pane) => pane.id === 'pane-settings')
-  h.root.classList.add('internal-dsh-active')
+  h.cover()
   h.gear.onclick()
   assert.equal(settings.dataset.motionInstant, 'true', 'motion.js 据此跳过补淡入与卡片错峰')
   assert.equal(h.context.mainViewEl.classList.contains('pane-instant'), true, '导航滑入据此跳过')
   assert.match(css, /main\.pane-instant \.settings-nav \{ animation: none; \}/)
   // 揭开后在设置里切分类：标记要留着，摘掉会让 CSS 把导航滑入重播一遍
-  h.root.classList.remove('internal-dsh-active')
+  h.uncover()
   await h.context.showPane('settings', 'appearance')
   assert.equal(h.context.mainViewEl.classList.contains('pane-instant'), true)
   // 回主页（导航收起）才清掉，下次正常进设置照旧滑入
@@ -178,4 +186,71 @@ test('被盖着切进设置：给面板和 main 打上「已就位」标记，�
   await h.context.showPane('remote')
   const remote = h.context.panes.find((pane) => pane.id === 'pane-remote')
   assert.equal(remote.dataset.motionInstant, undefined, '正常切换不打标记')
+})
+
+/** 真实的 internal-tabs.js + 页面面板切换代码跑在同一个上下文里，按浏览器的方式派发点击。 */
+function withTabs({ from = 'control', manager = false } = {}) {
+  let panes, gear, brand
+  const h = internalTabs({
+    reducedMotion: false,
+    page({ context, Node, nodes, document, main }) {
+      gear = nodes.settingsEntry = new Node()
+      brand = nodes.brandHome = new Node()
+      const navRoot = Object.assign(new Node(), { querySelectorAll: () => [] }), pill = new Node()
+      panes = ['control', 'settings'].map((name) => Object.assign(new Node('pane'), { id: `pane-${name}` }))
+      for (const pane of panes) nodes[pane.id] = pane
+      panes.find((pane) => pane.id === `pane-${from}`).classList.add('active')
+      const base = document.querySelector
+      document.querySelector = (selector) => selector === '.settings-nav' ? navRoot : selector === '.nav-pill' ? pill
+        : selector === '.pane.active' ? panes.find((pane) => pane.classList.contains('active')) : base(selector)
+      Object.assign(context, {
+        mainViewEl: main, gearEl: gear, navItems: [], panes, currentPane: from, currentSettingsCategory: 'general',
+        settingsCategories: { general: ['常规', ''] }, settingsSections: [], settingsTitleEl: new Node(), settingsSubtitleEl: new Node(),
+        paneLoaders: {}, t: (text) => text, getComputedStyle: () => ({ display: 'block' }),
+      })
+      vm.runInContext(source, context)
+    },
+  })
+  // 夹具起手是选中标签 a（管理页被盖着）；manager 表示从管理页本身开始
+  if (manager) h.update({ active: '' })
+  h.sent.length = 0
+  h.metrics.animations = 0
+  // 浏览器的派发：目标上先跑捕获监听，再跑 onclick；两种先后都试，结果必须一样
+  const click = (node, captureFirst) => {
+    const event = { target: node, detail: 1, preventDefault() {}, stopImmediatePropagation() {} }
+    const capture = () => { for (const listener of node.listeners.click || []) listener(event) }
+    if (captureFirst) capture()
+    const result = node.onclick?.(event)
+    if (!captureFirst) capture()
+    return result
+  }
+  const selects = () => h.sent.filter((message) => message.action === 'select')
+  const shown = () => panes.find((pane) => pane.classList.contains('active')).id
+  return { ...h, gear, brand, click, selects, shown }
+}
+
+for (const captureFirst of [true, false]) {
+  test(`真实 internal-tabs.js：dsh 标签上点齿轮当场切到设置并请外壳切回管理页（${captureFirst ? '捕获监听先' : 'onclick 先'}）`, () => {
+    const h = withTabs({ from: 'control' })
+    h.click(h.gear, captureFirst)
+    assert.equal(h.shown(), 'pane-settings')
+    assert.equal(h.metrics.animations, 0, '被盖着的切换不播动画')
+    assert.deepEqual(h.selects().map((message) => message.id), [''], '请外壳切回管理页')
+    // 外壳回执后管理页露出来：齿轮按下
+    h.update({ active: '', request: h.selects()[0].request })
+    assert.equal(h.gear.classList.contains('active'), true)
+    assert.equal(h.gear.attributes['aria-pressed'], 'true')
+  })
+}
+
+test('真实 internal-tabs.js：点了 dsh 标签、外壳还没回执就点齿轮，仍是「打开设置」而不是「返回」', () => {
+  const h = withTabs({ from: 'settings', manager: true })
+  assert.equal(h.gear.classList.contains('active'), true)
+  h.activate('b')
+  assert.equal(h.gear.classList.contains('active'), false, '点下标签就按「标签在前」画齿轮，不等外壳回执')
+  h.click(h.gear, true)
+  assert.equal(h.context.currentPane, 'settings')
+  assert.equal(h.shown(), 'pane-settings')
+  assert.equal(h.metrics.animations, 0, '不能当成「返回主页」去播退场动画')
+  assert.deepEqual(h.selects().map((message) => message.id), ['b', ''], '最后一次选择是管理页，标签不会再把设置盖住')
 })
