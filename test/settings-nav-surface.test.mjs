@@ -106,3 +106,19 @@ test('字号变了导航条目跟着重排，选中背板重新量位置，不�
   assert.equal(h.pill.style.height, '41px', '背板跟到条目的新高度')
   assert.equal(h.pill.classList.contains('instant'), true, '重排是直接落位，不从旧位置滑过去')
 })
+
+test('设置页上点 dsh 标签：设置页被盖住，齿轮不再显示为按下', async () => {
+  const h = harness()
+  await h.context.showPane('settings', 'general')
+  assert.equal(h.gear.classList.contains('active'), true)
+  h.root.classList.add('internal-dsh-active')
+  h.rootClassChanged()
+  assert.equal(h.gear.classList.contains('active'), false, 'dsh 标签盖住时齿轮不高亮')
+  assert.equal(h.gear.getAttribute('aria-pressed'), 'false')
+  assert.equal(h.gear.title, '设置', '此时点齿轮是「打开设置」，不是「返回」')
+  // 切回管理页：底下仍是设置页，齿轮恢复按下
+  h.root.classList.remove('internal-dsh-active')
+  h.rootClassChanged()
+  assert.equal(h.gear.classList.contains('active'), true)
+  assert.equal(h.gear.getAttribute('aria-pressed'), 'true')
+})

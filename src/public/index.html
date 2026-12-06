@@ -3253,6 +3253,16 @@
         requestAnimationFrame(() => navPillEl.classList.remove('instant'))
       }
     }
+    // 内部标签页模式下，选中 dsh 标签时外壳把它的原生视图盖在管理页上（internal-tabs.js 给根节点挂这个类）。
+    // 那时用户看到的是 dsh，不是底下停着的设置页；齿轮的按下态与「返回 / 设置」都要按真正看得见的那层算。
+    const dshTabCovering = () => document.documentElement.classList.contains('internal-dsh-active')
+    function paintGear() {
+      const open = currentPane !== 'control' && !dshTabCovering()
+      gearEl.classList.toggle('active', open)
+      gearEl.setAttribute('aria-pressed', String(open))
+      gearEl.title = t(open ? '返回' : '设置')
+      gearEl.setAttribute('aria-label', gearEl.title)
+    }
     async function showPane(name, category = 'general') {
       const pane = document.getElementById(`pane-${name}`)
       if (!pane) return
@@ -3304,10 +3314,7 @@
       mainViewEl.classList.toggle('home', name === 'control')
       document.body.classList.toggle('subpage-open', name !== 'control')
       document.body.classList.toggle('settings-open', name !== 'control')
-      gearEl.classList.toggle('active', name !== 'control')
-      gearEl.setAttribute('aria-pressed', String(name !== 'control'))
-      gearEl.title = t(name !== 'control' ? '返回' : '设置')
-      gearEl.setAttribute('aria-label', gearEl.title)
+      paintGear()
       navItems.forEach((item) => {
         const on = item.dataset.pane === name && (name !== 'settings' || item.dataset.category === currentSettingsCategory)
         item.classList.toggle('active', on)
@@ -3344,6 +3351,8 @@
     navItems.forEach((item) => { item.onclick = () => showPane(item.dataset.pane, item.dataset.category) })
     gearEl.onclick = () => showPane(currentPane !== 'control' ? 'control' : 'settings', currentSettingsCategory)
     document.getElementById('brandHome').onclick = () => showPane('control')
+    // 切换标签只改根节点的类、不经过 showPane：盯着它，标签盖上 / 揭开时齿轮跟着变。
+    new MutationObserver(paintGear).observe(document.documentElement, { attributes: true, attributeFilter: ['class'] })
     placeNavPill({ instant: true })
     window.addEventListener('resize', () => placeNavPill({ instant: true }))
     // 背板的位置和大小是量条目量出来的。调字号 / 换字体 / 换语言都会让条目变高、往下挪，

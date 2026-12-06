@@ -33,7 +33,7 @@ function harness({ reduced = false, from = 'settings' } = {}) {
     currentPane: from, currentSettingsCategory: 'general', paneMotionToken: 0, activePaneAnimation: null,
     navItems: [], navKey: () => '', settingsCategories: { general: ['常规', '说明'] },
     settingsSections: [], settingsTitleEl: element('title'), settingsSubtitleEl: element('subtitle'),
-    paneLoaders: {}, placeNavPill() {}, t: (text) => text, matchMedia: () => ({ matches: false }),
+    paneLoaders: {}, placeNavPill() {}, paintGear() {}, dshTabCovering: () => false, t: (text) => text, matchMedia: () => ({ matches: false }),
   })
   vm.runInContext(source, context)
   return { context, calls, rows, glass, control, settings }
