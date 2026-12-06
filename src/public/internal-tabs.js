@@ -513,19 +513,6 @@
   document.getElementById('brandHome')?.addEventListener('click', () => {
     selectTab('')
   }, true)
-  /**
-   * 给管理页（index.html 的齿轮与面板切换）用。两种「被盖着」要分开：
-   * covering —— 用户要看的是不是某张 dsh 标签，算上还没等到外壳回执的点击；齿轮的按下态和点了去哪儿按它，
-   *   否则点了标签马上点齿轮，齿轮会当成「从设置返回」，随后标签又把页面盖住。
-   * hidden —— 外壳此刻是不是真用原生视图盖着管理页（按外壳最近一次回报）；这时切面板看不见，不播动画，
-   *   揭开时已经就位。
-   * 齿轮先读 covering 定去哪儿、再调 showManager：不依赖与齿轮自己点击处理器的先后顺序。
-   */
-  window.internalTabs = {
-    covering: () => !!selected,
-    hidden: () => !!shown,
-    showManager: () => { if (selected) selectTab('') },
-  }
   new ResizeObserver(reportHeight).observe(header)
   new ResizeObserver(reportStrip).observe(list)
   list.addEventListener('scroll', reportStrip)
@@ -549,6 +536,21 @@
     if (open === overlay) return
     overlay = open
     send({ action: 'overlay', open })
+    window.onInternalTabsChange?.()
+  }
+  /**
+   * 给管理页（index.html 的齿轮与面板切换）用。两种「被盖着」要分开：
+   * covering —— 用户要看的是不是某张 dsh 标签，算上还没等到外壳回执的点击；齿轮的按下态和点了去哪儿按它，
+   *   否则点了标签马上点齿轮，齿轮会当成「从设置返回」，随后标签又把页面盖住。
+   * hidden —— 外壳此刻是不是真用原生视图盖着管理页（按外壳最近一次回报）；这时切面板看不见，不播动画，
+   *   揭开时已经就位。
+   * 齿轮先读 covering 定去哪儿、再调 showManager：不依赖与齿轮自己点击处理器的先后顺序。
+   * 弹窗开着时外壳把标签收起来、露出管理页（见上面的 overlay），两种都不算盖着。
+   */
+  window.internalTabs = {
+    covering: () => !!selected && !overlay,
+    hidden: () => !!shown && !overlay,
+    showManager: () => { if (selected && !overlay) selectTab('') },
   }
   new MutationObserver(syncOverlay).observe(document.body, { subtree: true, attributes: true, attributeFilter: ['hidden'] })
   send('internal-tabs-ready')

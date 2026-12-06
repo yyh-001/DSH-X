@@ -190,7 +190,8 @@ test('被盖着切进设置：给面板和 main 打上「已就位」标记，�
 
 /** 真实的 internal-tabs.js + 页面面板切换代码跑在同一个上下文里，按浏览器的方式派发点击。 */
 function withTabs({ from = 'control', manager = false } = {}) {
-  let panes, gear, brand
+  let panes, gear, brand, dialogOpen = false
+  const mutations = []
   const h = internalTabs({
     reducedMotion: false,
     page({ context, Node, nodes, document, main }) {
@@ -200,8 +201,11 @@ function withTabs({ from = 'control', manager = false } = {}) {
       panes = ['control', 'settings'].map((name) => Object.assign(new Node('pane'), { id: `pane-${name}` }))
       for (const pane of panes) nodes[pane.id] = pane
       panes.find((pane) => pane.id === `pane-${from}`).classList.add('active')
+      // internal-tabs.js 靠 body 上的 MutationObserver 发现弹窗（.ask）开关
+      context.MutationObserver = class { constructor(callback) { mutations.push(callback) } observe() {} }
       const base = document.querySelector
-      document.querySelector = (selector) => selector === '.settings-nav' ? navRoot : selector === '.nav-pill' ? pill
+      document.querySelector = (selector) => selector === '.ask:not([hidden])' ? (dialogOpen ? new Node() : null)
+        : selector === '.settings-nav' ? navRoot : selector === '.nav-pill' ? pill
         : selector === '.pane.active' ? panes.find((pane) => pane.classList.contains('active')) : base(selector)
       Object.assign(context, {
         mainViewEl: main, gearEl: gear, navItems: [], panes, currentPane: from, currentSettingsCategory: 'general',
@@ -226,7 +230,8 @@ function withTabs({ from = 'control', manager = false } = {}) {
   }
   const selects = () => h.sent.filter((message) => message.action === 'select')
   const shown = () => panes.find((pane) => pane.classList.contains('active')).id
-  return { ...h, gear, brand, click, selects, shown }
+  const dialog = (open) => { dialogOpen = open; for (const callback of mutations) callback([]) }
+  return { ...h, gear, brand, click, selects, shown, dialog }
 }
 
 for (const captureFirst of [true, false]) {
@@ -253,4 +258,15 @@ test('真实 internal-tabs.js：点了 dsh 标签、外壳还没回执就点齿�
   assert.equal(h.shown(), 'pane-settings')
   assert.equal(h.metrics.animations, 0, '不能当成「返回主页」去播退场动画')
   assert.deepEqual(h.selects().map((message) => message.id), ['b', ''], '最后一次选择是管理页，标签不会再把设置盖住')
+})
+
+test('真实 internal-tabs.js：dsh 标签上开着弹窗时外壳露出管理页，齿轮按露出来的设置页画', () => {
+  const h = withTabs({ from: 'settings' })
+  assert.equal(h.gear.classList.contains('active'), false, '标签盖着设置页')
+  h.dialog(true)
+  assert.ok(h.sent.some((message) => message.action === 'overlay' && message.open === true), '请外壳收起标签')
+  assert.equal(h.gear.classList.contains('active'), true, '弹窗期间看得见的是设置页，齿轮按下')
+  assert.equal(h.context.window.internalTabs.hidden(), false, '弹窗期间管理页没被盖着，切面板照常播动画')
+  h.dialog(false)
+  assert.equal(h.gear.classList.contains('active'), false, '弹窗关了标签放回来，齿轮恢复')
 })
