@@ -270,3 +270,9 @@ test('真实 internal-tabs.js：dsh 标签上开着弹窗时外壳露出管理�
   h.dialog(false)
   assert.equal(h.gear.classList.contains('active'), false, '弹窗关了标签放回来，齿轮恢复')
 })
+
+test('换语言重画齿轮文案走 paintGear，不另写一份「返回 / 设置」判断', () => {
+  const applyLang = html.slice(html.indexOf('    function applyLang() {'), html.indexOf('\n    }\n', html.indexOf('    function applyLang() {')))
+  assert.match(applyLang, /\n\s+paintGear\(\)\n/)
+  assert.doesNotMatch(applyLang, /'返回' : '设置'/, '齿轮文案只在 paintGear 里判断')
+})

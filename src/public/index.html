@@ -2334,13 +2334,8 @@
         el.title = el.ariaLabel = t(el.dataset.titleI18n)
       }
       document.title = t('DSH-X 启动器')
-      // 齿轮只有图标，title/aria-label 得自己翻（applyLang 只替换 textContent）
-      const gear = document.getElementById('settingsEntry')
-      if (gear) {
-        const action = t(gear.classList.contains('active') ? '返回' : '设置')
-        gear.title = action
-        gear.setAttribute('aria-label', action)
-      }
+      // 齿轮只有图标，title/aria-label 得自己翻（applyLang 只替换 textContent）；文案按哪层在前由 paintGear 一处决定
+      paintGear()
       const argsInput = document.getElementById('args')
       if (argsInput) argsInput.placeholder = t('例如：--log-level debug')
        const portInput = document.getElementById('launchPort')
