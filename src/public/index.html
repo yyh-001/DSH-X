@@ -3229,6 +3229,14 @@
     const navKey = (item) => item.dataset.pane === 'settings' ? item.dataset.category : item.dataset.pane
     const navRootEl = document.querySelector('.settings-nav')
     const navPillEl = document.querySelector('.nav-pill')
+    // 滑块的位置和大小都是量被选中项量出来的。调字号 / 换字体 / 网络字体晚到 / 换语言 / 角标数字变化
+    // 都会让这些项变宽变高、挪位置，窗口却没 resize：只靠点击和 resize 重量，滑块会停在旧地方。
+    // 直接盯着被量的元素自己的尺寸，谁变了就重量。
+    function followLayout(nodes, remeasure) {
+      if (typeof ResizeObserver !== 'function') return
+      const observer = new ResizeObserver(() => remeasure())
+      for (const node of nodes) observer.observe(node)
+    }
     // 选中背板跟着当前项走：宽窗口下它负责滑，窄窗口下 CSS 会把它藏掉
     function placeNavPill({ instant = false } = {}) {
       if (!navPillEl || !navRootEl) return
@@ -3368,13 +3376,8 @@
     new MutationObserver(paintGear).observe(document.documentElement, { attributes: true, attributeFilter: ['class'] })
     placeNavPill({ instant: true })
     window.addEventListener('resize', () => placeNavPill({ instant: true }))
-    // 背板的位置和大小是量条目量出来的。调字号 / 换字体 / 换语言都会让条目变高、往下挪，
-    // 窗口尺寸却没变：只靠切面板和 resize 重量，背板会停在旧位置，直到用户再点一下侧栏。
-    // 直接盯着条目（和装着它们的分组）自己的尺寸，谁变了就重新落位。
-    if (typeof ResizeObserver === 'function') {
-      const navLayoutObserver = new ResizeObserver(() => placeNavPill({ instant: true }))
-      for (const node of navRootEl?.querySelectorAll('.nav-group, .nav-item') || []) navLayoutObserver.observe(node)
-    }
+    // 条目（和装着它们的分组）一变尺寸就直接落位，不从旧位置滑过去
+    followLayout(navRootEl?.querySelectorAll('.nav-group, .nav-item') || [], () => placeNavPill({ instant: true }))
 
     function versionNames(list) {
       if (!Array.isArray(list)) return []
@@ -8496,11 +8499,10 @@
       )).join('')
       return `<div class="market-loading" role="status" aria-live="polite"><div class="market-loading-head"><span class="plugin-empty-spinner" aria-hidden="true"></span><span>${escapeHtml(label)}</span></div><div class="plugin-market-grid" aria-hidden="true">${cards}</div></div>`
     }
-    window.addEventListener('resize', () => {
-      for (const id of ['environmentPluginSubtabs', 'mcpSubtabs', 'skillSubtabs']) {
-        globalThis.syncSubtabPill?.(document.getElementById(id))
-      }
-    })
+    // 每组分段连同其中每个按钮一起盯：窗口缩放、字体、语言、角标数字改了按钮尺寸都会重量这一组
+    for (const container of document.querySelectorAll('.environment-plugin-subtabs')) {
+      followLayout([container, ...container.querySelectorAll('.environment-subtab')], () => globalThis.syncSubtabPill(container))
+    }
 
     applyLang()
     if (lang === 'en' && !currentEnDict()) void ensureEnDict()
