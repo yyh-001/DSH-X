@@ -19,12 +19,10 @@
       r.dataset.fontPreset = pick('dsh-x-font-preset', ['system', 'editorial', 'rounded', 'mono'], 'system')
       r.dataset.fontScale = pick('dsh-x-font-scale', ['compact', 'default', 'comfortable'], 'default')
       r.dataset.mascotStyle = pick('dsh-x-mascot-style', ['classic', 'whale', 'sakura-cat', 'kitsune', 'cyber-fish'], 'classic')
-      if (localStorage.getItem('dsh-x-hide-mascot') === '1') r.classList.add('big-fish-hidden')
       if (localStorage.getItem('dsh-x-reduce-motion') === '1') r.classList.add('reduce-motion')
     })()
   </script>
   <link rel="stylesheet" href="./landing.css" />
-  <link rel="stylesheet" href="./mascot.css" />
 </head>
 <body>
   <div class="scroll-progress" id="scrollProgress" aria-hidden="true"></div>
@@ -72,7 +70,7 @@
     <section class="hero">
       <div class="hero-glow" aria-hidden="true"></div>
       <div class="container hero-inner">
-        <div class="mascot-orbit" aria-label="DSH-X 看板娘家族，点击切换左下角看板娘">
+        <div class="mascot-orbit" aria-label="DSH-X 看板娘家族，点击切换预览看板娘">
           <div class="orbit-ring" aria-hidden="true"></div>
           <button class="orbit-center" type="button" data-pick-mascot="classic" title="点击切换为经典大肥鱼" aria-label="经典大肥鱼">
             <img src="./mascot/preview-classic.png" alt="DSH-X 经典大肥鱼" width="134" height="134" />
@@ -362,7 +360,7 @@
                       <div class="mock-pane-head">
                         <div>
                           <h4 data-zh="整页实时外观演练" data-en="Live Full-Page Appearance">整页实时外观演练</h4>
-                          <p data-zh="点下面任意主题、字体或看板娘，会直接作用于当前整个网页与左下角看板娘" data-en="Clicking any theme, font, or mascot here updates this entire website &amp; the corner mascot live">点下面任意主题、字体或看板娘，会直接作用于当前整个网页与左下角看板娘</p>
+                          <p data-zh="点下面任意主题、字体或看板娘，会直接作用于当前整个网页与界面预览" data-en="Clicking any theme, font, or mascot here updates this entire website &amp; UI previews live">点下面任意主题、字体或看板娘，会直接作用于当前整个网页与界面预览</p>
                         </div>
                       </div>
                       <div class="mock-appear-grid">
@@ -387,7 +385,7 @@
                           </div>
                         </div>
                         <div class="mock-appear-row">
-                          <span class="mock-appear-label" data-zh="5 款左下角活体看板娘" data-en="5 Interactive Mascots">5 款左下角活体看板娘</span>
+                          <span class="mock-appear-label" data-zh="5 款互动看板娘" data-en="5 Interactive Mascots">5 款互动看板娘</span>
                           <div class="mock-mascot-row">
                             <button class="mock-mini-pill" type="button" data-pick-mascot="classic"><img src="./mascot/preview-classic.png" alt="" /><span data-zh="经典大肥鱼" data-en="Classic">经典大肥鱼</span></button>
                             <button class="mock-mini-pill" type="button" data-pick-mascot="whale"><img src="./mascot/preview-whale.png" alt="" /><span data-zh="深海星鲸" data-en="Whale">深海星鲸</span></button>
@@ -403,7 +401,7 @@
               </div>
             </div>
           </div>
-          <p class="showcase-caption" id="shotCaption" data-zh="全代码实时渲染界面 · 试试点启停容器、切主题字体，左下角看板娘也会同步响应" data-en="Live code-rendered interface · Toggle containers, themes, fonts, and watch the live corner mascot respond">全代码实时渲染界面 · 试试点启停容器、切主题字体，左下角看板娘也会同步响应</p>
+          <p class="showcase-caption" id="shotCaption" data-zh="全代码实时渲染界面 · 试试点启停容器、切主题字体与看板娘，整页实时响应" data-en="Live code-rendered interface · Toggle containers, themes, fonts, and mascots live across the page">全代码实时渲染界面 · 试试点启停容器、切主题字体与看板娘，整页实时响应</p>
         </div>
       </div>
     </section>
@@ -667,7 +665,7 @@
         <div class="section-head reveal">
           <div class="section-kicker" data-zh="实时生效 · 直接切换本页" data-en="Live · Updates This Entire Page">实时生效 · 直接切换本页</div>
           <h2 class="section-title" id="customizeHeading" data-zh="主题、字体、看板娘，即刻试穿" data-en="Themes, fonts, and mascots — try them live">主题、字体、看板娘，即刻试穿</h2>
-          <p class="section-sub" data-zh="客户端同款 6 套明暗主题、4 套字体预设、3 档字号与 5 款 GPU 合成看板娘——现在点选就会直接切换这整个网页与左下角活体看板娘。" data-en="The exact 6 light/dark themes, 4 font presets, 3 font scales, and 5 GPU-composited mascots from the app — click any control below to transform this entire page and the live corner mascot immediately.">客户端同款 6 套明暗主题、4 套字体预设、3 档字号与 5 款 GPU 合成看板娘——现在点选就会直接切换这整个网页与左下角活体看板娘。</p>
+          <p class="section-sub" data-zh="客户端同款 6 套明暗主题、4 套字体预设、3 档字号与 5 款 GPU 合成看板娘——现在点选就会直接切换这整个网页的配色、排版与界面预览。" data-en="The exact 6 light/dark themes, 4 font presets, 3 font scales, and 5 GPU-composited mascots from the app — click any control below to transform this entire page immediately.">客户端同款 6 套明暗主题、4 套字体预设、3 档字号与 5 款 GPU 合成看板娘——现在点选就会直接切换这整个网页的配色、排版与界面预览。</p>
         </div>
 
         <div class="custom-dock reveal">
@@ -739,11 +737,11 @@
               </div>
             </div>
 
-            <!-- 5 款左下角活体看板娘 -->
+            <!-- 5 款互动看板娘 -->
             <div class="custom-group is-wide">
               <div class="custom-group-head">
-                <strong data-zh="5 款左下角活体看板娘（眼动追视 · 点击微笑 · 连戳惊喜 · 零悬浮抖动）" data-en="5 Live Corner Mascots (Eye Tracking · Click to Smile · Zero Hover Jitter)">5 款左下角活体看板娘（眼动追视 · 点击微笑 · 连戳惊喜 · 零悬浮抖动）</strong>
-                <span data-zh="看看屏幕左下角 ↙" data-en="Look bottom-left ↙">看看屏幕左下角 ↙</span>
+                <strong data-zh="5 款互动看板娘（客户端内置：眼动追视 · 点击微笑 · 连戳惊喜 · 零悬浮抖动）" data-en="5 Interactive Mascots (In-App: Eye Tracking · Click to Smile · Zero Hover Jitter)">5 款互动看板娘（客户端内置：眼动追视 · 点击微笑 · 连戳惊喜 · 零悬浮抖动）</strong>
+                <span data-zh="同步更新预览窗与收尾形象" data-en="Syncs UI previews live">同步更新预览窗与收尾形象</span>
               </div>
               <div class="mascot-picker" role="tablist" aria-label="看板娘样式选择">
                 <button class="mascot-choice" type="button" data-pick-mascot="classic"><img src="./mascot/preview-classic.png" alt="" /><span data-zh="经典大肥鱼" data-en="Classic Fish">经典大肥鱼</span></button>
@@ -761,10 +759,6 @@
               <strong id="livePresetReadout">深海蓝 · 浅色 · 系统无衬线 · 经典大肥鱼</strong>
             </div>
             <div class="custom-toggles">
-              <label class="custom-toggle-label">
-                <button class="viz-switch is-on" type="button" id="toggleMascotVis" aria-label="显示看板娘"></button>
-                <span data-zh="显示左下角看板娘" data-en="Show Corner Mascot">显示左下角看板娘</span>
-              </label>
               <label class="custom-toggle-label">
                 <button class="viz-switch" type="button" id="toggleReduceMotion" aria-label="减少动态效果"></button>
                 <span data-zh="减少动态效果" data-en="Reduce Motion">减少动态效果</span>
@@ -1047,7 +1041,6 @@
     </div>
   </footer>
 
-  <script src="./mascot.js" defer></script>
   <script>
     const rootEl = document.documentElement
     const siteNav = document.getElementById('siteNav')
@@ -1218,8 +1211,6 @@
         readout.textContent = parts.join(' · ')
       }
 
-      const visBtn = document.getElementById('toggleMascotVis')
-      if (visBtn) visBtn.classList.toggle('is-on', !rootEl.classList.contains('big-fish-hidden'))
       const redBtn = document.getElementById('toggleReduceMotion')
       if (redBtn) redBtn.classList.toggle('is-on', rootEl.classList.contains('reduce-motion'))
     }
@@ -1254,11 +1245,6 @@
     function setMascotStyle(next) {
       rootEl.dataset.mascotStyle = next
       localStorage.setItem(MASCOT_KEY, next)
-      if (rootEl.classList.contains('big-fish-hidden')) {
-        rootEl.classList.remove('big-fish-hidden')
-        localStorage.setItem('dsh-x-hide-mascot', '0')
-      }
-      if (globalThis.launcherMascot?.setStyle) globalThis.launcherMascot.setStyle(next)
       syncAppearanceUI()
     }
 
@@ -1279,11 +1265,6 @@
       btn.addEventListener('click', () => setMascotStyle(btn.dataset.pickMascot))
     }
 
-    document.getElementById('toggleMascotVis')?.addEventListener('click', () => {
-      const hidden = rootEl.classList.toggle('big-fish-hidden')
-      localStorage.setItem('dsh-x-hide-mascot', hidden ? '1' : '0')
-      syncAppearanceUI()
-    })
     document.getElementById('toggleReduceMotion')?.addEventListener('click', () => {
       const reduced = rootEl.classList.toggle('reduce-motion')
       localStorage.setItem('dsh-x-reduce-motion', reduced ? '1' : '0')
@@ -1310,8 +1291,8 @@
         en: 'Android App & Mobile Console · Smart LAN vs Cloudflare Tunnel routing with floating ball',
       },
       settings: {
-        zh: '实时外观控制台 · 在预览窗里点击同样直接切换整个网页的主题、字体与左下角看板娘',
-        en: 'Live Appearance · Controls inside this preview transform this entire page & mascot live',
+        zh: '实时外观控制台 · 在预览窗里点击同样直接切换整个网页的主题、字体与预览看板娘',
+        en: 'Live Appearance · Controls inside this preview transform this entire page live',
       },
     }
 
