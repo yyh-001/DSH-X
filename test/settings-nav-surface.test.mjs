@@ -122,3 +122,39 @@ test('设置页上点 dsh 标签：设置页被盖住，齿轮不再显示为按
   assert.equal(h.gear.classList.contains('active'), true)
   assert.equal(h.gear.getAttribute('aria-pressed'), 'true')
 })
+
+test('dsh 标签上点齿轮：外壳露出管理页之前就切到设置，不先闪一下主页', () => {
+  const h = harness({ from: 'control' })
+  h.root.classList.add('internal-dsh-active')
+  h.gear.onclick()
+  // 同步断言：外壳收到 select 后一帧内就会露出管理页，切换不能等退场动画
+  assert.equal(h.shown(), 'pane-settings', '点下去当场就是设置页')
+  assert.deepEqual(h.animations, [], '被盖着时切换不播退场/入场动画，露出来的第一帧就是设置页')
+})
+
+test('设置页被 dsh 标签盖着时点齿轮：打开设置，而不是当成「返回」跳回主页', async () => {
+  const h = harness({ from: 'settings' })
+  h.root.classList.add('internal-dsh-active')
+  await h.gear.onclick()
+  assert.equal(h.context.currentPane, 'settings')
+  assert.equal(h.shown(), 'pane-settings')
+})
+
+test('dsh 标签上点品牌回主页：同样当场切换，不先露出底下的设置页', () => {
+  const h = harness({ from: 'settings' })
+  h.root.classList.add('internal-dsh-active')
+  h.brand.onclick()
+  assert.equal(h.shown(), 'pane-control')
+  assert.deepEqual(h.animations, [])
+})
+
+test('没有 dsh 标签时齿轮照旧在设置与主页之间切换', async () => {
+  const h = harness({ from: 'control' })
+  await h.gear.onclick()
+  assert.equal(h.context.currentPane, 'settings')
+  assert.equal(h.gear.classList.contains('active'), true)
+  assert.ok(h.animations.length > 0, '正常切换保留动画')
+  await h.gear.onclick()
+  assert.equal(h.context.currentPane, 'control')
+  assert.equal(h.gear.classList.contains('active'), false)
+})
