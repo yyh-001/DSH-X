@@ -3346,6 +3346,13 @@
     document.getElementById('brandHome').onclick = () => showPane('control')
     placeNavPill({ instant: true })
     window.addEventListener('resize', () => placeNavPill({ instant: true }))
+    // 背板的位置和大小是量条目量出来的。调字号 / 换字体 / 换语言都会让条目变高、往下挪，
+    // 窗口尺寸却没变：只靠切面板和 resize 重量，背板会停在旧位置，直到用户再点一下侧栏。
+    // 直接盯着条目（和装着它们的分组）自己的尺寸，谁变了就重新落位。
+    if (typeof ResizeObserver === 'function') {
+      const navLayoutObserver = new ResizeObserver(() => placeNavPill({ instant: true }))
+      for (const node of navRootEl?.querySelectorAll('.nav-group, .nav-item') || []) navLayoutObserver.observe(node)
+    }
 
     function versionNames(list) {
       if (!Array.isArray(list)) return []

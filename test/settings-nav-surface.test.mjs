@@ -1,0 +1,108 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import test from 'node:test'
+import vm from 'node:vm'
+
+// 跑页面里真实的面板切换代码（左侧导航背板、齿轮、品牌回主页），只替换 DOM 与观察器。
+const html = readFileSync(new URL('../src/public/index.html', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
+const start = html.indexOf('    let paneMotionToken = 0')
+const end = html.indexOf('\n    function versionNames(')
+assert.ok(start > 0 && end > start, '找不到面板切换那段脚本')
+const source = html.slice(start, end)
+
+function harness({ from = 'control', category = 'general' } = {}) {
+  const animations = []
+  const resizeObservers = [], mutationObservers = []
+  const element = (id, props = {}) => {
+    const classes = new Set(), attrs = {}
+    return {
+      id, dataset: {}, style: {}, hidden: false, title: '', offsetParent: {},
+      offsetLeft: 0, offsetTop: 0, offsetWidth: 0, offsetHeight: 0,
+      classList: {
+        contains: (name) => classes.has(name),
+        add: (...names) => names.forEach((name) => classes.add(name)),
+        remove: (...names) => names.forEach((name) => classes.delete(name)),
+        toggle(name, on) { if (on ?? !classes.has(name)) classes.add(name); else classes.delete(name) },
+      },
+      setAttribute(name, value) { attrs[name] = String(value) },
+      getAttribute: (name) => attrs[name] ?? null,
+      removeAttribute(name) { delete attrs[name] },
+      querySelector: () => null,
+      animate() { animations.push(id); return { finished: Promise.resolve(), cancel() {} } },
+      ...props,
+    }
+  }
+  const navItem = (pane, cat, top) => {
+    const item = element(`nav-${cat || pane}`, { offsetLeft: 14, offsetTop: top, offsetWidth: 188, offsetHeight: 40 })
+    item.dataset.pane = pane
+    if (cat) item.dataset.category = cat
+    return item
+  }
+  const navItems = [navItem('control', '', 14), navItem('settings', 'general', 98), navItem('remote', '', 222), navItem('settings', 'appearance', 264)]
+  const navGroup = element('nav-group')
+  const navRoot = element('nav', { querySelectorAll: () => [navGroup, ...navItems] })
+  const pill = element('pill')
+  const panes = ['control', 'settings', 'remote'].map((name) => element(`pane-${name}`))
+  panes[0].querySelector = () => element('rows')
+  panes.find((pane) => pane.id === `pane-${from}`).classList.add('active')
+  const root = element('root'), brand = element('brandHome'), gear = element('settingsEntry')
+  const ids = { brandHome: brand, settingsEntry: gear }
+  for (const pane of panes) ids[pane.id] = pane
+  const context = vm.createContext({
+    document: {
+      documentElement: root,
+      body: element('body'),
+      getElementById: (id) => ids[id],
+      querySelector: (selector) => selector === '.settings-nav' ? navRoot : selector === '.nav-pill' ? pill
+        : selector === '.pane.active' ? panes.find((pane) => pane.classList.contains('active')) : null,
+    },
+    window: { addEventListener() {} },
+    ResizeObserver: class {
+      constructor(callback) { this.callback = callback; this.targets = new Set(); resizeObservers.push(this) }
+      observe(target) { this.targets.add(target) }
+      unobserve(target) { this.targets.delete(target) }
+      disconnect() { this.targets.clear() }
+    },
+    MutationObserver: class {
+      constructor(callback) { this.callback = callback; this.targets = new Set(); mutationObservers.push(this) }
+      observe(target) { this.targets.add(target) }
+      disconnect() { this.targets.clear() }
+    },
+    getComputedStyle: () => ({ display: 'block' }),
+    requestAnimationFrame: () => 0,
+    matchMedia: () => ({ matches: false }),
+    t: (text) => text,
+    mainViewEl: element('main'), gearEl: gear, navItems, panes,
+    currentPane: from, currentSettingsCategory: category,
+    settingsCategories: { general: ['常规', ''], appearance: ['外观', ''] },
+    settingsSections: [], settingsTitleEl: element('title'), settingsSubtitleEl: element('subtitle'), paneLoaders: {},
+  })
+  vm.runInContext(source, context)
+  // 浏览器只给尺寸真的变了的被观察元素回调；这里同样只叫醒观察着 target 的那几个。
+  const resized = (target) => {
+    const hits = resizeObservers.filter((observer) => observer.targets.has(target))
+    for (const observer of hits) observer.callback([{ target }], observer)
+    return hits.length
+  }
+  const rootClassChanged = () => {
+    for (const observer of mutationObservers.filter((item) => item.targets.has(root))) {
+      observer.callback([{ type: 'attributes', target: root, attributeName: 'class' }], observer)
+    }
+  }
+  const shown = () => panes.find((pane) => pane.classList.contains('active')).id
+  return { context, navItems, pill, root, gear, brand, animations, resized, rootClassChanged, shown }
+}
+
+test('字号变了导航条目跟着重排，选中背板重新量位置，不等用户再点侧栏', async () => {
+  const h = harness()
+  await h.context.showPane('settings', 'appearance')
+  const appearance = h.navItems[3]
+  assert.equal(h.pill.style.transform, 'translate3d(14px, 264px, 0)')
+  // 调大字号：窗口尺寸没变，但条目自己变高、往下挪了（真实窗口里量到的是 264/40 → 271/41）
+  appearance.offsetTop = 271
+  appearance.offsetHeight = 41
+  assert.ok(h.resized(appearance) > 0, '导航条目的尺寸变化要能叫醒背板重新定位')
+  assert.equal(h.pill.style.transform, 'translate3d(14px, 271px, 0)', '背板跟到条目的新位置')
+  assert.equal(h.pill.style.height, '41px', '背板跟到条目的新高度')
+  assert.equal(h.pill.classList.contains('instant'), true, '重排是直接落位，不从旧位置滑过去')
+})
