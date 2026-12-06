@@ -3283,7 +3283,8 @@
       // 从 dsh 标签点齿轮 / 品牌时，internal-tabs.js 已在捕获阶段请外壳切回管理页，外壳等管理页画完回执
       // present 才揭开。这时切换必须当场完成：要是先播退场动画，揭开的第一帧还是底下的旧面板（主页），
       // 一百来毫秒后才换成设置。被盖着的切换本来也看不见，不用动画。
-      const motion = !reduced && !dshTabCovering() && typeof pane.animate === 'function'
+      const instant = dshTabCovering()
+      const motion = !reduced && !instant && typeof pane.animate === 'function'
       const paneExitDuration = lm?.duration?.paneExit ?? 90
       const paneEnterDuration = lm?.duration?.paneEnter ?? 260
       const paneExitEase = lm?.ease?.accelerate ?? 'cubic-bezier(.4, 0, 1, 1)'
@@ -3313,6 +3314,10 @@
         settingsSubtitleEl.hidden = !settingsSubtitleEl.dataset.i18n
         pane.scrollTop = 0
       }
+      // 左侧导航的滑入是 CSS 动画（main 一摘掉 .home 就播），被盖着切过去时揭开那一刻它也得已经就位。
+      // 只在导航显隐变化时摘掉标记：设置页里切分类时摘掉，CSS 会把滑入重播一遍。
+      if (instant) mainViewEl.classList.add('pane-instant')
+      else if ((currentPane === 'control') !== (name === 'control')) mainViewEl.classList.remove('pane-instant')
       currentPane = name
       // 控制是主界面：回到它就把左侧导航收起来，主页还是那张干净的控制卡片
       mainViewEl.classList.toggle('home', name === 'control')
@@ -3331,6 +3336,9 @@
           globalThis.syncEnvironmentToolTab('plugins', null)
         }
         panes.forEach((el) => el.classList.remove('active'))
+        // motion.js 看到面板被激活会补一段淡入和卡片错峰；被盖着切过去的面板揭开时要已经就位，标记让它这次跳过。
+        if (instant) pane.dataset.motionInstant = 'true'
+        else delete pane.dataset.motionInstant
         pane.classList.add('active')
         paneLoaders[name]?.()
       }

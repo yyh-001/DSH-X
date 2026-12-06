@@ -9,6 +9,7 @@ const start = html.indexOf('    let paneMotionToken = 0')
 const end = html.indexOf('\n    function versionNames(')
 assert.ok(start > 0 && end > start, '找不到面板切换那段脚本')
 const source = html.slice(start, end)
+const css = readFileSync(new URL('../src/public/launcher.css', import.meta.url), 'utf8')
 
 function harness({ from = 'control', category = 'general' } = {}) {
   const animations = []
@@ -157,4 +158,24 @@ test('没有 dsh 标签时齿轮照旧在设置与主页之间切换', async () 
   await h.gear.onclick()
   assert.equal(h.context.currentPane, 'control')
   assert.equal(h.gear.classList.contains('active'), false)
+})
+
+test('被盖着切进设置：给面板和 main 打上「已就位」标记，揭开时 motion.js 与导航滑入都不再补动画', async () => {
+  const h = harness({ from: 'control' })
+  const settings = h.context.panes.find((pane) => pane.id === 'pane-settings')
+  h.root.classList.add('internal-dsh-active')
+  h.gear.onclick()
+  assert.equal(settings.dataset.motionInstant, 'true', 'motion.js 据此跳过补淡入与卡片错峰')
+  assert.equal(h.context.mainViewEl.classList.contains('pane-instant'), true, '导航滑入据此跳过')
+  assert.match(css, /main\.pane-instant \.settings-nav \{ animation: none; \}/)
+  // 揭开后在设置里切分类：标记要留着，摘掉会让 CSS 把导航滑入重播一遍
+  h.root.classList.remove('internal-dsh-active')
+  await h.context.showPane('settings', 'appearance')
+  assert.equal(h.context.mainViewEl.classList.contains('pane-instant'), true)
+  // 回主页（导航收起）才清掉，下次正常进设置照旧滑入
+  await h.context.showPane('control')
+  assert.equal(h.context.mainViewEl.classList.contains('pane-instant'), false)
+  await h.context.showPane('remote')
+  const remote = h.context.panes.find((pane) => pane.id === 'pane-remote')
+  assert.equal(remote.dataset.motionInstant, undefined, '正常切换不打标记')
 })

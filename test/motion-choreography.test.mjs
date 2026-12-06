@@ -1012,3 +1012,43 @@ test('P0 回归（Blink WHATWG §7.1 规范语义）：开启 reduceMotion 零�
   offSpy()
   ctrl.destroy()
 })
+
+test('被 dsh 标签盖着时切进来的面板（data-motion-instant）：揭开时已就位，不补淡入、不错峰卡片', async () => {
+  const h = createMotionHarness()
+  const build = (id) => {
+    const pane = h.createNode('section', { id, classes: ['pane'] })
+    const grid = h.createNode('div', { classes: ['theme-options'] })
+    const cards = [0, 1, 2].map(() => h.createNode('button', { classes: ['theme-option'] }))
+    grid.append(...cards)
+    pane.append(grid)
+    h.body.append(pane)
+    return { pane, cards }
+  }
+  const covered = build('pane-settings')
+  const normal = build('pane-plugins')
+  const paneObs = h.motion.autoObservePanes(h.doc)
+  const activate = async (pane) => {
+    pane.classList.add('active')
+    for (const obs of h.observers) obs.trigger()
+    await Promise.resolve()
+    await Promise.resolve()
+    h.flushFrames()
+  }
+  const animated = ({ pane, cards }) => pane._animCalls.length + cards.reduce((sum, card) => sum + card._animCalls.length, 0)
+
+  covered.pane.dataset.motionInstant = 'true'
+  await activate(covered.pane)
+  assert.equal(animated(covered), 0, '标记过的激活不补淡入，也不排卡片错峰')
+  assert.equal(covered.pane.dataset.motionInstant, undefined, '标记只管这一次激活')
+
+  await activate(normal.pane)
+  assert.ok(normal.pane._animCalls.length > 0, '普通激活照旧补淡入')
+  assert.ok(normal.cards.some((card) => card._animCalls.length > 0), '普通激活照旧错峰卡片')
+
+  // 标记读完即清：同一面板下次正常激活恢复动画
+  covered.pane.classList.remove('active')
+  for (const obs of h.observers) obs.trigger()
+  await activate(covered.pane)
+  assert.ok(covered.pane._animCalls.length > 0)
+  paneObs.destroy()
+})

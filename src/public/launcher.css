@@ -508,6 +508,8 @@ main:not(.home) .shell {
 /* 控制面板是主界面：回到它的时候把左侧导航收起来，它就是一张干净的主页 */
 main.home .settings-nav { display: none; }
 main:not(.home) .settings-nav { animation: nav-in var(--motion-slow) var(--ease-decelerate) both; }
+/* 被 dsh 标签盖着时切进设置（showPane 的 instant 路径）：揭开时导航直接就位，不再滑入 */
+main.pane-instant .settings-nav { animation: none; }
 @keyframes nav-in {
   from { opacity: 0; transform: translateX(-12px); }
   to { opacity: 1; transform: none; }
