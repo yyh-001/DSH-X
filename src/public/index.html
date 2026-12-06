@@ -2334,13 +2334,8 @@
         el.title = el.ariaLabel = t(el.dataset.titleI18n)
       }
       document.title = t('DSH-X 启动器')
-      // 齿轮只有图标，title/aria-label 得自己翻（applyLang 只替换 textContent）
-      const gear = document.getElementById('settingsEntry')
-      if (gear) {
-        const action = t(gear.classList.contains('active') ? '返回' : '设置')
-        gear.title = action
-        gear.setAttribute('aria-label', action)
-      }
+      // 齿轮只有图标，title/aria-label 得自己翻（applyLang 只替换 textContent）；文案按哪层在前由 paintGear 一处决定
+      paintGear()
       const argsInput = document.getElementById('args')
       if (argsInput) argsInput.placeholder = t('例如：--log-level debug')
        const portInput = document.getElementById('launchPort')
@@ -3229,6 +3224,14 @@
     const navKey = (item) => item.dataset.pane === 'settings' ? item.dataset.category : item.dataset.pane
     const navRootEl = document.querySelector('.settings-nav')
     const navPillEl = document.querySelector('.nav-pill')
+    // 滑块的位置和大小都是量被选中项量出来的。调字号 / 换字体 / 网络字体晚到 / 换语言 / 角标数字变化
+    // 都会让这些项变宽变高、挪位置，窗口却没 resize：只靠点击和 resize 重量，滑块会停在旧地方。
+    // 直接盯着被量的元素自己的尺寸，谁变了就重量。
+    function followLayout(nodes, remeasure) {
+      if (typeof ResizeObserver !== 'function') return
+      const observer = new ResizeObserver(() => remeasure())
+      for (const node of nodes) observer.observe(node)
+    }
     // 选中背板跟着当前项走：宽窗口下它负责滑，窄窗口下 CSS 会把它藏掉
     function placeNavPill({ instant = false } = {}) {
       if (!navPillEl || !navRootEl) return
@@ -3253,6 +3256,18 @@
         requestAnimationFrame(() => navPillEl.classList.remove('instant'))
       }
     }
+    // 内部标签页模式下，选中 dsh 标签时外壳把它的原生视图盖在管理页上（两种「被盖着」见 internal-tabs.js 的 internalTabs）。
+    // 那时用户看到的是 dsh，不是底下停着的设置页；齿轮的按下态与「返回 / 设置」都要按真正看得见的那层算。
+    const dshTabCovering = () => window.internalTabs?.covering() === true
+    const managerHidden = () => window.internalTabs?.hidden() === true
+    const settingsShown = () => currentPane !== 'control' && !dshTabCovering()
+    function paintGear() {
+      const open = settingsShown()
+      gearEl.classList.toggle('active', open)
+      gearEl.setAttribute('aria-pressed', String(open))
+      gearEl.title = t(open ? '返回' : '设置')
+      gearEl.setAttribute('aria-label', gearEl.title)
+    }
     async function showPane(name, category = 'general') {
       const pane = document.getElementById(`pane-${name}`)
       if (!pane) return
@@ -3269,7 +3284,11 @@
       const direction = toIndex < fromIndex ? -1 : 1
       const lm = globalThis.launcherMotion
       const reduced = lm ? lm.reduced() : (matchMedia('(prefers-reduced-motion: reduce)').matches || document.documentElement.classList.contains('reduce-motion'))
-      const motion = !reduced && typeof pane.animate === 'function'
+      // 从 dsh 标签点齿轮 / 品牌时已经请外壳切回管理页，外壳等管理页画完回执 present 才揭开。
+      // 这时切换必须当场完成：要是先播退场动画，揭开的第一帧还是底下的旧面板（主页），一百来毫秒后才换成设置。
+      // 被盖着的切换本来也看不见，不用动画。
+      const instant = managerHidden()
+      const motion = !reduced && !instant && typeof pane.animate === 'function'
       const paneExitDuration = lm?.duration?.paneExit ?? 90
       const paneEnterDuration = lm?.duration?.paneEnter ?? 260
       const paneExitEase = lm?.ease?.accelerate ?? 'cubic-bezier(.4, 0, 1, 1)'
@@ -3299,15 +3318,16 @@
         settingsSubtitleEl.hidden = !settingsSubtitleEl.dataset.i18n
         pane.scrollTop = 0
       }
+      // 左侧导航的滑入是 CSS 动画（main 一摘掉 .home 就播），被盖着切过去时揭开那一刻它也得已经就位。
+      // 只在导航显隐变化时摘掉标记：设置页里切分类时摘掉，CSS 会把滑入重播一遍。
+      if (instant) mainViewEl.classList.add('pane-instant')
+      else if ((currentPane === 'control') !== (name === 'control')) mainViewEl.classList.remove('pane-instant')
       currentPane = name
       // 控制是主界面：回到它就把左侧导航收起来，主页还是那张干净的控制卡片
       mainViewEl.classList.toggle('home', name === 'control')
       document.body.classList.toggle('subpage-open', name !== 'control')
       document.body.classList.toggle('settings-open', name !== 'control')
-      gearEl.classList.toggle('active', name !== 'control')
-      gearEl.setAttribute('aria-pressed', String(name !== 'control'))
-      gearEl.title = t(name !== 'control' ? '返回' : '设置')
-      gearEl.setAttribute('aria-label', gearEl.title)
+      paintGear()
       navItems.forEach((item) => {
         const on = item.dataset.pane === name && (name !== 'settings' || item.dataset.category === currentSettingsCategory)
         item.classList.toggle('active', on)
@@ -3320,6 +3340,9 @@
           globalThis.syncEnvironmentToolTab('plugins', null)
         }
         panes.forEach((el) => el.classList.remove('active'))
+        // motion.js 看到面板被激活会补一段淡入和卡片错峰；被盖着切过去的面板揭开时要已经就位，标记让它这次跳过。
+        if (instant) pane.dataset.motionInstant = 'true'
+        else delete pane.dataset.motionInstant
         pane.classList.add('active')
         paneLoaders[name]?.()
       }
@@ -3342,10 +3365,20 @@
       }
     }
     navItems.forEach((item) => { item.onclick = () => showPane(item.dataset.pane, item.dataset.category) })
-    gearEl.onclick = () => showPane(currentPane !== 'control' ? 'control' : 'settings', currentSettingsCategory)
+    // 齿轮按它显示的状态行事：按下（设置在前台）= 返回主页；没按下（含设置页被 dsh 标签盖着）= 打开设置。
+    // 先定去哪儿再请外壳切回管理页：切回会立刻改掉 covering，顺序反了就会把「打开设置」读成「返回」。
+    gearEl.onclick = () => {
+      const target = settingsShown() ? 'control' : 'settings'
+      window.internalTabs?.showManager()
+      return showPane(target, currentSettingsCategory)
+    }
     document.getElementById('brandHome').onclick = () => showPane('control')
+    // 切换标签不经过 showPane：internal-tabs.js 每次选中变化都叫这里，标签盖上 / 揭开时齿轮跟着变。
+    window.onInternalTabsChange = paintGear
     placeNavPill({ instant: true })
     window.addEventListener('resize', () => placeNavPill({ instant: true }))
+    // 条目（和装着它们的分组）一变尺寸就直接落位，不从旧位置滑过去
+    followLayout(navRootEl?.querySelectorAll('.nav-group, .nav-item') || [], () => placeNavPill({ instant: true }))
 
     function versionNames(list) {
       if (!Array.isArray(list)) return []
@@ -8467,11 +8500,10 @@
       )).join('')
       return `<div class="market-loading" role="status" aria-live="polite"><div class="market-loading-head"><span class="plugin-empty-spinner" aria-hidden="true"></span><span>${escapeHtml(label)}</span></div><div class="plugin-market-grid" aria-hidden="true">${cards}</div></div>`
     }
-    window.addEventListener('resize', () => {
-      for (const id of ['environmentPluginSubtabs', 'mcpSubtabs', 'skillSubtabs']) {
-        globalThis.syncSubtabPill?.(document.getElementById(id))
-      }
-    })
+    // 每组分段连同其中每个按钮一起盯：窗口缩放、字体、语言、角标数字改了按钮尺寸都会重量这一组
+    for (const container of document.querySelectorAll('.environment-plugin-subtabs')) {
+      followLayout([container, ...container.querySelectorAll('.environment-subtab')], () => globalThis.syncSubtabPill(container))
+    }
 
     applyLang()
     if (lang === 'en' && !currentEnDict()) void ensureEnDict()

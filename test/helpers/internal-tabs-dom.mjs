@@ -2,7 +2,9 @@ import { readFileSync } from 'node:fs'
 import vm from 'node:vm'
 
 // 执行实际页面脚本；仅替代 DOM/动画，不复制拖动状态机。
-export function internalTabs({ reducedMotion = true } = {}) {
+// page：在 internal-tabs.js 之前跑的「管理页」部分（真实页面里内联脚本先于 defer 的 internal-tabs.js），
+// 可往 nodes 里登记元素、往 context 里放页面脚本要的全局。
+export function internalTabs({ reducedMotion = true, page = null } = {}) {
   const sent = [], errors = [], frames = new Map(), timers = new Map()
   const captures = new Map(), downTargets = new Map()
   const metrics = { reads: 0, animations: 0 }
@@ -104,6 +106,7 @@ export function internalTabs({ reducedMotion = true } = {}) {
     requestAnimationFrame: (fn) => { frames.set(++serial, fn); return serial }, cancelAnimationFrame: (id) => frames.delete(id),
     setTimeout: (fn) => { timers.set(++serial, fn); return serial }, clearTimeout: (id) => timers.delete(id),
   })
+  page?.({ context, Node, nodes, document, root, main, window })
   vm.runInContext(readFileSync(new URL('../../src/public/internal-tabs.js', import.meta.url), 'utf8'), context)
   const state = { enabled: true, active: 'a', lang: 'zh', presentation: 1, detach: { supported: true, drag: true },
     tabs: ['a', 'b', 'c'].map((id) => ({ id, title: id })) }
@@ -136,7 +139,7 @@ export function internalTabs({ reducedMotion = true } = {}) {
     return click
   }
   const tick = () => { const next = [...frames.values()]; frames.clear(); for (const fn of next) fn() }
-  return { list, window, document, state, update, item, event, sent, errors, metrics,
+  return { list, window, document, state, update, item, event, sent, errors, metrics, context, root, nodes,
     pendingFrames: () => frames.size,
     ids: () => list.children.map((node) => node.dataset.id),
     captureTarget: (id = 1) => captures.get(id) || null,

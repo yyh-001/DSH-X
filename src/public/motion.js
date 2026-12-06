@@ -1008,12 +1008,18 @@
         const nowActive = Boolean(pane.classList?.contains?.('active'))
         const wasActive = prevActive.get(pane)
         prevActive.set(pane, nowActive)
+        // index.html 的 showPane 在管理页被 dsh 标签盖着时直接切面板（data-motion-instant）：揭开那一刻面板
+        // 必须已经画好。这里补的淡入从透明开始、卡片错峰还要等下一帧，都会让揭开时露出半透明的空面板。
+        // 标记只管这一次激活，读到就清掉。
+        const instant = nowActive && !wasActive && pane.dataset?.motionInstant === 'true'
+        if (instant) delete pane.dataset.motionInstant
         if (nowActive && !wasActive && !reduced()) {
           scheduleFrame(() => {
             if (destroyed || reduced()) return
             refreshIndicatorsIn(pane)
-            triggerPaneGrids(pane)
+            if (!instant) triggerPaneGrids(pane)
           })
+          if (instant) return
           // 留一个微任务给 index.html 的 showPane() 先启动它的 WAAPI；若无动画在跑再补方向性入场
           Promise.resolve().then(() => {
             if (destroyed || reduced() || !pane.classList?.contains?.('active')) return

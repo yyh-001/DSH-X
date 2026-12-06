@@ -69,7 +69,8 @@ test('顶栏四个 tab 已取消，设置分类在左侧导航，主页右上角
   assert.ok(!/profileEl/.test(html), 'profile 选择器的脚本也一并撤掉')
   assert.match(html, /section\.hidden = section\.dataset\.category !== nextCategory/, '切换分类只显示对应设置')
   // 齿轮在设置与主界面之间切面板（设置不再开独立标签页：多一页渲染进程就多一百多兆）
-  assert.match(html, /gearEl\.onclick = \(\) => showPane\(currentPane !== 'control' \? 'control' : 'settings', currentSettingsCategory\)/, '齿轮在设置与主界面间切换')
+  // 「设置在前台」要扣掉被 dsh 标签盖住的情况（行为见 settings-nav-surface.test.mjs）
+  assert.match(html, /gearEl\.onclick = \(\) => \{\n\s+const target = settingsShown\(\) \? 'control' : 'settings'[\s\S]{0,120}?return showPane\(target, currentSettingsCategory\)/, '齿轮在设置与主界面间切换')
   assert.doesNotMatch(html, /settings-page|openSettingsTab/, '不再有「设置单独一页」那套')
   assert.match(html, /const paneLoaders = \{[^}]*plugins: loadPlugins[^}]*settings: loadSettings[^}]*\}/, '进面板时才按需加载')
   const mcpSkills = readFileSync(new URL('../src/public/mcp-skills-page.js', import.meta.url), 'utf8')
