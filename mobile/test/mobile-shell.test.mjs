@@ -1,13 +1,19 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
 
-import { syncWeb, transformIndexHtml } from '../scripts/sync-web.mjs'
-import { computeVersionCode, patchAppBuildGradle, patchManifest } from '../scripts/prepare-android.mjs'
+import { syncWeb, transformIndexHtml, verifyBundledEsmImports } from '../scripts/sync-web.mjs'
+import {
+  ANDROID_RES_OVERLAYS,
+  applyAndroidResOverlays,
+  computeVersionCode,
+  patchAppBuildGradle,
+  patchManifest,
+} from '../scripts/prepare-android.mjs'
 
 const MOBILE_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const REPO_ROOT = resolve(MOBILE_DIR, '..')
@@ -33,18 +39,47 @@ test('transformIndexHtml: 将 /_dshx/m/ 重写为相对路径并在 app.js 前�
   assert.equal(twice, once)
 })
 
-test('syncWeb: 完整复制手机端控制台资源与原生桥接脚本到目标目录', () => {
+test('syncWeb: 完整复制手机端控制台拆分 ESM 模块与原生桥接脚本，并拦截缺失模块引用', () => {
   const tempOut = mkdtempSync(join(tmpdir(), 'dshx-mobile-www-'))
   try {
     syncWeb({ outDir: tempOut })
-    for (const file of ['index.html', 'style.css', 'app.js', 'manifest.json', 'icon.png', 'native-bridge.js']) {
+    for (const file of [
+      'index.html',
+      'style.css',
+      'app.js',
+      'i18n.js',
+      'routes.js',
+      'pwa-guide.js',
+      'manifest.json',
+      'icon.png',
+      'native-bridge.js',
+    ]) {
       assert.equal(existsSync(join(tempOut, file)), true, `应生成 ${file}`)
     }
     const html = readFileSync(join(tempOut, 'index.html'), 'utf8')
     assert.ok(html.includes('./native-bridge.js'))
-    assert.equal(html.includes('/_dshx/m/style.css'), false)
+    assert.equal(html.includes('/_dshx/m/'), false)
+    assert.doesNotThrow(() => verifyBundledEsmImports(tempOut))
   } finally {
     rmSync(tempOut, { recursive: true, force: true })
+  }
+
+  // 构造缺失相对 ESM 依赖的源码目录，syncWeb 必须抛出明确错误阻止生成残缺包
+  const tempSrc = mkdtempSync(join(tmpdir(), 'dshx-mobile-src-broken-'))
+  const tempBrokenOut = mkdtempSync(join(tmpdir(), 'dshx-mobile-www-broken-'))
+  try {
+    writeFileSync(join(tempSrc, 'index.html'), '<script type="module" src="/_dshx/m/app.js"></script>', 'utf8')
+    writeFileSync(join(tempSrc, 'style.css'), 'body{}', 'utf8')
+    writeFileSync(join(tempSrc, 'manifest.json'), '{}', 'utf8')
+    writeFileSync(join(tempSrc, 'app.js'), "import { foo } from './missing-module.js'\nconsole.log(foo)\n", 'utf8')
+    assert.throws(
+      () => syncWeb({ srcMobileDir: tempSrc, outDir: tempBrokenOut }),
+      /missing-module\.js/,
+      '缺失被 ESM 引用的本地模块时 syncWeb 必须失败',
+    )
+  } finally {
+    rmSync(tempSrc, { recursive: true, force: true })
+    rmSync(tempBrokenOut, { recursive: true, force: true })
   }
 })
 
@@ -70,24 +105,76 @@ test('patchManifest 与 patchAppBuildGradle: 幂等注入权限、WebView Activi
   ].join('\n')
 
   const patchedManifestOnce = patchManifest(rawManifest)
+  assert.ok(patchedManifestOnce.includes('android.permission.ACCESS_NETWORK_STATE'), '必须声明 ACCESS_NETWORK_STATE 以便注册 ConnectivityManager 回调')
   assert.ok(patchedManifestOnce.includes('android.permission.CAMERA'))
   assert.ok(patchedManifestOnce.includes('android.permission.POST_NOTIFICATIONS'))
   assert.ok(patchedManifestOnce.includes('android.permission.FOREGROUND_SERVICE'))
   assert.ok(patchedManifestOnce.includes('android.permission.FOREGROUND_SERVICE_DATA_SYNC'))
   assert.ok(patchedManifestOnce.includes('android.permission.REQUEST_INSTALL_PACKAGES'))
   assert.ok(patchedManifestOnce.includes('android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS'))
-  assert.ok(patchedManifestOnce.includes('android.permission.SYSTEM_ALERT_WINDOW'))
+  assert.equal(patchedManifestOnce.includes('android.permission.SYSTEM_ALERT_WINDOW'), false, '不再声明系统悬浮窗权限')
   assert.ok(patchedManifestOnce.includes('android.hardware.camera.any'))
   assert.ok(patchedManifestOnce.includes('android:networkSecurityConfig="@xml/network_security_config"'))
   assert.ok(patchedManifestOnce.includes('android:usesCleartextTraffic="true"'))
+  assert.ok(patchedManifestOnce.includes('android:allowBackup="false"'), '必须禁用 android:allowBackup 防止密钥库与加密 SharedPreferences 不一致')
+  assert.equal(patchedManifestOnce.includes('android:allowBackup="true"'), false)
   assert.ok(patchedManifestOnce.includes('.DshWebViewActivity'))
+  assert.ok(
+    patchedManifestOnce.includes('android:theme="@style/AppTheme.NoActionBar"'),
+    'DshWebViewActivity 应使用 DayNight 的 AppTheme.NoActionBar 避免深色模式白闪',
+  )
+  assert.equal(patchedManifestOnce.includes('Theme.AppCompat.Light.NoActionBar'), false)
   assert.ok(patchedManifestOnce.includes('.QrScanActivity'))
   assert.ok(patchedManifestOnce.includes('android:screenOrientation="portrait"'))
   assert.ok(patchedManifestOnce.includes('.NoticeSyncService'))
   assert.ok(patchedManifestOnce.includes('foregroundServiceType="dataSync"'))
-  assert.ok(patchedManifestOnce.includes('.FloatingWindowService'), '悬浮窗服务必须声明进 AndroidManifest，否则 startService 会失败')
-  assert.ok(patchedManifestOnce.includes('android:stopWithTask="false"'))
+  assert.equal(patchedManifestOnce.includes('.FloatingWindowService'), false, '不再注入 FloatingWindowService 声明')
+  assert.equal(patchedManifestOnce.includes('android:stopWithTask="false"'), false)
   assert.equal(patchManifest(patchedManifestOnce), patchedManifestOnce, 'patchManifest 必须幂等')
+
+  // 旧版已生成的 Manifest 若残留 Light.NoActionBar、SYSTEM_ALERT_WINDOW 与 .FloatingWindowService，patchManifest 应幂等清理升级
+  const legacyManifest = patchedManifestOnce
+    .replace(
+      'android:theme="@style/AppTheme.NoActionBar"',
+      'android:theme="@style/Theme.AppCompat.Light.NoActionBar"',
+    )
+    .replace(
+      '<uses-permission android:name="android.permission.CAMERA" />',
+      '<uses-permission android:name="android.permission.CAMERA" />\n    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />',
+    )
+    .replace(
+      '        <provider',
+      [
+        '        <service',
+        '            android:name=".FloatingWindowService"',
+        '            android:exported="false"',
+        '            android:stopWithTask="false" />',
+        '',
+        '        <provider',
+      ].join('\n'),
+    )
+  const upgraded = patchManifest(legacyManifest)
+  assert.equal(upgraded.includes('SYSTEM_ALERT_WINDOW'), false, '遗留 SYSTEM_ALERT_WINDOW 权限必须被清理')
+  assert.equal(upgraded.includes('FloatingWindowService'), false, '遗留 FloatingWindowService 服务声明必须被清理')
+  assert.ok(upgraded.includes('android.permission.ACCESS_NETWORK_STATE'))
+  assert.equal(upgraded, patchedManifestOnce)
+  assert.equal(patchManifest(upgraded), upgraded)
+
+  // Capacitor 默认模板带 android:allowBackup="true"：必须改写为 false 且保持幂等
+  const capacitorDefaultManifest = [
+    '<manifest xmlns:android="http://schemas.android.com/apk/res/android">',
+    '    <application',
+    '        android:allowBackup="true"',
+    '        android:label="@string/app_name">',
+    '        <provider android:name="androidx.core.content.FileProvider" />',
+    '    </application>',
+    '    <uses-permission android:name="android.permission.INTERNET" />',
+    '</manifest>',
+  ].join('\n')
+  const patchedCapOnce = patchManifest(capacitorDefaultManifest)
+  assert.ok(patchedCapOnce.includes('android:allowBackup="false"'))
+  assert.equal(patchedCapOnce.includes('android:allowBackup="true"'), false)
+  assert.equal(patchManifest(patchedCapOnce), patchedCapOnce, '替换 allowBackup="true" 后必须保持幂等')
 
   const rawGradle = [
     'android {',
@@ -128,12 +215,12 @@ test('Android 原生 Java 覆盖层与桥接脚本结构完整', () => {
   const webViewJava = readFileSync(join(javaDir, 'DshWebViewActivity.java'), 'utf8')
   const qrJava = readFileSync(join(javaDir, 'QrScanActivity.java'), 'utf8')
   const noticeJava = readFileSync(join(javaDir, 'NoticeSyncService.java'), 'utf8')
-  const floatingJava = readFileSync(join(javaDir, 'FloatingWindowService.java'), 'utf8')
   const storeJava = readFileSync(join(javaDir, 'SecureTokenStore.java'), 'utf8')
   const bridgeJs = readFileSync(join(MOBILE_DIR, 'web-overlay', 'native-bridge.js'), 'utf8')
   const mobileAppJs = readFileSync(join(REPO_ROOT, 'src', 'public', 'mobile', 'app.js'), 'utf8')
   const pillJs = readFileSync(join(REPO_ROOT, 'src', 'public', 'mobile', 'pill.js'), 'utf8')
 
+  assert.equal(existsSync(join(javaDir, 'FloatingWindowService.java')), false, 'FloatingWindowService.java 必须已彻底删除')
   assert.ok(mainJava.includes('registerPlugin(DshxNativePlugin.class)'))
   assert.ok(pluginJava.includes('@CapacitorPlugin'))
   assert.ok(pluginJava.includes('scanQr'))
@@ -141,13 +228,16 @@ test('Android 原生 Java 覆盖层与桥接脚本结构完整', () => {
   assert.ok(pluginJava.includes('configureNotifications'))
   assert.ok(pluginJava.includes('getBackgroundState'))
   assert.ok(pluginJava.includes('requestBackgroundPermission'))
-  assert.ok(pluginJava.includes('getFloatingWindowState'))
-  assert.ok(pluginJava.includes('requestOverlayPermission'))
-  assert.ok(pluginJava.includes('setFloatingWindowEnabled'))
-  assert.ok(floatingJava.includes('TYPE_APPLICATION_OVERLAY'))
-  assert.ok(floatingJava.includes('Settings.canDrawOverlays'))
-  assert.ok(floatingJava.includes('BUBBLE_DP = 46'))
-  assert.ok(floatingJava.includes('R.drawable.dshx_bubble'))
+  assert.equal(pluginJava.includes('FloatingWindowService'), false, 'DshxNativePlugin 不应残留 FloatingWindowService 引用')
+  assert.equal(pluginJava.includes('getFloatingWindowState'), false)
+  assert.equal(pluginJava.includes('requestOverlayPermission'), false)
+  assert.equal(pluginJava.includes('setFloatingWindowEnabled'), false)
+  assert.ok(pluginJava.includes('notifyListeners("networkChanged"'), 'DshxNativePlugin 必须推送前台 networkChanged 事件')
+  assert.ok(pluginJava.includes('registerDefaultNetworkCallback'), 'DshxNativePlugin 必须监听 ConnectivityManager 网络变化')
+  assert.ok(pluginJava.includes('unregisterNetworkCallbackSafe'), 'DshxNativePlugin 必须在 handleOnDestroy 释放网络回调')
+  assert.ok(pluginJava.includes('public void prewarmSession(PluginCall call)'), 'DshxNativePlugin 必须暴露 prewarmSession')
+  assert.ok(pluginJava.includes('prewarmExecutor.shutdownNow()'), 'handleOnDestroy 必须关闭 prewarmExecutor')
+  assert.ok(pluginJava.includes('DshWebViewActivity.prewarmSessionSync'))
   assert.ok(pluginJava.includes('openDshInstance'))
   assert.ok(pluginJava.includes('getAppInfo'))
   assert.ok(pluginJava.includes('downloadAndInstallApk'))
@@ -163,36 +253,157 @@ test('Android 原生 Java 覆盖层与桥接脚本结构完整', () => {
   assert.ok(webViewJava.includes('dsh-x-device='))
   assert.ok(webViewJava.includes('/_dshx/open/'))
   assert.ok(webViewJava.includes('EXTRA_DARK_THEME'))
-  assert.equal(webViewJava.includes('buildTopBar'), false, '顶部导航条已移除')
-  assert.equal(webViewJava.includes('buildFloatingPill'), false, 'WebView 内不再画悬浮胶囊，改用系统悬浮球')
+  assert.equal(webViewJava.includes('FloatingWindowService'), false, 'DshWebViewActivity 不应残留 FloatingWindowService 引用')
+  assert.equal(webViewJava.includes('buildTopBar'), false)
+  assert.equal(webViewJava.includes('buildFloatingPill'), false)
+  assert.ok(webViewJava.includes('buildConsoleBar'), 'DshWebViewActivity 必须提供内置控制台栏 buildConsoleBar')
+  assert.ok(webViewJava.includes('reloadInstance'), 'DshWebViewActivity 必须提供刷新实例方法 reloadInstance')
+  assert.ok(webViewJava.includes('WARM_SESSIONS'), 'DshWebViewActivity 必须维护进程内会话预热缓存 WARM_SESSIONS')
+  assert.ok(webViewJava.includes('sha256Hex'), 'WARM_SESSIONS 键必须使用 Token 哈希而非明文 Bearer Token')
+  assert.ok(webViewJava.includes('prewarmSessionSync'), 'DshWebViewActivity 必须提供 prewarmSessionSync')
+  assert.ok(webViewJava.includes('invalidateWarmSession'), 'DshWebViewActivity 必须提供 invalidateWarmSession')
+  assert.ok(webViewJava.includes('transientRetryCount'), 'DshWebViewActivity 必须支持瞬断自动重试')
+  assert.ok(webViewJava.includes('ERROR_NETWORK_CHANGED'), '瞬断自动重试必须覆盖 -21 ERR_NETWORK_CHANGED')
+  assert.ok(webViewJava.includes('registerDefaultNetworkCallback'), 'DshWebViewActivity 报错页应在网络恢复时自动重试')
+  assert.ok(webViewJava.includes('unregisterNetworkCallbackSafe'), 'DshWebViewActivity 必须在 onDestroy 释放网络回调')
+  assert.ok(webViewJava.includes('WebSettings.LOAD_DEFAULT'))
   assert.ok(webViewJava.includes('DSHXNativeApp'))
   assert.ok(pillJs.includes('DSHXNativeApp'))
   assert.ok(storeJava.includes('AndroidKeyStore'))
+  assert.equal(storeJava.includes('.apply()'), false, 'SecureTokenStore 必须使用同步 commit() 防止划掉 App 丢 token')
+  assert.ok(storeJava.includes('.commit()'), 'SecureTokenStore 必须使用同步 commit() 刷盘')
+  assert.ok(storeJava.includes('synchronized List<String> listHostIds()'), 'SecureTokenStore 必须暴露 listHostIds() 仅返回 hostId 键名')
+  assert.ok(storeJava.includes('prefs.getAll()') && storeJava.includes('.keySet()'))
+  assert.ok(storeJava.includes('for (int attempt = 0; attempt < 2; attempt++)'), 'SecureTokenStore.getToken 应对 KeyStore 瞬时异常重试一次')
+
+  assert.ok(pluginJava.includes('public void saveAppState(PluginCall call)'), 'DshxNativePlugin 必须暴露 saveAppState')
+  assert.ok(pluginJava.includes('public void loadAppState(PluginCall call)'), 'DshxNativePlugin 必须暴露 loadAppState')
+  assert.ok(pluginJava.includes('"dshx_mobile_state"'), 'DshxNativePlugin 必须使用独立 SharedPreferences dshx_mobile_state')
+  assert.ok(pluginJava.includes('"dshx_notice_sync"'), 'loadAppState 必须支持从 dshx_notice_sync 回退恢复主机')
+  assert.ok(pluginJava.includes('storedTokenHostIds'), 'loadAppState 必须返回 storedTokenHostIds')
+  assert.ok(pluginJava.includes('fallbackHost'), 'loadAppState 必须返回 fallbackHost')
+  assert.ok(pluginJava.includes('editor.commit()'), 'saveAppState 必须同步 commit() 落盘')
   assert.ok(bridgeJs.includes('window.DSHXNative'))
+  assert.ok(bridgeJs.includes('saveAppState'))
+  assert.ok(bridgeJs.includes('loadAppState'))
   assert.ok(bridgeJs.includes('configureNotifications'))
   assert.ok(bridgeJs.includes('downloadAndInstallApk'))
   assert.ok(bridgeJs.includes('getBackgroundState'))
   assert.ok(bridgeJs.includes('requestBackgroundPermission'))
-  assert.ok(bridgeJs.includes('getFloatingWindowState'))
-  assert.ok(bridgeJs.includes('requestOverlayPermission'))
-  assert.ok(bridgeJs.includes('setFloatingWindowEnabled'))
+  assert.ok(bridgeJs.includes('onNetworkChange'))
+  assert.ok(bridgeJs.includes('prewarmSession'))
+  assert.ok(bridgeJs.includes('connectTimeoutMs'))
+  assert.ok(bridgeJs.includes('readTimeoutMs'))
+  assert.equal(bridgeJs.includes('getFloatingWindowState'), false)
+  assert.equal(bridgeJs.includes('requestOverlayPermission'), false)
+  assert.equal(bridgeJs.includes('setFloatingWindowEnabled'), false)
   assert.ok(mobileAppJs.includes('getNativeBridge'))
   assert.ok(mobileAppJs.includes('openNativeDshInstance'))
   assert.ok(mobileAppJs.includes('syncNativeNotifications'))
   assert.ok(mobileAppJs.includes('ensureNativeNotificationDefaults'))
   assert.ok(mobileAppJs.includes('refreshNativeBackgroundState'))
-  assert.ok(mobileAppJs.includes('refreshFloatingWindowState'))
+  assert.equal(mobileAppJs.includes('refreshFloatingWindowState'), false, 'app.js 不应残留悬浮窗逻辑')
+  assert.ok(mobileAppJs.includes('prewarmSession'))
+  assert.ok(mobileAppJs.includes('onNetworkChange'))
   assert.ok(mobileAppJs.includes('checkAppUpdate'))
   assert.ok(mobileAppJs.includes('submitPairNow'))
 
   const prepareJs = readFileSync(join(MOBILE_DIR, 'scripts', 'prepare-android.mjs'), 'utf8')
-  assert.ok(prepareJs.includes("'FloatingWindowService.java'"), 'prepare-android 必须复制悬浮窗服务源码')
-  assert.ok(prepareJs.includes('dshx_bubble.png'), 'prepare-android 必须把悬浮球头像打包进 res')
+  assert.equal(prepareJs.includes("copyFileSync(APP_ICON_SRC, join(nodpiDir, 'dshx_bubble.png'))"), false, 'prepare-android 不再打包悬浮球图标')
+  assert.equal(prepareJs.includes("'android.permission.SYSTEM_ALERT_WINDOW'"), false, 'prepare-android 不再注入 SYSTEM_ALERT_WINDOW')
+  assert.ok(prepareJs.includes('android.permission.ACCESS_NETWORK_STATE'), 'prepare-android 必须声明 ACCESS_NETWORK_STATE')
+  assert.ok(prepareJs.includes("rmSync(join(javaDestDir, 'FloatingWindowService.java'), { force: true })"), 'prepare-android 需清理旧目录残留的 FloatingWindowService.java')
+  assert.ok(prepareJs.includes("rmSync(join(resDir, 'drawable-nodpi', 'dshx_bubble.png'), { force: true })"), 'prepare-android 需清理旧目录残留的 dshx_bubble.png')
+  assert.ok(prepareJs.includes('applyAndroidResOverlays'), 'prepare-android 必须复制启动主题/色彩/品牌 Splash 覆盖层')
+
+  const capConfig = JSON.parse(readFileSync(join(MOBILE_DIR, 'capacitor.config.json'), 'utf8'))
+  assert.equal(capConfig.backgroundColor, '#f4f6fb', 'capacitor.config.json 必须设置背景色防止 WebView 初始白屏')
 
   const gitignore = readFileSync(join(MOBILE_DIR, '.gitignore'), 'utf8')
   const lines = gitignore.split(/\r?\n/).map((l) => l.trim())
   assert.ok(lines.includes('/android/'), 'mobile/.gitignore 必须锚定 /android/，防止误忽略 native/android/')
   assert.equal(lines.includes('android/'), false, 'mobile/.gitignore 不能包含未锚定的 android/')
+})
+
+test('Android 零白屏启动主题、DayNight 色彩、品牌 Splash 与原生 WebView 加载遮罩完整', () => {
+  const resRoot = join(MOBILE_DIR, 'native', 'android', 'res')
+  const javaDir = join(MOBILE_DIR, 'native', 'android', 'java', 'com', 'dshx', 'mobile')
+
+  const lightColors = readFileSync(join(resRoot, 'values', 'colors.xml'), 'utf8')
+  const darkColors = readFileSync(join(resRoot, 'values-night', 'colors.xml'), 'utf8')
+  const lightStyles = readFileSync(join(resRoot, 'values', 'styles.xml'), 'utf8')
+  const darkStyles = readFileSync(join(resRoot, 'values-night', 'styles.xml'), 'utf8')
+  const splashBrand = readFileSync(join(resRoot, 'drawable', 'splash_brand.xml'), 'utf8')
+  const mainJava = readFileSync(join(javaDir, 'MainActivity.java'), 'utf8')
+  const webViewJava = readFileSync(join(javaDir, 'DshWebViewActivity.java'), 'utf8')
+
+  // DayNight 色彩资源
+  assert.ok(lightColors.includes('name="dshx_launch_bg">#F4F6FB</color>'))
+  assert.ok(lightColors.includes('name="colorPrimary">#2563EB</color>'))
+  assert.ok(darkColors.includes('name="dshx_launch_bg">#0F1014</color>'))
+  assert.ok(darkColors.includes('name="colorPrimary">#181A20</color>'))
+
+  // 品牌启动图（layer-list + 96dp 居中图标）
+  assert.ok(splashBrand.includes('<layer-list'))
+  assert.ok(splashBrand.includes('@color/dshx_launch_bg'))
+  assert.ok(splashBrand.includes('@mipmap/ic_launcher'))
+  assert.ok(splashBrand.includes('android:width="96dp"'))
+  assert.ok(splashBrand.includes('android:height="96dp"'))
+  assert.ok(splashBrand.includes('android:gravity="center"'))
+
+  // DayNight Launch Theme 与 NoActionBar Theme
+  for (const [label, xml, lightStatus] of [
+    ['values/styles.xml', lightStyles, 'true'],
+    ['values-night/styles.xml', darkStyles, 'false'],
+  ]) {
+    assert.ok(xml.includes('name="AppTheme" parent="Theme.AppCompat.DayNight.DarkActionBar"'), label)
+    assert.ok(xml.includes('name="AppTheme.NoActionBar" parent="Theme.AppCompat.DayNight.NoActionBar"'), label)
+    assert.ok(xml.includes('name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen"'), label)
+    assert.ok(xml.includes('name="windowSplashScreenBackground">@color/dshx_launch_bg</item>'), label)
+    assert.ok(xml.includes('name="windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>'), label)
+    assert.ok(xml.includes('name="postSplashScreenTheme">@style/AppTheme.NoActionBar</item>'), label)
+    assert.ok(xml.includes('name="android:windowBackground">@drawable/splash_brand</item>'), label)
+    assert.ok(xml.includes(`name="android:windowLightStatusBar">${lightStatus}</item>`), label)
+  }
+
+  // applyAndroidResOverlays 复制全部覆盖层并清除 Capacitor 默认 splash.png
+  const tempRes = mkdtempSync(join(tmpdir(), 'dshx-android-res-'))
+  try {
+    for (const dir of ['drawable', 'drawable-land-hdpi', 'drawable-port-xxxhdpi']) {
+      mkdirSync(join(tempRes, dir), { recursive: true })
+      writeFileSync(join(tempRes, dir, 'splash.png'), 'stub')
+    }
+    applyAndroidResOverlays(tempRes)
+    for (const rel of ANDROID_RES_OVERLAYS) {
+      assert.equal(existsSync(join(tempRes, rel)), true, `应复制覆盖资源 ${rel}`)
+    }
+    for (const dir of ['drawable', 'drawable-land-hdpi', 'drawable-port-xxxhdpi']) {
+      assert.equal(existsSync(join(tempRes, dir, 'splash.png')), false, `应清理默认 ${dir}/splash.png`)
+    }
+  } finally {
+    rmSync(tempRes, { recursive: true, force: true })
+  }
+
+  // MainActivity 同步窗口与 WebView 深浅色背景
+  assert.ok(mainJava.includes('Configuration.UI_MODE_NIGHT_MASK'))
+  assert.ok(mainJava.includes('Configuration.UI_MODE_NIGHT_YES'))
+  assert.ok(mainJava.includes('#0F1014'))
+  assert.ok(mainJava.includes('#F4F6FB'))
+  assert.ok(mainJava.includes('getDecorView().setBackgroundColor'))
+  assert.ok(mainJava.includes('WindowInsetsControllerCompat'))
+  assert.ok(mainJava.includes('getBridge().getWebView()'))
+  assert.ok(mainJava.includes('setBackgroundColor(bgColor)'))
+
+  // DshWebViewActivity 同步 WebView 背景并呈现原生加载遮罩
+  assert.ok(webViewJava.includes('webView.setBackgroundColor(colorBg())'))
+  assert.ok(webViewJava.includes('loadingOverlay'))
+  assert.ok(webViewJava.includes('buildLoadingOverlay'))
+  assert.ok(webViewJava.includes('hideLoadingOverlay'))
+  assert.ok(webViewJava.includes('onPageCommitVisible'))
+  assert.ok(webViewJava.includes('onPageFinished'))
+  assert.ok(webViewJava.includes('newProgress >= 75'))
+  assert.ok(webViewJava.includes('正在连接实例...'))
+  assert.ok(webViewJava.includes('首次加载取决于网络延迟'))
 })
 
 test('Android 通知点击意图透传：带实例直达 DshWebViewActivity、热切换走 onNewIntent、冷启动返回控制台保留主机', () => {
@@ -347,7 +558,7 @@ test('native-bridge.js 运行时：透传 hostId、消费通知目标自动切�
   assert.equal(hostSelect.value, 'host-a')
   assert.equal(hostSelectChanges, 2)
 
-  // 验证 openDshInstance 透传 hostId / hostName
+  // 验证 openDshInstance 透传 hostId / hostName 与主题色 extras（并忽略空白主题参数）
   await sandbox.window.DSHXNative.openDshInstance({
     origin: 'http://192.168.1.10:3456',
     instanceKey: '0.2.1@web',
@@ -359,10 +570,438 @@ test('native-bridge.js 运行时：透传 hostId、消费通知目标自动切�
   assert.equal(openedPayloads.length, 1)
   assert.equal(openedPayloads[0].hostId, 'host-b')
   assert.equal(openedPayloads[0].hostName, 'Workstation')
+  assert.equal('themePreset' in openedPayloads[0], false)
+  assert.equal('bgColor' in openedPayloads[0], false)
+  assert.equal('barBgColor' in openedPayloads[0], false)
+  assert.equal('accentColor' in openedPayloads[0], false)
+
+  await sandbox.window.DSHXNative.openDshInstance({
+    origin: 'http://192.168.1.10:3456',
+    instanceKey: '0.2.1@web',
+    token: 'tok-1',
+    hostId: 'host-b',
+    hostName: 'Workstation',
+    instanceTitle: 'Web',
+    darkTheme: true,
+    themePreset: ' sakura ',
+    bgColor: ' #1a1218 ',
+    barBgColor: ' #221720 ',
+    accentColor: ' #f07fa1 ',
+  })
+  assert.equal(openedPayloads.length, 2)
+  assert.equal(openedPayloads[1].darkTheme, true)
+  assert.equal(openedPayloads[1].themePreset, 'sakura')
+  assert.equal(openedPayloads[1].bgColor, '#1a1218')
+  assert.equal(openedPayloads[1].barBgColor, '#221720')
+  assert.equal(openedPayloads[1].accentColor, '#f07fa1')
+
+  await sandbox.window.DSHXNative.openDshInstance({
+    origin: 'http://192.168.1.10:3456',
+    instanceKey: '0.2.1@web',
+    token: 'tok-1',
+    themePreset: '   ',
+    bgColor: null,
+    barBgColor: '',
+    accentColor: 123,
+  })
+  assert.equal(openedPayloads.length, 3)
+  assert.equal('themePreset' in openedPayloads[2], false)
+  assert.equal('bgColor' in openedPayloads[2], false)
+  assert.equal('barBgColor' in openedPayloads[2], false)
+  assert.equal('accentColor' in openedPayloads[2], false)
 
   // 验证 online 事件触发原生退避重置
   assert.equal(typeof winListeners.get('online'), 'function')
   winListeners.get('online')()
   await new Promise((r) => setImmediate(r))
   assert.equal(onlineNotified, 1, '浏览器 online 事件应触发原生 notifyNetworkOnline 复位退避')
+})
+
+test('native-bridge.js 运行时：saveAppState / loadAppState 透传字段过滤、归一化与旧壳安全降级', async () => {
+  const bridgeSrc = readFileSync(join(MOBILE_DIR, 'web-overlay', 'native-bridge.js'), 'utf8')
+  const savedPayloads = []
+  let mockLoadResponse = {
+    hostsJson: '[{"hostId":"h1"}]',
+    activeHostId: 'h1',
+    deviceKey: 'dev-1',
+    snapshotJson: '{"hosts":{}}',
+    appearanceJson: '{"theme":"dark","themePreset":"forest","fontPreset":"editorial","fontScale":"comfortable"}',
+    fallbackHost: {
+      hostId: 'h1',
+      hostName: 'Office PC',
+      origins: ['http://192.168.1.8:3456', '', 'https://pc.example'],
+    },
+    storedTokenHostIds: ['h1', ' ', 'h2'],
+  }
+
+  function createBridgeSandbox(pluginOverrides) {
+    const sandbox = {
+      window: {
+        Capacitor: {
+          isNativePlatform: () => true,
+          getPlatform: () => 'android',
+          Plugins: {
+            DshxNative: {
+              async consumeLaunchTarget() {
+                return { hasTarget: false }
+              },
+              addListener() {
+                return { remove() {} }
+              },
+              ...pluginOverrides,
+            },
+          },
+        },
+        addEventListener() {},
+        open() {},
+      },
+      localStorage: { setItem() {}, getItem: () => null },
+      document: { getElementById: () => null },
+      Event: class MockEvent {
+        constructor(type) {
+          this.type = type
+        }
+      },
+      performance: { now: () => 100 },
+      setTimeout,
+      clearTimeout,
+    }
+    sandbox.globalThis = sandbox
+    vm.runInNewContext(bridgeSrc, sandbox)
+    return sandbox.window.DSHXNative
+  }
+
+  const native = createBridgeSandbox({
+    async saveAppState(payload) {
+      savedPayloads.push(payload)
+      return { ok: true }
+    },
+    async loadAppState() {
+      return mockLoadResponse
+    },
+  })
+
+  const plain = (value) => JSON.parse(JSON.stringify(value))
+
+  // 仅转发白名单且实际传入的字段（含 appearanceJson），忽略 token 等未知键与 undefined；null 转为清空字符串
+  const appearanceSample = JSON.stringify({
+    theme: 'dark',
+    themePreset: 'forest',
+    fontPreset: 'editorial',
+    fontScale: 'comfortable',
+  })
+  const saveRes1 = await native.saveAppState({
+    hostsJson: '[{"hostId":"h1"}]',
+    activeHostId: undefined,
+    snapshotJson: null,
+    appearanceJson: appearanceSample,
+    token: 'should-never-forward',
+  })
+  assert.deepEqual(plain(saveRes1), { ok: true })
+  assert.equal(savedPayloads.length, 1)
+  assert.deepEqual(plain(savedPayloads[0]), {
+    hostsJson: '[{"hostId":"h1"}]',
+    snapshotJson: '',
+    appearanceJson: appearanceSample,
+  })
+  assert.equal('activeHostId' in savedPayloads[0], false)
+  assert.equal('deviceKey' in savedPayloads[0], false)
+  assert.equal('token' in savedPayloads[0], false)
+
+  // appearanceJson 传入 null 时转为清空字符串
+  const saveResClearAppearance = await native.saveAppState({ appearanceJson: null })
+  assert.deepEqual(plain(saveResClearAppearance), { ok: true })
+  assert.deepEqual(plain(savedPayloads[1]), { appearanceJson: '' })
+
+  // 空 patch 不应发无意义 IPC
+  const saveResEmpty = await native.saveAppState({})
+  assert.deepEqual(plain(saveResEmpty), { ok: true })
+  assert.equal(savedPayloads.length, 2)
+
+  // loadAppState 正确返回 appearanceJson 并清洗 fallbackHost / storedTokenHostIds
+  const loaded = await native.loadAppState()
+  assert.deepEqual(plain(loaded), {
+    hostsJson: '[{"hostId":"h1"}]',
+    activeHostId: 'h1',
+    deviceKey: 'dev-1',
+    snapshotJson: '{"hosts":{}}',
+    appearanceJson: appearanceSample,
+    fallbackHost: {
+      hostId: 'h1',
+      hostName: 'Office PC',
+      origins: ['http://192.168.1.8:3456', 'https://pc.example'],
+    },
+    storedTokenHostIds: ['h1', 'h2'],
+  })
+
+  // fallbackHost 无有效 origins 时归一化为 null
+  mockLoadResponse = {
+    hostsJson: '',
+    activeHostId: '',
+    deviceKey: '',
+    snapshotJson: '',
+    appearanceJson: '',
+    fallbackHost: { hostId: 'h1', hostName: 'Empty', origins: [] },
+    storedTokenHostIds: [],
+  }
+  const loadedNoOrigins = await native.loadAppState()
+  assert.equal(loadedNoOrigins.fallbackHost, null)
+  assert.equal(loadedNoOrigins.appearanceJson, '')
+
+  // 旧版原生壳缺少 saveAppState / loadAppState 时必须安全降级
+  const legacyNative = createBridgeSandbox({})
+  assert.deepEqual(plain(await legacyNative.saveAppState({ activeHostId: 'h1' })), { ok: false })
+  assert.deepEqual(plain(await legacyNative.loadAppState()), {
+    hostsJson: '',
+    activeHostId: '',
+    deviceKey: '',
+    snapshotJson: '',
+    appearanceJson: '',
+    fallbackHost: null,
+    storedTokenHostIds: [],
+  })
+
+  // 原生调用抛错时也应安全降级而不中断启动流程
+  const failingNative = createBridgeSandbox({
+    async saveAppState() {
+      throw new Error('disk full')
+    },
+    async loadAppState() {
+      throw new Error('keystore busy')
+    },
+  })
+  assert.deepEqual(plain(await failingNative.saveAppState({ activeHostId: 'h1' })), { ok: false })
+  assert.deepEqual(plain(await failingNative.loadAppState()), {
+    hostsJson: '',
+    activeHostId: '',
+    deviceKey: '',
+    snapshotJson: '',
+    appearanceJson: '',
+    fallbackHost: null,
+    storedTokenHostIds: [],
+  })
+})
+
+test('native-bridge.js 运行时：onNetworkChange、prewarmSession、局域网快速 connectTimeout 与悬浮窗接口移除', async () => {
+  const bridgeSrc = readFileSync(join(MOBILE_DIR, 'web-overlay', 'native-bridge.js'), 'utf8')
+  const httpCalls = []
+  const prewarmCalls = []
+  const networkListeners = new Map()
+  let removedListeners = 0
+
+  function createRuntimeSandbox({ pluginOverrides = {}, httpImpl } = {}) {
+    const sandbox = {
+      window: {
+        Capacitor: {
+          isNativePlatform: () => true,
+          getPlatform: () => 'android',
+          Plugins: {
+            CapacitorHttp: {
+              async request(opts) {
+                httpCalls.push(opts)
+                if (typeof httpImpl === 'function') return httpImpl(opts)
+                return { status: 200, data: JSON.stringify({ ok: true }), headers: {} }
+              },
+            },
+            DshxNative: {
+              async consumeLaunchTarget() {
+                return { hasTarget: false }
+              },
+              addListener(name, fn) {
+                networkListeners.set(name, fn)
+                return {
+                  remove() {
+                    removedListeners += 1
+                    if (networkListeners.get(name) === fn) {
+                      networkListeners.delete(name)
+                    }
+                  },
+                }
+              },
+              async prewarmSession(payload) {
+                prewarmCalls.push(payload)
+                return { ok: true, cached: prewarmCalls.length > 1 }
+              },
+              ...pluginOverrides,
+            },
+          },
+        },
+        addEventListener() {},
+        open() {},
+      },
+      localStorage: { setItem() {}, getItem: () => null },
+      document: { getElementById: () => null },
+      Event: class MockEvent {
+        constructor(type) {
+          this.type = type
+        }
+      },
+      URL,
+      performance: { now: () => 100 },
+      setTimeout,
+      clearTimeout,
+    }
+    sandbox.globalThis = sandbox
+    vm.runInNewContext(bridgeSrc, sandbox)
+    return sandbox.window.DSHXNative
+  }
+
+  const plain = (value) => JSON.parse(JSON.stringify(value))
+  const native = createRuntimeSandbox()
+
+  // 1. 悬浮窗接口已彻底移除
+  assert.equal('getFloatingWindowState' in native, false)
+  assert.equal('requestOverlayPermission' in native, false)
+  assert.equal('setFloatingWindowEnabled' in native, false)
+
+  // 2. onNetworkChange 订阅 networkChanged 并在退订时释放句柄
+  const receivedNetEvents = []
+  const unsubscribe = native.onNetworkChange((ev) => receivedNetEvents.push(ev))
+  assert.equal(typeof networkListeners.get('networkChanged'), 'function')
+  networkListeners.get('networkChanged')({ online: true, transport: 'wifi' })
+  networkListeners.get('networkChanged')({ online: false, transport: 'none' })
+  assert.deepEqual(plain(receivedNetEvents), [
+    { online: true, transport: 'wifi' },
+    { online: false, transport: 'none' },
+  ])
+  unsubscribe()
+  await new Promise((r) => setImmediate(r))
+  assert.equal(removedListeners, 1)
+
+  // 3. prewarmSession 正常转发、空参数短路与旧壳降级
+  const pw1 = await native.prewarmSession({ origin: 'http://192.168.1.20:3456', token: 'tok-abc' })
+  const pw2 = await native.prewarmSession({ origin: 'http://192.168.1.20:3456', token: 'tok-abc' })
+  assert.deepEqual(plain(pw1), { ok: true, cached: false })
+  assert.deepEqual(plain(pw2), { ok: true, cached: true })
+  assert.equal(prewarmCalls.length, 2)
+  assert.deepEqual(plain(prewarmCalls[0]), { origin: 'http://192.168.1.20:3456', token: 'tok-abc' })
+
+  const pwMissing = await native.prewarmSession({ origin: 'http://192.168.1.20:3456', token: '' })
+  assert.deepEqual(plain(pwMissing), { ok: false, cached: false })
+  assert.equal(prewarmCalls.length, 2)
+
+  const legacyNative = createRuntimeSandbox({ pluginOverrides: { prewarmSession: undefined } })
+  assert.deepEqual(plain(await legacyNative.prewarmSession({ origin: 'https://x.example', token: 't' })), {
+    ok: false,
+    cached: false,
+  })
+
+  // 4. 局域网快速 connectTimeout、远端 4000ms 默认 connectTimeout、显式覆盖与 probeHealth 自适应默认超时
+  httpCalls.length = 0
+  await native.request('http://192.168.1.10:3456', '/_dshx/api/state', { timeoutMs: 8000 })
+  await native.request('http://10.0.0.5:3456', '/_dshx/api/state', { timeoutMs: 8000 })
+  await native.request('http://172.16.8.2:3456', '/_dshx/api/state', { timeoutMs: 8000 })
+  await native.request('http://172.32.8.2:3456', '/_dshx/api/state', { timeoutMs: 8000 })
+  await native.request('http://workstation.local:3456', '/_dshx/api/state', { timeoutMs: 1200 })
+  await native.request('http://desktop.lan:3456', '/_dshx/api/state', { timeoutMs: 8000 })
+  await native.request('https://demo.trycloudflare.com', '/_dshx/api/state', { timeoutMs: 8000 })
+  await native.request('https://demo.trycloudflare.com', '/_dshx/api/state', {
+    timeoutMs: 8000,
+    connectTimeoutMs: 2200,
+    readTimeoutMs: 12000,
+  })
+  assert.equal(httpCalls[0].connectTimeout, 1800)
+  assert.equal(httpCalls[0].readTimeout, 8000)
+  assert.equal(httpCalls[1].connectTimeout, 1800)
+  assert.equal(httpCalls[2].connectTimeout, 1800)
+  assert.equal(httpCalls[3].connectTimeout, 4000, '172.32.x.x 不属于私有局域网段，应使用远端默认 connectTimeout')
+  assert.equal(httpCalls[4].connectTimeout, 1200, 'connectTimeout 不应超过 timeoutMs')
+  assert.equal(httpCalls[4].readTimeout, 1200)
+  assert.equal(httpCalls[5].connectTimeout, 1800)
+  assert.equal(httpCalls[6].connectTimeout, 4000)
+  assert.equal(httpCalls[6].readTimeout, 8000)
+  assert.equal(httpCalls[7].connectTimeout, 2200)
+  assert.equal(httpCalls[7].readTimeout, 12000)
+
+  httpCalls.length = 0
+  const lanProbe = await native.probeHealth('http://192.168.1.10:3456')
+  const remoteProbe = await native.probeHealth('https://demo.trycloudflare.com')
+  const customProbe = await native.probeHealth('http://192.168.1.10:3456', 900)
+  assert.equal(lanProbe.ok, true)
+  assert.equal(remoteProbe.ok, true)
+  assert.equal(customProbe.ok, true)
+  assert.equal(httpCalls[0].connectTimeout, 1200, '局域网 probeHealth 默认超时应为 1200ms')
+  assert.equal(httpCalls[0].readTimeout, 1200)
+  assert.equal(httpCalls[1].connectTimeout, 2500, '远端 probeHealth 默认超时应为 2500ms')
+  assert.equal(httpCalls[1].readTimeout, 2500)
+  assert.equal(httpCalls[2].connectTimeout, 900)
+  assert.equal(httpCalls[2].readTimeout, 900)
+})
+
+test('Android 6 套主题配色对齐桌面端 theme.css、控制台条主题透传与外观状态原生持久化完整', () => {
+  const javaDir = join(MOBILE_DIR, 'native', 'android', 'java', 'com', 'dshx', 'mobile')
+  const webViewJava = readFileSync(join(javaDir, 'DshWebViewActivity.java'), 'utf8')
+  const mainJava = readFileSync(join(javaDir, 'MainActivity.java'), 'utf8')
+  const pluginJava = readFileSync(join(javaDir, 'DshxNativePlugin.java'), 'utf8')
+  const themeCss = readFileSync(join(REPO_ROOT, 'src', 'public', 'theme.css'), 'utf8')
+
+  // 1. DshWebViewActivity 声明 4 个主题 Intent extras 与严格 #RRGGBB 安全解析器
+  assert.ok(webViewJava.includes('public static final String EXTRA_THEME_PRESET = "themePreset"'))
+  assert.ok(webViewJava.includes('public static final String EXTRA_BG_COLOR = "bgColor"'))
+  assert.ok(webViewJava.includes('public static final String EXTRA_BAR_COLOR = "barBgColor"'))
+  assert.ok(webViewJava.includes('public static final String EXTRA_ACCENT_COLOR = "accentColor"'))
+  assert.ok(webViewJava.includes('parseHexColorOrDefault('))
+  assert.ok(webViewJava.includes('clean.length() != 7 || clean.charAt(0) != \'#\''))
+
+  // 2. 6 套主题预设在浅色与深色模式下的关键令牌均精确对齐 src/public/theme.css
+  const presets = ['ocean', 'graphite', 'sakura', 'forest', 'amber', 'violet']
+  for (const preset of presets) {
+    assert.ok(webViewJava.includes(`case "${preset}":`), `DshWebViewActivity 必须映射主题预设 ${preset}`)
+
+    const lightBlockRe = new RegExp(
+      `html\\[data-theme="light"\\]\\[data-theme-preset="${preset}"\\]\\s*\\{([\\s\\S]*?)\\}`,
+    )
+    const darkBlockRe = new RegExp(
+      `html\\[data-theme="dark"\\]\\[data-theme-preset="${preset}"\\]\\s*\\{([\\s\\S]*?)\\}`,
+    )
+    const lightBlock = themeCss.match(lightBlockRe)?.[1] || ''
+    const darkBlock = themeCss.match(darkBlockRe)?.[1] || ''
+    assert.ok(lightBlock, `theme.css 应包含浅色预设 ${preset}`)
+    assert.ok(darkBlock, `theme.css 应包含深色预设 ${preset}`)
+
+    for (const [modeLabel, block] of [
+      ['light', lightBlock],
+      ['dark', darkBlock],
+    ]) {
+      for (const token of ['--bg', '--card', '--text', '--muted', '--line', '--accent', '--accent-fg']) {
+        const hex = block.match(new RegExp(`${token}:\\s*(#[0-9a-fA-F]{6})\\b`))?.[1]
+        assert.ok(hex, `theme.css ${preset} (${modeLabel}) 应定义 ${token}`)
+        assert.ok(
+          webViewJava.toUpperCase().includes(`"${hex.toUpperCase()}"`),
+          `DshWebViewActivity 应包含 ${preset} (${modeLabel}) ${token} = ${hex.toUpperCase()}`,
+        )
+      }
+    }
+  }
+
+  // onNewIntent 调用 applyIntentExtras + applySystemBarColors 实时更新控制台条、系统栏与遮罩层
+  assert.ok(webViewJava.includes('applyIntentExtras(intent);'))
+  assert.ok(webViewJava.includes('applySystemBarColors();'))
+  assert.ok(webViewJava.includes('loadingOverlay.setBackgroundColor(bgColor)'))
+  assert.ok(webViewJava.includes('consoleBarRow.setBackgroundColor(barColor)'))
+
+  // 3. MainActivity 从 dshx_mobile_state 读取 appearanceJson 实现第 0 毫秒预设匹配冷启动配色
+  assert.ok(mainJava.includes('"dshx_mobile_state"'), 'MainActivity 必须读取 dshx_mobile_state')
+  assert.ok(mainJava.includes('"appearanceJson"'), 'MainActivity 必须读取 appearanceJson')
+  assert.ok(mainJava.includes('new JSONObject(rawAppearance)'), 'MainActivity 需在 try/catch 中解析 appearanceJson')
+  assert.ok(mainJava.includes('optString("theme"'), 'MainActivity 必须解析 theme 偏好')
+  assert.ok(mainJava.includes('optString("themePreset"'), 'MainActivity 必须解析 themePreset 偏好')
+  assert.ok(
+    mainJava.includes('DshWebViewActivity.resolveThemeBgColor('),
+    'MainActivity 应通过统一色板解析预设启动底色',
+  )
+
+  // 4. DshxNativePlugin 持久化 appearanceJson（上限 2048 字符）并在 openDshInstance 透传主题 extras
+  assert.ok(pluginJava.includes('MAX_APPEARANCE_JSON_CHARS = 2048'))
+  assert.ok(pluginJava.includes('applyStateField(editor, data, call, "appearanceJson", MAX_APPEARANCE_JSON_CHARS, true)'))
+  assert.ok(pluginJava.includes('statePrefs.getString("appearanceJson", "")'))
+  assert.ok(pluginJava.includes('ret.put("appearanceJson", appearanceJson)'))
+  assert.ok(pluginJava.includes('call.getString("themePreset", "")'))
+  assert.ok(pluginJava.includes('call.getString("bgColor", "")'))
+  assert.ok(pluginJava.includes('call.getString("barBgColor", "")'))
+  assert.ok(pluginJava.includes('call.getString("accentColor", "")'))
+  assert.ok(pluginJava.includes('DshWebViewActivity.EXTRA_THEME_PRESET'))
+  assert.ok(pluginJava.includes('DshWebViewActivity.EXTRA_BG_COLOR'))
+  assert.ok(pluginJava.includes('DshWebViewActivity.EXTRA_BAR_COLOR'))
+  assert.ok(pluginJava.includes('DshWebViewActivity.EXTRA_ACCENT_COLOR'))
 })

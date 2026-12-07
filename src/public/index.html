@@ -2943,7 +2943,15 @@
     const updateEl = document.getElementById('update')
     const removeEl = document.getElementById('remove')
     const logEl = document.getElementById('log')
-    const logView = window.createLogView(logEl)
+    const logPaneEl = document.getElementById('pane-log')
+    // 页面隐藏、被内置 dsh 标签覆盖或日志面板未打开时挂起日志 DOM 写入，只维护有界内存缓冲；
+    // 回到可见且日志面板打开时再通过 logView.flush() 一次性刷出。
+    function isLogViewSuspended() {
+      if (isStateRenderHidden()) return true
+      if (logPaneEl) return !logPaneEl.classList.contains('active')
+      return typeof currentPane === 'string' ? currentPane !== 'log' : false
+    }
+    const logView = window.createLogView(logEl, { isSuspended: isLogViewSuspended })
     let remote = { tags: {}, versions: [] }
     let state = { installed: [], running: null, installing: null, loaded: false }
     let picked = ''
@@ -3171,8 +3179,8 @@
     const navItems = [...document.querySelectorAll('.nav-item[data-pane]')]
     const panes = [...document.querySelectorAll('.pane')]
     const gearEl = document.getElementById('settingsEntry')
-    // 进面板时按需加载：和以前 tab 的行为一致，不做无谓请求
-    const paneLoaders = { plugins: loadPlugins, settings: loadSettings, remote: () => globalThis.paintRemoteSettings?.(), sessions: () => globalThis.sessionsUi?.load() }
+    // 进面板时按需加载：和以前 tab 的行为一致，不做无谓请求；切进日志面板时一次性刷出挂起期间攒下的日志
+    const paneLoaders = { plugins: loadPlugins, settings: loadSettings, log: () => logView.flush(), remote: () => globalThis.paintRemoteSettings?.(), sessions: () => globalThis.sessionsUi?.load() }
     let currentPane = 'control'
     let currentSettingsCategory = 'general'
     const settingsCategories = {
@@ -5155,8 +5163,94 @@
 
     document.getElementById('goneClose').onclick = () => window.close()
 
-    // 启动中的实例：状态推送只在事件点发生，秒表靠本地每秒重绘（没有实例在启动就不画）
+    // 外链功能脚本改用 defer 后，首屏异步请求（/api/state、/api/remote、SSE）可能在 DOMContentLoaded 前先返回；
+    // 先挂轻量占位避免 ReferenceError，待延后脚本全部执行完（DOMContentLoaded）再补同步一次真实模块。
+    let deferredScriptsReady = typeof document === 'undefined' || document.readyState !== 'loading'
+    let needsPostDeferStateSync = false
+    const pendingPrepareUpdates = []
+    let pendingRemoteAccessStatus = null
+    const deferPrepareStub = (payload) => { pendingPrepareUpdates.push(payload) }
+    if (typeof globalThis.versionTargetIsWsl !== 'function') globalThis.versionTargetIsWsl = () => false
+    if (typeof globalThis.paintLaunchEnvTrigger !== 'function') globalThis.paintLaunchEnvTrigger = () => {}
+    if (typeof globalThis.diagnosisIssueRows !== 'function') globalThis.diagnosisIssueRows = () => []
+    if (typeof globalThis.diagnosisSeenKey !== 'function') globalThis.diagnosisSeenKey = () => ''
+    if (typeof globalThis.failureText !== 'function') globalThis.failureText = (f) => String(f?.summary || f?.message || '')
+    if (typeof globalThis.notify !== 'function') globalThis.notify = () => {}
+    if (typeof globalThis.handlePrepareUpdate !== 'function') globalThis.handlePrepareUpdate = deferPrepareStub
+
+    // 窗口不可见或被内置 dsh 标签盖住时，SSE state / 安装进度推送只更新内存快照并合并延后重绘；
+    // 回到可见状态或切回管理页时立即一次性 flush 状态与挂起日志，避免后台空转 DOM 重绘。
+    let latestState = null
+    let pendingHiddenStateRender = false
+    let pendingHiddenStateSnapshot = false
+    function isStateRenderHidden() {
+      return Boolean(
+        typeof document !== 'undefined'
+        && (document.hidden || document.documentElement?.classList?.contains?.('internal-dsh-active')),
+      )
+    }
+    function flushPendingHiddenState() {
+      if (isStateRenderHidden()) return
+      if (typeof logView !== 'undefined') logView?.flush?.()
+      if (!pendingHiddenStateRender) return
+      const shouldApplyState = pendingHiddenStateSnapshot && Boolean(latestState)
+      pendingHiddenStateRender = false
+      pendingHiddenStateSnapshot = false
+      if (shouldApplyState) applyState(latestState)
+      else render()
+    }
+    function handleIncomingState(data) {
+      if (!data || typeof data !== 'object') return
+      latestState = data
+      if (!deferredScriptsReady) needsPostDeferStateSync = true
+      if (isStateRenderHidden()) {
+        pendingHiddenStateRender = true
+        pendingHiddenStateSnapshot = true
+        return
+      }
+      pendingHiddenStateRender = false
+      pendingHiddenStateSnapshot = false
+      applyState(data)
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener?.('visibilitychange', () => {
+        if (!document.hidden) flushPendingHiddenState()
+      })
+      if (typeof MutationObserver === 'function' && document.documentElement) {
+        new MutationObserver(() => {
+          if (!isStateRenderHidden()) flushPendingHiddenState()
+        }).observe(document.documentElement, { attributes: true, attributeFilter: ['class'] })
+      }
+      if (!deferredScriptsReady && typeof document.addEventListener === 'function') {
+        document.addEventListener('DOMContentLoaded', () => {
+          deferredScriptsReady = true
+          if (pendingPrepareUpdates.length && typeof globalThis.handlePrepareUpdate === 'function' && globalThis.handlePrepareUpdate !== deferPrepareStub) {
+            const queued = pendingPrepareUpdates.splice(0)
+            for (const item of queued) globalThis.handlePrepareUpdate(item)
+          }
+          if (pendingRemoteAccessStatus && globalThis.remoteAccessUi?.applyStatus) {
+            const queuedStatus = pendingRemoteAccessStatus
+            pendingRemoteAccessStatus = null
+            globalThis.remoteAccessUi.applyStatus(queuedStatus)
+          }
+          if (needsPostDeferStateSync) {
+            needsPostDeferStateSync = false
+            if (latestState) {
+              if (isStateRenderHidden()) {
+                pendingHiddenStateRender = true
+                pendingHiddenStateSnapshot = true
+              } else {
+                applyState(latestState)
+              }
+            }
+          }
+        }, { once: true })
+      }
+    }
+
+    // 启动中的实例：状态推送只在事件点发生，秒表靠本地每秒重绘（没有实例在启动就不画；后台隐藏时跳过）
     setInterval(() => {
+      if (isStateRenderHidden()) return
       if (!(state.instances || []).some((item) => item.status === 'starting')) {
         return
       }
@@ -5176,12 +5270,14 @@
       const events = new EventSource('/api/events')
       activeEventSource = events
       events.addEventListener('state', (event) => {
-        try { applyState(JSON.parse(event.data)) } catch { /* ignore malformed frame */ }
+        try {
+          handleIncomingState(JSON.parse(event.data))
+        } catch { /* ignore malformed frame */ }
       })
       events.addEventListener('message', (event) => {
         try {
           const data = JSON.parse(event.data)
-          if (data && (data.installed || data.versions || data.instances || data.running)) applyState(data)
+          if (data && (data.installed || data.versions || data.instances || data.running)) handleIncomingState(data)
         } catch {
           // ignore non-state messages
         }
@@ -5203,7 +5299,8 @@
           }
           if (!data || data.phase === 'idle') installProgress = null
           else installProgress = data
-          render()
+          if (isStateRenderHidden()) pendingHiddenStateRender = true
+          else render()
         } catch {
           // ignore
         }
@@ -5217,7 +5314,9 @@
       })
       events.addEventListener('remoteAccess', (event) => {
         try {
-          globalThis.remoteAccessUi?.applyStatus?.(JSON.parse(event.data))
+          const payload = JSON.parse(event.data)
+          if (globalThis.remoteAccessUi?.applyStatus) globalThis.remoteAccessUi.applyStatus(payload)
+          else if (!deferredScriptsReady) pendingRemoteAccessStatus = payload
         } catch {
           // ignore
         }
@@ -5245,7 +5344,13 @@
             progressChanged = true
           }
         }
-        if (progressChanged) render()
+        if (progressChanged) {
+          if (typeof isStateRenderHidden === 'function' && isStateRenderHidden()) {
+            pendingHiddenStateRender = true
+          } else {
+            render()
+          }
+        }
       })
       // 更新下载的进度：弹窗里那根进度条就是靠它；弹窗关着时进度记在左上角胶囊上
       events.addEventListener('selfUpdate', (event) => {
@@ -5437,7 +5542,11 @@
     Promise.race([
       getJson('/api/state'),
       new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 2500)),
-    ]).then(applyState).catch(() => {
+    ]).then((data) => {
+      latestState = data
+      if (!deferredScriptsReady) needsPostDeferStateSync = true
+      applyState(data)
+    }).catch(() => {
       state.loaded = true
       render()
       maybeLaunch()
@@ -8509,18 +8618,18 @@
     if (lang === 'en' && !currentEnDict()) void ensureEnDict()
     loadSettings()
   </script>
-  <!-- 环境页：用上面主脚本的全局（t / post / paneLoaders …），所以排在它后面、不加 defer -->
-  <script src="/diagnostics-repair.js?v=20261204"></script>
-  <script src="/version-manager.js?v=20261204"></script>
-  <script src="/launch-log-modal.js?v=20261204"></script>
-  <script src="/connections-remote.js?v=20261204"></script>
-  <script src="/guided-launch.js?v=20261204"></script>
-  <script src="/profile-picker.js?v=20261204"></script>
-  <script src="/mcp-skills-page.js?v=20261121"></script>
-  <script src="/env-launch-config.js?v=20261121"></script>
-  <script src="/environments-page.js?v=20261121b"></script>
-  <script src="/remote-access.js?v=20261122"></script>
-  <script src="/sessions-page.js?v=20261125e"></script>
+  <!-- 延后脚本：依赖主内联脚本的全局（t / post / paneLoaders …），使用 defer 保持严格顺序并在 DOMContentLoaded 前执行，不阻塞首屏解析与首次绘制 -->
+  <script src="/diagnostics-repair.js?v=20261204" defer></script>
+  <script src="/version-manager.js?v=20261204" defer></script>
+  <script src="/launch-log-modal.js?v=20261204" defer></script>
+  <script src="/connections-remote.js?v=20261204" defer></script>
+  <script src="/guided-launch.js?v=20261204" defer></script>
+  <script src="/profile-picker.js?v=20261204" defer></script>
+  <script src="/mcp-skills-page.js?v=20261121" defer></script>
+  <script src="/env-launch-config.js?v=20261121" defer></script>
+  <script src="/environments-page.js?v=20261121b" defer></script>
+  <script src="/remote-access.js?v=20261122" defer></script>
+  <script src="/sessions-page.js?v=20261125e" defer></script>
   <script src="/idle.js" defer></script>
   <script src="/mascot.js" defer></script>
   <script src="/water.js" defer></script>

@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-theme="auto" data-color-scheme="light">
+<html lang="zh-CN" data-theme="auto" data-color-scheme="light" data-theme-preset="ocean" data-font-preset="system" data-font-scale="default">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <meta name="theme-color" content="#f4f6fb" id="metaThemeColor" />
+  <meta name="theme-color" content="#eef3fd" id="metaThemeColor" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="DSH-X" />
@@ -12,18 +12,49 @@
   <link rel="icon" type="image/png" href="/_dshx/m/icon.png" />
   <link rel="apple-touch-icon" href="/_dshx/m/icon.png" />
   <script>
-    // 首屏防闪烁：在样式绘制前按本地偏好确定亮暗色与状态栏主题色
+    // 首屏防闪烁：在样式绘制前按本地偏好确定亮暗色、6 套色彩主题、字体预设、字号密度与状态栏底色
     (() => {
       const root = document.documentElement
-      const saved = (() => {
-        try { return localStorage.getItem('dshx_mobile_theme') || 'auto' } catch { return 'auto' }
-      })()
-      const mode = saved === 'light' || saved === 'dark' ? saved : 'auto'
+      const ls = (k) => {
+        try { return localStorage.getItem(k) || '' } catch { return '' }
+      }
+      const savedMode = ls('dshx_mobile_theme')
+      const mode = savedMode === 'light' || savedMode === 'dark' ? savedMode : 'auto'
       const dark = mode === 'dark' || (mode === 'auto' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches)
+      const PRESETS = ['ocean', 'graphite', 'sakura', 'forest', 'amber', 'violet']
+      const FONTS = ['system', 'editorial', 'rounded', 'mono']
+      const SCALES = ['compact', 'default', 'comfortable']
+      const rawPreset = String(ls('dshx_mobile_theme_preset') || '').trim().toLowerCase()
+      const rawFont = String(ls('dshx_mobile_font_preset') || '').trim().toLowerCase()
+      const rawScale = String(ls('dshx_mobile_font_scale') || '').trim().toLowerCase()
+      const themePreset = PRESETS.includes(rawPreset) ? rawPreset : 'ocean'
+      const fontPreset = FONTS.includes(rawFont) ? rawFont : 'system'
+      const fontScale = SCALES.includes(rawScale) ? rawScale : 'default'
+      const BG_LIGHT = {
+        ocean: '#eef3fd',
+        graphite: '#f3f4f6',
+        sakura: '#fbf3f5',
+        forest: '#eff6f2',
+        amber: '#f8f3ea',
+        violet: '#f3f0fc',
+      }
+      const BG_DARK = {
+        ocean: '#0f1624',
+        graphite: '#121316',
+        sakura: '#1a1218',
+        forest: '#0f1915',
+        amber: '#181410',
+        violet: '#121020',
+      }
+      const bg = (dark ? BG_DARK : BG_LIGHT)[themePreset] || (dark ? '#0f1624' : '#eef3fd')
       root.dataset.theme = mode
       root.dataset.colorScheme = dark ? 'dark' : 'light'
+      root.dataset.themePreset = themePreset
+      root.dataset.fontPreset = fontPreset
+      root.dataset.fontScale = fontScale
+      root.style.backgroundColor = bg
       const meta = document.getElementById('metaThemeColor')
-      if (meta) meta.setAttribute('content', dark ? '#0f1014' : '#f4f6fb')
+      if (meta) meta.setAttribute('content', bg)
     })()
   </script>
   <link rel="stylesheet" href="/_dshx/m/style.css" />
@@ -43,7 +74,7 @@
           </div>
         </div>
         <div class="header-right">
-          <button type="button" id="connChip" class="conn-chip" title="链路状态">
+          <button type="button" id="connChip" class="conn-chip" data-state="probing" title="链路状态">
             <span id="connDot" class="conn-dot probing" aria-hidden="true"></span>
             <span id="connLabel">连接中</span>
             <span id="connRtt" class="conn-rtt"></span>
@@ -115,12 +146,37 @@
               <span data-i18n="configuredLaunches">可启动</span>
               <span id="launchesCount" class="count-pill">0</span>
             </h2>
+            <button type="button" id="addLaunchBtn" class="btn btn-sm btn-ghost">
+              <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M12 5v14" />
+                <path d="M5 12h14" />
+              </svg>
+              <span data-i18n="addLaunch">新建</span>
+            </button>
           </div>
           <div id="launchesList" class="card list-card"></div>
         </div>
       </section>
 
-      <!-- Tab 2: 日志 -->
+      <!-- Tab 2: 管理 -->
+      <section id="panel-manage" class="tab-panel" role="tabpanel" aria-labelledby="tab-manage" hidden>
+        <div class="manage-header-stack">
+          <div id="manageSubNav" class="manage-subnav" role="tablist" aria-label="管理分类">
+            <button type="button" class="manage-pill" role="tab" aria-selected="true" data-manage-tab="versions" data-i18n="manageVersions">版本</button>
+            <button type="button" class="manage-pill" role="tab" aria-selected="false" data-manage-tab="plugins" data-i18n="managePlugins">插件</button>
+            <button type="button" class="manage-pill" role="tab" aria-selected="false" data-manage-tab="mcp" data-i18n="manageMcp">MCP</button>
+            <button type="button" class="manage-pill" role="tab" aria-selected="false" data-manage-tab="skills" data-i18n="manageSkills">技能</button>
+            <button type="button" class="manage-pill" role="tab" aria-selected="false" data-manage-tab="sync" data-i18n="manageSync">同步</button>
+          </div>
+          <div id="manageProfileBar" class="manage-profile-bar" hidden>
+            <label for="manageProfileSelect" class="manage-profile-label" data-i18n="manageProfileLabel">配置集</label>
+            <select id="manageProfileSelect" class="select-input manage-profile-select" aria-label="选择配置集"></select>
+          </div>
+        </div>
+        <div id="manageContent" class="manage-content"></div>
+      </section>
+
+      <!-- Tab 3: 日志 -->
       <section id="panel-logs" class="tab-panel" role="tabpanel" aria-labelledby="tab-logs" hidden>
         <div class="log-toolbar">
           <div class="log-select-row">
@@ -131,6 +187,21 @@
                 <path d="M21 3v6h-6" />
               </svg>
             </button>
+          </div>
+          <div class="log-search-row">
+            <svg class="icon icon-sm log-search-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="11" cy="11" r="8" />
+              <path d="m21 21-4.3-4.3" />
+            </svg>
+            <input
+              id="logSearchInput"
+              type="search"
+              class="text-input log-search-input"
+              placeholder="按关键词筛选日志…"
+              autocomplete="off"
+              autocapitalize="off"
+              spellcheck="false"
+            />
           </div>
           <div class="log-controls">
             <div class="chip-toggle-group">
@@ -170,14 +241,117 @@
         </div>
       </section>
 
-      <!-- Tab 3: 设置 -->
+      <!-- Tab 4: 设置 -->
       <section id="panel-settings" class="tab-panel" role="tabpanel" aria-labelledby="tab-settings" hidden>
+        <!-- 外观与主题 -->
+        <div class="section">
+          <div class="section-head">
+            <h2 class="section-title" data-i18n="appearanceSection">外观与主题</h2>
+            <button type="button" id="syncDesktopThemeBtn" class="btn btn-sm btn-ghost" hidden>
+              <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+                <path d="M3 3v5h5" />
+                <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
+                <path d="M16 16h5v5" />
+              </svg>
+              <span data-i18n="syncDesktopTheme">同步电脑端</span>
+            </button>
+          </div>
+          <div class="card list-card">
+            <div class="list-row">
+              <div class="row-info">
+                <div class="row-title" data-i18n="themeModeLabel">明暗模式</div>
+              </div>
+              <div class="segmented" role="group" aria-label="Theme Mode">
+                <button type="button" class="seg-btn" data-theme-opt="auto" data-i18n="themeAuto">自动</button>
+                <button type="button" class="seg-btn" data-theme-opt="light" data-i18n="themeLight">浅色</button>
+                <button type="button" class="seg-btn" data-theme-opt="dark" data-i18n="themeDark">深色</button>
+              </div>
+            </div>
+            <div class="list-row list-row-stack">
+              <div class="row-title" data-i18n="colorThemeLabel">色彩主题</div>
+              <div id="themePresetGrid" class="theme-swatch-grid" role="group" aria-label="Color Theme">
+                <button type="button" class="theme-swatch-card" data-theme-preset="ocean" aria-pressed="true">
+                  <span class="theme-swatch-preview" aria-hidden="true">
+                    <span class="swatch-bar"><span class="swatch-accent"></span><span class="swatch-dot"></span></span>
+                    <span class="swatch-card-mini"></span>
+                  </span>
+                  <span class="theme-swatch-name" data-i18n="presetOcean">深海蓝</span>
+                </button>
+                <button type="button" class="theme-swatch-card" data-theme-preset="graphite" aria-pressed="false">
+                  <span class="theme-swatch-preview" aria-hidden="true">
+                    <span class="swatch-bar"><span class="swatch-accent"></span><span class="swatch-dot"></span></span>
+                    <span class="swatch-card-mini"></span>
+                  </span>
+                  <span class="theme-swatch-name" data-i18n="presetGraphite">极简石墨</span>
+                </button>
+                <button type="button" class="theme-swatch-card" data-theme-preset="sakura" aria-pressed="false">
+                  <span class="theme-swatch-preview" aria-hidden="true">
+                    <span class="swatch-bar"><span class="swatch-accent"></span><span class="swatch-dot"></span></span>
+                    <span class="swatch-card-mini"></span>
+                  </span>
+                  <span class="theme-swatch-name" data-i18n="presetSakura">浅樱暮霞</span>
+                </button>
+                <button type="button" class="theme-swatch-card" data-theme-preset="forest" aria-pressed="false">
+                  <span class="theme-swatch-preview" aria-hidden="true">
+                    <span class="swatch-bar"><span class="swatch-accent"></span><span class="swatch-dot"></span></span>
+                    <span class="swatch-card-mini"></span>
+                  </span>
+                  <span class="theme-swatch-name" data-i18n="presetForest">松林苔绿</span>
+                </button>
+                <button type="button" class="theme-swatch-card" data-theme-preset="amber" aria-pressed="false">
+                  <span class="theme-swatch-preview" aria-hidden="true">
+                    <span class="swatch-bar"><span class="swatch-accent"></span><span class="swatch-dot"></span></span>
+                    <span class="swatch-card-mini"></span>
+                  </span>
+                  <span class="theme-swatch-name" data-i18n="presetAmber">琥珀暖纸</span>
+                </button>
+                <button type="button" class="theme-swatch-card" data-theme-preset="violet" aria-pressed="false">
+                  <span class="theme-swatch-preview" aria-hidden="true">
+                    <span class="swatch-bar"><span class="swatch-accent"></span><span class="swatch-dot"></span></span>
+                    <span class="swatch-card-mini"></span>
+                  </span>
+                  <span class="theme-swatch-name" data-i18n="presetViolet">星云紫韵</span>
+                </button>
+              </div>
+            </div>
+            <div class="list-row list-row-stack">
+              <div class="row-title" data-i18n="fontPresetLabel">字体风格</div>
+              <div class="segmented segmented-full" role="group" aria-label="Font Preset">
+                <button type="button" class="seg-btn" data-font-preset="system" aria-pressed="true" data-i18n="fontSystem">系统</button>
+                <button type="button" class="seg-btn" data-font-preset="editorial" aria-pressed="false" data-i18n="fontEditorial">衬线</button>
+                <button type="button" class="seg-btn" data-font-preset="rounded" aria-pressed="false" data-i18n="fontRounded">圆润</button>
+                <button type="button" class="seg-btn" data-font-preset="mono" aria-pressed="false" data-i18n="fontMono">等宽</button>
+              </div>
+            </div>
+            <div class="list-row">
+              <div class="row-info">
+                <div class="row-title" data-i18n="fontScaleLabel">字号密度</div>
+              </div>
+              <div class="segmented" role="group" aria-label="Font Scale">
+                <button type="button" class="seg-btn" data-font-scale="compact" aria-pressed="false" data-i18n="scaleCompact">紧凑</button>
+                <button type="button" class="seg-btn" data-font-scale="default" aria-pressed="true" data-i18n="scaleDefault">标准</button>
+                <button type="button" class="seg-btn" data-font-scale="comfortable" aria-pressed="false" data-i18n="scaleComfortable">宽松</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
         <!-- 偏好与通知 -->
         <div class="section">
           <div class="section-head">
             <h2 class="section-title" data-i18n="preferencesSection">偏好设置</h2>
           </div>
           <div class="card list-card">
+            <div class="list-row">
+              <div class="row-info">
+                <div class="row-title" data-i18n="languageLabel">语言</div>
+              </div>
+              <div class="segmented" role="group" aria-label="Language">
+                <button type="button" class="seg-btn" data-lang-opt="zh">中文</button>
+                <button type="button" class="seg-btn" data-lang-opt="en">EN</button>
+              </div>
+            </div>
             <div id="nativeNotifyRow" class="list-row" hidden>
               <div class="row-info">
                 <div class="row-title" data-i18n="nativeNotifyTitle">系统通知</div>
@@ -198,37 +372,6 @@
               </div>
               <div class="row-actions">
                 <button type="button" id="nativeBgBtn" class="btn btn-sm btn-ghost"></button>
-              </div>
-            </div>
-            <div id="nativePillRow" class="list-row" hidden>
-              <div class="row-info">
-                <div class="row-title" data-i18n="nativePillTitle">悬浮窗</div>
-                <div class="row-sub" data-i18n="nativePillDesc">App 切到后台后仍显示的悬浮球，点按回到 DSH</div>
-              </div>
-              <div class="row-actions">
-                <label class="switch">
-                  <input type="checkbox" id="nativePillToggle" />
-                  <span class="switch-track"></span>
-                </label>
-              </div>
-            </div>
-            <div class="list-row">
-              <div class="row-info">
-                <div class="row-title" data-i18n="themeLabel">外观</div>
-              </div>
-              <div class="segmented" role="group" aria-label="Theme">
-                <button type="button" class="seg-btn" data-theme-opt="auto" data-i18n="themeAuto">自动</button>
-                <button type="button" class="seg-btn" data-theme-opt="light" data-i18n="themeLight">浅色</button>
-                <button type="button" class="seg-btn" data-theme-opt="dark" data-i18n="themeDark">深色</button>
-              </div>
-            </div>
-            <div class="list-row">
-              <div class="row-info">
-                <div class="row-title" data-i18n="languageLabel">语言</div>
-              </div>
-              <div class="segmented" role="group" aria-label="Language">
-                <button type="button" class="seg-btn" data-lang-opt="zh">中文</button>
-                <button type="button" class="seg-btn" data-lang-opt="en">EN</button>
               </div>
             </div>
             <div id="pwaSettingsRow" class="list-row" hidden>
@@ -311,14 +454,19 @@
           <div id="hostsList" class="card list-card"></div>
         </div>
 
-        <div class="section">
-          <div class="section-head">
-            <h2 class="section-title">
-              <span data-i18n="pairedDevices">已配对设备</span>
-              <span id="devicesCount" class="count-pill">0</span>
-            </h2>
-          </div>
-          <div id="devicesList" class="card list-card"></div>
+        <div id="devicesSection" class="section">
+          <details id="devicesDisclosure" class="card list-card disclosure-card">
+            <summary class="disclosure-card-summary">
+              <span class="disclosure-card-title">
+                <span data-i18n="pairedDevices">已配对设备</span>
+                <span id="devicesCount" class="count-pill">0</span>
+              </span>
+              <svg class="icon icon-sm disclosure-caret" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="m6 9 6 6 6-6" />
+              </svg>
+            </summary>
+            <div id="devicesList" class="disclosure-card-body"></div>
+          </details>
         </div>
 
         <button type="button" id="unpairSelfBtn" class="btn btn-danger unpair-full-btn" data-i18n="unpairBtn">
@@ -329,7 +477,7 @@
       </section>
     </main>
 
-    <!-- 底部导航栏 -->
+    <!-- 底部导航栏（4 Tab：实例 / 管理 / 日志 / 设置） -->
     <nav class="tab-bar" role="tablist" aria-label="主导航">
       <div class="tab-bar-inner">
         <button type="button" id="tab-instances" class="tab-btn" role="tab" aria-selected="true" aria-controls="panel-instances" data-tab="instances">
@@ -340,6 +488,15 @@
             <line x1="7" x2="7.01" y1="17.5" y2="17.5" />
           </svg>
           <span data-i18n="tabInstances">实例</span>
+        </button>
+        <button type="button" id="tab-manage" class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-manage" data-tab="manage">
+          <svg class="icon icon-lg" viewBox="0 0 24 24" aria-hidden="true">
+            <rect width="7" height="7" x="3" y="3" rx="1.5" />
+            <rect width="7" height="7" x="14" y="3" rx="1.5" />
+            <rect width="7" height="7" x="3" y="14" rx="1.5" />
+            <rect width="7" height="7" x="14" y="14" rx="1.5" />
+          </svg>
+          <span data-i18n="tabManage">管理</span>
         </button>
         <button type="button" id="tab-logs" class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-logs" data-tab="logs">
           <svg class="icon icon-lg" viewBox="0 0 24 24" aria-hidden="true">
@@ -495,6 +652,116 @@
     </div>
   </section>
 
+  <script>
+    // 首帧即时骨架屏：在 ES 模块下载解析与网络请求前同步决定展示控制台外壳或配对页，消除冷启动白屏
+    (() => {
+      try {
+        const lsGet = (k) => {
+          try { return localStorage.getItem(k) || '' } catch { return '' }
+        }
+        const normOrigin = (raw) => {
+          if (!raw || typeof raw !== 'string') return ''
+          try {
+            const u = new URL(raw.trim())
+            return (u.protocol === 'http:' || u.protocol === 'https:') ? u.origin : ''
+          } catch {
+            return ''
+          }
+        }
+        const hostMatchesOrigin = (h, origin) => {
+          if (!h || typeof h !== 'object' || !origin) return false
+          const ep = h.endpoints || {}
+          return (
+            normOrigin(h.activeEndpoint) === origin ||
+            normOrigin(ep.lan) === origin ||
+            normOrigin(ep.tunnel) === origin ||
+            normOrigin(ep.custom) === origin
+          )
+        }
+
+        const savedLang = lsGet('dshx_mobile_lang')
+        const isEn = savedLang === 'en' || (savedLang !== 'zh' && !String(navigator.language || 'zh').toLowerCase().startsWith('zh'))
+        document.documentElement.lang = isEn ? 'en' : 'zh-CN'
+
+        let hosts = []
+        try {
+          const parsed = JSON.parse(lsGet('dshx_mobile_hosts_v1') || '[]')
+          if (Array.isArray(parsed)) hosts = parsed.filter((h) => h && typeof h === 'object')
+        } catch {
+          hosts = []
+        }
+
+        const activeHostId = lsGet('dshx_mobile_active_host_id')
+        const hashParams = new URLSearchParams(String(window.location.hash || '').replace(/^#/, ''))
+        const searchParams = new URLSearchParams(String(window.location.search || ''))
+        const hasUrlPair = Boolean(
+          hashParams.get('pair') || hashParams.get('code') || searchParams.get('pair') || searchParams.get('code')
+        )
+        const isNative = Boolean(
+          window.Capacitor && typeof window.Capacitor.isNativePlatform === 'function' && window.Capacitor.isNativePlatform()
+        )
+
+        let activeHost = null
+        if (isNative && hosts.length > 0) {
+          activeHost = hosts.find((h) => activeHostId && h.hostId === activeHostId) || hosts[0]
+        } else if (!isNative && !hasUrlPair && hosts.length > 0) {
+          const curOrigin = normOrigin(window.location.origin)
+          activeHost = hosts.find((h) => hostMatchesOrigin(h, curOrigin)) || null
+        }
+
+        const shell = document.getElementById('consoleShell')
+        const pairView = document.getElementById('pairView')
+
+        if (activeHost) {
+          if (shell) shell.hidden = false
+          if (pairView) pairView.hidden = true
+
+          const hostSelect = document.getElementById('hostSelect')
+          if (hostSelect) {
+            const opt = document.createElement('option')
+            opt.value = String(activeHost.hostId || '')
+            opt.textContent = String(activeHost.hostName || activeHost.activeEndpoint || (isEn ? 'DSH-X Host' : 'DSH-X 主机'))
+            opt.selected = true
+            hostSelect.replaceChildren(opt)
+          }
+
+          const connLabel = document.getElementById('connLabel')
+          if (connLabel) connLabel.textContent = isEn ? 'Connecting' : '连接中'
+
+          const makeSkeleton = () => {
+            const node = document.createElement('div')
+            node.className = 'skeleton-card'
+            return node
+          }
+          const runningList = document.getElementById('runningList')
+          if (runningList && !runningList.childElementCount) {
+            runningList.replaceChildren(makeSkeleton(), makeSkeleton())
+          }
+          const launchesList = document.getElementById('launchesList')
+          if (launchesList && !launchesList.childElementCount) {
+            launchesList.replaceChildren(makeSkeleton())
+          }
+        } else {
+          if (shell) shell.hidden = true
+          if (pairView) pairView.hidden = false
+          if (isNative) {
+            const scanBtn = document.getElementById('pairScanQrBtn')
+            const manualToggle = document.getElementById('pairManualToggle')
+            const pairForm = document.getElementById('pairForm')
+            if (scanBtn) scanBtn.hidden = false
+            if (manualToggle) {
+              manualToggle.hidden = false
+              manualToggle.setAttribute('aria-expanded', 'false')
+            }
+            if (pairForm) pairForm.hidden = true
+          }
+        }
+      } catch {
+        // 忽略受限存储或旧环境异常，交由 app.js 兜底渲染
+      }
+    })()
+  </script>
+
   <!-- ===== 通用确认弹窗 ===== -->
   <div id="confirmDialog" class="dialog-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="confirmTitle">
     <div class="dialog-card">
@@ -505,6 +772,52 @@
         <button type="button" id="confirmOkBtn" class="btn btn-sm btn-danger"></button>
       </div>
     </div>
+  </div>
+
+  <!-- ===== 通用输入弹窗（设备重命名等，替代 window.prompt） ===== -->
+  <div id="inputDialog" class="dialog-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="inputDialogTitle">
+    <form id="inputDialogForm" class="dialog-card">
+      <h3 id="inputDialogTitle" class="dialog-title"></h3>
+      <p id="inputDialogBody" class="dialog-body"></p>
+      <input id="inputDialogField" type="text" class="text-input" maxlength="64" autocomplete="off" />
+      <div id="inputDialogError" class="form-error" hidden role="alert"></div>
+      <div class="dialog-actions">
+        <button type="button" id="inputDialogCancelBtn" class="btn btn-sm btn-ghost"></button>
+        <button type="submit" id="inputDialogOkBtn" class="btn btn-sm btn-primary"></button>
+      </div>
+    </form>
+  </div>
+
+  <!-- ===== 新建启动项弹窗 ===== -->
+  <div id="launchDialog" class="dialog-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="launchDialogTitle">
+    <form id="launchDialogForm" class="dialog-card">
+      <h3 id="launchDialogTitle" class="dialog-title" data-i18n="launchDialogTitle">新建启动项</h3>
+      <div class="field">
+        <label for="launchNameInput" data-i18n="launchNameLabel">名称</label>
+        <input id="launchNameInput" type="text" class="text-input" maxlength="32" autocomplete="off" required />
+      </div>
+      <div class="field">
+        <label for="launchVersionSelect" data-i18n="launchVersionLabel">DSH 版本</label>
+        <select id="launchVersionSelect" class="select-input"></select>
+      </div>
+      <div class="field">
+        <label for="launchProfileInput" data-i18n="launchProfileLabel">配置集（Profile）</label>
+        <input id="launchProfileInput" type="text" class="text-input mono" list="launchProfileDatalist" maxlength="32" autocomplete="off" spellcheck="false" />
+        <datalist id="launchProfileDatalist"></datalist>
+      </div>
+      <div class="dialog-switch-row">
+        <span class="row-title" data-i18n="launchAutoLabel">随启动器自动运行</span>
+        <label class="switch">
+          <input type="checkbox" id="launchAutoToggle" />
+          <span class="switch-track"></span>
+        </label>
+      </div>
+      <div id="launchDialogError" class="form-error" hidden role="alert"></div>
+      <div class="dialog-actions">
+        <button type="button" id="launchDialogCancelBtn" class="btn btn-sm btn-ghost" data-i18n="cancel">取消</button>
+        <button type="submit" id="launchDialogSubmitBtn" class="btn btn-sm btn-primary" data-i18n="launchCreateSubmit">创建</button>
+      </div>
+    </form>
   </div>
 
   <!-- ===== PWA 安装分步引导弹窗 ===== -->

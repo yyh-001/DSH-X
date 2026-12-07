@@ -64,10 +64,51 @@
     return 0
   }
 
-  async function nativeHttpRequest(origin, path, { method = 'GET', body, token = '', timeoutMs = 10000 } = {}) {
+  function extractOriginHostname(origin) {
+    const raw = String(origin || '').trim()
+    if (!raw) return ''
+    try {
+      if (typeof URL === 'function') {
+        return new URL(raw).hostname.replace(/^\[|\]$/g, '').toLowerCase()
+      }
+    } catch {
+      // 回落正则解析
+    }
+    const match = /^https?:\/\/(?:\[([^\]]+)\]|([^/:?#]+))/i.exec(raw)
+    return String(match?.[1] || match?.[2] || '').toLowerCase()
+  }
+
+  function isPrivateLanOrigin(origin) {
+    const host = extractOriginHostname(origin)
+    if (!host) return false
+    if (host === 'localhost' || host === '::1') return true
+    if (/^127\./.test(host)) return true
+    if (/^10\./.test(host)) return true
+    if (/^192\.168\./.test(host)) return true
+    if (/^172\.(1[6-9]|2\d|3[01])\./.test(host)) return true
+    return host.endsWith('.local') || host.endsWith('.lan')
+  }
+
+  function normalizePositiveTimeout(value, fallback) {
+    if (value === undefined || value === null) return fallback
+    const num = Number(value)
+    return Number.isFinite(num) && num > 0 ? Math.round(num) : fallback
+  }
+
+  async function nativeHttpRequest(
+    origin,
+    path,
+    { method = 'GET', body, token = '', timeoutMs = 10000, connectTimeoutMs, readTimeoutMs } = {},
+  ) {
     if (!httpPlugin || typeof httpPlugin.request !== 'function') {
       throw new Error('CapacitorHttp plugin unavailable')
     }
+    const baseTimeout = normalizePositiveTimeout(timeoutMs, 10000)
+    const defaultConnectTimeout = isPrivateLanOrigin(origin)
+      ? Math.min(baseTimeout, 1800)
+      : Math.min(baseTimeout, 4000)
+    const connectTimeout = normalizePositiveTimeout(connectTimeoutMs, defaultConnectTimeout)
+    const readTimeout = normalizePositiveTimeout(readTimeoutMs, baseTimeout)
     const url = `${origin}${path.startsWith('/') ? path : `/${path}`}`
     const headers = {
       Accept: 'application/json',
@@ -79,8 +120,8 @@
       url,
       method: String(method || 'GET').toUpperCase(),
       headers,
-      connectTimeout: timeoutMs,
-      readTimeout: timeoutMs,
+      connectTimeout,
+      readTimeout,
       responseType: 'text',
     }
     if (body !== undefined) {
@@ -102,12 +143,14 @@
       return nativeHttpRequest(origin, path, options)
     },
 
-    async probeHealth(origin, timeoutMs = 2500) {
+    async probeHealth(origin, timeoutMs) {
+      const defaultTimeout = isPrivateLanOrigin(origin) ? 1200 : 2500
+      const resolvedTimeout = normalizePositiveTimeout(timeoutMs, defaultTimeout)
       const startedAt = performance.now()
       try {
         const res = await nativeHttpRequest(origin, '/_dshx/api/health', {
           method: 'GET',
-          timeoutMs,
+          timeoutMs: resolvedTimeout,
         })
         const rttMs = Math.max(1, Math.round(performance.now() - startedAt))
         if (res.status < 200 || res.status >= 300 || !res.data || res.data.ok !== true) {
@@ -144,7 +187,94 @@
       await nativePlugin.deleteHostToken({ hostId: String(hostId) })
     },
 
-    async openDshInstance({ origin, instanceKey, token, hostId = '', hostName = '', instanceTitle = '', darkTheme } = {}) {
+    async saveAppState(patch = {}) {
+      if (!nativePlugin || typeof nativePlugin.saveAppState !== 'function') {
+        return { ok: false }
+      }
+      if (!patch || typeof patch !== 'object') {
+        return { ok: false }
+      }
+      const payload = {}
+      let hasAny = false
+      for (const key of ['hostsJson', 'activeHostId', 'deviceKey', 'snapshotJson', 'appearanceJson']) {
+        if (Object.prototype.hasOwnProperty.call(patch, key) && patch[key] !== undefined) {
+          payload[key] = patch[key] === null ? '' : String(patch[key])
+          hasAny = true
+        }
+      }
+      if (!hasAny) {
+        return { ok: true }
+      }
+      try {
+        const res = await nativePlugin.saveAppState(payload)
+        return { ok: res?.ok !== false }
+      } catch {
+        return { ok: false }
+      }
+    },
+
+    async loadAppState() {
+      const empty = {
+        hostsJson: '',
+        activeHostId: '',
+        deviceKey: '',
+        snapshotJson: '',
+        appearanceJson: '',
+        fallbackHost: null,
+        storedTokenHostIds: [],
+      }
+      if (!nativePlugin || typeof nativePlugin.loadAppState !== 'function') {
+        return empty
+      }
+      try {
+        const res = await nativePlugin.loadAppState()
+        const rawFallback = res?.fallbackHost
+        const fallbackOrigins =
+          rawFallback && Array.isArray(rawFallback.origins)
+            ? rawFallback.origins.map((u) => String(u || '').trim()).filter(Boolean)
+            : []
+        const fallbackHostId =
+          rawFallback && typeof rawFallback === 'object' && typeof rawFallback.hostId === 'string'
+            ? rawFallback.hostId.trim()
+            : ''
+        const fallbackHost =
+          fallbackHostId && fallbackOrigins.length > 0
+            ? {
+                hostId: fallbackHostId,
+                hostName: String(rawFallback.hostName || '').trim(),
+                origins: fallbackOrigins,
+              }
+            : null
+        const storedTokenHostIds = Array.isArray(res?.storedTokenHostIds)
+          ? res.storedTokenHostIds.map((id) => String(id || '').trim()).filter(Boolean)
+          : []
+        return {
+          hostsJson: typeof res?.hostsJson === 'string' ? res.hostsJson : '',
+          activeHostId: typeof res?.activeHostId === 'string' ? res.activeHostId : '',
+          deviceKey: typeof res?.deviceKey === 'string' ? res.deviceKey : '',
+          snapshotJson: typeof res?.snapshotJson === 'string' ? res.snapshotJson : '',
+          appearanceJson: typeof res?.appearanceJson === 'string' ? res.appearanceJson : '',
+          fallbackHost,
+          storedTokenHostIds,
+        }
+      } catch {
+        return empty
+      }
+    },
+
+    async openDshInstance({
+      origin,
+      instanceKey,
+      token,
+      hostId = '',
+      hostName = '',
+      instanceTitle = '',
+      darkTheme,
+      themePreset,
+      bgColor,
+      barBgColor,
+      accentColor,
+    } = {}) {
       if (!nativePlugin || typeof nativePlugin.openDshInstance !== 'function') {
         throw new Error('Native WebView launcher unavailable')
       }
@@ -158,6 +288,16 @@
       }
       if (typeof darkTheme === 'boolean') {
         payload.darkTheme = darkTheme
+      }
+      for (const [key, val] of [
+        ['themePreset', themePreset],
+        ['bgColor', bgColor],
+        ['barBgColor', barBgColor],
+        ['accentColor', accentColor],
+      ]) {
+        if (typeof val === 'string' && val.trim()) {
+          payload[key] = val.trim()
+        }
       }
       return nativePlugin.openDshInstance(payload)
     },
@@ -175,6 +315,36 @@
       }
       const handlePromise = nativePlugin.addListener('notificationTarget', (event) => {
         if (event && event.hasTarget !== false) handler(event)
+      })
+      return () => {
+        Promise.resolve(handlePromise).then((h) => h?.remove?.()).catch(() => {})
+      }
+    },
+
+    async prewarmSession({ origin, token } = {}) {
+      if (!nativePlugin || typeof nativePlugin.prewarmSession !== 'function' || !origin || !token) {
+        return { ok: false, cached: false }
+      }
+      try {
+        const res = await nativePlugin.prewarmSession({
+          origin: String(origin),
+          token: String(token),
+        })
+        return {
+          ok: Boolean(res?.ok),
+          cached: Boolean(res?.cached),
+        }
+      } catch {
+        return { ok: false, cached: false }
+      }
+    },
+
+    onNetworkChange(handler) {
+      if (!nativePlugin || typeof nativePlugin.addListener !== 'function' || typeof handler !== 'function') {
+        return () => {}
+      }
+      const handlePromise = nativePlugin.addListener('networkChanged', (event) => {
+        if (event) handler(event)
       })
       return () => {
         Promise.resolve(handlePromise).then((h) => h?.remove?.()).catch(() => {})
@@ -200,10 +370,17 @@
       }
     },
 
-    setStatusBarTheme(dark) {
+    setStatusBarTheme(dark, bgColor) {
       if (!statusBarPlugin || typeof statusBarPlugin.setStyle !== 'function') return
       // Capacitor StatusBar: Style.Dark = light text on dark background; Style.Light = dark text on light background
       statusBarPlugin.setStyle({ style: dark ? 'DARK' : 'LIGHT' }).catch(() => {})
+      if (
+        typeof bgColor === 'string' &&
+        /^#[0-9a-f]{6}$/i.test(bgColor.trim()) &&
+        typeof statusBarPlugin.setBackgroundColor === 'function'
+      ) {
+        statusBarPlugin.setBackgroundColor({ color: bgColor.trim() }).catch(() => {})
+      }
     },
 
     async getNotificationState() {
@@ -237,27 +414,6 @@
         return { requested: false, ignoringBatteryOptimizations: true }
       }
       return nativePlugin.requestBackgroundPermission()
-    },
-
-    async getFloatingWindowState() {
-      if (!nativePlugin || typeof nativePlugin.getFloatingWindowState !== 'function') {
-        return { enabled: false, granted: true }
-      }
-      return nativePlugin.getFloatingWindowState()
-    },
-
-    async requestOverlayPermission() {
-      if (!nativePlugin || typeof nativePlugin.requestOverlayPermission !== 'function') {
-        return { requested: false, granted: true }
-      }
-      return nativePlugin.requestOverlayPermission()
-    },
-
-    async setFloatingWindowEnabled(enabled) {
-      if (!nativePlugin || typeof nativePlugin.setFloatingWindowEnabled !== 'function') {
-        return { enabled: false, granted: false }
-      }
-      return nativePlugin.setFloatingWindowEnabled({ enabled: Boolean(enabled) })
     },
 
     async getAppInfo() {

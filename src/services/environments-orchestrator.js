@@ -11,7 +11,11 @@ import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { cmpVer, listPackage as defaultListPackage, packDirectory as defaultPackDirectory, parseVer } from '../registry.js'
 import { isExactVersion, satisfiesRange } from '../version.js'
-import { listPlugins, readPluginPackageMeta, setPluginEnabled } from '../plugins.js'
+import {
+  listPlugins as defaultListPlugins,
+  readPluginPackageMeta as defaultReadPluginPackageMeta,
+  setPluginEnabled,
+} from '../plugins.js'
 import { listPatchBackups, withProfileLock } from '../recovery.js'
 import { marketRepository } from '../pack-market.js'
 import {
@@ -227,6 +231,8 @@ export function createEnvironmentsOrchestrator(deps) {
     pickPackFile,
     listPackage = defaultListPackage,
     packDirectory = defaultPackDirectory,
+    listPlugins = defaultListPlugins,
+    readPluginPackageMeta = defaultReadPluginPackageMeta,
   } = deps
 
   /**
@@ -579,9 +585,9 @@ export function createEnvironmentsOrchestrator(deps) {
   }
 
   /** 这个环境现在写在哪个 profile 目录里：导出时从那儿读实测版本和锁文件。优先清单和环境一致的那个。 */
-  function referenceProfile(store, env) {
+  function referenceProfile(store, env, state = store.readState()) {
     const list = effectivePlugins(env)
-    const records = Object.entries(store.readState().applied).filter(([, record]) => record.environment === env.id)
+    const records = Object.entries(state.applied).filter(([, record]) => record.environment === env.id)
     const [key] = records.find(([, record]) => samePluginList(record.list, list)) || records[0] || []
     if (!key) return null
     const [home, profile] = key.split('\0')
@@ -589,8 +595,8 @@ export function createEnvironmentsOrchestrator(deps) {
   }
 
   /** 计算实例关联的本地参考配置（优先已写入的参考目录，其次绑定它的本机启动项，最后回退默认 web）。 */
-  function environmentTargetProfile(store, env, presets = safeLaunchPresets(loadSettingsSync().launchPresets)) {
-    const ref = referenceProfile(store, env)
+  function environmentTargetProfile(store, env, presets = safeLaunchPresets(loadSettingsSync().launchPresets), state = undefined) {
+    const ref = referenceProfile(store, env, state)
     if (ref) return { home: ref.home, profile: ref.profile, dir: ref.dir }
     const firstPreset = presets.find((entry) => entry.environment === env.id && !ENVIRONMENT.REMOTE_BACKENDS.includes(entry.backend))
     const home = firstPreset?.dshHome || defaultHome()
@@ -626,14 +632,28 @@ export function createEnvironmentsOrchestrator(deps) {
 
   /** 列表和保存响应共用一份视图结构，不能把磁盘上的 delta 当成页面上的差异摘要。 */
   function environmentView(env, viewContext) {
-    const { store, state, lang, presets, cachedMarketIcons } = viewContext
+    const {
+      store,
+      state,
+      lang,
+      presets,
+      cachedMarketIcons,
+      includeIcons = true,
+      profilePluginsCache = new Map(),
+    } = viewContext
     const list = effectivePlugins(env)
     const following = isFollowing(env)
     const local = new Set([...Object.keys(env.delta.dependencies), ...env.delta.bundlesAdded])
     const usedPresets = presets.filter((entry) => entry.environment === env.id)
-    const target = environmentTargetProfile(store, env, presets)
-    const refPlugins = existsSync(join(target.dir, 'package.json')) ? listPlugins(target.dir, { lang }).plugins : []
-    const refPluginMap = new Map(refPlugins.map((item) => [item.name, item]))
+    const target = environmentTargetProfile(store, env, presets, state)
+    let refPluginMap = profilePluginsCache.get(target.dir)
+    if (!refPluginMap) {
+      const refPlugins = existsSync(join(target.dir, 'package.json'))
+        ? listPlugins(target.dir, { lang, includeIcons }).plugins
+        : []
+      refPluginMap = new Map(refPlugins.map((item) => [item.name, item]))
+      profilePluginsCache.set(target.dir, refPluginMap)
+    }
     return {
       id: env.id,
       name: env.name,
@@ -649,16 +669,16 @@ export function createEnvironmentsOrchestrator(deps) {
         const localSpec = localParsed !== null
         const localDirPath = localSpec ? (isAbsolute(localParsed.path) ? localParsed.path : resolve(target.dir, localParsed.path)) : ''
         const refItem = refPluginMap.get(name)
-        const refMeta = refItem && (refItem.description || refItem.title || refItem.icon) ? refItem : null
+        const refMeta = refItem && (refItem.description || refItem.title || (includeIcons && refItem.icon)) ? refItem : null
         const directMeta = localSpec
-          ? readPluginPackageMeta(localDirPath, lang)
-          : (!refMeta ? readPluginPackageMeta(join(target.dir, 'node_modules', name), lang) : {})
+          ? readPluginPackageMeta(localDirPath, lang, { includeIcons })
+          : (!refMeta ? readPluginPackageMeta(join(target.dir, 'node_modules', name), lang, { includeIcons }) : {})
         const pkgMeta = {
           title: refMeta?.title || directMeta.title || '',
           description: refMeta?.description || directMeta.description || '',
-          icon: refMeta?.icon || directMeta.icon || '',
+          icon: includeIcons ? (refMeta?.icon || directMeta.icon || '') : '',
         }
-        const icon = pkgMeta.icon || cachedMarketIcons[name] || ''
+        const icon = includeIcons ? (pkgMeta.icon || cachedMarketIcons[name] || '') : ''
         const enabled = official ? true
           : refItem ? (refItem.toggleable ? refItem.enabled : list.bundles.includes(name))
           : list.bundles.includes(name)
@@ -695,22 +715,23 @@ export function createEnvironmentsOrchestrator(deps) {
     }
   }
 
-  function environmentViewContext(store) {
+  function environmentViewContext(store, { includeIcons = true } = {}) {
     const state = store.readState()
     const stored = loadSettingsSync()
     const lang = stored.lang === 'en' ? 'en' : 'zh'
     const presets = safeLaunchPresets(stored.launchPresets)
     const marketSources = safePluginMarketSources(stored.pluginMarketSources)
-    const cachedMarketIcons = getPluginMarketClient()?.cachedIcons?.(marketSources) || {}
-    return { store, state, lang, presets, cachedMarketIcons }
+    const cachedMarketIcons = includeIcons ? (getPluginMarketClient()?.cachedIcons?.(marketSources) || {}) : {}
+    const profilePluginsCache = new Map()
+    return { store, state, lang, presets, cachedMarketIcons, includeIcons, profilePluginsCache }
   }
 
   /** 环境页的数据：生效的插件清单 + 哪些启动项在用 + 当前写在哪些 profile 目录里。 */
-  async function environmentsPayload() {
+  async function environmentsPayload({ includeIcons = true } = {}) {
     await collectAllProfileChanges().catch((error) => pushLog(`[实例] 收集插件改动失败：${errorText(error)}`))
     const store = environmentStore()
     const environments = store.list()
-    const viewContext = environmentViewContext(store)
+    const viewContext = environmentViewContext(store, { includeIcons })
     return {
       environments: environments.map((env) => environmentView(env, viewContext)),
       // 页面输入框的上限跟着服务端的校验走，不在页面里另写一份
@@ -954,7 +975,7 @@ export function createEnvironmentsOrchestrator(deps) {
     }
     const target = environmentTargetProfile(store, env)
     if (existsSync(join(target.dir, 'package.json'))) {
-      const installed = listPlugins(target.dir).plugins.find((item) => item.name === name)
+      const installed = listPlugins(target.dir, { includeIcons: false }).plugins.find((item) => item.name === name)
       if (installed?.toggleable) {
         await launchScope.run({ home: target.home }, () => editProfile(target.profile, () => setPluginEnabled(target.dir, name, enabled)))
         if (enabled && !list.bundles.includes(name)) {

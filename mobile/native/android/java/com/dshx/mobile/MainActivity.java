@@ -1,18 +1,75 @@
 package com.dshx.mobile;
 
 import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.res.Configuration;
+import android.graphics.Color;
+import android.os.Build;
 import android.os.Bundle;
+import android.view.Window;
+import android.webkit.WebView;
+import androidx.core.view.WindowInsetsControllerCompat;
 import com.getcapacitor.BridgeActivity;
+import java.util.Locale;
+import org.json.JSONObject;
 
 public class MainActivity extends BridgeActivity {
+    private static final String STATE_PREFS_NAME = "dshx_mobile_state";
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         registerPlugin(DshxNativePlugin.class);
         super.onCreate(savedInstanceState);
+        // 首帧即对齐系统深浅色，避免 WebView CSS 尚未绘制时闪出白色画布。
+        applyLaunchWindowColors();
         // 用 Application 的生命周期回调统计前后台，避免覆写 BridgeActivity 的 onStart/onStop。
         NoticeSyncService.ensureLifecycleTracking(this);
         // 显式路由冷启动通知意图（幂等消费 EXTRA_FROM_NOTIFICATION，不依赖父类是否触发 onNewIntent）。
         routeNotificationInstanceIfNeeded(getIntent());
+    }
+
+    void applyLaunchWindowColors() {
+        boolean isNight = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
+            == Configuration.UI_MODE_NIGHT_YES;
+        String themePreset = "";
+
+        // 读取持久化的非敏感外观偏好，使冷启动第 0 毫秒的窗口底色、状态栏、导航栏与 WebView 背景即匹配用户主题。
+        try {
+            SharedPreferences prefs = getApplicationContext()
+                .getSharedPreferences(STATE_PREFS_NAME, MODE_PRIVATE);
+            String rawAppearance = safeTrim(prefs.getString("appearanceJson", ""));
+            if (!rawAppearance.isEmpty()) {
+                JSONObject appearance = new JSONObject(rawAppearance);
+                String themeMode = safeTrim(appearance.optString("theme", "")).toLowerCase(Locale.ROOT);
+                if ("dark".equals(themeMode)) {
+                    isNight = true;
+                } else if ("light".equals(themeMode)) {
+                    isNight = false;
+                }
+                themePreset = safeTrim(appearance.optString("themePreset", "")).toLowerCase(Locale.ROOT);
+            }
+        } catch (Exception ignored) {
+            // 外观配置异常时回退系统深浅色默认值，避免影响冷启动。
+        }
+
+        int defaultBg = isNight ? Color.parseColor("#0F1014") : Color.parseColor("#F4F6FB");
+        int bgColor = DshWebViewActivity.resolveThemeBgColor(themePreset, isNight, defaultBg);
+
+        Window window = getWindow();
+        if (window != null) {
+            window.getDecorView().setBackgroundColor(bgColor);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                window.setStatusBarColor(bgColor);
+                window.setNavigationBarColor(bgColor);
+            }
+            WindowInsetsControllerCompat controller = new WindowInsetsControllerCompat(window, window.getDecorView());
+            controller.setAppearanceLightStatusBars(!isNight);
+            controller.setAppearanceLightNavigationBars(!isNight);
+        }
+
+        if (getBridge() != null && getBridge().getWebView() != null) {
+            WebView webView = getBridge().getWebView();
+            webView.setBackgroundColor(bgColor);
+        }
     }
 
     @Override

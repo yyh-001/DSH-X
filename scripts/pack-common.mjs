@@ -104,6 +104,8 @@ const SKIP_PUBLIC = new Set([
   'head-v8.png', 'tuft-v8.png', 'bow-v8.png', 'ear-v8.png',
   'head-v9.png', 'tuft-v9.png', 'bow-v9.png', 'ear-v9.png',
   'style-whale.png', 'style-sakura-cat.png', 'style-kitsune.png', 'style-cyber-fish.png',
+  // 背景立绘已转为 WebP（background-character.webp），保留原 PNG 供壁纸导出与回滚、不打进安装包
+  'background-character.png',
 ])
 
 export function run(command, args, cwd = ROOT) {

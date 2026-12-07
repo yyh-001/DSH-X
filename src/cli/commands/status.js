@@ -3,9 +3,9 @@
  */
 import { APP_DIR } from '../../filemanager.js'
 import { readManagerSession } from '../../manager-auth.js'
-import { resolvePort } from '../../settings.js'
-import { createClient, discoverManager, startManagerHeadless } from '../client.js'
+import { createClient, discoverManager, resolveConfiguredPort, startManagerHeadless } from '../client.js'
 import { usageError } from '../errors.js'
+import { buildHomesFromState } from '../resolvers.js'
 
 function samePathLoose(left, right) {
   return String(left || '').trim().replace(/[\\/]+$/u, '').toLowerCase()
@@ -32,20 +32,24 @@ function matchRunningProc(preset, state) {
 }
 
 /** `dshx status`：单次调用返回 DSH-X 完整精简拓扑快照。 */
-export async function runStatus(client, globalOpts) {
-  const [stateRes, envRes, remoteRes, mobileRes, sessionsRes] = await Promise.allSettled([
+export async function runStatus(client, globalOpts = {}) {
+  const full = Boolean(globalOpts?.full)
+  const requests = [
     client.rawRequest('GET', '/api/state'),
-    client.get('/api/environments'),
+    client.get('/api/environments', { query: full ? {} : { icons: '0' } }),
     client.rawRequest('GET', '/api/remote/overview?probe=0'),
     client.rawRequest('GET', '/api/remote-access/status'),
-    client.rawRequest('GET', '/api/sessions'),
-  ])
+  ]
+  if (full) {
+    requests.push(client.rawRequest('GET', '/api/sessions'))
+  }
+  const [stateRes, envRes, remoteRes, mobileRes, sessionsRes] = await Promise.allSettled(requests)
 
   const state = stateRes.status === 'fulfilled' ? stateRes.value : {}
   const envs = envRes.status === 'fulfilled' ? envRes.value : {}
   const remote = remoteRes.status === 'fulfilled' ? remoteRes.value : {}
   const mobile = mobileRes.status === 'fulfilled' ? mobileRes.value : {}
-  const sessions = sessionsRes.status === 'fulfilled' ? sessionsRes.value : {}
+  const sessions = sessionsRes?.status === 'fulfilled' ? sessionsRes.value : null
 
   const presets = Array.isArray(state?.launchPresets) ? state.launchPresets : []
   const runningProcs = (Array.isArray(state?.instances) ? state.instances : [])
@@ -98,7 +102,11 @@ export async function runStatus(client, globalOpts) {
     })),
   ]
 
-  const compactHomes = (Array.isArray(sessions?.homes) ? sessions.homes : []).map((h) => ({
+  const homeEntries = full && Array.isArray(sessions?.homes)
+    ? sessions.homes
+    : buildHomesFromState(state)
+
+  const compactHomes = homeEntries.map((h) => ({
     home: h.home,
     label: h.label,
     deviceKind: h.deviceKind || h.source || 'local',
@@ -155,8 +163,8 @@ export async function runStatus(client, globalOpts) {
     },
   }
 
-  if (globalOpts.full) {
-    payload.raw = { state, environments: envs, remoteOverview: remote, mobile }
+  if (full) {
+    payload.raw = { state, environments: envs, remoteOverview: remote, mobile, ...(sessions ? { sessions } : {}) }
   }
   return payload
 }
@@ -172,7 +180,7 @@ export async function runDaemon(sub, _args, _flags, globalOpts) {
       url: found?.baseUrl || null,
       port: found?.port || null,
       version: found?.version || null,
-      configuredPort: globalOpts.port || resolvePort(),
+      configuredPort: globalOpts.port || resolveConfiguredPort(),
       appDir: APP_DIR,
       hasSessionFile: Boolean(session),
       hasToken: Boolean(found?.token || session?.token),

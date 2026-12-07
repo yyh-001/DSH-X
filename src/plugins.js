@@ -47,7 +47,7 @@ const UNRESOLVED_BUNDLE_RE = /cannot resolve profile bundle\s+"([^"]+)"/g
 export function pluginsNamedInFailure(profileDir, text) {
   const haystack = String(text ?? '')
   const found = []
-  for (const plugin of listPlugins(profileDir).plugins) {
+  for (const plugin of listPlugins(profileDir, { includeIcons: false }).plugins) {
     if (!plugin.enabled || !plugin.toggleable || plugin.official || !plugin.ids.length) continue
     // 包名整词匹配，别让 dsh-cost 命中 dsh-cost-meter
     const pattern = new RegExp(`(^|[^\\w@/.-])${escapeRegExp(plugin.name)}(?![\\w-])`)
@@ -162,71 +162,193 @@ function resolveExportedIconPath(entry) {
   return ''
 }
 
-/** 按官方 DSH 规范从插件包内读取真实图标：仅认包目录内 ≤ 256 KiB 的 SVG/PNG/JPEG/WebP，不执行包代码。 */
-function readPluginIcon(pkgDir, manifest) {
+const PLUGIN_META_CACHE_MAX = 500
+/**
+ * 插件包元数据缓存（`pkgDir\0lang` → 指纹 + 元数据），按 mtimeMs:size 校验失效，
+ * 避免每次 /api/plugins 和 /api/environments 重复同步读盘与 base64 编码图标。
+ */
+const pluginMetaCache = new Map()
+
+export function clearPluginMetaCache() {
+  pluginMetaCache.clear()
+}
+
+function statStamp(filePath) {
   try {
-    const rel = manifest?.icon === undefined
-      ? resolveExportedIconPath(manifest?.exports?.['./icon'])
-      : (typeof manifest.icon === 'string' ? manifest.icon.trim() : '')
-    if (!rel || isAbsolute(rel) || win32.isAbsolute(rel) || /^[A-Za-z][A-Za-z\d+.-]*:/u.test(rel)) return ''
-    const root = realpathSync(pkgDir)
-    const candidate = resolve(root, rel)
-    if (!existsSync(candidate)) return ''
-    const target = realpathSync(candidate)
-    const inside = relative(root, target)
-    if (!inside || inside === '..' || inside.startsWith(`..${sep}`) || isAbsolute(inside)) return ''
-    const mediaType = PLUGIN_ICON_TYPES.get(extname(target).toLowerCase())
-    if (!mediaType) return ''
-    const stat = statSync(target)
-    if (!stat.isFile() || stat.size > MAX_PLUGIN_ICON_BYTES) return ''
-    const bytes = readFileSync(target)
-    if (bytes.length > MAX_PLUGIN_ICON_BYTES) return ''
-    return `data:${mediaType};base64,${bytes.toString('base64')}`
+    const st = statSync(filePath, { throwIfNoEntry: false })
+    if (!st || !st.isFile()) return ''
+    return `${st.mtimeMs}:${st.size}`
   } catch {
     return ''
   }
 }
 
-/** 从插件包目录读取版本、本地化标题、一句话介绍与真实图标。 */
-export function readPluginPackageMeta(pkgDir, lang = 'zh') {
-  if (!pkgDir) return { version: '', title: '', description: '', icon: '' }
+function statDirExists(dirPath) {
   try {
-    const manifest = JSON.parse(readFileSync(join(pkgDir, 'package.json'), 'utf8'))
-    const locales = lang === 'en' ? ['en', 'en-US'] : ['zh', 'zh-CN', 'zh-Hans']
+    const st = statSync(dirPath, { throwIfNoEntry: false })
+    return Boolean(st && st.isDirectory())
+  } catch {
+    return false
+  }
+}
+
+function localeFingerprint(pkgDir, locales) {
+  const localeDir = join(pkgDir, 'locale')
+  if (!statDirExists(localeDir)) return ''
+  return locales.map((code) => statStamp(join(localeDir, `${code}.json`))).join('|')
+}
+
+function setPluginMetaCache(key, entry) {
+  if (pluginMetaCache.has(key)) pluginMetaCache.delete(key)
+  pluginMetaCache.set(key, entry)
+  while (pluginMetaCache.size > PLUGIN_META_CACHE_MAX) {
+    const oldestKey = pluginMetaCache.keys().next().value
+    pluginMetaCache.delete(oldestKey)
+  }
+}
+
+function isIconCacheValid(entry) {
+  if (!entry.iconChecked) return false
+  if (entry.iconTarget) {
+    if (statStamp(entry.iconTarget) !== entry.iconStamp) return false
+    if (entry.iconCandidate && entry.iconCandidate !== entry.iconTarget) {
+      return statStamp(entry.iconCandidate) === entry.iconStamp
+    }
+    return true
+  }
+  if (entry.iconCandidate) {
+    return statStamp(entry.iconCandidate) === ''
+  }
+  return true
+}
+
+/** 按官方 DSH 规范从插件包内读取真实图标与文件指纹：仅认包目录内 ≤ 256 KiB 的 SVG/PNG/JPEG/WebP，不执行包代码。 */
+function readPluginIconInfo(pkgDir, manifest) {
+  const empty = { icon: '', iconCandidate: '', iconTarget: '', iconStamp: '' }
+  try {
+    const rel = manifest?.icon === undefined
+      ? resolveExportedIconPath(manifest?.exports?.['./icon'])
+      : (typeof manifest.icon === 'string' ? manifest.icon.trim() : '')
+    if (!rel || isAbsolute(rel) || win32.isAbsolute(rel) || /^[A-Za-z][A-Za-z\d+.-]*:/u.test(rel)) return empty
+    const root = realpathSync(pkgDir)
+    const candidate = resolve(root, rel)
+    const candidateInside = relative(root, candidate)
+    if (!candidateInside || candidateInside === '..' || candidateInside.startsWith(`..${sep}`) || isAbsolute(candidateInside)) {
+      return empty
+    }
+    if (!existsSync(candidate)) {
+      return { icon: '', iconCandidate: candidate, iconTarget: '', iconStamp: '' }
+    }
+    const target = realpathSync(candidate)
+    const inside = relative(root, target)
+    if (!inside || inside === '..' || inside.startsWith(`..${sep}`) || isAbsolute(inside)) {
+      return { icon: '', iconCandidate: candidate, iconTarget: '', iconStamp: '' }
+    }
+    const stat = statSync(target)
+    const stamp = stat.isFile() ? `${stat.mtimeMs}:${stat.size}` : ''
+    const mediaType = PLUGIN_ICON_TYPES.get(extname(target).toLowerCase())
+    if (!mediaType) {
+      return { icon: '', iconCandidate: candidate, iconTarget: target, iconStamp: stamp }
+    }
+    if (!stat.isFile() || stat.size > MAX_PLUGIN_ICON_BYTES) {
+      return { icon: '', iconCandidate: candidate, iconTarget: target, iconStamp: stamp }
+    }
+    const bytes = readFileSync(target)
+    if (bytes.length > MAX_PLUGIN_ICON_BYTES) {
+      return { icon: '', iconCandidate: candidate, iconTarget: target, iconStamp: stamp }
+    }
+    return {
+      icon: `data:${mediaType};base64,${bytes.toString('base64')}`,
+      iconCandidate: candidate,
+      iconTarget: target,
+      iconStamp: stamp,
+    }
+  } catch {
+    return empty
+  }
+}
+
+/** 从插件包目录读取版本、本地化标题、一句话介绍与真实图标（带 mtimeMs:size 缓存）。 */
+export function readPluginPackageMeta(pkgDir, lang = 'zh', options = {}) {
+  if (lang && typeof lang === 'object') {
+    options = lang
+    lang = options.lang ?? 'zh'
+  }
+  const includeIcons = options?.includeIcons !== false
+  if (!pkgDir) return { version: '', title: '', description: '', icon: '' }
+  const keyLang = typeof lang === 'string' ? lang : 'zh'
+  const cacheKey = `${pkgDir}\0${keyLang}`
+  const pkgFile = join(pkgDir, 'package.json')
+  const pkgStamp = statStamp(pkgFile)
+  if (!pkgStamp) {
+    pluginMetaCache.delete(cacheKey)
+    return { version: '', title: '', description: '', icon: '' }
+  }
+  const locales = keyLang === 'en' ? ['en', 'en-US'] : ['zh', 'zh-CN', 'zh-Hans']
+  const locStamp = localeFingerprint(pkgDir, locales)
+  const cached = pluginMetaCache.get(cacheKey)
+  if (cached && cached.pkgStamp === pkgStamp && cached.locStamp === locStamp) {
+    if (!includeIcons) {
+      // LRU 刷新位置，不覆盖已缓存的图标信息
+      setPluginMetaCache(cacheKey, cached)
+      return { version: cached.version, title: cached.title, description: cached.description, icon: '' }
+    }
+    if (isIconCacheValid(cached)) {
+      setPluginMetaCache(cacheKey, cached)
+      return { version: cached.version, title: cached.title, description: cached.description, icon: cached.icon }
+    }
+  }
+  try {
+    const manifest = JSON.parse(readFileSync(pkgFile, 'utf8'))
     let locMeta = null
-    for (const code of locales) {
-      try {
-        const parsed = JSON.parse(readFileSync(join(pkgDir, 'locale', `${code}.json`), 'utf8'))
-        if (parsed?.meta && typeof parsed.meta === 'object') {
-          locMeta = parsed.meta
-          break
+    if (locStamp) {
+      for (const code of locales) {
+        try {
+          const parsed = JSON.parse(readFileSync(join(pkgDir, 'locale', `${code}.json`), 'utf8'))
+          if (parsed?.meta && typeof parsed.meta === 'object') {
+            locMeta = parsed.meta
+            break
+          }
+        } catch {
+          // 没有对应语言文件时退回 package.json
         }
-      } catch {
-        // 没有对应语言文件时退回 package.json
       }
     }
     const clean = (value) => (typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '')
     const title = clean(locMeta?.title) || clean(manifest.meta?.title) || clean(manifest.dshhub?.displayName)
     const rawDesc = clean(locMeta?.description) || clean(manifest.meta?.description) || clean(manifest.dshhub?.summary) || clean(manifest.description)
-    return {
-      version: String(manifest.version || ''),
+    const version = String(manifest.version || '')
+    const description = rawDesc.length > 140 ? `${rawDesc.slice(0, 139)}…` : rawDesc
+    const iconInfo = includeIcons
+      ? readPluginIconInfo(pkgDir, manifest)
+      : { icon: '', iconCandidate: '', iconTarget: '', iconStamp: '' }
+    const entry = {
+      pkgStamp,
+      locStamp,
+      version,
       title,
-      // 自述可能很长，列表里只当一行副标题用
-      description: rawDesc.length > 140 ? `${rawDesc.slice(0, 139)}…` : rawDesc,
-      icon: readPluginIcon(pkgDir, manifest),
+      description,
+      iconChecked: includeIcons,
+      icon: iconInfo.icon,
+      iconCandidate: iconInfo.iconCandidate,
+      iconTarget: iconInfo.iconTarget,
+      iconStamp: iconInfo.iconStamp,
     }
+    setPluginMetaCache(cacheKey, entry)
+    return { version, title, description, icon: includeIcons ? entry.icon : '' }
   } catch {
+    pluginMetaCache.delete(cacheKey)
     return { version: '', title: '', description: '', icon: '' }
   }
 }
 
 /** 已装插件自带的版本、一句话自述与图标（读不到不影响其余字段）。 */
-function packageMeta(profileDir, name, lang = 'zh') {
-  return readPluginPackageMeta(join(profileDir, 'node_modules', name), lang)
+function packageMeta(profileDir, name, lang = 'zh', options = {}) {
+  return readPluginPackageMeta(join(profileDir, 'node_modules', name), lang, options)
 }
 
 /** 已装插件清单 + 当前开关状态（无需 dsh 在跑）。 */
-export function listPlugins(profileDir, { lang = 'zh' } = {}) {
+export function listPlugins(profileDir, { lang = 'zh', includeIcons = true } = {}) {
   const patchPath = patchPathOf(profileDir)
   const state = readPatchState(patchPath)
   let manifest = {}
@@ -260,13 +382,13 @@ export function listPlugins(profileDir, { lang = 'zh' } = {}) {
       toggleable = false
       reason = '市场自管行，不提供开关'
     }
-    const meta = packageMeta(profileDir, name, lang)
+    const meta = packageMeta(profileDir, name, lang, { includeIcons })
     return {
       name,
       version: meta.version,
       title: meta.title,
       description: meta.description,
-      ...(meta.icon ? { icon: meta.icon } : {}),
+      ...(includeIcons && meta.icon ? { icon: meta.icon } : {}),
       ids,
       enabled: mounted && !disabled,
       mounted,

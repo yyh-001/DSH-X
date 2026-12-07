@@ -20,6 +20,16 @@
  */
 import http from 'node:http'
 import net from 'node:net'
+import { promisify } from 'node:util'
+import {
+  brotliCompress,
+  brotliCompressSync,
+  constants as zlibConstants,
+  createBrotliCompress,
+  createGzip,
+  gzip,
+  gzipSync,
+} from 'node:zlib'
 import { extractClientIP as extractDeviceClientIP, isLoopbackAddress } from './device-auth.js'
 
 const HTTP_OK = 200
@@ -58,11 +68,27 @@ const SAFE_HTTP_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
 const FORWARDING_HEADERS = ['x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto', 'forwarded', 'cf-connecting-ip']
 /** 仅缓冲常规 HTML 入口页做胶囊注入；超过上限直接流式透传，避免大响应占内存。 */
 const MAX_HTML_INJECT_BYTES = 4 * 1024 * 1024
+/** 仅在响应体达到 1 KiB 时启用压缩，避免小载荷压缩反而膨胀并浪费 CPU。 */
+export const COMPRESS_MIN_BYTES = 1024
+/** 已知体积的代理响应在此上限内缓冲压缩以精确写回 Content-Length，超过则流式压缩。 */
+const MAX_BUFFERED_COMPRESS_BYTES = 1024 * 1024
+const BROTLI_DYNAMIC_QUALITY = 4
+const BROTLI_STATIC_QUALITY = 5
+const GZIP_LEVEL = 6
+const brotliCompressAsync = promisify(brotliCompress)
+const gzipAsync = promisify(gzip)
 /** 内部回环 token 桥接超时，防止假死的上游实例拖住网关。 */
 const BRIDGE_TIMEOUT_MS = 5000
+/**
+ * HTTP Keep-Alive 与请求头超时：
+ * 移动控制台每 6s 轮询且 Cloudflare Tunnel 期望空闲保活 >= 60s，Node 默认 5s 会频繁触发重连或 ECONNRESET；
+ * `headersTimeout` 需略高于 `keepAliveTimeout` 以避免竞态断连。
+ */
+const HTTP_KEEPALIVE_TIMEOUT_MS = 65_000
+const HTTP_HEADERS_TIMEOUT_MS = 70_000
 /** WebSocket 上游 TCP 建连超时与保活探测间隔，避免半开连接长期挂死。 */
 const WS_UPSTREAM_CONNECT_TIMEOUT_MS = 10_000
-const WS_KEEPALIVE_INITIAL_DELAY_MS = 30_000
+const WS_KEEPALIVE_INITIAL_DELAY_MS = 20_000
 
 /** 规范化 IPv4-mapped IPv6 地址（如 `::ffff:127.0.0.1` -> `127.0.0.1`）。 */
 export function normalizeRemoteAddress(addr) {
@@ -320,6 +346,180 @@ export function injectReturnPillHtml(html, scriptTag = PILL_SCRIPT_TAG) {
     return html.slice(0, htmlClose) + scriptTag + html.slice(htmlClose)
   }
   return html + scriptTag
+}
+
+/**
+ * 解析 HTTP `Accept-Encoding` 请求头并协商压缩算法：
+ * 优先选择 `br`（`q > 0`），其次 `gzip`（`q > 0`），均不支持时返回 `identity`。
+ */
+export function negotiateEncoding(acceptEncodingHeader) {
+  if (!acceptEncodingHeader) return 'identity'
+  const raw = Array.isArray(acceptEncodingHeader)
+    ? acceptEncodingHeader.join(', ')
+    : String(acceptEncodingHeader)
+  if (!raw.trim()) return 'identity'
+
+  const explicit = new Map()
+  let wildcardQ = null
+
+  for (const part of raw.split(',')) {
+    const trimmed = part.trim()
+    if (!trimmed) continue
+    const segments = trimmed.split(';')
+    let coding = segments[0].trim().toLowerCase()
+    if (!coding) continue
+    if (coding === 'x-gzip') coding = 'gzip'
+
+    let q = 1
+    let invalidQ = false
+    for (let i = 1; i < segments.length; i++) {
+      const param = segments[i].trim()
+      if (!param) continue
+      const eq = param.indexOf('=')
+      if (eq === -1) continue
+      const key = param.slice(0, eq).trim().toLowerCase()
+      if (key !== 'q') continue
+      const rawVal = param.slice(eq + 1).trim()
+      const parsed = rawVal ? Number(rawVal) : Number.NaN
+      if (!Number.isFinite(parsed) || parsed < 0 || parsed > 1) {
+        invalidQ = true
+      } else {
+        q = parsed
+      }
+    }
+    if (invalidQ) q = 0
+
+    if (coding === '*') {
+      wildcardQ = q
+    } else if (coding === 'br' || coding === 'gzip') {
+      const prev = explicit.get(coding)
+      if (prev === undefined) explicit.set(coding, q)
+      else if (prev === 0 || q === 0) explicit.set(coding, 0)
+      else explicit.set(coding, Math.max(prev, q))
+    }
+  }
+
+  const brQ = explicit.has('br') ? explicit.get('br') : (wildcardQ ?? 0)
+  const gzipQ = explicit.has('gzip') ? explicit.get('gzip') : (wildcardQ ?? 0)
+
+  if (brQ <= 0 && gzipQ <= 0) return 'identity'
+  if (brQ > 0 && brQ >= gzipQ) return 'br'
+  if (gzipQ > 0) return 'gzip'
+  return 'identity'
+}
+
+/**
+ * 判断 MIME 类型是否适合文本压缩：
+ * 覆盖 `text/*`（严格排除 SSE `text/event-stream`）、`application/javascript`、`text/javascript`、
+ * `application/json`（及 `application/*+json`）与 `image/svg+xml`。
+ */
+export function isCompressibleContentType(contentType) {
+  const raw = Array.isArray(contentType) ? contentType[0] : contentType
+  if (typeof raw !== 'string' || !raw) return false
+  const mime = raw.split(';', 1)[0].trim().toLowerCase()
+  if (!mime || mime === 'text/event-stream') return false
+  if (mime.startsWith('text/')) return true
+  if (
+    mime === 'application/javascript'
+    || mime === 'application/json'
+    || mime === 'image/svg+xml'
+    || (mime.startsWith('application/') && mime.endsWith('+json'))
+  ) {
+    return true
+  }
+  return false
+}
+
+/** 合并并保留原有 `Vary` 头值，确保不重复追加 `Accept-Encoding`。 */
+export function appendVaryHeader(existing, token = 'Accept-Encoding') {
+  if (!existing) return token
+  const rawList = Array.isArray(existing) ? existing : [String(existing)]
+  const items = []
+  const seen = new Set()
+  for (const entry of rawList) {
+    for (const part of String(entry).split(',')) {
+      const trimmed = part.trim()
+      if (!trimmed) continue
+      if (trimmed === '*') return '*'
+      const lower = trimmed.toLowerCase()
+      if (!seen.has(lower)) {
+        seen.add(lower)
+        items.push(trimmed)
+      }
+    }
+  }
+  if (!seen.has(token.toLowerCase())) {
+    items.push(token)
+  }
+  return items.join(', ')
+}
+
+function buildBrotliOptions({ staticAsset = false, sizeHint = 0 } = {}) {
+  const params = {
+    [zlibConstants.BROTLI_PARAM_QUALITY]: staticAsset ? BROTLI_STATIC_QUALITY : BROTLI_DYNAMIC_QUALITY,
+    [zlibConstants.BROTLI_PARAM_MODE]: zlibConstants.BROTLI_MODE_TEXT,
+  }
+  if (Number.isInteger(sizeHint) && sizeHint > 0) {
+    params[zlibConstants.BROTLI_PARAM_SIZE_HINT] = sizeHint
+  }
+  return { params }
+}
+
+/** 异步压缩完整缓冲区（在 libuv 线程池执行，不阻塞事件循环）。 */
+export async function compressBuffer(buffer, encoding, { staticAsset = false } = {}) {
+  const buf = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer)
+  if (encoding === 'br') {
+    return brotliCompressAsync(buf, buildBrotliOptions({ staticAsset, sizeHint: buf.byteLength }))
+  }
+  if (encoding === 'gzip') {
+    return gzipAsync(buf, { level: GZIP_LEVEL })
+  }
+  return buf
+}
+
+/** 同步压缩完整缓冲区（用于轻量 JSON 响应等同步路径）。 */
+export function compressBufferSync(buffer, encoding, { staticAsset = false } = {}) {
+  const buf = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer)
+  if (encoding === 'br') {
+    return brotliCompressSync(buf, buildBrotliOptions({ staticAsset, sizeHint: buf.byteLength }))
+  }
+  if (encoding === 'gzip') {
+    return gzipSync(buf, { level: GZIP_LEVEL })
+  }
+  return buf
+}
+
+function createCompressor(encoding) {
+  if (encoding === 'br') {
+    return createBrotliCompress(buildBrotliOptions({ staticAsset: false }))
+  }
+  if (encoding === 'gzip') {
+    return createGzip({ level: GZIP_LEVEL })
+  }
+  return null
+}
+
+function isCompressibleStatus(statusCode) {
+  return Number.isInteger(statusCode)
+    && statusCode >= 200
+    && statusCode !== 204
+    && statusCode !== 206
+    && statusCode !== 304
+}
+
+function parseContentLength(header) {
+  if (typeof header !== 'string' && typeof header !== 'number') return null
+  const text = String(header).trim()
+  if (!/^\d+$/.test(text)) return null
+  const num = Number(text)
+  return Number.isSafeInteger(num) ? num : null
+}
+
+function weakenEtag(etag) {
+  if (typeof etag !== 'string') return etag
+  const trimmed = etag.trim()
+  if (!trimmed || trimmed.startsWith('W/') || trimmed.startsWith('w/')) return etag
+  return `W/${trimmed}`
 }
 
 /** 是否属于保留命名空间 `/_dshx` 或 `/_dshx/*`。 */
@@ -779,6 +979,11 @@ export function startRemoteGateway(options = {}) {
 
     const canAutoRetry = (req.method === 'GET' || req.method === 'HEAD') && Boolean(launchToken)
     const wantPillCheck = injectReturnPill !== false && mayReturnHtmlDocument(req, pathname)
+    // 在为胶囊注入改写上游 Accept-Encoding: identity 前保留客户端原始协商头
+    const clientAcceptEncoding = req.headers['accept-encoding']
+    const negotiatedEncoding = req.method === 'HEAD'
+      ? 'identity'
+      : negotiateEncoding(clientAcceptEncoding)
     const startInstanceGen = getInstanceGen(instanceKey)
 
     const sendUpstream = (attempt) => {
@@ -837,60 +1042,303 @@ export function startRemoteGateway(options = {}) {
         }
 
         const contentType = String(outHeaders['content-type'] || '').toLowerCase()
-        const contentEncoding = String(outHeaders['content-encoding'] || '').trim().toLowerCase()
+        const rawContentEncoding = (Array.isArray(outHeaders['content-encoding'])
+          ? outHeaders['content-encoding'].join(',')
+          : String(outHeaders['content-encoding'] || '')).trim().toLowerCase()
+        const isAlreadyEncoded = Boolean(rawContentEncoding && rawContentEncoding !== 'identity')
+        const hasNoTransform = /\bno-transform\b/i.test(String(outHeaders['cache-control'] || ''))
+        const canTransformBody = req.method !== 'HEAD'
+          && isCompressibleStatus(upstreamRes.statusCode)
+          && !isAlreadyEncoded
+          && !hasNoTransform
+          && outHeaders['content-range'] === undefined
+
         const shouldInjectPill = wantPillCheck
           && upstreamRes.statusCode === HTTP_OK
           && contentType.startsWith('text/html')
-          && (!contentEncoding || contentEncoding === 'identity')
+          && !isAlreadyEncoded
 
-        if (!shouldInjectPill) {
+        /** 启动流式压缩并将已缓冲片段与剩余上游流无缝对接到客户端响应。 */
+        const startStreamingCompress = (bufferedChunks, extraChunk = null) => {
+          const compressor = createCompressor(negotiatedEncoding)
+          if (!compressor) {
+            res.writeHead(upstreamRes.statusCode, upstreamRes.statusMessage, outHeaders)
+            for (const prev of bufferedChunks) res.write(prev)
+            bufferedChunks.length = 0
+            if (extraChunk) res.write(extraChunk)
+            upstreamRes.pipe(res)
+            return
+          }
+
+          delete outHeaders['content-length']
+          delete outHeaders['transfer-encoding']
+          delete outHeaders['content-md5']
+          delete outHeaders['accept-ranges']
+          if (outHeaders.etag !== undefined) outHeaders.etag = weakenEtag(outHeaders.etag)
+          outHeaders['content-encoding'] = negotiatedEncoding
+          outHeaders.vary = appendVaryHeader(outHeaders.vary)
+
+          compressor.on('error', (error) => {
+            onError(error.message)
+            upstreamRes.destroy()
+            if (!res.headersSent) res.writeHead(HTTP_BAD_GATEWAY).end()
+            else res.destroy()
+          })
+          upstreamRes.once('error', () => {
+            compressor.destroy()
+          })
+          upstreamRes.once('close', () => {
+            if (!upstreamRes.readableEnded) {
+              compressor.destroy()
+              if (!res.writableEnded) res.destroy()
+            }
+          })
+          res.once('close', () => {
+            if (!res.writableEnded) compressor.destroy()
+          })
+
+          res.writeHead(upstreamRes.statusCode, upstreamRes.statusMessage, outHeaders)
+          compressor.pipe(res)
+          for (const prev of bufferedChunks) compressor.write(prev)
+          bufferedChunks.length = 0
+          if (extraChunk) compressor.write(extraChunk)
+          if (upstreamRes.readableEnded) {
+            compressor.end()
+          } else {
+            upstreamRes.pipe(compressor)
+          }
+        }
+
+        // 分支 1：200 未压缩 HTML，先缓冲注入悬浮返回胶囊，再按客户端协商压缩（超过 4MB 退回流式）
+        if (shouldInjectPill) {
+          const chunks = []
+          let totalBytes = 0
+          let handedOff = false
+          let ended = false
+
+          const onData = (chunk) => {
+            if (handedOff) return
+            totalBytes += chunk.length
+            if (totalBytes > MAX_HTML_INJECT_BYTES) {
+              handedOff = true
+              upstreamRes.off('data', onData)
+              upstreamRes.off('end', onEnd)
+              upstreamRes.pause()
+              if (canTransformBody && negotiatedEncoding !== 'identity') {
+                startStreamingCompress(chunks, chunk)
+              } else {
+                if (canTransformBody) outHeaders.vary = appendVaryHeader(outHeaders.vary)
+                res.writeHead(upstreamRes.statusCode, upstreamRes.statusMessage, outHeaders)
+                for (const prev of chunks) res.write(prev)
+                chunks.length = 0
+                res.write(chunk)
+                upstreamRes.pipe(res)
+              }
+              return
+            }
+            chunks.push(chunk)
+          }
+
+          const onEnd = () => {
+            ended = true
+            if (handedOff) return
+            const rawHtml = Buffer.concat(chunks, totalBytes).toString('utf8')
+            const modified = injectReturnPillHtml(rawHtml, pillScriptTag)
+            const plainBuf = Buffer.from(modified, 'utf8')
+            delete outHeaders['transfer-encoding']
+            delete outHeaders['content-md5']
+            delete outHeaders.etag
+
+            if (canTransformBody && plainBuf.byteLength >= COMPRESS_MIN_BYTES) {
+              outHeaders.vary = appendVaryHeader(outHeaders.vary)
+              if (negotiatedEncoding !== 'identity') {
+                delete outHeaders['accept-ranges']
+                compressBuffer(plainBuf, negotiatedEncoding)
+                  .then((compressed) => {
+                    if (res.destroyed || res.writableEnded) return
+                    outHeaders['content-encoding'] = negotiatedEncoding
+                    outHeaders['content-length'] = String(compressed.byteLength)
+                    res.writeHead(upstreamRes.statusCode, upstreamRes.statusMessage, outHeaders)
+                    res.end(compressed)
+                  })
+                  .catch((error) => {
+                    onError(error.message)
+                    if (!res.headersSent) res.writeHead(HTTP_BAD_GATEWAY).end()
+                    else res.destroy()
+                  })
+                return
+              }
+            }
+
+            outHeaders['content-length'] = String(plainBuf.byteLength)
+            res.writeHead(upstreamRes.statusCode, upstreamRes.statusMessage, outHeaders)
+            res.end(plainBuf)
+          }
+
+          upstreamRes.on('data', onData)
+          upstreamRes.on('end', onEnd)
+          upstreamRes.on('error', (error) => {
+            onError(error.message)
+            if (!res.headersSent) res.writeHead(HTTP_BAD_GATEWAY).end()
+            else res.destroy()
+          })
+          upstreamRes.once('close', () => {
+            if (!ended && !handedOff) {
+              if (!res.headersSent) res.writeHead(HTTP_BAD_GATEWAY).end()
+              else if (!res.writableEnded) res.destroy()
+            }
+          })
+          return
+        }
+
+        // 分支 2：非胶囊注入响应；SSE（text/event-stream）、二进制、已压缩、HEAD/204/304 一律零缓冲直通
+        const compressible = canTransformBody && isCompressibleContentType(contentType)
+        if (!compressible) {
           res.writeHead(upstreamRes.statusCode, upstreamRes.statusMessage, outHeaders)
           upstreamRes.pipe(res)
           return
         }
 
-        // 仅对未压缩的 200 HTML 缓冲注入悬浮返回胶囊，超过体积上限立即退回流式透传
-        const chunks = []
-        let totalBytes = 0
-        let passthrough = false
+        const declaredLength = parseContentLength(outHeaders['content-length'])
 
-        upstreamRes.on('data', (chunk) => {
-          if (passthrough) {
-            res.write(chunk)
-            return
-          }
-          totalBytes += chunk.length
-          if (totalBytes > MAX_HTML_INJECT_BYTES) {
-            passthrough = true
-            res.writeHead(upstreamRes.statusCode, upstreamRes.statusMessage, outHeaders)
-            for (const prev of chunks) res.write(prev)
-            chunks.length = 0
-            res.write(chunk)
-            return
-          }
-          chunks.push(chunk)
-        })
-
-        upstreamRes.on('end', () => {
-          if (passthrough) {
-            res.end()
-            return
-          }
-          const rawHtml = Buffer.concat(chunks, totalBytes).toString('utf8')
-          const modified = injectReturnPillHtml(rawHtml, pillScriptTag)
-          const outBuf = Buffer.from(modified, 'utf8')
-          delete outHeaders['transfer-encoding']
-          delete outHeaders['content-md5']
-          delete outHeaders.etag
-          outHeaders['content-length'] = String(outBuf.byteLength)
+        // 已知体积 < 1024 B：跳过压缩直接流式透传
+        if (declaredLength !== null && declaredLength < COMPRESS_MIN_BYTES) {
           res.writeHead(upstreamRes.statusCode, upstreamRes.statusMessage, outHeaders)
-          res.end(outBuf)
-        })
+          upstreamRes.pipe(res)
+          return
+        }
 
+        // 客户端不支持 br/gzip：标注 Vary 后直接零缓冲透传
+        if (negotiatedEncoding === 'identity') {
+          outHeaders.vary = appendVaryHeader(outHeaders.vary)
+          res.writeHead(upstreamRes.statusCode, upstreamRes.statusMessage, outHeaders)
+          upstreamRes.pipe(res)
+          return
+        }
+
+        // 已知体积超过 1 MiB：直接流式压缩，避免大文件占内存
+        if (declaredLength !== null && declaredLength > MAX_BUFFERED_COMPRESS_BYTES) {
+          upstreamRes.on('error', (error) => {
+            onError(error.message)
+            if (!res.headersSent) res.writeHead(HTTP_BAD_GATEWAY).end()
+            else res.destroy()
+          })
+          startStreamingCompress([])
+          return
+        }
+
+        // 已知体积在 [1024 B, 1 MiB]：缓冲压缩并写回精确 Content-Length
+        if (declaredLength !== null) {
+          const chunks = []
+          let totalBytes = 0
+          let handedOff = false
+          let ended = false
+
+          const onData = (chunk) => {
+            if (handedOff) return
+            totalBytes += chunk.length
+            if (totalBytes > MAX_BUFFERED_COMPRESS_BYTES) {
+              handedOff = true
+              upstreamRes.off('data', onData)
+              upstreamRes.off('end', onEnd)
+              upstreamRes.pause()
+              startStreamingCompress(chunks, chunk)
+              return
+            }
+            chunks.push(chunk)
+          }
+
+          const onEnd = () => {
+            ended = true
+            if (handedOff) return
+            const plainBuf = Buffer.concat(chunks, totalBytes)
+            delete outHeaders['transfer-encoding']
+
+            if (plainBuf.byteLength < COMPRESS_MIN_BYTES) {
+              outHeaders['content-length'] = String(plainBuf.byteLength)
+              res.writeHead(upstreamRes.statusCode, upstreamRes.statusMessage, outHeaders)
+              res.end(plainBuf)
+              return
+            }
+
+            delete outHeaders['content-md5']
+            delete outHeaders['accept-ranges']
+            if (outHeaders.etag !== undefined) outHeaders.etag = weakenEtag(outHeaders.etag)
+            outHeaders.vary = appendVaryHeader(outHeaders.vary)
+
+            compressBuffer(plainBuf, negotiatedEncoding)
+              .then((compressed) => {
+                if (res.destroyed || res.writableEnded) return
+                outHeaders['content-encoding'] = negotiatedEncoding
+                outHeaders['content-length'] = String(compressed.byteLength)
+                res.writeHead(upstreamRes.statusCode, upstreamRes.statusMessage, outHeaders)
+                res.end(compressed)
+              })
+              .catch((error) => {
+                onError(error.message)
+                if (!res.headersSent) res.writeHead(HTTP_BAD_GATEWAY).end()
+                else res.destroy()
+              })
+          }
+
+          upstreamRes.on('data', onData)
+          upstreamRes.on('end', onEnd)
+          upstreamRes.on('error', (error) => {
+            onError(error.message)
+            if (!res.headersSent) res.writeHead(HTTP_BAD_GATEWAY).end()
+            else res.destroy()
+          })
+          upstreamRes.once('close', () => {
+            if (!ended && !handedOff) {
+              if (!res.headersSent) res.writeHead(HTTP_BAD_GATEWAY).end()
+              else if (!res.writableEnded) res.destroy()
+            }
+          })
+          return
+        }
+
+        // 未知体积（chunked）：仅探测前 1024 B，达标立即切流式压缩，未达标原样返回
+        const probeChunks = []
+        let probeBytes = 0
+        let handedOff = false
+        let ended = false
+
+        const onProbeData = (chunk) => {
+          if (handedOff) return
+          probeBytes += chunk.length
+          if (probeBytes >= COMPRESS_MIN_BYTES) {
+            handedOff = true
+            upstreamRes.off('data', onProbeData)
+            upstreamRes.off('end', onProbeEnd)
+            upstreamRes.pause()
+            startStreamingCompress(probeChunks, chunk)
+            return
+          }
+          probeChunks.push(chunk)
+        }
+
+        const onProbeEnd = () => {
+          ended = true
+          if (handedOff) return
+          const plainBuf = Buffer.concat(probeChunks, probeBytes)
+          delete outHeaders['transfer-encoding']
+          outHeaders['content-length'] = String(plainBuf.byteLength)
+          res.writeHead(upstreamRes.statusCode, upstreamRes.statusMessage, outHeaders)
+          res.end(plainBuf)
+        }
+
+        upstreamRes.on('data', onProbeData)
+        upstreamRes.on('end', onProbeEnd)
         upstreamRes.on('error', (error) => {
           onError(error.message)
           if (!res.headersSent) res.writeHead(HTTP_BAD_GATEWAY).end()
           else res.destroy()
+        })
+        upstreamRes.once('close', () => {
+          if (!ended && !handedOff) {
+            if (!res.headersSent) res.writeHead(HTTP_BAD_GATEWAY).end()
+            else if (!res.writableEnded) res.destroy()
+          }
         })
       })
 
@@ -1256,6 +1704,13 @@ export function startRemoteGateway(options = {}) {
       if (res.headersSent) res.destroy()
       else sendJson(res, HTTP_INTERNAL_ERROR, { ok: false, error: 'internal_error' })
     })
+  })
+
+  server.keepAliveTimeout = HTTP_KEEPALIVE_TIMEOUT_MS
+  server.headersTimeout = HTTP_HEADERS_TIMEOUT_MS
+  server.requestTimeout = 0
+  server.on('connection', (socket) => {
+    if (typeof socket.setNoDelay === 'function') socket.setNoDelay(true)
   })
 
   server.on('upgrade', (req, socket, head) => {

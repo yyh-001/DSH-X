@@ -116,24 +116,49 @@ self.addEventListener('fetch', (event) => {
     return
   }
 
-  // /_dshx/m/* 移动端静态壳：网络优先 + 缓存兜底，既保证核心升级后尽快生效，又支持弱网/离线秒开壳页
-  event.respondWith((async () => {
-    const cache = await caches.open(SHELL_CACHE)
+  // /_dshx/m/* 移动端静态壳：缓存优先 + 后台静默更新（Stale-While-Revalidate），
+  // PWA 再次打开时 0ms 直接命中本地 CacheStorage 绘制外壳，同时后台通过 event.waitUntil 拉新更新缓存。
+  const isNavShell =
+    request.mode === 'navigate' ||
+    pathname === '/_dshx/m/' ||
+    pathname === '/_dshx/m/index.html'
+  const cleanNavUrl = `${self.location.origin}/_dshx/m/`
+  const cacheKey = isNavShell && url.search ? cleanNavUrl : request
+
+  const revalidate = async (cache) => {
     try {
-      const res = await fetch(request)
-      if (res.ok && res.type === 'basic') {
-        cache.put(request, res.clone()).catch(() => {})
+      const fetchTarget =
+        isNavShell && url.search ? new Request(cleanNavUrl, { cache: 'no-cache' }) : request
+      const res = await fetch(fetchTarget)
+      if (res.ok && (res.type === 'basic' || res.type === 'default')) {
+        await cache.put(cacheKey, res.clone()).catch(() => {})
       }
       return res
     } catch {
-      const cached = await cache.match(request)
-      if (cached) return cached
-      // 带查询参数的入口页（如 /_dshx/m/?pair=...）断网时回退到无参壳页
-      if (request.mode === 'navigate' || pathname === '/_dshx/m/') {
-        const fallback = await cache.match('/_dshx/m/index.html') || await cache.match('/_dshx/m/')
-        if (fallback) return fallback
-      }
-      throw new Error('Offline and no cached asset available')
+      return null
     }
+  }
+
+  event.respondWith((async () => {
+    const cache = await caches.open(SHELL_CACHE)
+    let cached = await cache.match(cacheKey)
+    if (!cached && isNavShell) {
+      cached =
+        (await cache.match('/_dshx/m/')) ||
+        (await cache.match('/_dshx/m/index.html')) ||
+        (await cache.match(cleanNavUrl))
+    }
+
+    if (cached) {
+      const bgUpdate = revalidate(cache)
+      if (typeof event.waitUntil === 'function') {
+        event.waitUntil(bgUpdate)
+      }
+      return cached
+    }
+
+    const networkRes = await revalidate(cache)
+    if (networkRes) return networkRes
+    throw new Error('Offline and no cached asset available')
   })())
 })

@@ -75,7 +75,9 @@ export class BrowserTabs {
 
   /** 系统深浅色在运行中变了：由外壳的 nativeTheme 'updated' 事件调用。 */
   systemThemeChanged() {
+    const prev = this.dark
     this.syncPlaceholder(false)
+    if (this.dark !== prev) this.resampleSelected()
   }
 
   /** 只动正显示停止页的标签（loaded 为空）：运行中的实例页面有自己的配色，重载会丢掉内容。 */
@@ -111,7 +113,14 @@ export class BrowserTabs {
     const geometry = JSON.stringify(bounds)
     if (geometry === this.geometry) return
     this.geometry = geometry
-    for (const tab of [...this.tabs, ...this.retired]) tab.view.setBounds(bounds)
+    // 窗口拖拉缩放时只立刻重排当前可见页；隐藏标签页留到 present() 显示前再补齐，
+    // 避免多个后台 Chromium 视图同时触发布局重排。
+    for (const tab of [...this.tabs, ...this.retired]) {
+      if (tab.visible === true) {
+        tab.view.setBounds(bounds)
+        tab.appliedGeometry = geometry
+      }
+    }
   }
 
   present(serial) {
@@ -123,6 +132,16 @@ export class BrowserTabs {
     const tab = this.tabs.find((item) => item.target.id === shown)
     // 先显示新页面，后隐藏旧页面；两者之间始终有完整内容，不露出管理页底层。
     if (tab && !tab.visible) {
+      // 隐藏期间窗口若发生缩放，在显示前补一次 setBounds，避免切过来时闪一下旧尺寸。
+      if (this.geometry && tab.appliedGeometry !== this.geometry) {
+        const bounds = this.tabBounds()
+        if (bounds) {
+          const geometry = JSON.stringify(bounds)
+          this.geometry = geometry
+          tab.view.setBounds(bounds)
+          tab.appliedGeometry = geometry
+        }
+      }
       tab.view.setVisible(true)
       tab.visible = true
     }
@@ -154,8 +173,11 @@ export class BrowserTabs {
    * 页面能画的层不一定是 body，所以从那个点沿父链找第一个不透明的背景色；
    * 拿不到（页面没就绪、纯透明、被关掉）就留空串，管理页那边退回自己的主题色。
    */
-  async sampleSurface(tab) {
+  async sampleSurface(tab, { force = false } = {}) {
+    // 已经采过底色且宿主深浅色未变时直接复用缓存，避免反复切换标签触发跨进程 executeJavaScript。
+    if (!force && tab.surface && tab.surfaceDark === this.dark) return
     const epoch = tab.epoch
+    const dark = this.dark
     const contents = tab.view.webContents
     if (!contents || contents.isDestroyed()) return
     try {
@@ -179,6 +201,8 @@ export class BrowserTabs {
       const surface = typeof color === 'string' ? color.trim().slice(0, 40) : ''
       // 异步采色返回时视图可能已经迁到另一窗口，旧容器不能再改它的呈现状态。
       if (!this.tabs.includes(tab) || tab.epoch !== epoch) return
+      // 记住本次采色对应的深浅色（即使页面固定配色、色值本身没变，也能命中后续切换缓存）。
+      tab.surfaceDark = surface ? dark : undefined
       // 标签上的字也跟着底色走：底色亮用深字、暗用浅字（按亮度取，不看主题 —— 底色是下面那块页面给的）。
       const ink = surfaceInk(surface)
       if (surface === tab.surface && ink === tab.ink) return
@@ -192,23 +216,30 @@ export class BrowserTabs {
   /** 重采当前选中标签的底色（页面配色变了、或者主题切了）。 */
   resampleSelected() {
     const tab = this.tabs.find((item) => item.target.id === this.selected)
-    if (tab) void this.sampleSurface(tab)
+    if (tab) void this.sampleSurface(tab, { force: true })
   }
 
   /** 页面加载完再采一次（present 那次可能采到加载屏的颜色）；只关心正选中的那张。 */
   resample(id) {
     const tab = this.tabs.find((item) => item.target.id === id)
-    if (!tab || tab.target.id !== this.selected) return
+    if (!tab) return
+    // 无论前台还是后台，页面重新加载完后旧采色缓存都作废；后台页等下次切回时再采。
+    tab.surfaceDark = undefined
+    if (tab.target.id !== this.selected) return
     // 首屏画出来再采：did-stop-loading 之后应用还会补一帧布局/主题。
-    setTimeout(() => { if (this.tabs.includes(tab) && tab.target.id === this.selected) void this.sampleSurface(tab) }, 300)
+    setTimeout(() => { if (this.tabs.includes(tab) && tab.target.id === this.selected) void this.sampleSurface(tab, { force: true }) }, 300)
   }
 
   attach(tab, { index = this.tabs.length, activate = true, selected, rollback = false } = {}) {
     // 宿主窗口没了就挂不上去；明确报错，别把 null 传给原生 setBounds。
     if (!this.alive) throw new Error('管理页窗口已销毁')
+    const bounds = this.tabBounds()
+    const geometry = JSON.stringify(bounds)
     tab.view.setVisible(false)
     tab.visible = false
-    tab.view.setBounds(this.tabBounds())
+    tab.view.setBounds(bounds)
+    tab.appliedGeometry = geometry
+    if (!this.geometry) this.geometry = geometry
     this.window.contentView.addChildView(tab.view)
     this.tabs.splice(index, 0, tab)
     if (rollback) this.selected = selected
@@ -222,6 +253,8 @@ export class BrowserTabs {
     if (!this.window.isDestroyed()) this.window.contentView.removeChildView(tab.view)
     tab.view.setVisible(false)
     tab.visible = false
+    tab.appliedGeometry = ''
+    tab.surfaceDark = undefined
     if (index >= 0) this.tabs.splice(index, 1)
     this.retired = this.retired.filter((item) => item !== tab)
     if (index >= 0 && this.selected === tab.target.id) this.selected = this.tabs[Math.max(0, index - 1)]?.target.id ?? ''

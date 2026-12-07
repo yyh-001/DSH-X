@@ -4,13 +4,18 @@ import android.Manifest;
 import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.net.Uri;
 import android.os.Build;
 import android.os.PowerManager;
 import android.provider.Settings;
 import androidx.activity.result.ActivityResult;
+import androidx.annotation.Nullable;
 import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
 import com.getcapacitor.JSArray;
@@ -28,12 +33,14 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import org.json.JSONArray;
 
 @CapacitorPlugin(
     name = "DshxNative",
@@ -44,8 +51,20 @@ import java.util.concurrent.Executors;
 )
 public class DshxNativePlugin extends Plugin {
     private static final String UPDATE_APK_FILENAME = "dsh-x-update.apk";
+    private static final String STATE_PREFS_NAME = "dshx_mobile_state";
+    private static final String NOTICE_SYNC_PREFS_NAME = "dshx_notice_sync";
+    private static final int MAX_HOSTS_JSON_BYTES = 64 * 1024;
+    private static final int MAX_SNAPSHOT_JSON_BYTES = 256 * 1024;
+    private static final int MAX_APPEARANCE_JSON_CHARS = 2048;
+    private static final int MAX_STATE_ID_CHARS = 256;
     private final ExecutorService updateExecutor = Executors.newSingleThreadExecutor();
+    private final ExecutorService prewarmExecutor = Executors.newSingleThreadExecutor();
     private final Object launchTargetLock = new Object();
+    private final Object networkStateLock = new Object();
+    private ConnectivityManager connectivityManager;
+    private ConnectivityManager.NetworkCallback networkCallback;
+    private Boolean lastOnline;
+    private String lastTransport;
     private JSObject pendingLaunchTarget;
     private Intent lastCapturedIntent;
     private SecureTokenStore tokenStore;
@@ -54,10 +73,7 @@ public class DshxNativePlugin extends Plugin {
     public void load() {
         tokenStore = new SecureTokenStore(getContext());
         NoticeSyncService.ensureChannels(getContext());
-        // 进程被系统回收后重进 App：悬浮球开关还开着就把它重新拉起来。
-        if (FloatingWindowService.isEnabled(getContext()) && FloatingWindowService.canDrawOverlays(getContext())) {
-            FloatingWindowService.start(getContext());
-        }
+        registerNetworkCallbackSafe();
         // 冷启动时显式捕获启动 Intent，不依赖 BridgeActivity 内部是否顺带回调 onNewIntent。
         Activity activity = getActivity();
         if (activity != null) {
@@ -73,8 +89,136 @@ public class DshxNativePlugin extends Plugin {
 
     @Override
     protected void handleOnDestroy() {
+        unregisterNetworkCallbackSafe();
         updateExecutor.shutdownNow();
+        prewarmExecutor.shutdownNow();
         super.handleOnDestroy();
+    }
+
+    private void registerNetworkCallbackSafe() {
+        if (networkCallback != null || Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
+            return;
+        }
+        Context ctx = getContext();
+        if (ctx == null) {
+            return;
+        }
+        if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_NETWORK_STATE)
+            != PackageManager.PERMISSION_GRANTED) {
+            return;
+        }
+        try {
+            ConnectivityManager cm = (ConnectivityManager) ctx.getApplicationContext()
+                .getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) {
+                return;
+            }
+            Network initialNet = cm.getActiveNetwork();
+            NetworkCapabilities initialCaps = initialNet != null ? cm.getNetworkCapabilities(initialNet) : null;
+            boolean initialOnline = isCapabilitiesOnline(initialCaps);
+            String initialTransport = resolveTransport(initialOnline, initialCaps);
+            synchronized (networkStateLock) {
+                lastOnline = initialOnline;
+                lastTransport = initialTransport;
+            }
+
+            ConnectivityManager.NetworkCallback cb = new ConnectivityManager.NetworkCallback() {
+                @Override
+                public void onAvailable(Network network) {
+                    NetworkCapabilities caps = null;
+                    try {
+                        caps = cm.getNetworkCapabilities(network);
+                    } catch (RuntimeException ignored) {
+                    }
+                    boolean online = caps == null || isCapabilitiesOnline(caps);
+                    String transport = resolveTransport(online, caps);
+                    emitNetworkChangeIfNeeded(online, transport);
+                }
+
+                @Override
+                public void onCapabilitiesChanged(Network network, NetworkCapabilities networkCapabilities) {
+                    boolean online = isCapabilitiesOnline(networkCapabilities);
+                    String transport = resolveTransport(online, networkCapabilities);
+                    emitNetworkChangeIfNeeded(online, transport);
+                }
+
+                @Override
+                public void onLost(Network network) {
+                    NetworkCapabilities activeCaps = null;
+                    try {
+                        Network active = cm.getActiveNetwork();
+                        if (active != null) {
+                            activeCaps = cm.getNetworkCapabilities(active);
+                        }
+                    } catch (RuntimeException ignored) {
+                    }
+                    boolean online = isCapabilitiesOnline(activeCaps);
+                    String transport = resolveTransport(online, activeCaps);
+                    emitNetworkChangeIfNeeded(online, transport);
+                }
+            };
+            cm.registerDefaultNetworkCallback(cb);
+            connectivityManager = cm;
+            networkCallback = cb;
+        } catch (RuntimeException ignored) {
+            connectivityManager = null;
+            networkCallback = null;
+        }
+    }
+
+    private void unregisterNetworkCallbackSafe() {
+        if (connectivityManager != null && networkCallback != null) {
+            try {
+                connectivityManager.unregisterNetworkCallback(networkCallback);
+            } catch (Exception ignored) {
+            }
+        }
+        connectivityManager = null;
+        networkCallback = null;
+    }
+
+    private static boolean isCapabilitiesOnline(@Nullable NetworkCapabilities caps) {
+        return caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
+    }
+
+    private static String resolveTransport(boolean online, @Nullable NetworkCapabilities caps) {
+        if (!online) {
+            return "none";
+        }
+        if (caps == null) {
+            return "other";
+        }
+        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+            return "vpn";
+        }
+        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+            return "wifi";
+        }
+        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) {
+            return "cellular";
+        }
+        return "other";
+    }
+
+    private void emitNetworkChangeIfNeeded(boolean online, String transport) {
+        boolean changed;
+        synchronized (networkStateLock) {
+            changed = lastOnline == null
+                || lastOnline != online
+                || !transport.equals(lastTransport);
+            if (!changed) {
+                return;
+            }
+            lastOnline = online;
+            lastTransport = transport;
+        }
+        if (online) {
+            NoticeSyncService.notifyNetworkRestored();
+        }
+        JSObject payload = new JSObject();
+        payload.put("online", online);
+        payload.put("transport", transport);
+        notifyListeners("networkChanged", payload);
     }
 
     /**
@@ -153,6 +297,52 @@ public class DshxNativePlugin extends Plugin {
         JSObject ret = new JSObject();
         ret.put("ok", true);
         call.resolve(ret);
+    }
+
+    /** 提前在后台为目标主机预热 WebView HttpOnly 会话 Cookie，降低打开实例时的首屏等待。 */
+    @PluginMethod
+    public void prewarmSession(PluginCall call) {
+        String origin = safeTrim(call.getString("origin", ""));
+        String token = safeTrim(call.getString("token", ""));
+        String lowerOrigin = origin.toLowerCase(Locale.ROOT);
+        if (origin.isEmpty() || token.isEmpty()
+            || (!lowerOrigin.startsWith("http://") && !lowerOrigin.startsWith("https://"))) {
+            JSObject ret = new JSObject();
+            ret.put("ok", false);
+            ret.put("cached", false);
+            call.resolve(ret);
+            return;
+        }
+        Context ctx = getContext();
+        if (ctx == null) {
+            JSObject ret = new JSObject();
+            ret.put("ok", false);
+            ret.put("cached", false);
+            call.resolve(ret);
+            return;
+        }
+        Context appContext = ctx.getApplicationContext();
+        try {
+            prewarmExecutor.execute(() -> {
+                if (DshWebViewActivity.isSessionFreshlyWarm(origin, token)) {
+                    JSObject ret = new JSObject();
+                    ret.put("ok", true);
+                    ret.put("cached", true);
+                    call.resolve(ret);
+                    return;
+                }
+                boolean ok = DshWebViewActivity.prewarmSessionSync(appContext, origin, token);
+                JSObject ret = new JSObject();
+                ret.put("ok", ok);
+                ret.put("cached", false);
+                call.resolve(ret);
+            });
+        } catch (Exception ex) {
+            JSObject ret = new JSObject();
+            ret.put("ok", false);
+            ret.put("cached", false);
+            call.resolve(ret);
+        }
     }
 
     private static String safeTrim(String value) {
@@ -384,7 +574,7 @@ public class DshxNativePlugin extends Plugin {
             return;
         }
         try {
-            tokenStore.saveToken(hostId, token);
+            ensureTokenStore().saveToken(hostId, token);
             call.resolve();
         } catch (Exception ex) {
             call.reject("Failed to store token securely: " + ex.getMessage(), ex);
@@ -395,15 +585,160 @@ public class DshxNativePlugin extends Plugin {
     public void getHostToken(PluginCall call) {
         String hostId = call.getString("hostId", "");
         JSObject ret = new JSObject();
-        ret.put("token", tokenStore.getToken(hostId));
+        ret.put("token", ensureTokenStore().getToken(hostId));
         call.resolve(ret);
     }
 
     @PluginMethod
     public void deleteHostToken(PluginCall call) {
         String hostId = call.getString("hostId", "");
-        tokenStore.deleteToken(hostId);
+        ensureTokenStore().deleteToken(hostId);
         call.resolve();
+    }
+
+    private synchronized SecureTokenStore ensureTokenStore() {
+        if (tokenStore == null) {
+            tokenStore = new SecureTokenStore(getContext());
+        }
+        return tokenStore;
+    }
+
+    private SharedPreferences appStatePrefs() {
+        return getContext().getApplicationContext().getSharedPreferences(STATE_PREFS_NAME, Context.MODE_PRIVATE);
+    }
+
+    private static void applyStateField(
+        SharedPreferences.Editor editor,
+        JSObject data,
+        PluginCall call,
+        String key,
+        int maxLimit,
+        boolean isJsonField
+    ) {
+        if (data == null || !data.has(key)) {
+            return;
+        }
+        String raw = call.getString(key, "");
+        String val = raw != null ? raw.trim() : "";
+        if (val.isEmpty()) {
+            editor.remove(key);
+            return;
+        }
+        if (isJsonField) {
+            if (val.getBytes(StandardCharsets.UTF_8).length > maxLimit) {
+                return;
+            }
+            editor.putString(key, val);
+            return;
+        }
+        if (val.length() > maxLimit) {
+            val = val.substring(0, maxLimit);
+        }
+        editor.putString(key, val);
+    }
+
+    /**
+     * 将前端主机清单与展示快照等非凭证状态同步镜像到原生私有 SharedPreferences，
+     * 防止 WebView 升级或 ROM 清理 localStorage 后丢失主机配置并被迫重新扫码。
+     */
+    @PluginMethod
+    public void saveAppState(PluginCall call) {
+        JSObject data = call.getData();
+        SharedPreferences.Editor editor = appStatePrefs().edit();
+        applyStateField(editor, data, call, "hostsJson", MAX_HOSTS_JSON_BYTES, true);
+        applyStateField(editor, data, call, "activeHostId", MAX_STATE_ID_CHARS, false);
+        applyStateField(editor, data, call, "deviceKey", MAX_STATE_ID_CHARS, false);
+        applyStateField(editor, data, call, "snapshotJson", MAX_SNAPSHOT_JSON_BYTES, true);
+        applyStateField(editor, data, call, "appearanceJson", MAX_APPEARANCE_JSON_CHARS, true);
+        boolean committed = editor.commit();
+        if (committed && data != null && data.has("appearanceJson")) {
+            Activity activity = getActivity();
+            if (activity instanceof MainActivity && !activity.isFinishing() && !activity.isDestroyed()) {
+                activity.runOnUiThread(() -> {
+                    if (!activity.isFinishing() && !activity.isDestroyed()) {
+                        ((MainActivity) activity).applyLaunchWindowColors();
+                    }
+                });
+            }
+        }
+        JSObject ret = new JSObject();
+        ret.put("ok", committed);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void loadAppState(PluginCall call) {
+        SharedPreferences statePrefs = appStatePrefs();
+        String hostsJson = statePrefs.getString("hostsJson", "");
+        String activeHostId = statePrefs.getString("activeHostId", "");
+        String deviceKey = statePrefs.getString("deviceKey", "");
+        String snapshotJson = statePrefs.getString("snapshotJson", "");
+        String appearanceJson = statePrefs.getString("appearanceJson", "");
+
+        if (hostsJson == null) hostsJson = "";
+        if (activeHostId == null) activeHostId = "";
+        if (deviceKey == null) deviceKey = "";
+        if (snapshotJson == null) snapshotJson = "";
+        if (appearanceJson == null) appearanceJson = "";
+
+        SecureTokenStore store = ensureTokenStore();
+        JSArray storedTokenHostIds = new JSArray();
+        for (String hostId : store.listHostIds()) {
+            if (hostId != null && !hostId.isEmpty()) {
+                storedTokenHostIds.put(hostId);
+            }
+        }
+
+        JSObject fallbackHost = hostsJson.trim().isEmpty() ? buildNoticeFallbackHost(store) : null;
+
+        JSObject ret = new JSObject();
+        ret.put("hostsJson", hostsJson);
+        ret.put("activeHostId", activeHostId);
+        ret.put("deviceKey", deviceKey);
+        ret.put("snapshotJson", snapshotJson);
+        ret.put("appearanceJson", appearanceJson);
+        ret.put("fallbackHost", fallbackHost != null ? fallbackHost : JSObject.NULL);
+        ret.put("storedTokenHostIds", storedTokenHostIds);
+        call.resolve(ret);
+    }
+
+    /**
+     * 当 dshx_mobile_state 尚未写入主机列表时，回退读取 NoticeSyncService 的 dshx_notice_sync 配置；
+     * 仅在 hostId、有效地址与加密密钥库中对应的 Bearer Token 同时存在时返回恢复候选项。
+     */
+    private JSObject buildNoticeFallbackHost(SecureTokenStore store) {
+        SharedPreferences noticePrefs = getContext()
+            .getApplicationContext()
+            .getSharedPreferences(NOTICE_SYNC_PREFS_NAME, Context.MODE_PRIVATE);
+        String hostId = safeTrim(noticePrefs.getString("hostId", ""));
+        if (hostId.isEmpty()) {
+            return null;
+        }
+        String rawOrigins = noticePrefs.getString("origins", "[]");
+        JSArray origins = new JSArray();
+        try {
+            JSONArray parsed = new JSONArray(rawOrigins != null ? rawOrigins : "[]");
+            for (int i = 0; i < parsed.length(); i++) {
+                String url = safeTrim(parsed.optString(i, ""));
+                if (url.startsWith("http://") || url.startsWith("https://")) {
+                    origins.put(url);
+                }
+            }
+        } catch (Exception ignored) {
+            return null;
+        }
+        if (origins.length() == 0) {
+            return null;
+        }
+        if (store.getToken(hostId).isEmpty()) {
+            return null;
+        }
+        String hostName = safeTrim(noticePrefs.getString("hostName", ""));
+        JSObject fallback = new JSObject();
+        fallback.put("hostId", hostId);
+        fallback.put("hostName", hostName);
+        fallback.put("origins", origins);
+        return fallback;
     }
 
     @PluginMethod
@@ -457,6 +792,10 @@ public class DshxNativePlugin extends Plugin {
         String hostName = call.getString("hostName", "");
         String instanceTitle = call.getString("instanceTitle", "");
         Boolean darkTheme = call.getBoolean("darkTheme");
+        String themePreset = safeTrim(call.getString("themePreset", ""));
+        String bgColor = safeTrim(call.getString("bgColor", ""));
+        String barBgColor = safeTrim(call.getString("barBgColor", ""));
+        String accentColor = safeTrim(call.getString("accentColor", ""));
         if (origin == null || origin.isEmpty() || instanceKey == null || instanceKey.isEmpty() || token == null || token.isEmpty()) {
             call.reject("Missing origin, instanceKey, or token");
             return;
@@ -470,6 +809,18 @@ public class DshxNativePlugin extends Plugin {
         intent.putExtra(DshWebViewActivity.EXTRA_TITLE, instanceTitle != null ? instanceTitle : "");
         if (darkTheme != null) {
             intent.putExtra(DshWebViewActivity.EXTRA_DARK_THEME, darkTheme);
+        }
+        if (!themePreset.isEmpty()) {
+            intent.putExtra(DshWebViewActivity.EXTRA_THEME_PRESET, themePreset);
+        }
+        if (!bgColor.isEmpty()) {
+            intent.putExtra(DshWebViewActivity.EXTRA_BG_COLOR, bgColor);
+        }
+        if (!barBgColor.isEmpty()) {
+            intent.putExtra(DshWebViewActivity.EXTRA_BAR_COLOR, barBgColor);
+        }
+        if (!accentColor.isEmpty()) {
+            intent.putExtra(DshWebViewActivity.EXTRA_ACCENT_COLOR, accentColor);
         }
         startActivityForResult(call, intent, "handleWebViewClosed");
     }
@@ -548,67 +899,6 @@ public class DshxNativePlugin extends Plugin {
         } catch (Exception ex) {
             return false;
         }
-    }
-
-    /** 系统悬浮窗状态：默认关闭；只有授予「显示在其他应用上层」后才能真正显示。 */
-    @PluginMethod
-    public void getFloatingWindowState(PluginCall call) {
-        boolean granted = FloatingWindowService.canDrawOverlays(getContext());
-        JSObject ret = new JSObject();
-        ret.put("granted", granted);
-        ret.put("enabled", granted && FloatingWindowService.isEnabled(getContext()));
-        call.resolve(ret);
-    }
-
-    /** 拉起系统「显示在其他应用上层」授权页；部分 ROM 需要用户手动在列表里勾选。 */
-    @PluginMethod
-    public void requestOverlayPermission(PluginCall call) {
-        boolean granted = FloatingWindowService.canDrawOverlays(getContext());
-        boolean requested = false;
-        if (!granted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            try {
-                Intent intent = new Intent(
-                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                    Uri.parse("package:" + getContext().getPackageName())
-                );
-                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                getContext().startActivity(intent);
-                requested = true;
-            } catch (Exception ignored) {
-            }
-        }
-        JSObject ret = new JSObject();
-        ret.put("requested", requested);
-        ret.put("granted", granted);
-        call.resolve(ret);
-    }
-
-    @PluginMethod
-    public void setFloatingWindowEnabled(PluginCall call) {
-        boolean enabled = Boolean.TRUE.equals(call.getBoolean("enabled", false));
-        boolean granted = FloatingWindowService.canDrawOverlays(getContext());
-        JSObject ret = new JSObject();
-        if (enabled && !granted) {
-            ret.put("enabled", false);
-            ret.put("granted", false);
-            call.resolve(ret);
-            return;
-        }
-        boolean started = false;
-        if (enabled) {
-            FloatingWindowService.setEnabled(getContext(), true);
-            started = FloatingWindowService.start(getContext());
-            if (!started) {
-                // 起不来就回滚开关，避免设置页显示「开」但实际没有小球。
-                FloatingWindowService.setEnabled(getContext(), false);
-            }
-        } else {
-            FloatingWindowService.setEnabled(getContext(), false);
-            FloatingWindowService.stop(getContext());
-        }
-        ret.put("enabled", started);
-        ret.put("granted", granted);
-        call.resolve(ret);
     }
 
     @PluginMethod

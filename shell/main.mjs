@@ -286,7 +286,7 @@ function syncComputerUseShortcut() {
   }
 }
 
-/** settings.json 变了才重读：轮询每 1.5s 跑一次，不能每次都解析一遍文件。 */
+/** settings.json 变了才重读：mtime 没变直接跳过，避免无谓读盘解析。 */
 function refreshPrefs() {
   let stamp
   try { stamp = statSync(PREFS_FILE).mtimeMs } catch { return }
@@ -302,6 +302,9 @@ function refreshPrefs() {
     syncComputerUseShortcut()
   }
   if (changed.includes('autoUpdate') && prefs.autoUpdate) void autoUpdate.tick()
+  if (changed.includes('reduceMotion')) {
+    for (const host of tabHosts()) host.render(false)
+  }
 }
 
 /** GET /api/desktop 里外壳负责的那部分：主题、版本和电脑操作状态。 */
@@ -462,7 +465,12 @@ async function start() {
     openTab: (target) => openInternalTab(target),
     openWindow: (url) => openDshWindow(url),
     presentInstance: (target, options) => instanceViews.presentInstance(target, options),
-    onStateChanged: () => applyState(parseTrayState(server.trayStateText())),
+    onStateChanged: () => {
+      // 同进程核心已放宽定时轮询为兜底周期；状态变更时顺带按 mtime 刷新外壳开关，
+      // 让设置页的改写（防休眠、电脑操作、减少动效等）立刻生效。
+      refreshPrefs()
+      applyState(parseTrayState(server.trayStateText()))
+    },
     exit: (code) => exitApp(code),
     // 核心更新后重启：AppImage 重启 APPIMAGE 本身，其他平台用 app.relaunch()
     relaunch: relaunchApp,
@@ -495,14 +503,15 @@ async function start() {
     },
   })
 
+  // 核心和宿主桥已就绪：先建主窗发起页面加载，让 Chromium 渲染进程启动与下面同步的外壳初始化并行。
+  // 不提前到 startServer() 之前，避免 EALREADY / 启动失败 / 恢复分支多建或误显空白窗口。
+  createMainWindow()
   // 启动时也查一次外壳更新（不阻塞窗口）；页面从 /api/self 的 shell 状态和 SSE 拿结果
   void updater.check()
   syncKeepAwake()
   syncComputerUseShortcut()
   // 自动更新（核心 npm 层）：文件顶部没有实例时会立刻检查/安装；之后每分钟看一眼
   autoUpdate.start()
-
-  createMainWindow()
   trayController.createTray()
   void trayController.startPolling()
 }
@@ -545,6 +554,7 @@ function createMainWindow() {
   window.on('resize', () => tabs?.layout())
   window.on('focus', () => { if (tabs) tabs.focusOrder = ++windowFocusSerial; syncTabDetachMenu() })
   window.on('blur', syncTabDetachMenu)
+  bindWindowBackgroundThrottling(window, () => tabs)
   // 窗口被系统销毁、而不是「关闭到托盘」：Windows 休眠唤醒后见过（#117）。
   // 这里只清引用，托盘 / 二次启动再叫窗口时由 showManager 重建；
   // 已销毁的原生对象连 getter 都会抛，绝不能让主进程带着它继续跑。
@@ -783,9 +793,39 @@ function startTabDrag(host, id, deferred = false, grab, initialPoint) {
   if (!deferred) update(initialPoint)
 }
 
+/** 对指定 WebContents 强制启用 Chromium 后台节流（隐藏/遮挡时降频定时器与 rAF，前台仍满速运行）。 */
+function enforceBackgroundThrottling(contents) {
+  if (!contents || contents.isDestroyed?.()) return
+  contents.setBackgroundThrottling?.(true)
+}
+
+/** 窗口隐藏到托盘、最小化或重新显示时，确保宿主页面与其附属标签页视图保持严格后台节流策略。 */
+function bindWindowBackgroundThrottling(window, getHost) {
+  const apply = () => {
+    if (!window || window.isDestroyed?.()) return
+    enforceBackgroundThrottling(window.webContents)
+    const host = getHost?.()
+    if (!host) return
+    for (const tab of [...(host.tabs || []), ...(host.retired || [])]) {
+      enforceBackgroundThrottling(tab?.view?.webContents)
+    }
+  }
+  window.on('hide', apply)
+  window.on('minimize', apply)
+  window.on('show', apply)
+  window.on('restore', apply)
+}
+
 /** 管理页的预加载；实例占位页的窄化桥由 remotePreferences 那份预加载提供。 */
 function managerPreferences() {
-  return { preload: PRELOAD, sandbox: true, contextIsolation: true, nodeIntegration: false, spellcheck: false }
+  return {
+    preload: PRELOAD,
+    sandbox: true,
+    contextIsolation: true,
+    nodeIntegration: false,
+    spellcheck: false,
+    backgroundThrottling: true,
+  }
 }
 
 /**
@@ -813,6 +853,7 @@ function remotePreferences(target = null) {
     sandbox: true,
     contextIsolation: true,
     nodeIntegration: false,
+    backgroundThrottling: true,
     webviewTag: true,
     ...(wslDistro === null ? {} : { additionalArguments: [`--dsh-x-wsl=${wslDistro}`] }),
   }
@@ -1045,6 +1086,7 @@ function createDshWindow(bounds) {
   host.preferences(true, state.lang, state.theme)
   window.on('focus', () => { host.focusOrder = ++windowFocusSerial; syncTabDetachMenu() })
   window.on('blur', syncTabDetachMenu)
+  bindWindowBackgroundThrottling(window, () => host)
   guardManager(window.webContents, () => host)
   const fallback = () => {
     if (window.isDestroyed() || host.chromeUrl.startsWith('data:')) return

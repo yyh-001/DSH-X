@@ -13,6 +13,7 @@
     uniform vec3 uMid;
     uniform vec3 uDeep;
     uniform vec3 uFoam;
+    uniform float uActiveRipples;
     uniform vec3 ripples[6];
     vec2 hash(vec2 p) {
       return fract(sin(vec2(dot(p,vec2(127.1,311.7)),dot(p,vec2(269.5,183.3))))*43758.5453);
@@ -36,15 +37,18 @@
       vec2 p=gl_FragCoord.xy/min(resolution.x,resolution.y);
       vec2 warped=p;
       float rings=0.;
-      for(int i=0;i<6;i++){
-        float age=time-ripples[i].z;
-        vec2 delta=p-ripples[i].xy;
-        float d=length(delta);
-        float radius=age*.12;
-        float envelope=exp(-pow((d-radius)*27.,2.))*max(0.,1.-age/3.5)*step(0.,age);
-        float wave=sin((d-radius)*100.);
-        warped+=delta/max(d,.001)*wave*envelope*.009;
-        rings+=wave*envelope*.055;
+      if(uActiveRipples>.5){
+        for(int i=0;i<6;i++){
+          float age=time-ripples[i].z;
+          if(age<0.||age>=3.5)continue;
+          vec2 delta=p-ripples[i].xy;
+          float d=length(delta);
+          float radius=age*.12;
+          float envelope=exp(-pow((d-radius)*27.,2.))*(1.-age/3.5);
+          float wave=sin((d-radius)*100.);
+          warped+=delta/max(d,.001)*wave*envelope*.009;
+          rings+=wave*envelope*.055;
+        }
       }
       vec2 q=warped*4.3;
       q+=vec2(sin(p.y*5.+time*.17),cos(p.x*4.-time*.13))*.34;
@@ -92,7 +96,7 @@
   const buffer=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,buffer);
   gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1,-1,1,1,-1,1,1]),gl.STATIC_DRAW);
   const position=gl.getAttribLocation(program,'position');gl.enableVertexAttribArray(position);gl.vertexAttribPointer(position,2,gl.FLOAT,false,0,0);
-  const uniforms=Object.fromEntries(['resolution','time','night','uTop','uMid','uDeep','uFoam','ripples[0]'].map(n=>[n,gl.getUniformLocation(program,n)]));
+  const uniforms=Object.fromEntries(['resolution','time','night','uTop','uMid','uDeep','uFoam','uActiveRipples','ripples[0]'].map(n=>[n,gl.getUniformLocation(program,n)]));
   const ripples=new Float32Array(18);for(let i=0;i<6;i++)ripples[i*3+2]=-20;
   const shared=globalThis.launcherMotion;
   const reduced=shared?null:matchMedia('(prefers-reduced-motion: reduce)');
@@ -128,11 +132,19 @@
     palette.deep = read('--water-deep', dark ? [0.04, 0.07, 0.14] : [0.68, 0.80, 0.91]);
     palette.foam = read('--water-foam', dark ? [0.55, 0.74, 1.0] : [0.95, 0.98, 1.0]);
   }
+  const isSubpageOpen=()=>Boolean(document.body?.classList?.contains('subpage-open'));
   const active=()=>!lost&&!document.hidden
     &&(shared?.reduced?!shared.reduced():(!reduced.matches&&!document.documentElement.classList.contains('reduce-motion')&&document.documentElement.dataset.reduceMotion!=='true'))
     &&!document.documentElement.classList.contains('launcher-idle')
-    &&!document.documentElement.classList.contains('background-hidden')&&!document.documentElement.classList.contains('internal-dsh-active');
+    &&!document.documentElement.classList.contains('background-hidden')
+    &&!document.documentElement.classList.contains('internal-dsh-active')
+    &&!isSubpageOpen();
   function draw(){
+    let activeRipples=0;
+    for(let i=0;i<6;i++){
+      const age=time-ripples[i*3+2];
+      if(age>=0&&age<3.5)activeRipples+=1;
+    }
     gl.uniform2f(uniforms.resolution,canvas.width,canvas.height);
     gl.uniform1f(uniforms.time,time);
     gl.uniform1f(uniforms.night,document.documentElement.dataset.colorScheme==='dark'?1:0);
@@ -140,13 +152,18 @@
     gl.uniform3fv(uniforms.uMid,palette.mid);
     gl.uniform3fv(uniforms.uDeep,palette.deep);
     gl.uniform3fv(uniforms.uFoam,palette.foam);
-    gl.uniform3fv(uniforms['ripples[0]'],ripples);
+    gl.uniform1f(uniforms.uActiveRipples,activeRipples);
+    if(activeRipples>0)gl.uniform3fv(uniforms['ripples[0]'],ripples);
     gl.drawArrays(gl.TRIANGLES,0,6);
   }
-  function resize(){
-    const scale=Math.min(1,850/Math.max(innerWidth,innerHeight));
+  function sizeCanvas(){
+    const scale=Math.min(1,560/Math.max(innerWidth,innerHeight));
     canvas.width=Math.max(1,Math.round(innerWidth*scale));canvas.height=Math.max(1,Math.round(innerHeight*scale));
-    gl.viewport(0,0,canvas.width,canvas.height);if(!lost)draw();
+    gl.viewport(0,0,canvas.width,canvas.height);
+  }
+  function resize(){
+    sizeCanvas();
+    if(!lost&&!document.hidden&&!isSubpageOpen())draw();
   }
   function tick(now){
     if(!active()){frame=0;return;}
@@ -157,26 +174,43 @@
   function sync(){
     readPalette();
     cancelAnimationFrame(frame);frame=0;last=0;
-    if(!lost)draw();
+    if(!lost&&!document.hidden&&!isSubpageOpen())draw();
     if(active())frame=requestAnimationFrame(tick);
   }
   const onPointerDown = e => {
-    if(!active()||e.button!==0||time-lastRipple<.08||e.target.closest('button,a,input,select,textarea,.card,nav'))return;
+    if(!active()||e.button!==0||time-lastRipple<.08||e.target?.closest?.('button,a,input,select,textarea,.card,nav'))return;
     const size=Math.min(innerWidth,innerHeight);
     ripples[slot*3]=e.clientX/size;ripples[slot*3+1]=(innerHeight-e.clientY)/size;ripples[slot*3+2]=time;
     slot=(slot+1)%6;lastRipple=time;
   };
+  let lastSubpage=isSubpageOpen();
+  const onBodyMutation=()=>{
+    const nextSubpage=isSubpageOpen();
+    if(nextSubpage===lastSubpage)return;
+    lastSubpage=nextSubpage;
+    sync();
+  };
   window.addEventListener('pointerdown',onPointerDown,{passive:true});
   const obs = new MutationObserver(sync);
   obs.observe(document.documentElement,{attributes:true,attributeFilter:['class','data-color-scheme','data-theme','data-theme-preset']});
-  document.addEventListener('visibilitychange',sync);if(shared?.onReduceChange)shared.onReduceChange(sync);else reduced.addEventListener('change',sync);
+  const bodyObs = document.body ? new MutationObserver(onBodyMutation) : null;
+  bodyObs?.observe(document.body,{attributes:true,attributeFilter:['class']});
+  document.addEventListener('visibilitychange',sync);
+  let unsubReduce = null;
+  if(shared?.onReduceChange) unsubReduce = shared.onReduceChange(sync);
+  else if(reduced?.addEventListener) {
+    reduced.addEventListener('change',sync);
+    unsubReduce = () => reduced.removeEventListener?.('change',sync);
+  }
   window.addEventListener('resize',resize);
   canvas.addEventListener('webglcontextlost',()=>{
     lost=true;canvas.hidden=true;sync();
     obs.disconnect();
+    bodyObs?.disconnect();
+    unsubReduce?.();
     window.removeEventListener('pointerdown',onPointerDown);
     window.removeEventListener('resize',resize);
     document.removeEventListener('visibilitychange',sync);
   });
-  readPalette();resize();sync();
+  sizeCanvas();sync();
 })();

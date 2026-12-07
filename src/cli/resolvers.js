@@ -12,6 +12,125 @@ function normPath(value) {
   return String(value ?? '').trim().replace(/[\\/]+$/u, '').toLowerCase()
 }
 
+function samePathLoose(left, right) {
+  const a = normPath(left)
+  return Boolean(a) && a === normPath(right)
+}
+
+function pathBaseName(value) {
+  const trimmed = String(value ?? '').trim().replace(/[\\/]+$/u, '')
+  if (!trimmed) return ''
+  const parts = trimmed.split(/[\\/]/u).filter(Boolean)
+  return parts[parts.length - 1] || trimmed
+}
+
+function isSyntheticRemoteHomeKey(value) {
+  return /^(?:wsl|ssh):\/\//iu.test(String(value ?? '').trim())
+}
+
+function buildSshHomeKey(connectionId, remoteHome) {
+  const id = String(connectionId || '').trim()
+  if (!id) return ''
+  const home = String(remoteHome || '~/.dsh').trim() || '~/.dsh'
+  return `ssh://${id}/${encodeURIComponent(home)}`
+}
+
+function buildWslHomeKey(distro, remoteHome) {
+  const name = String(distro || '').trim()
+  if (!name) return ''
+  const home = String(remoteHome || '~/.dsh').trim() || '~/.dsh'
+  return `wsl://${encodeURIComponent(name)}/${encodeURIComponent(home)}`
+}
+
+/**
+ * 从 `/api/state` 快照构建精简数据目录列表（本机默认/已登记/启动项目录 + 远端启动项合成目录），
+ * 避免在 `status` 或 `resolveHome` 热路径触发全盘 `/api/sessions` 扫描。
+ */
+export function buildHomesFromState(state = {}) {
+  if (!state || typeof state !== 'object') return []
+  const defaultHome = typeof state.dshHome === 'string' ? state.dshHome.trim() : ''
+  const registeredLocal = Array.isArray(state.dshHomes) ? state.dshHomes : []
+  const namesObj = state.dshHomeNames && typeof state.dshHomeNames === 'object' ? state.dshHomeNames : {}
+  const nameEntries = Object.entries(namesObj)
+  const presets = Array.isArray(state.launchPresets) ? state.launchPresets : []
+  const connections = Array.isArray(state.connections) ? state.connections : []
+  const runningProcs = (Array.isArray(state.instances) ? state.instances : [])
+    .filter((proc) => proc && ['running', 'starting', 'stopping'].includes(proc.status))
+
+  const localPaths = []
+  const addLocal = (dir) => {
+    const text = typeof dir === 'string' ? dir.trim() : ''
+    if (!text || isSyntheticRemoteHomeKey(text)) return
+    if (!localPaths.some((existing) => samePathLoose(existing, text))) {
+      localPaths.push(text)
+    }
+  }
+
+  addLocal(defaultHome)
+  for (const dir of registeredLocal) addLocal(dir)
+  for (const preset of presets) {
+    if (preset && (preset.backend || 'local') === 'local') addLocal(preset.dshHome)
+  }
+  for (const proc of runningProcs) addLocal(proc.home)
+
+  const localHomes = localPaths.map((home) => {
+    const customName = nameEntries.find(([dir]) => samePathLoose(dir, home))?.[1] || ''
+    const isDefault = Boolean(defaultHome) && samePathLoose(home, defaultHome)
+    const label = String(customName || '').trim() || (isDefault ? '默认目录' : (pathBaseName(home) || home))
+    const running = runningProcs.some((proc) => samePathLoose(proc.home, home))
+    return {
+      home,
+      displayPath: home,
+      label,
+      deviceKind: 'local',
+      deviceName: '此电脑',
+      isDefault,
+      running,
+      sessionCount: null,
+      activeCount: null,
+      archivedCount: null,
+    }
+  })
+
+  const remoteByKey = new Map()
+  const defaultWslDistro = String(state?.wsl?.defaultDistro || '').trim()
+  const defaultWslHome = String(state?.wsl?.defaultHome || '~/.dsh').trim() || '~/.dsh'
+  for (const preset of presets) {
+    if (!preset || (preset.backend !== 'ssh' && preset.backend !== 'wsl')) continue
+    const kind = preset.backend
+    const conn = preset.connectionId
+      ? connections.find((c) => c.id === preset.connectionId) || null
+      : (kind === 'wsl' ? connections.find((c) => c.kind === 'wsl' && c.wslDistro === preset.wslDistro) || null : null)
+    const distro = kind === 'wsl' ? String(conn?.wslDistro || preset.wslDistro || defaultWslDistro).trim() : ''
+    const remoteHome = kind === 'ssh'
+      ? (String(preset.remoteHome || '~/.dsh').trim() || '~/.dsh')
+      : (String(preset.remoteHome || preset.wslHome || defaultWslHome).trim() || '~/.dsh')
+    const key = kind === 'ssh'
+      ? buildSshHomeKey(conn?.id || preset.connectionId, remoteHome)
+      : buildWslHomeKey(distro, remoteHome)
+    if (!key || remoteByKey.has(key)) continue
+    const deviceName = String(conn?.name || (kind === 'wsl' ? distro : (preset.connectionId || ''))).trim()
+    const suffix = remoteHome.split('/').filter(Boolean).pop() || remoteHome
+    const label = remoteHome === '~/.dsh' ? deviceName : `${deviceName} · ${suffix}`
+    const running = runningProcs.some((proc) => proc.home === key)
+    remoteByKey.set(key, {
+      home: key,
+      displayPath: remoteHome,
+      label,
+      deviceKind: kind,
+      deviceName,
+      connectionId: conn?.id || preset.connectionId || '',
+      isDefault: false,
+      running,
+      sessionCount: null,
+      activeCount: null,
+      archivedCount: null,
+    })
+  }
+
+  return [...localHomes, ...remoteByKey.values()]
+}
+
 function resolveFromList(items, query, {
   kind,
   idOf,
@@ -91,10 +210,15 @@ export async function resolveLaunch(client, target, { commandPrefix = 'dshx laun
   return { launch: matched, state }
 }
 
-export async function resolveInstance(client, target, { commandPrefix = 'dshx instance get', scoped = true } = {}) {
+export async function resolveInstance(client, target, {
+  commandPrefix = 'dshx instance get',
+  scoped = true,
+  includeIcons = false,
+} = {}) {
+  const options = includeIcons ? {} : { query: { icons: '0' } }
   const payload = scoped
-    ? await client.get('/api/environments')
-    : await client.rawRequest('GET', '/api/environments')
+    ? await client.get('/api/environments', options)
+    : await client.rawRequest('GET', '/api/environments', options)
   const envs = Array.isArray(payload?.environments) ? payload.environments : []
   const matched = resolveFromList(envs, target, {
     kind: 'instance',
@@ -133,17 +257,24 @@ export async function resolveDevice(client, target, { commandPrefix = 'dshx remo
   })
 }
 
-export async function resolveHome(client, target, { allowRaw = false } = {}) {
-  const raw = String(target || '').trim()
-  if (!raw) throw notFoundError('Missing data home target.')
-  const data = await client.rawRequest('GET', '/api/sessions').catch(() => null)
-  const homes = Array.isArray(data?.homes) ? data.homes : []
+function matchHomeFromList(homes, raw) {
+  if (!Array.isArray(homes) || homes.length === 0) return null
   const needle = normPath(raw)
+  const rawNorm = norm(raw)
 
   const exactPath = homes.filter((h) => normPath(h.home) === needle || normPath(h.displayPath) === needle)
   if (exactPath.length === 1) return exactPath[0]
+  if (exactPath.length > 1) {
+    const exactKey = exactPath.filter((h) => normPath(h.home) === needle)
+    if (exactKey.length === 1) return exactKey[0]
+    throw ambiguousError(
+      `Multiple data homes match "${raw}".`,
+      exactPath.map((h) => ({ home: h.home, label: h.label, device: h.deviceName || h.deviceKind || 'local' })),
+      { hint: 'Pass the full home path or synthetic key (wsl://... or ssh://...).' },
+    )
+  }
 
-  const exactLabel = homes.filter((h) => norm(h.label) === norm(raw))
+  const exactLabel = homes.filter((h) => norm(h.label) === rawNorm)
   if (exactLabel.length === 1) return exactLabel[0]
   if (exactLabel.length > 1) {
     throw ambiguousError(
@@ -153,7 +284,7 @@ export async function resolveHome(client, target, { allowRaw = false } = {}) {
     )
   }
 
-  const partial = homes.filter((h) => norm(h.label).includes(norm(raw)) || normPath(h.home).includes(needle))
+  const partial = homes.filter((h) => norm(h.label).includes(rawNorm) || normPath(h.home).includes(needle))
   if (partial.length === 1) return partial[0]
   if (partial.length > 1) {
     throw ambiguousError(
@@ -163,12 +294,31 @@ export async function resolveHome(client, target, { allowRaw = false } = {}) {
     )
   }
 
+  return null
+}
+
+export async function resolveHome(client, target, { allowRaw = false } = {}) {
+  const raw = String(target || '').trim()
+  if (!raw) throw notFoundError('Missing data home target.')
+
+  // 优先从轻量 /api/state 命中本机与启动项目录，仅在未命中时回退全盘 /api/sessions 扫描
+  const state = await client.rawRequest('GET', '/api/state').catch(() => null)
+  const stateHomes = buildHomesFromState(state)
+  const fromState = matchHomeFromList(stateHomes, raw)
+  if (fromState) return fromState
+
+  const data = await client.rawRequest('GET', '/api/sessions').catch(() => null)
+  const sessionHomes = Array.isArray(data?.homes) ? data.homes : []
+  const fromSessions = matchHomeFromList(sessionHomes, raw)
+  if (fromSessions) return fromSessions
+
   if (allowRaw) {
     return { home: raw, label: raw, raw: true }
   }
+  const candidatesSource = sessionHomes.length ? sessionHomes : stateHomes
   throw notFoundError(`Data home not found: "${raw}".`, {
     hint: 'Run `dshx data homes` to list registered data directories.',
-    candidates: homes.slice(0, 10).map((h) => ({ home: h.home, label: h.label, device: h.deviceName || 'local' })),
+    candidates: candidatesSource.slice(0, 10).map((h) => ({ home: h.home, label: h.label, device: h.deviceName || 'local' })),
   })
 }
 

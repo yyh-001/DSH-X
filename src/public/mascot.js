@@ -509,23 +509,115 @@
   }
 
   let classicThumbEl = null;
+  let thumbnailsHydrated = false;
+  let pendingThumbGrid = null;
+  let thumbIntersectionObs = null;
+  let thumbMutationObs = null;
+
   function applyPalette(styleId) {
     applyPaletteToContainer(button, styleId);
     if (classicThumbEl) applyPaletteToContainer(classicThumbEl, DEFAULT_STYLE);
   }
 
+  function disconnectThumbnailObservers() {
+    thumbIntersectionObs?.disconnect?.();
+    thumbIntersectionObs = null;
+    thumbMutationObs?.disconnect?.();
+    thumbMutationObs = null;
+  }
+
+  /** 判断外观页 #mascotStyleGrid 当前是否对用户可见（跳过 hidden 分区、未激活 .pane 及 display:none 祖先）。 */
+  function isStyleGridVisible(grid) {
+    if (!grid) return false;
+    for (let cur = grid; cur; cur = cur.parentElement) {
+      if (cur.hidden === true) return false;
+      if (cur.hidden !== false && cur.hasAttribute?.('hidden')) return false;
+      if (cur.classList?.contains?.('pane') && !cur.classList.contains('active')) return false;
+      if (cur.style?.display === 'none' || cur.style?.visibility === 'hidden') return false;
+      if (typeof getComputedStyle === 'function') {
+        try {
+          const cs = getComputedStyle(cur);
+          if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return false;
+        } catch {}
+      }
+    }
+    if (typeof getComputedStyle === 'function' && typeof grid.getBoundingClientRect === 'function') {
+      const box = grid.getBoundingClientRect();
+      if (box && box.width === 0 && box.height === 0) return false;
+    }
+    return true;
+  }
+
   /** 将外观页 #mascotStyleGrid 的无眼 PNG 缩略图原地增强为零动画静态胶囊眼 SVG。 */
   function hydrateStyleThumbnails() {
     const grid = doc.querySelector?.('#mascotStyleGrid');
-    if (!grid || typeof grid.querySelectorAll !== 'function') return;
+    if (!grid || typeof grid.querySelectorAll !== 'function') return false;
+    let hydrated = 0;
     for (const card of grid.querySelectorAll('[data-mascot-option]')) {
       const id = card.getAttribute?.('data-mascot-option') || card.dataset?.mascotOption;
       if (!id || !Object.hasOwn(STYLES, id)) continue;
       const thumb = card.querySelector?.('.mascot-thumb');
-      if (!thumb || thumb.getAttribute?.('data-mascot-hydrated') === 'true') continue;
+      if (!thumb) continue;
+      if (thumb.getAttribute?.('data-mascot-hydrated') === 'true') {
+        if (id === DEFAULT_STYLE) classicThumbEl = thumb;
+        hydrated += 1;
+        continue;
+      }
       thumb.innerHTML = buildStaticThumbSvg(STYLES[id]);
       setAttr(thumb, 'data-mascot-hydrated', 'true');
       if (id === DEFAULT_STYLE) classicThumbEl = thumb;
+      hydrated += 1;
+    }
+    if (hydrated > 0) {
+      thumbnailsHydrated = true;
+      pendingThumbGrid = null;
+      disconnectThumbnailObservers();
+    }
+    return hydrated > 0;
+  }
+
+  function maybeHydrateStyleThumbnails() {
+    if (thumbnailsHydrated || failed) return false;
+    const grid = pendingThumbGrid || doc.querySelector?.('#mascotStyleGrid');
+    if (!grid) return false;
+    if (isStyleGridVisible(grid)) return hydrateStyleThumbnails();
+    return false;
+  }
+
+  /** 首屏若 #mascotStyleGrid 隐藏，延迟到外观页展开或滚动进入视口时再注入 5 套静态缩略图 SVG，避免首屏解码全部立绘。 */
+  function setupLazyStyleThumbnails() {
+    const grid = doc.querySelector?.('#mascotStyleGrid');
+    if (!grid) return;
+    if (isStyleGridVisible(grid)) {
+      hydrateStyleThumbnails();
+      return;
+    }
+    const canObserveIntersection = typeof IntersectionObserver === 'function';
+    const canObserveMutation = typeof MutationObserver === 'function';
+    if (!canObserveIntersection && !canObserveMutation) {
+      hydrateStyleThumbnails();
+      return;
+    }
+    pendingThumbGrid = grid;
+    if (canObserveIntersection) {
+      thumbIntersectionObs = new IntersectionObserver((entries) => {
+        if (failed || thumbnailsHydrated) {
+          disconnectThumbnailObservers();
+          return;
+        }
+        if (Array.isArray(entries) && entries.some((entry) => entry?.isIntersecting || entry?.intersectionRatio > 0)) {
+          hydrateStyleThumbnails();
+        }
+      }, { rootMargin: '120px 0px' });
+      thumbIntersectionObs.observe(grid);
+    }
+    if (canObserveMutation) {
+      thumbMutationObs = new MutationObserver(() => {
+        maybeHydrateStyleThumbnails();
+      });
+      for (let cur = grid; cur && cur !== doc.body && cur !== root; cur = cur.parentElement) {
+        thumbMutationObs.observe(cur, { attributes: true, attributeFilter: ['hidden', 'class', 'style'] });
+      }
     }
   }
 
@@ -537,6 +629,8 @@
     ro?.disconnect?.();
     rootObs?.disconnect?.();
     bodyObs?.disconnect?.();
+    disconnectThumbnailObservers();
+    pendingThumbGrid = null;
     unsubReduce?.();
     if (typeof window !== 'undefined' && window.removeEventListener) {
       window.removeEventListener('resize', refreshRect);
@@ -727,6 +821,7 @@
 
   function onBodyMutation() {
     if (failed) return;
+    if (pendingThumbGrid && !thumbnailsHydrated) maybeHydrateStyleThumbnails();
     const nowActive = active();
     if (nowActive !== lastActive) sync();
   }
@@ -1068,10 +1163,10 @@
     frame = requestAnimationFrame(tick);
   }
 
-  // 初始挂载当前样式、增强外观页静态缩略图并同步动画状态
+  // 初始挂载当前样式、按需延迟增强外观页静态缩略图并同步动画状态
   setAttr(host, 'data-state', state);
   renderStyle(requestedStyle, { animate: false });
-  hydrateStyleThumbnails();
+  setupLazyStyleThumbnails();
   sync();
 
   // 对外暴露只读样式清单与即时热切换辅助（零重载、与 html[data-mascot-style] 双向兼容且不回写 html 属性）
@@ -1081,5 +1176,6 @@
     getStyle: () => requestedStyle,
     getRenderedStyle: () => renderedStyle,
     setStyle: (next) => applyStyle(next, { animate: active() }),
+    hydrateThumbnails: () => hydrateStyleThumbnails(),
   });
 })();

@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync } f
 import { readFile } from 'node:fs/promises'
 import { hostname as osHostname } from 'node:os'
 import { extname, join, resolve, sep } from 'node:path'
-import { writeJsonAtomicSync } from './fs-utils.js'
+import { writeFileAtomicSync, writeJsonAtomicSync } from './fs-utils.js'
 import {
   DeviceAuthStore,
   IpRateLimiter,
@@ -19,9 +19,15 @@ import {
 import { pickLanAddress } from './lan-proxy.js'
 import { renderQrSvg } from './qrcode.js'
 import {
+  COMPRESS_MIN_BYTES,
   HEALTH_PATH,
   MOBILE_ROOT_PATH,
   PAIR_COMPLETE_PATH,
+  appendVaryHeader,
+  compressBuffer,
+  compressBufferSync,
+  isCompressibleContentType,
+  negotiateEncoding,
   startRemoteGateway,
 } from './remote-gateway.js'
 import { createSecretStore, isSecretEnvelope } from './secret-store.js'
@@ -45,10 +51,13 @@ import {
 
 const TUNNEL_TOKEN_FILE = 'cf-tunnel-token.json'
 const REMOTE_SECRET_KEY_FILE = 'remote-access-key'
+const GATEWAY_PORT_FILE = 'remote-gateway-port'
 const MAX_JSON_BODY_BYTES = 64 * 1024
 const WS_TICKET_TTL_MS = 30_000
 const DEFAULT_LOGS_LIMIT = 150
 const MAX_LOGS_LIMIT = 500
+const STATIC_COMPRESS_CACHE_MAX = 64
+const STATIC_COMPRESS_MAX_CACHE_BYTES = 2 * 1024 * 1024
 
 const STATIC_MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -62,14 +71,67 @@ const STATIC_MIME_TYPES = {
   '.webp': 'image/webp',
 }
 
-function sendJson(res, status, payload, extraHeaders = {}) {
-  const body = JSON.stringify(payload)
-  res.writeHead(status, {
+function stripWeakPrefix(tag) {
+  const trimmed = String(tag || '').trim()
+  if (trimmed.startsWith('W/') || trimmed.startsWith('w/')) return trimmed.slice(2).trim()
+  return trimmed
+}
+
+/** 按 RFC 9110 弱比较规则匹配 `If-None-Match` 与当前弱 ETag。 */
+function etagMatchesIfNoneMatch(ifNoneMatch, currentEtag) {
+  if (!ifNoneMatch || !currentEtag) return false
+  const raw = Array.isArray(ifNoneMatch) ? ifNoneMatch.join(',') : String(ifNoneMatch)
+  const trimmed = raw.trim()
+  if (!trimmed) return false
+  if (trimmed === '*') return true
+  const targetOpaque = stripWeakPrefix(currentEtag)
+  for (const part of trimmed.split(',')) {
+    const token = part.trim()
+    if (!token) continue
+    if (token === '*') return true
+    if (stripWeakPrefix(token) === targetOpaque) return true
+  }
+  return false
+}
+
+function sendJson(res, status, payload, extraHeaders = {}, req = null) {
+  const plainBuf = Buffer.from(JSON.stringify(payload), 'utf8')
+  const headers = {
     'content-type': 'application/json; charset=utf-8',
     'cache-control': 'no-store',
     ...extraHeaders,
-  })
-  res.end(body)
+  }
+  const method = String(req?.method || '').toUpperCase()
+  const statusNoBody = status < 200 || status === 204 || status === 304
+  const hasExistingEncoding = Boolean(res.getHeader?.('content-encoding'))
+    || Object.keys(headers).some((k) => k.toLowerCase() === 'content-encoding')
+
+  if (!statusNoBody && method !== 'HEAD' && !hasExistingEncoding && plainBuf.byteLength >= COMPRESS_MIN_BYTES) {
+    const existingVary = []
+    const presetVary = res.getHeader?.('vary')
+    if (presetVary) existingVary.push(presetVary)
+    for (const key of Object.keys(headers)) {
+      if (key.toLowerCase() === 'vary') {
+        existingVary.push(headers[key])
+        if (key !== 'vary') delete headers[key]
+      }
+    }
+    headers.vary = appendVaryHeader(existingVary.length ? existingVary : undefined)
+
+    const encoding = req ? negotiateEncoding(req.headers?.['accept-encoding']) : 'identity'
+    if (encoding !== 'identity') {
+      const compressed = compressBufferSync(plainBuf, encoding)
+      headers['content-encoding'] = encoding
+      headers['content-length'] = String(compressed.byteLength)
+      res.writeHead(status, headers)
+      res.end(compressed)
+      return
+    }
+  }
+
+  headers['content-length'] = String(plainBuf.byteLength)
+  res.writeHead(status, headers)
+  res.end(method === 'HEAD' || statusNoBody ? undefined : plainBuf)
 }
 
 function readJsonBody(req, maxBytes = MAX_JSON_BODY_BYTES) {
@@ -210,6 +272,8 @@ function sanitizePublicInstance(inst, activeKey) {
   }
 }
 
+const LAUNCH_ID_RE = /^[A-Za-z0-9_-]{1,64}$/
+
 function sanitizePublicLaunch(launch) {
   return {
     id: String(launch?.id || ''),
@@ -218,6 +282,173 @@ function sanitizePublicLaunch(launch) {
     profile: String(launch?.profile || ''),
     target: launch?.target ?? 'local',
     runningKey: String(launch?.runningKey || ''),
+    ...(launch?.autoLaunch !== undefined ? { autoLaunch: Boolean(launch.autoLaunch) } : {}),
+  }
+}
+
+function sanitizeAppearance(raw) {
+  if (!raw || typeof raw !== 'object') return null
+  const themePreset = typeof raw.themePreset === 'string' ? raw.themePreset.trim() : ''
+  const fontPreset = typeof raw.fontPreset === 'string' ? raw.fontPreset.trim() : ''
+  const fontScale = typeof raw.fontScale === 'string' ? raw.fontScale.trim() : ''
+  if (!themePreset && !fontPreset && !fontScale) return null
+  return {
+    themePreset: themePreset || 'ocean',
+    fontPreset: fontPreset || 'system',
+    fontScale: fontScale || 'default',
+  }
+}
+
+function stripLaunchTokenFields(result) {
+  if (!result || typeof result !== 'object' || Array.isArray(result)) return {}
+  const { url: _url, launchToken: _token, ...rest } = result
+  return rest
+}
+
+/** 仅保留 http(s)://host/pathname，彻底剥离 username、password、query 与 hash。 */
+function sanitizeHttpUrlNoSecrets(raw) {
+  const text = typeof raw === 'string' ? raw.trim() : ''
+  if (!text) return ''
+  try {
+    const parsed = new URL(text)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return ''
+    return `${parsed.protocol}//${parsed.host}${parsed.pathname}`
+  } catch {
+    return ''
+  }
+}
+
+function redactUrlSecretsInText(text) {
+  return String(text || '').replace(/\bhttps?:\/\/[^\s"'<>]+/gi, (match) => {
+    const clean = sanitizeHttpUrlNoSecrets(match)
+    return clean || '[url]'
+  })
+}
+
+function sanitizeVersionItem(item) {
+  if (typeof item === 'string') {
+    return { version: item.trim(), current: false, running: false }
+  }
+  return {
+    version: String(item?.version || '').trim(),
+    current: Boolean(item?.current),
+    running: Boolean(item?.running),
+  }
+}
+
+function sanitizePublicPlugin(plugin) {
+  return {
+    name: String(plugin?.name || ''),
+    displayName: String(plugin?.displayName || plugin?.title || plugin?.name || ''),
+    version: String(plugin?.version || ''),
+    latest: String(plugin?.latest || ''),
+    enabled: Boolean(plugin?.enabled),
+    official: Boolean(plugin?.official),
+    incompatible: Boolean(plugin?.incompatible),
+    description: String(plugin?.description || ''),
+  }
+}
+
+/** MCP 脱敏视图：绝不返回 env 值、headers 凭据、args、cwd 或原始 config，URL 剥离认证与查询串。 */
+function sanitizePublicMcpServer(server) {
+  const transport = server?.transport === 'streamable-http' ? 'streamable-http' : 'stdio'
+  const envCount = server?.env && typeof server.env === 'object' && !Array.isArray(server.env)
+    ? Object.keys(server.env).length
+    : (Number.isInteger(server?.envCount) && server.envCount >= 0 ? server.envCount : 0)
+  return {
+    id: String(server?.id || ''),
+    serverName: String(server?.serverName || ''),
+    transport,
+    enabled: typeof server?.enabled === 'boolean' ? server.enabled : server?.disabled !== true,
+    command: transport === 'stdio' ? String(server?.command || '') : '',
+    url: transport === 'streamable-http' ? sanitizeHttpUrlNoSecrets(server?.url) : '',
+    description: String(server?.description || ''),
+    envCount,
+  }
+}
+
+function sanitizePublicMcpProbeResult(item) {
+  const ok = Boolean(item?.ok)
+  const rawLatency = item?.latencyMs ?? item?.ms ?? 0
+  const latencyMs = Number.isFinite(Number(rawLatency)) ? Math.max(0, Math.round(Number(rawLatency))) : 0
+  const rawError = ok ? '' : redactUrlSecretsInText(item?.error ?? item?.detail ?? '').slice(0, 240)
+  return {
+    serverName: String(item?.serverName || ''),
+    ok,
+    stage: String(item?.stage || (ok ? 'ok' : 'error')),
+    latencyMs,
+    error: rawError,
+  }
+}
+
+/** 技能脱敏视图：只保留相对 path 与元数据，绝不返回本地绝对目录或 file 路径。 */
+function sanitizePublicSkill(skill) {
+  const rawPath = String(skill?.path || skill?.relPath || '').replace(/\\/g, '/')
+  const safePath = (/^[A-Za-z]:\//.test(rawPath) || rawPath.startsWith('/')) ? '' : rawPath
+  return {
+    name: String(skill?.name || skill?.dirName || ''),
+    path: safePath,
+    root: String(skill?.root || ''),
+    enabled: typeof skill?.enabled === 'boolean' ? skill.enabled : !skill?.disableModelInvocation,
+    description: String(skill?.description || ''),
+  }
+}
+
+function sanitizeSyncSummary(summary) {
+  if (!summary || typeof summary !== 'object') return null
+  return {
+    mode: String(summary.mode || ''),
+    uploaded: Number(summary.uploaded) || 0,
+    downloaded: Number(summary.downloaded) || 0,
+    merged: Number(summary.merged) || 0,
+    skipped: Number(summary.skipped) || 0,
+    seconds: Number(summary.seconds) || 0,
+    stopped: Boolean(summary.stopped),
+    ...(Array.isArray(summary.notes) ? { notes: summary.notes.map((n) => redactUrlSecretsInText(n)).slice(0, 20) } : {}),
+  }
+}
+
+function sanitizeSyncState(state) {
+  if (!state || typeof state !== 'object') return null
+  const out = {
+    phase: String(state.phase || ''),
+    mode: String(state.mode || ''),
+    at: Number.isFinite(state.at) ? state.at : null,
+  }
+  if (Number.isFinite(state.done)) out.done = state.done
+  if (Number.isFinite(state.total)) out.total = state.total
+  if (typeof state.label === 'string' && state.label) out.label = state.label
+  if (typeof state.error === 'string' && state.error) {
+    out.error = redactUrlSecretsInText(state.error).slice(0, 240)
+  }
+  if (state.summary && typeof state.summary === 'object') {
+    out.summary = sanitizeSyncSummary(state.summary)
+  }
+  return out
+}
+
+/** 云同步脱敏状态：绝不返回 S3 密钥、WebDAV 帐密或本机目录/文件路径。 */
+function sanitizePublicSync(data) {
+  const store = String(data?.store || 's3')
+  const remoteUrl = (store === 'folder' || store === 'zip')
+    ? ''
+    : sanitizeHttpUrlNoSecrets(data?.remoteUrl)
+  const rawScopes = Array.isArray(data?.scopes)
+    ? data.scopes
+    : (Array.isArray(data?.sync?.scopes) ? data.sync.scopes : [])
+  const scopes = rawScopes
+    .map((item) => (typeof item === 'string' ? item : String(item?.id || '')))
+    .filter(Boolean)
+  const policy = String(data?.policy || data?.sync?.policy || 'skip')
+  return {
+    store,
+    configured: Boolean(data?.configured),
+    missing: Array.isArray(data?.missing) ? data.missing.map(String).filter(Boolean) : [],
+    remoteUrl,
+    running: Boolean(data?.running),
+    state: sanitizeSyncState(data?.state),
+    scopes,
+    policy,
   }
 }
 
@@ -253,6 +484,24 @@ export function createRemoteAccessController({
   getLaunches = () => [],
   startLaunch = async () => { throw new Error('当前环境未提供实例启动能力') },
   stopInstance = async () => { throw new Error('当前环境未提供实例停止能力') },
+  restartInstance = async () => { throw new Error('当前环境未提供实例重启能力') },
+  saveLaunch = async () => { throw new Error('当前环境未提供启动项保存能力') },
+  removeLaunch = async () => { throw new Error('当前环境未提供启动项删除能力') },
+  getVersions = async () => ({ installed: [], current: '', latest: '', channel: 'stable', profiles: [], activeProfile: '' }),
+  installVersion = async () => { throw new Error('当前环境未提供版本安装能力') },
+  uninstallVersion = async () => { throw new Error('当前环境未提供版本卸载能力') },
+  getPlugins = async () => ({ profile: '', profiles: [], plugins: [] }),
+  togglePlugin = async () => { throw new Error('当前环境未提供插件开关能力') },
+  updatePlugin = async () => { throw new Error('当前环境未提供插件更新能力') },
+  getMcp = async () => ({ profile: '', profiles: [], servers: [] }),
+  toggleMcp = async () => { throw new Error('当前环境未提供 MCP 开关能力') },
+  probeMcp = async () => { throw new Error('当前环境未提供 MCP 探测能力') },
+  getSkills = async () => ({ profile: '', profiles: [], localSkills: false, skills: [] }),
+  toggleSkill = async () => { throw new Error('当前环境未提供技能开关能力') },
+  setLocalSkills = async () => { throw new Error('当前环境未提供本地技能开关能力') },
+  getSync = async () => ({ store: 's3', configured: false, missing: [], remoteUrl: '', running: false, state: null, scopes: [], policy: 'skip' }),
+  runSync = async () => { throw new Error('当前环境未提供云同步能力') },
+  stopSync = async () => ({ stopped: false, store: 's3', configured: false, missing: [], remoteUrl: '', running: false, state: null, scopes: [], policy: 'skip' }),
   getLogs = () => [],
   getMirrorPrefix = () => [],
   onLog = () => {},
@@ -308,6 +557,29 @@ export function createRemoteAccessController({
     try { rmSync(tokenFile, { force: true }) } catch { /* 忽略 */ }
   }
 
+  const gatewayPortFile = join(appDir, GATEWAY_PORT_FILE)
+
+  function loadRememberedGatewayPort() {
+    if (!existsSync(gatewayPortFile)) return 0
+    try {
+      const raw = readFileSync(gatewayPortFile, 'utf8').trim()
+      if (!/^\d+$/.test(raw)) return 0
+      const port = Number.parseInt(raw, 10)
+      return Number.isInteger(port) && port >= 1024 && port <= 65535 ? port : 0
+    } catch {
+      return 0
+    }
+  }
+
+  function saveRememberedGatewayPort(port) {
+    if (!Number.isInteger(port) || port < 1024 || port > 65535) return
+    try {
+      writeFileAtomicSync(gatewayPortFile, `${port}\n`, { encoding: 'utf8' })
+    } catch {
+      /* 记忆端口写入失败不影响网关正常提供服务 */
+    }
+  }
+
   const stableHostId = getStableMachineId(appDir).slice(0, 16)
   const pairingManager = new PairingManager({ now })
   const wsTickets = new WsTicketStore({ ttlMs: WS_TICKET_TTL_MS, now })
@@ -326,6 +598,27 @@ export function createRemoteAccessController({
   let lastEdgeProbe = null
   let pairingCache = null
   let opQueue = Promise.resolve()
+  /** 移动壳静态资源压缩缓存：`${absPath}\0${mtimeMs}\0${size}\0${encoding}` -> Buffer，LRU 最多 64 项。 */
+  const staticCompressCache = new Map()
+
+  function getCachedStaticCompressed(cacheKey) {
+    const hit = staticCompressCache.get(cacheKey)
+    if (hit !== undefined) {
+      staticCompressCache.delete(cacheKey)
+      staticCompressCache.set(cacheKey, hit)
+    }
+    return hit
+  }
+
+  function setCachedStaticCompressed(cacheKey, buf) {
+    if (staticCompressCache.has(cacheKey)) {
+      staticCompressCache.delete(cacheKey)
+    } else if (staticCompressCache.size >= STATIC_COMPRESS_CACHE_MAX) {
+      const oldestKey = staticCompressCache.keys().next().value
+      if (oldestKey !== undefined) staticCompressCache.delete(oldestKey)
+    }
+    staticCompressCache.set(cacheKey, buf)
+  }
 
   const MAX_NOTICES = 100
   const noticeBootId = randomBytes(6).toString('hex')
@@ -403,10 +696,12 @@ export function createRemoteAccessController({
 
   function resolveHostMeta() {
     const info = getHostInfo() || {}
+    const appearance = sanitizeAppearance(info.appearance)
     return {
       hostId: String(info.hostId || stableHostId),
       hostName: String(info.hostName || osHostname() || 'DSH-X'),
       version: String(info.version || ''),
+      ...(appearance ? { appearance } : {}),
     }
   }
 
@@ -429,6 +724,7 @@ export function createRemoteAccessController({
       hostId: meta.hostId,
       hostName: meta.hostName,
       endpoints: resolveEndpoints(),
+      ...(meta.appearance ? { appearance: meta.appearance } : {}),
     }
   }
 
@@ -633,25 +929,68 @@ export function createRemoteAccessController({
     const contentType = rel === 'manifest.json'
       ? 'application/manifest+json; charset=utf-8'
       : (STATIC_MIME_TYPES[ext] || 'application/octet-stream')
+    const absPath = resolve(filePath)
+    const etag = `W/"${info.size}-${info.mtimeMs}"`
+    const compressible = isCompressibleContentType(contentType) && info.size >= COMPRESS_MIN_BYTES
 
     const headers = {
       'content-type': contentType,
       'cache-control': rel === 'index.html' ? 'no-store' : 'no-cache',
+      etag,
       'x-content-type-options': 'nosniff',
       'referrer-policy': 'no-referrer',
       'x-frame-options': 'DENY',
+    }
+    if (compressible) {
+      headers.vary = appendVaryHeader(headers.vary)
     }
     // Service Worker 脚本显式放开根作用域声明头，配合前端按 `/_dshx/m/` 注册
     if (rel === 'sw.js') {
       headers['service-worker-allowed'] = '/'
     }
 
+    if (etagMatchesIfNoneMatch(req.headers['if-none-match'], etag)) {
+      const notModifiedHeaders = {
+        etag,
+        'cache-control': headers['cache-control'],
+      }
+      if (headers.vary) notModifiedHeaders.vary = headers.vary
+      if (headers['service-worker-allowed']) {
+        notModifiedHeaders['service-worker-allowed'] = headers['service-worker-allowed']
+      }
+      res.writeHead(304, notModifiedHeaders)
+      res.end()
+      return true
+    }
+
     if (req.method === 'HEAD') {
+      headers['content-length'] = String(info.size)
       res.writeHead(200, headers)
       res.end()
       return true
     }
+
+    const encoding = compressible ? negotiateEncoding(req.headers['accept-encoding']) : 'identity'
+    if (encoding !== 'identity') {
+      const cacheKey = `${absPath}\0${info.mtimeMs}\0${info.size}\0${encoding}`
+      let compressed = getCachedStaticCompressed(cacheKey)
+      if (!compressed) {
+        const raw = await readFile(filePath)
+        compressed = await compressBuffer(raw, encoding, { staticAsset: true })
+        if (raw.byteLength <= STATIC_COMPRESS_MAX_CACHE_BYTES) {
+          setCachedStaticCompressed(cacheKey, compressed)
+        }
+      }
+      if (res.destroyed || res.writableEnded) return true
+      headers['content-encoding'] = encoding
+      headers['content-length'] = String(compressed.byteLength)
+      res.writeHead(200, headers)
+      res.end(compressed)
+      return true
+    }
+
     const content = await readFile(filePath)
+    if (res.destroyed || res.writableEnded) return true
     headers['content-length'] = String(content.byteLength)
     res.writeHead(200, headers)
     res.end(content)
@@ -660,6 +999,7 @@ export function createRemoteAccessController({
 
   async function handleControlRequest(req, res, ctx) {
     const { pathname, url, auth, clientIP, isSecure, activeInstanceKey } = ctx
+    const replyJson = (status, payload, extraHeaders = {}) => sendJson(res, status, payload, extraHeaders, req)
 
     // 1. 手机 PWA 静态壳（公开）
     if (pathname === '/_dshx/m' || pathname.startsWith(MOBILE_ROOT_PATH)) {
@@ -669,7 +1009,7 @@ export function createRemoteAccessController({
     // 2. 公开健康检查与多链路测速端点（CORS 头已由 remote-gateway 写入）
     if (pathname === HEALTH_PATH) {
       if (req.method !== 'GET' && req.method !== 'HEAD') {
-        sendJson(res, 405, { ok: false, error: 'method_not_allowed' })
+        replyJson(405, { ok: false, error: 'method_not_allowed' })
         return true
       }
       const meta = resolveHostMeta()
@@ -679,7 +1019,7 @@ export function createRemoteAccessController({
         res.end()
         return true
       }
-      sendJson(res, 200, {
+      replyJson(200, {
         ok: true,
         version: meta.version,
         hostId: meta.hostId,
@@ -695,19 +1035,19 @@ export function createRemoteAccessController({
     // 3. 一次性配对提交（公开，IP 限流已由 remote-gateway 拦截）
     if (pathname === PAIR_COMPLETE_PATH) {
       if (req.method !== 'POST') {
-        sendJson(res, 405, { ok: false, error: 'method_not_allowed' })
+        replyJson(405, { ok: false, error: 'method_not_allowed' })
         return true
       }
       let body
       try {
         body = await readJsonBody(req)
       } catch (err) {
-        sendJson(res, err.statusCode || 400, { ok: false, error: err.message })
+        replyJson(err.statusCode || 400, { ok: false, error: err.message })
         return true
       }
       const code = typeof body.code === 'string' ? body.code : ''
       if (!code.trim()) {
-        sendJson(res, 400, { ok: false, error: '缺少配对码' })
+        replyJson(400, { ok: false, error: '缺少配对码' })
         return true
       }
       const paired = deviceStore.pairDevice({
@@ -719,13 +1059,13 @@ export function createRemoteAccessController({
         pairingManager,
       })
       if (!paired) {
-        sendJson(res, 401, { ok: false, error: '配对码无效或已过期' })
+        replyJson(401, { ok: false, error: '配对码无效或已过期' })
         return true
       }
       pairingCache = null
       onLog(`新设备已配对：${paired.device.deviceName}（${paired.device.platform}，${clientIP || 'unknown'}）`)
       emitChange()
-      sendJson(res, 200, {
+      replyJson(200, {
         ok: true,
         device: paired.device,
         token: paired.deviceToken,
@@ -736,10 +1076,23 @@ export function createRemoteAccessController({
       return true
     }
 
-    // 4. 以下全部为已鉴权控制面 API
+    // 4. 以下全部为已鉴权控制面 API（remote-gateway 已完成设备鉴权与非 GET CSRF 校验，此处做纵深兜底）
+    if (!auth || !auth.deviceId) {
+      replyJson(401, { ok: false, error: 'unauthorized' })
+      return true
+    }
+
+    const replyError = (err, fallbackStatus = 400) => {
+      const status = Number.isInteger(err?.statusCode) && err.statusCode >= 400 && err.statusCode < 600
+        ? err.statusCode
+        : fallbackStatus
+      const message = redactUrlSecretsInText(err instanceof Error ? err.message : String(err))
+      replyJson(status, { ok: false, error: message })
+    }
+
     if (pathname === '/_dshx/api/me' && req.method === 'GET') {
       const device = deviceStore.getDevice(auth.deviceId) || auth
-      sendJson(res, 200, {
+      replyJson(200, {
         ok: true,
         device,
         host: buildHostSummary(),
@@ -758,7 +1111,7 @@ export function createRemoteAccessController({
         ? activeInstanceKey
         : (running.length === 1 ? running[0].key : '')
 
-      sendJson(res, 200, {
+      replyJson(200, {
         ok: true,
         instances: list.map((inst) => sanitizePublicInstance(inst, effectiveActiveKey)),
         launches: (Array.isArray(rawLaunches) ? rawLaunches : []).map(sanitizePublicLaunch),
@@ -772,7 +1125,7 @@ export function createRemoteAccessController({
       try {
         body = await readJsonBody(req)
       } catch (err) {
-        sendJson(res, err.statusCode || 400, { ok: false, error: err.message })
+        replyJson(err.statusCode || 400, { ok: false, error: err.message })
         return true
       }
       try {
@@ -781,9 +1134,9 @@ export function createRemoteAccessController({
           version: typeof body.version === 'string' ? body.version : '',
           profile: typeof body.profile === 'string' ? body.profile : '',
         })
-        sendJson(res, 200, { ok: true, ...(result && typeof result === 'object' ? result : {}) })
+        replyJson(200, { ok: true, ...stripLaunchTokenFields(result) })
       } catch (err) {
-        sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) })
+        replyError(err)
       }
       return true
     }
@@ -793,18 +1146,100 @@ export function createRemoteAccessController({
       try {
         body = await readJsonBody(req)
       } catch (err) {
-        sendJson(res, err.statusCode || 400, { ok: false, error: err.message })
+        replyJson(err.statusCode || 400, { ok: false, error: err.message })
         return true
       }
       try {
+        const key = typeof body.key === 'string' ? body.key : ''
         await stopInstance({
-          key: typeof body.key === 'string' ? body.key : '',
+          key,
           version: typeof body.version === 'string' ? body.version : '',
           profile: typeof body.profile === 'string' ? body.profile : '',
         })
-        sendJson(res, 200, { ok: true })
+        if (key) clearInstanceCookies(key)
+        replyJson(200, { ok: true })
       } catch (err) {
-        sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) })
+        replyError(err)
+      }
+      return true
+    }
+
+    if (pathname === '/_dshx/api/instances/restart' && req.method === 'POST') {
+      let body
+      try {
+        body = await readJsonBody(req)
+      } catch (err) {
+        replyJson(err.statusCode || 400, { ok: false, error: err.message })
+        return true
+      }
+      try {
+        const key = typeof body.key === 'string' ? body.key : ''
+        const result = await restartInstance({
+          key,
+          launchId: typeof body.launchId === 'string' ? body.launchId : '',
+          version: typeof body.version === 'string' ? body.version : '',
+          profile: typeof body.profile === 'string' ? body.profile : '',
+        })
+        const restartedKey = typeof result?.key === 'string' && result.key ? result.key : key
+        if (restartedKey) clearInstanceCookies(restartedKey)
+        replyJson(200, { ok: true, ...stripLaunchTokenFields(result) })
+      } catch (err) {
+        replyError(err)
+      }
+      return true
+    }
+
+    if (pathname === '/_dshx/api/launches' && req.method === 'POST') {
+      let body
+      try {
+        body = await readJsonBody(req)
+      } catch (err) {
+        replyJson(err.statusCode || 400, { ok: false, error: err.message })
+        return true
+      }
+      try {
+        const id = typeof body.id === 'string' ? body.id.trim() : ''
+        if (id && !LAUNCH_ID_RE.test(id)) {
+          replyJson(400, { ok: false, error: '无效的启动项 ID' })
+          return true
+        }
+        const name = typeof body.name === 'string' ? body.name.trim() : ''
+        if (!name) {
+          replyJson(400, { ok: false, error: '启动项名称不能为空' })
+          return true
+        }
+        const saved = await saveLaunch({
+          ...(id ? { id } : {}),
+          name,
+          version: typeof body.version === 'string' ? body.version.trim() : '',
+          profile: typeof body.profile === 'string' ? body.profile.trim() : '',
+          ...(body.autoLaunch !== undefined ? { autoLaunch: Boolean(body.autoLaunch) } : {}),
+        })
+        const rawLaunch = saved && typeof saved === 'object' && 'launch' in saved ? saved.launch : saved
+        replyJson(200, { ok: true, launch: sanitizePublicLaunch(rawLaunch) })
+      } catch (err) {
+        replyError(err)
+      }
+      return true
+    }
+
+    if (pathname.startsWith('/_dshx/api/launches/') && req.method === 'DELETE') {
+      let targetId = ''
+      try {
+        targetId = decodeURIComponent(pathname.slice('/_dshx/api/launches/'.length))
+      } catch {
+        replyJson(400, { ok: false, error: '无效的启动项 ID' })
+        return true
+      }
+      if (!targetId || !LAUNCH_ID_RE.test(targetId)) {
+        replyJson(400, { ok: false, error: '无效的启动项 ID' })
+        return true
+      }
+      try {
+        await removeLaunch(targetId)
+        replyJson(200, { ok: true })
+      } catch (err) {
+        replyError(err)
       }
       return true
     }
@@ -817,9 +1252,9 @@ export function createRemoteAccessController({
         : DEFAULT_LOGS_LIMIT
       try {
         const lines = await Promise.resolve(getLogs({ key, limit }))
-        sendJson(res, 200, { ok: true, key, lines: Array.isArray(lines) ? lines : [] })
+        replyJson(200, { ok: true, key, lines: Array.isArray(lines) ? lines : [] })
       } catch (err) {
-        sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) })
+        replyError(err)
       }
       return true
     }
@@ -829,7 +1264,41 @@ export function createRemoteAccessController({
         ...dev,
         current: dev.deviceId === auth.deviceId,
       }))
-      sendJson(res, 200, { ok: true, devices })
+      replyJson(200, { ok: true, devices })
+      return true
+    }
+
+    if (pathname.startsWith('/_dshx/api/devices/') && req.method === 'PATCH') {
+      let targetId = ''
+      try {
+        targetId = decodeURIComponent(pathname.slice('/_dshx/api/devices/'.length))
+      } catch {
+        replyJson(400, { ok: false, error: '无效的设备 ID' })
+        return true
+      }
+      if (!targetId) {
+        replyJson(400, { ok: false, error: '缺少设备 ID' })
+        return true
+      }
+      let body
+      try {
+        body = await readJsonBody(req)
+      } catch (err) {
+        replyJson(err.statusCode || 400, { ok: false, error: err.message })
+        return true
+      }
+      const cleanName = String(body.deviceName ?? '').replace(/[\r\n\t\x00-\x1f\x7f]+/g, ' ').trim()
+      if (!cleanName) {
+        replyJson(400, { ok: false, error: '设备名称不能为空' })
+        return true
+      }
+      const device = deviceStore.renameDevice(targetId, cleanName)
+      if (!device) {
+        replyJson(404, { ok: false, error: '设备不存在' })
+        return true
+      }
+      emitChange()
+      replyJson(200, { ok: true, device })
       return true
     }
 
@@ -838,49 +1307,383 @@ export function createRemoteAccessController({
       try {
         targetId = decodeURIComponent(pathname.slice('/_dshx/api/devices/'.length))
       } catch {
-        sendJson(res, 400, { ok: false, error: '无效的设备 ID' })
+        replyJson(400, { ok: false, error: '无效的设备 ID' })
         return true
       }
       if (!targetId) {
-        sendJson(res, 400, { ok: false, error: '缺少设备 ID' })
+        replyJson(400, { ok: false, error: '缺少设备 ID' })
         return true
       }
       const removed = deviceStore.removeDevice(targetId)
       if (!removed) {
-        sendJson(res, 404, { ok: false, error: '设备不存在' })
+        replyJson(404, { ok: false, error: '设备不存在' })
         return true
       }
       emitChange()
       const extraHeaders = targetId === auth.deviceId
         ? { 'set-cookie': buildClearDeviceCookie({ secure: isSecure }) }
         : {}
-      sendJson(res, 200, { ok: true }, extraHeaders)
+      replyJson(200, { ok: true }, extraHeaders)
+      return true
+    }
+
+    if (pathname === '/_dshx/api/versions' && req.method === 'GET') {
+      const check = url.searchParams.get('check') === '1'
+      try {
+        const data = await Promise.resolve(getVersions({ check }))
+        replyJson(200, {
+          ok: true,
+          installed: Array.isArray(data?.installed) ? data.installed.map(sanitizeVersionItem).filter((v) => v.version) : [],
+          current: String(data?.current || ''),
+          latest: String(data?.latest || ''),
+          channel: String(data?.channel || ''),
+          profiles: Array.isArray(data?.profiles) ? data.profiles.map((p) => String(p || '')).filter(Boolean) : [],
+          activeProfile: String(data?.activeProfile || ''),
+        })
+      } catch (err) {
+        replyError(err)
+      }
+      return true
+    }
+
+    if (pathname === '/_dshx/api/versions/install' && req.method === 'POST') {
+      let body
+      try {
+        body = await readJsonBody(req)
+      } catch (err) {
+        replyJson(err.statusCode || 400, { ok: false, error: err.message })
+        return true
+      }
+      const version = typeof body.version === 'string' ? body.version.trim() : ''
+      if (!version) {
+        replyJson(400, { ok: false, error: '请指定要安装的版本号' })
+        return true
+      }
+      try {
+        const result = await installVersion(version)
+        replyJson(200, { ok: true, version: String(result?.version || version) })
+      } catch (err) {
+        replyError(err)
+      }
+      return true
+    }
+
+    if (pathname === '/_dshx/api/versions/uninstall' && req.method === 'POST') {
+      let body
+      try {
+        body = await readJsonBody(req)
+      } catch (err) {
+        replyJson(err.statusCode || 400, { ok: false, error: err.message })
+        return true
+      }
+      const version = typeof body.version === 'string' ? body.version.trim() : ''
+      if (!version) {
+        replyJson(400, { ok: false, error: '请指定要卸载的版本号' })
+        return true
+      }
+      try {
+        const result = await uninstallVersion(version)
+        replyJson(200, { ok: true, version: String(result?.version || version) })
+      } catch (err) {
+        replyError(err)
+      }
+      return true
+    }
+
+    if (pathname === '/_dshx/api/plugins' && req.method === 'GET') {
+      const profile = String(url.searchParams.get('profile') || '').trim()
+      try {
+        const data = await Promise.resolve(getPlugins({ profile }))
+        replyJson(200, {
+          ok: true,
+          profile: String(data?.profile || profile || ''),
+          profiles: Array.isArray(data?.profiles) ? data.profiles.map((p) => String(p || '')).filter(Boolean) : [],
+          plugins: Array.isArray(data?.plugins) ? data.plugins.map(sanitizePublicPlugin).filter((p) => p.name) : [],
+        })
+      } catch (err) {
+        replyError(err)
+      }
+      return true
+    }
+
+    if (pathname === '/_dshx/api/plugins/toggle' && req.method === 'POST') {
+      let body
+      try {
+        body = await readJsonBody(req)
+      } catch (err) {
+        replyJson(err.statusCode || 400, { ok: false, error: err.message })
+        return true
+      }
+      const name = typeof body.name === 'string' ? body.name.trim() : ''
+      if (!name) {
+        replyJson(400, { ok: false, error: '请指定插件名称' })
+        return true
+      }
+      const enabled = body.enabled !== false
+      const profile = typeof body.profile === 'string' ? body.profile.trim() : ''
+      try {
+        const data = await togglePlugin({ name, enabled, profile })
+        replyJson(200, {
+          ok: true,
+          changed: Boolean(data?.changed),
+          profile: String(data?.profile || profile || ''),
+          plugins: Array.isArray(data?.plugins) ? data.plugins.map(sanitizePublicPlugin).filter((p) => p.name) : [],
+        })
+      } catch (err) {
+        replyError(err)
+      }
+      return true
+    }
+
+    if (pathname === '/_dshx/api/plugins/update' && req.method === 'POST') {
+      let body
+      try {
+        body = await readJsonBody(req)
+      } catch (err) {
+        replyJson(err.statusCode || 400, { ok: false, error: err.message })
+        return true
+      }
+      const all = body.all === true
+      const name = typeof body.name === 'string' ? body.name.trim() : ''
+      if (!all && !name) {
+        replyJson(400, { ok: false, error: '请指定要更新的插件或选择全部更新' })
+        return true
+      }
+      const profile = typeof body.profile === 'string' ? body.profile.trim() : ''
+      try {
+        const data = await updatePlugin({ name, all, profile })
+        replyJson(200, {
+          ok: true,
+          profile: String(data?.profile || profile || ''),
+          plugins: Array.isArray(data?.plugins) ? data.plugins.map(sanitizePublicPlugin).filter((p) => p.name) : [],
+          updated: data?.updated ?? null,
+        })
+      } catch (err) {
+        replyError(err)
+      }
+      return true
+    }
+
+    if (pathname === '/_dshx/api/mcp' && req.method === 'GET') {
+      const profile = String(url.searchParams.get('profile') || '').trim()
+      try {
+        const data = await Promise.resolve(getMcp({ profile }))
+        replyJson(200, {
+          ok: true,
+          profile: String(data?.profile || profile || ''),
+          profiles: Array.isArray(data?.profiles) ? data.profiles.map((p) => String(p || '')).filter(Boolean) : [],
+          servers: Array.isArray(data?.servers) ? data.servers.map(sanitizePublicMcpServer).filter((s) => s.serverName || s.id) : [],
+        })
+      } catch (err) {
+        replyError(err)
+      }
+      return true
+    }
+
+    if (pathname === '/_dshx/api/mcp/toggle' && req.method === 'POST') {
+      let body
+      try {
+        body = await readJsonBody(req)
+      } catch (err) {
+        replyJson(err.statusCode || 400, { ok: false, error: err.message })
+        return true
+      }
+      const serverName = typeof body.serverName === 'string' ? body.serverName.trim() : ''
+      const id = typeof body.id === 'string' ? body.id.trim() : ''
+      if (!serverName && !id) {
+        replyJson(400, { ok: false, error: '请指定 MCP 服务器名称' })
+        return true
+      }
+      const enabled = body.enabled !== false
+      const profile = typeof body.profile === 'string' ? body.profile.trim() : ''
+      try {
+        const data = await toggleMcp({ serverName, id, enabled, profile })
+        replyJson(200, {
+          ok: true,
+          changed: Boolean(data?.changed),
+          profile: String(data?.profile || profile || ''),
+          servers: Array.isArray(data?.servers) ? data.servers.map(sanitizePublicMcpServer).filter((s) => s.serverName || s.id) : [],
+        })
+      } catch (err) {
+        replyError(err)
+      }
+      return true
+    }
+
+    if (pathname === '/_dshx/api/mcp/probe' && req.method === 'POST') {
+      let body
+      try {
+        body = await readJsonBody(req)
+      } catch (err) {
+        replyJson(err.statusCode || 400, { ok: false, error: err.message })
+        return true
+      }
+      const serverNames = Array.isArray(body.serverNames)
+        ? body.serverNames.map((n) => String(n || '').trim()).filter(Boolean)
+        : undefined
+      const profile = typeof body.profile === 'string' ? body.profile.trim() : ''
+      try {
+        const data = await probeMcp({ serverNames, profile })
+        const rawResults = Array.isArray(data) ? data : (Array.isArray(data?.results) ? data.results : [])
+        replyJson(200, {
+          ok: true,
+          results: rawResults.map(sanitizePublicMcpProbeResult),
+        })
+      } catch (err) {
+        replyError(err)
+      }
+      return true
+    }
+
+    if (pathname === '/_dshx/api/skills' && req.method === 'GET') {
+      const profile = String(url.searchParams.get('profile') || '').trim()
+      try {
+        const data = await Promise.resolve(getSkills({ profile }))
+        replyJson(200, {
+          ok: true,
+          profile: String(data?.profile || profile || ''),
+          profiles: Array.isArray(data?.profiles) ? data.profiles.map((p) => String(p || '')).filter(Boolean) : [],
+          localSkills: Boolean(data?.localSkills),
+          skills: Array.isArray(data?.skills) ? data.skills.map(sanitizePublicSkill).filter((s) => s.path || s.name) : [],
+        })
+      } catch (err) {
+        replyError(err)
+      }
+      return true
+    }
+
+    if (pathname === '/_dshx/api/skills/toggle' && req.method === 'POST') {
+      let body
+      try {
+        body = await readJsonBody(req)
+      } catch (err) {
+        replyJson(err.statusCode || 400, { ok: false, error: err.message })
+        return true
+      }
+      const root = typeof body.root === 'string' ? body.root.trim() : ''
+      const skillPath = typeof body.path === 'string' ? body.path.trim() : ''
+      if (!root || !skillPath) {
+        replyJson(400, { ok: false, error: '请指定技能目录与路径' })
+        return true
+      }
+      const enabled = body.enabled !== false
+      const profile = typeof body.profile === 'string' ? body.profile.trim() : ''
+      try {
+        const data = await toggleSkill({ root, path: skillPath, enabled, profile })
+        replyJson(200, {
+          ok: true,
+          profile: String(data?.profile || profile || ''),
+          localSkills: Boolean(data?.localSkills),
+          skills: Array.isArray(data?.skills) ? data.skills.map(sanitizePublicSkill).filter((s) => s.path || s.name) : [],
+        })
+      } catch (err) {
+        replyError(err)
+      }
+      return true
+    }
+
+    if (pathname === '/_dshx/api/skills/local' && req.method === 'POST') {
+      let body
+      try {
+        body = await readJsonBody(req)
+      } catch (err) {
+        replyJson(err.statusCode || 400, { ok: false, error: err.message })
+        return true
+      }
+      const enabled = body.enabled !== false
+      const profile = typeof body.profile === 'string' ? body.profile.trim() : ''
+      try {
+        const data = await setLocalSkills({ enabled, profile })
+        replyJson(200, {
+          ok: true,
+          profile: String(data?.profile || profile || ''),
+          localSkills: Boolean(data?.localSkills),
+          skills: Array.isArray(data?.skills) ? data.skills.map(sanitizePublicSkill).filter((s) => s.path || s.name) : [],
+        })
+      } catch (err) {
+        replyError(err)
+      }
+      return true
+    }
+
+    if (pathname === '/_dshx/api/sync' && req.method === 'GET') {
+      try {
+        const data = await Promise.resolve(getSync())
+        replyJson(200, { ok: true, ...sanitizePublicSync(data) })
+      } catch (err) {
+        replyError(err)
+      }
+      return true
+    }
+
+    if (pathname === '/_dshx/api/sync/run' && req.method === 'POST') {
+      let body
+      try {
+        body = await readJsonBody(req)
+      } catch (err) {
+        replyJson(err.statusCode || 400, { ok: false, error: err.message })
+        return true
+      }
+      const mode = body.mode === 'down' ? 'down' : body.mode === 'up' ? 'up' : ''
+      if (!mode) {
+        replyJson(400, { ok: false, error: '同步方向只能是 up 或 down' })
+        return true
+      }
+      try {
+        const data = await runSync({
+          mode,
+          scopes: Array.isArray(body.scopes) ? body.scopes.map(String) : undefined,
+          policy: typeof body.policy === 'string' ? body.policy : undefined,
+          force: body.force === true,
+        })
+        replyJson(200, {
+          ok: true,
+          summary: sanitizeSyncSummary(data?.summary),
+          ...sanitizePublicSync(data),
+        })
+      } catch (err) {
+        replyError(err)
+      }
+      return true
+    }
+
+    if (pathname === '/_dshx/api/sync/stop' && req.method === 'POST') {
+      try {
+        const data = await Promise.resolve(stopSync())
+        replyJson(200, {
+          ok: true,
+          stopped: Boolean(data?.stopped),
+          ...sanitizePublicSync(data),
+        })
+      } catch (err) {
+        replyError(err)
+      }
       return true
     }
 
     if (pathname === '/_dshx/api/ws-ticket' && req.method === 'POST') {
       const ticket = wsTickets.issue(auth.deviceId)
       if (!ticket) {
-        sendJson(res, 429, { ok: false, error: 'too_many_tickets' })
+        replyJson(429, { ok: false, error: 'too_many_tickets' })
         return true
       }
-      sendJson(res, 200, { ok: true, ticket, expiresInMs: WS_TICKET_TTL_MS })
+      replyJson(200, { ok: true, ticket, expiresInMs: WS_TICKET_TTL_MS })
       return true
     }
 
     // 原生 App 壳持有持久化 Bearer Token 时，可在任意可用链路（LAN/Tunnel/自定义）静默换取 HttpOnly 会话 Cookie 以打开 WebView
     if (pathname === '/_dshx/api/session/bootstrap' && req.method === 'POST') {
       if (auth.source !== 'bearer') {
-        sendJson(res, 403, { ok: false, error: 'bearer_required' })
+        replyJson(403, { ok: false, error: 'bearer_required' })
         return true
       }
       const extracted = extractDeviceToken(req)
       if (!extracted || extracted.source !== 'bearer' || !extracted.token) {
-        sendJson(res, 401, { ok: false, error: 'unauthorized' })
+        replyJson(401, { ok: false, error: 'unauthorized' })
         return true
       }
       const device = deviceStore.getDevice(auth.deviceId) || auth
-      sendJson(res, 200, {
+      replyJson(200, {
         ok: true,
         device,
         host: buildHostSummary(),
@@ -897,7 +1700,7 @@ export function createRemoteAccessController({
       const rawLimit = Number(url.searchParams.get('limit') || 30)
       const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(50, Math.round(rawLimit))) : 30
       if (init) {
-        sendJson(res, 200, {
+        replyJson(200, {
           ok: true,
           boot: noticeBootId,
           seq: noticeSeq,
@@ -910,7 +1713,7 @@ export function createRemoteAccessController({
       const items = reset
         ? noticeQueue.slice(-limit)
         : noticeQueue.filter((item) => item.seq > since).slice(-limit)
-      sendJson(res, 200, {
+      replyJson(200, {
         ok: true,
         boot: noticeBootId,
         seq: noticeSeq,
@@ -926,7 +1729,7 @@ export function createRemoteAccessController({
         body: '手机端原生通知已与电脑端成功联动',
         kind: 'done',
       })
-      sendJson(res, 200, { ok: true, notice })
+      replyJson(200, { ok: true, notice })
       return true
     }
 
@@ -972,17 +1775,14 @@ export function createRemoteAccessController({
   async function startGateway(config) {
     await stopGateway()
     const desiredPort = config.gatewayPort || 0
+    const isAutoPort = desiredPort === 0
+    const rememberedPort = isAutoPort ? loadRememberedGatewayPort() : 0
     const shared = buildSharedGatewayOptions()
+    let usedRememberedPort = false
 
-    try {
-      loopbackGateway = await startRemoteGateway({
-        ...shared,
-        host: '127.0.0.1',
-        port: desiredPort,
-      })
-    } catch (err) {
+    const setGatewayStartError = (err, portForMsg) => {
       const message = err?.code === 'EADDRINUSE'
-        ? `远程网关端口 ${desiredPort} 已被占用`
+        ? `远程网关端口 ${portForMsg} 已被占用`
         : (err?.message || String(err))
       gatewayState = {
         running: false,
@@ -993,10 +1793,42 @@ export function createRemoteAccessController({
         error: message,
       }
       onLog(`远程网关启动失败：${message}`)
+    }
+
+    try {
+      if (isAutoPort && rememberedPort > 0) {
+        try {
+          loopbackGateway = await startRemoteGateway({
+            ...shared,
+            host: '127.0.0.1',
+            port: rememberedPort,
+          })
+          usedRememberedPort = true
+        } catch (err) {
+          if (err?.code === 'EADDRINUSE' || err?.code === 'EACCES') {
+            onLog(`上次自动分配的远程网关端口 ${rememberedPort} 已被占用，自动改用新空闲端口`)
+            loopbackGateway = await startRemoteGateway({
+              ...shared,
+              host: '127.0.0.1',
+              port: 0,
+            })
+          } else {
+            throw err
+          }
+        }
+      } else {
+        loopbackGateway = await startRemoteGateway({
+          ...shared,
+          host: '127.0.0.1',
+          port: desiredPort,
+        })
+      }
+    } catch (err) {
+      setGatewayStartError(err, desiredPort)
       throw err
     }
 
-    const boundPort = loopbackGateway.port
+    let boundPort = loopbackGateway.port
     let lanHost = ''
     let lanUrl = ''
     let lanError = ''
@@ -1007,6 +1839,10 @@ export function createRemoteAccessController({
         lanError = '未检测到可用的局域网 IPv4 地址，当前仅支持本机/隧道接入'
         onLog(lanError)
       } else {
+        const formatLanError = (err, portNum) => (err?.code === 'EADDRINUSE'
+          ? `局域网地址 ${candidateLan}:${portNum} 已被占用，当前仅保留本机/隧道入口`
+          : `局域网网关监听失败（${candidateLan}:${portNum}）：${err?.message || err}`)
+
         try {
           lanGateway = await startRemoteGateway({
             ...shared,
@@ -1017,12 +1853,45 @@ export function createRemoteAccessController({
           lanUrl = `http://${candidateLan}:${boundPort}`
           onLog(`局域网远程网关已监听 ${lanUrl}`)
         } catch (err) {
-          lanError = err?.code === 'EADDRINUSE'
-            ? `局域网地址 ${candidateLan}:${boundPort} 已被占用，当前仅保留本机/隧道入口`
-            : `局域网网关监听失败（${candidateLan}:${boundPort}）：${err?.message || err}`
-          onLog(lanError)
+          if (usedRememberedPort && (err?.code === 'EADDRINUSE' || err?.code === 'EACCES')) {
+            onLog(`上次自动分配的远程网关端口 ${rememberedPort} 在局域网地址 ${candidateLan} 上已被占用，自动改用新空闲端口`)
+            const prevLoopback = loopbackGateway
+            loopbackGateway = null
+            await prevLoopback?.close?.().catch(() => {})
+            try {
+              loopbackGateway = await startRemoteGateway({
+                ...shared,
+                host: '127.0.0.1',
+                port: 0,
+              })
+            } catch (retryErr) {
+              setGatewayStartError(retryErr, 0)
+              throw retryErr
+            }
+            boundPort = loopbackGateway.port
+            try {
+              lanGateway = await startRemoteGateway({
+                ...shared,
+                host: candidateLan,
+                port: boundPort,
+              })
+              lanHost = candidateLan
+              lanUrl = `http://${candidateLan}:${boundPort}`
+              onLog(`局域网远程网关已监听 ${lanUrl}`)
+            } catch (retryLanErr) {
+              lanError = formatLanError(retryLanErr, boundPort)
+              onLog(lanError)
+            }
+          } else {
+            lanError = formatLanError(err, boundPort)
+            onLog(lanError)
+          }
         }
       }
+    }
+
+    if (isAutoPort) {
+      saveRememberedGatewayPort(boundPort)
     }
 
     gatewayState = {
@@ -1282,6 +2151,7 @@ export function createRemoteAccessController({
     return enqueue(async () => {
       await tunnelManager.stop()
       await stopGateway()
+      staticCompressCache.clear()
       deviceStore.flush()
       wsTickets.close()
     })

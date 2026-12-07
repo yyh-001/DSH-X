@@ -113,7 +113,7 @@ input, textarea, select, option, pre, code, kbd, samp,
   bottom: -7vh;
   width: min(76vh, 62vw);
   aspect-ratio: 1;
-  background: url("/background-character.png") center / contain no-repeat;
+  background: url("/background-character.webp") center / contain no-repeat;
   opacity: 0.46;
   transform-origin: 35% 85%;
   animation: character-float 9s ease-in-out infinite;

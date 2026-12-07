@@ -765,3 +765,85 @@ test('非回环（局域网）真实连接：剥离客户端伪造的 X-Forwarde
     await dshA.close()
   }
 })
+
+test('HTTP Keep-Alive / headersTimeout / requestTimeout 配置、TCP_NODELAY、连接复用与即时关闭', async () => {
+  const gw = await startRemoteGateway({
+    host: '127.0.0.1',
+    port: 0,
+  })
+  const agent = new http.Agent({ keepAlive: true, maxSockets: 1 })
+  let connectionCount = 0
+  const noDelayCalls = []
+  gw.server.prependListener('connection', (socket) => {
+    connectionCount++
+    const origSetNoDelay = socket.setNoDelay.bind(socket)
+    socket.setNoDelay = (enable = true) => {
+      noDelayCalls.push(enable)
+      return origSetNoDelay(enable)
+    }
+  })
+
+  let closed = false
+  try {
+    assert.equal(gw.server.keepAliveTimeout, 65_000)
+    assert.ok(gw.server.headersTimeout > gw.server.keepAliveTimeout, 'headersTimeout 必须大于 keepAliveTimeout')
+    assert.equal(gw.server.headersTimeout, 70_000)
+    assert.equal(gw.server.requestTimeout, 0, 'requestTimeout 必须为 0 以保护长连 SSE/流式响应')
+
+    const keepAliveGet = (path) => new Promise((resolve, reject) => {
+      const req = http.request({
+        host: '127.0.0.1',
+        port: gw.port,
+        method: 'GET',
+        path,
+        agent,
+        headers: { host: `127.0.0.1:${gw.port}`, connection: 'keep-alive' },
+      }, (res) => {
+        const chunks = []
+        res.on('data', (chunk) => chunks.push(chunk))
+        res.on('end', () => {
+          resolve({
+            status: res.statusCode,
+            headers: res.headers,
+            body: Buffer.concat(chunks).toString('utf8'),
+            reusedSocket: req.reusedSocket,
+            localPort: req.socket?.localPort,
+            socket: req.socket,
+          })
+        })
+      })
+      req.on('error', reject)
+      req.end()
+    })
+
+    const r1 = await keepAliveGet('/_dshx/api/health')
+    const r2 = await keepAliveGet('/_dshx/api/health')
+    const r3 = await keepAliveGet('/_dshx/api/health')
+
+    for (const r of [r1, r2, r3]) {
+      assert.equal(r.status, 200)
+      assert.deepEqual(JSON.parse(r.body), { ok: true })
+      assert.equal(r.headers.connection, 'keep-alive')
+      assert.equal(r.headers['keep-alive'], 'timeout=65')
+    }
+    assert.equal(r1.reusedSocket, false)
+    assert.equal(r2.reusedSocket, true, '第 2 次顺序请求应复用同一 HTTP/1.1 Keep-Alive 连接')
+    assert.equal(r3.reusedSocket, true, '第 3 次顺序请求应复用同一 HTTP/1.1 Keep-Alive 连接')
+    assert.equal(r2.localPort, r1.localPort)
+    assert.equal(r3.localPort, r1.localPort)
+    assert.equal(connectionCount, 1, '3 次顺序请求应只建立 1 条 TCP 连接')
+    assert.ok(noDelayCalls.length >= 1 && noDelayCalls.every((v) => v === true), '接入的客户端 socket 必须启用 TCP_NODELAY')
+
+    // 存在空闲 Keep-Alive 连接时，gw.close() 必须借助 closeAllConnections() 即时退出而不挂起 65s
+    const socketClosed = waitSocketClose(r3.socket, 1500)
+    const closeStart = Date.now()
+    await gw.close()
+    closed = true
+    const closeElapsedMs = Date.now() - closeStart
+    assert.ok(closeElapsedMs < 2000, `gw.close() 不得因 65s keepAliveTimeout 挂起（耗时 ${closeElapsedMs}ms）`)
+    assert.equal(await socketClosed, true, 'gw.close() 应立即关闭空闲 Keep-Alive socket')
+  } finally {
+    agent.destroy()
+    if (!closed) await gw.close()
+  }
+})

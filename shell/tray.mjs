@@ -13,8 +13,10 @@ import {
   parseTrayState,
 } from './model.mjs'
 
-/** 托盘轮询 /api/tray 的间隔：和 Rust 外壳一致。 */
+/** 托盘轮询 /api/tray 的间隔：用于旧核心 HTTP 回退，和 Rust 外壳一致。 */
 export const TRAY_POLL_MS = 1500
+/** 同进程核心已通过 setHost({ onStateChanged }) 即时推送状态，定时轮询仅作兜底（含外部改写 settings.json）。 */
+export const TRAY_IN_PROCESS_POLL_MS = 10_000
 export const TRAY_REQUEST_TIMEOUT_MS = 2000
 /** 托盘里的启动 / 修复可能很慢，后台等它，不卡菜单。 */
 export const TRAY_ACTION_TIMEOUT_MS = 120_000
@@ -80,13 +82,15 @@ export function createTrayController({
   fetchImpl = fetch,
   setTimeoutImpl = setTimeout,
   clearTimeoutImpl = clearTimeout,
-  pollMs = TRAY_POLL_MS,
+  pollMs: configuredPollMs,
+  inProcessPollMs = TRAY_IN_PROCESS_POLL_MS,
   requestTimeoutMs = TRAY_REQUEST_TIMEOUT_MS,
   actionTimeoutMs = TRAY_ACTION_TIMEOUT_MS,
   log = console.log,
 }) {
   let tray = null
   let trayMenuKey = ''
+  let lastTrayText = ''
   let pollTimer = null
   let stopped = false
 
@@ -172,15 +176,25 @@ export function createTrayController({
     if (stopped || isQuitting()) return
     // 设置页改完就落盘：文件变了才重读，硬件加速之外的开关都实时生效
     refreshPrefs()
+    let inProcess = false
     try {
-      // 核心就在本进程里：优先直接取，省掉每 1.5s 一次的本机 HTTP + JSON 解析。
-      // 旧核心没有这个导出时退回原接口，核心仍然可以独立于外壳更新。
+      // 核心就在本进程里：优先直接取，省掉周期性的本机 HTTP 与 JSON 解析；
+      // 且状态变化由 setHost({ onStateChanged }) 即时推送，定时轮询仅作兜底。
+      // 旧核心没有这个导出时退回原接口，仍按 1.5s 轮询，核心仍然可以独立于外壳更新。
       const server = getServer()
-      const text = typeof server?.trayStateText === 'function'
+      inProcess = typeof server?.trayStateText === 'function'
+      const text = inProcess
         ? server.trayStateText()
         : await (await fetchImpl(`${getManagerUrl()}api/tray`, { signal: AbortSignal.timeout(requestTimeoutMs) })).text()
-      applyState(parseTrayState(text))
+      // 文本未变化（且非空）时跳过解析与 applyState，避免空闲轮询重复跑全链路状态分发。
+      if (!text || text !== lastTrayText) {
+        applyState(parseTrayState(text))
+        lastTrayText = typeof text === 'string' ? text : ''
+      }
     } catch { /* 下一轮再问 */ }
+    const pollMs = configuredPollMs !== undefined
+      ? configuredPollMs
+      : (inProcess ? inProcessPollMs : TRAY_POLL_MS)
     if (!stopped && !isQuitting()) pollTimer = setTimeoutImpl(pollTray, pollMs)
   }
 
@@ -196,6 +210,7 @@ export function createTrayController({
   /** 停止后续轮询并清掉挂起的定时器，退出路径可重复调用。 */
   function stop() {
     stopped = true
+    lastTrayText = ''
     if (pollTimer !== null) {
       clearTimeoutImpl(pollTimer)
       pollTimer = null

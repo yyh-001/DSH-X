@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { syncWeb } from './sync-web.mjs'
@@ -9,6 +9,15 @@ const REPO_ROOT = resolve(MOBILE_DIR, '..')
 const ANDROID_DIR = join(MOBILE_DIR, 'android')
 const OVERLAY_ANDROID = join(MOBILE_DIR, 'native', 'android')
 const APP_ICON_SRC = join(REPO_ROOT, 'src', 'public', 'icon.png')
+
+export const ANDROID_RES_OVERLAYS = [
+  'xml/network_security_config.xml',
+  'values/colors.xml',
+  'values/styles.xml',
+  'values-night/colors.xml',
+  'values-night/styles.xml',
+  'drawable/splash_brand.xml',
+]
 
 const ZXING_DEP = "    implementation 'com.journeyapps:zxing-android-embedded:4.3.0'"
 
@@ -30,14 +39,31 @@ export function computeVersionCode(versionStr) {
   return major * 1_000_000 + minor * 10_000 + patch * 100 + preOffset
 }
 
-/** 幂等修补 AndroidManifest.xml：声明相机权限、允许局域网明文流量、挂载 DshWebViewActivity。 */
+/** 幂等修补 AndroidManifest.xml：声明网络状态与相机权限、清理遗留悬浮窗配置、允许局域网明文流量、挂载 DshWebViewActivity。 */
 export function patchManifest(rawXml) {
   let xml = String(rawXml || '')
+
+  // 清理旧版本残留在 AndroidManifest.xml 中的系统悬浮窗权限与服务声明，保持幂等
+  xml = xml.replace(
+    /^[ \t]*<uses-permission\b[^>]*android:name=["']android\.permission\.SYSTEM_ALERT_WINDOW["'][^>]*\/>[ \t]*(?:\r?\n)?/gm,
+    '',
+  )
+  xml = xml.replace(
+    /^[ \t]*<service\b[^>]*android:name=["'][^"']*FloatingWindowService["'][^>]*(?:\/>|>[\s\S]*?<\/service>)[ \t]*(?:\r?\n)*/gm,
+    '',
+  )
 
   if (!xml.includes('android.permission.CAMERA')) {
     xml = xml.replace(
       '<uses-permission android:name="android.permission.INTERNET" />',
       '<uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.CAMERA" />',
+    )
+  }
+
+  if (!xml.includes('android.permission.ACCESS_NETWORK_STATE')) {
+    xml = xml.replace(
+      '<uses-permission android:name="android.permission.INTERNET" />',
+      '<uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />',
     )
   }
 
@@ -47,7 +73,6 @@ export function patchManifest(rawXml) {
     'android.permission.FOREGROUND_SERVICE_DATA_SYNC',
     'android.permission.REQUEST_INSTALL_PACKAGES',
     'android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS',
-    'android.permission.SYSTEM_ALERT_WINDOW',
   ]) {
     if (!xml.includes(perm)) {
       xml = xml.replace(
@@ -71,16 +96,29 @@ export function patchManifest(rawXml) {
     )
   }
 
+  // 禁用 Android AutoBackup：防止系统仅恢复 dshx_secure_tokens.xml 而丢失不可备份的 AndroidKeyStore 硬件密钥，导致解密失败静默清零 Token。
+  xml = xml.replace(/<application\b[^>]*>/, (tag) => {
+    if (/android:allowBackup\s*=/.test(tag)) {
+      return tag.replace(/android:allowBackup\s*=\s*["']true["']/, 'android:allowBackup="false"')
+    }
+    return tag.replace('<application', '<application\n        android:allowBackup="false"')
+  })
+
   if (!xml.includes('.DshWebViewActivity')) {
     const activityBlock = [
       '        <activity',
       '            android:name=".DshWebViewActivity"',
       '            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode|navigation|density"',
-      '            android:theme="@style/Theme.AppCompat.Light.NoActionBar"',
+      '            android:theme="@style/AppTheme.NoActionBar"',
       '            android:exported="false" />',
       '',
     ].join('\n')
     xml = xml.replace('        <provider', `${activityBlock}\n        <provider`)
+  } else {
+    xml = xml.replace(
+      /(<activity\b[^>]*android:name="\.DshWebViewActivity"[^>]*android:theme=")@style\/Theme\.AppCompat\.Light\.NoActionBar(")/,
+      '$1@style/AppTheme.NoActionBar$2',
+    )
   }
 
   if (!xml.includes('.QrScanActivity')) {
@@ -105,19 +143,6 @@ export function patchManifest(rawXml) {
       '',
     ].join('\n')
     xml = xml.replace('        <provider', `${svcBlock}\n        <provider`)
-  }
-
-  // 悬浮球是普通 Service（靠可见的 overlay 窗口与前台通知服务保活），
-  // 不声明就会 startService 失败，表现就是「打开悬浮窗什么也没有」。
-  if (!xml.includes('.FloatingWindowService')) {
-    const floatBlock = [
-      '        <service',
-      '            android:name=".FloatingWindowService"',
-      '            android:exported="false"',
-      '            android:stopWithTask="false" />',
-      '',
-    ].join('\n')
-    xml = xml.replace('        <provider', `${floatBlock}\n        <provider`)
   }
 
   return xml
@@ -199,6 +224,27 @@ function runCapacitor(args, cwd) {
   }
 }
 
+/** 复制 Android XML 资源覆盖层并清理 Capacitor 默认 splash.png，消除启动白屏与默认蓝白启动图。 */
+export function applyAndroidResOverlays(resDir, overlayResDir = join(OVERLAY_ANDROID, 'res')) {
+  for (const relPath of ANDROID_RES_OVERLAYS) {
+    const src = join(overlayResDir, relPath)
+    if (!existsSync(src)) {
+      throw new Error(`找不到 Android 资源覆盖文件：${src}`)
+    }
+    const dest = join(resDir, relPath)
+    mkdirSync(dirname(dest), { recursive: true })
+    copyFileSync(src, dest)
+  }
+
+  if (existsSync(resDir)) {
+    for (const entry of readdirSync(resDir, { withFileTypes: true })) {
+      if (entry.isDirectory() && (entry.name === 'drawable' || /^drawable-(?:land|port)-/.test(entry.name))) {
+        rmSync(join(resDir, entry.name, 'splash.png'), { force: true })
+      }
+    }
+  }
+}
+
 export function prepareAndroid() {
   syncWeb()
 
@@ -223,22 +269,19 @@ export function prepareAndroid() {
     'QrScanActivity.java',
     'NoticeSyncService.java',
     'DshxNativePlugin.java',
-    'FloatingWindowService.java',
   ]) {
     copyFileSync(join(javaSrcDir, name), join(javaDestDir, name))
   }
+  // 清理旧工程目录中可能残留的悬浮窗服务源码
+  rmSync(join(javaDestDir, 'FloatingWindowService.java'), { force: true })
 
-  // 复制网络安全配置
-  const xmlDestDir = join(ANDROID_DIR, 'app', 'src', 'main', 'res', 'xml')
-  mkdirSync(xmlDestDir, { recursive: true })
-  copyFileSync(
-    join(OVERLAY_ANDROID, 'res', 'xml', 'network_security_config.xml'),
-    join(xmlDestDir, 'network_security_config.xml'),
-  )
+  // 复制网络安全配置、DayNight 启动主题与品牌 Splash 资源，并移除 Capacitor 默认 splash.png
+  const resDir = join(ANDROID_DIR, 'app', 'src', 'main', 'res')
+  applyAndroidResOverlays(resDir)
+  rmSync(join(resDir, 'drawable-nodpi', 'dshx_bubble.png'), { force: true })
 
   // 用 DSH-X 图标替换 Capacitor 默认图标，并移除 adaptive xml 避免显示默认机器人图标
   if (existsSync(APP_ICON_SRC)) {
-    const resDir = join(ANDROID_DIR, 'app', 'src', 'main', 'res')
     for (const density of ['mdpi', 'hdpi', 'xhdpi', 'xxhdpi', 'xxxhdpi']) {
       const mipDir = join(resDir, `mipmap-${density}`)
       if (existsSync(mipDir)) {
@@ -254,11 +297,6 @@ export function prepareAndroid() {
     ]) {
       rmSync(stale, { force: true })
     }
-
-    // 悬浮球用原图标（512 见方、白底）做头像，圆形容器裁切，比系统自适应图标干净。
-    const nodpiDir = join(resDir, 'drawable-nodpi')
-    mkdirSync(nodpiDir, { recursive: true })
-    copyFileSync(APP_ICON_SRC, join(nodpiDir, 'dshx_bubble.png'))
   }
 
   // 修补 AndroidManifest.xml 与 app/build.gradle

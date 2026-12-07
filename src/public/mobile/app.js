@@ -4,15 +4,31 @@
 import { detectInitialLang as detectMobileLang, linkTypeLabel as formatLinkTypeLabel, translate } from './i18n.js'
 import {
   buildCandidateEndpoints as buildHostCandidates,
+  buildHostFromFallback,
   canAutoRedirectNow,
   classifyEndpointType,
+  clearHostSnapshot as removeHostSnapshot,
+  filterLogLines,
+  getEndpointTimeouts,
+  getThemeColors,
   hostContainsOrigin,
   isEphemeralTunnelHost,
+  isGenuineDshxUnauthorized,
+  isTransientNetworkError,
+  loadHostSnapshot as readHostSnapshot,
+  normalizeFontPreset,
+  normalizeFontScale,
   normalizeOrigin,
+  normalizeThemeMode,
+  normalizeThemePreset,
+  parseAppearanceJson,
+  parseHostsJson,
   parsePairingText,
   parseUrlPairing,
   probeSingleEndpoint as probeRouteEndpoint,
+  raceEndpointProbes,
   redirectToEndpoint as navigateToEndpoint,
+  saveHostSnapshot as writeHostSnapshot,
   selectSmartRoute,
   upsertSavedHost as upsertHostRecord,
 } from './routes.js'
@@ -30,18 +46,27 @@ const STORAGE = {
   deviceKey: 'dshx_mobile_device_key',
   hosts: 'dshx_mobile_hosts_v1',
   activeHostId: 'dshx_mobile_active_host_id',
+  snapshot: 'dshx_mobile_snapshot_v1',
   theme: 'dshx_mobile_theme',
+  themePreset: 'dshx_mobile_theme_preset',
+  fontPreset: 'dshx_mobile_font_preset',
+  fontScale: 'dshx_mobile_font_scale',
+  appearanceCustomized: 'dshx_mobile_appearance_customized',
   lang: 'dshx_mobile_lang',
   autoSwitch: 'dshx_mobile_auto_switch',
   lastLogKey: 'dshx_mobile_last_log_key',
   pwaDismissed: 'dshx_mobile_pwa_dismissed',
   nativeNotifyPref: 'dshx_mobile_native_notify_pref',
   nativeBgAsked: 'dshx_mobile_native_bg_asked',
-  nativeOverlayPending: 'dshx_mobile_native_overlay_pending',
 }
 
 const INSTANCES_POLL_MS = 6000
 const LOGS_POLL_MS = 2500
+const POLL_BACKOFF_STEPS_MS = [3000, 6000, 12000, 20000]
+const LAN_UPGRADE_POLL_MS = 45000
+const ROUTE_SWITCH_COOLDOWN_MS = 15000
+const FAILOVER_DEBOUNCE_MS = 2000
+const NETWORK_HEAL_DEBOUNCE_MS = 250
 
 // ===== 本地存储与工具函数 =====
 
@@ -62,13 +87,27 @@ function lsSet(key, value) {
   }
 }
 
+function lsRemove(key) {
+  try {
+    localStorage.removeItem(key)
+  } catch {
+    // 隐私模式或空间不足时静默忽略
+  }
+}
+
+const DEVICE_KEY_PATTERN = /^devkey_[a-f0-9]{16,}$/i
+let hadLocalDeviceKey = DEVICE_KEY_PATTERN.test(lsGet(STORAGE.deviceKey))
+
 function detectInitialLang() {
   return detectMobileLang(lsGet(STORAGE.lang))
 }
 
-function getOrCreateDeviceKey() {
+function getOrCreateDeviceKey({ syncToNative = true } = {}) {
   let key = lsGet(STORAGE.deviceKey)
-  if (key && /^devkey_[a-f0-9]{16,}$/i.test(key)) return key
+  if (key && DEVICE_KEY_PATTERN.test(key)) {
+    if (syncToNative) syncNativeAppState({ deviceKey: key })
+    return key
+  }
   const bytes = new Uint8Array(12)
   if (window.crypto && crypto.getRandomValues) {
     crypto.getRandomValues(bytes)
@@ -78,6 +117,7 @@ function getOrCreateDeviceKey() {
   const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
   key = `devkey_${hex}`
   lsSet(STORAGE.deviceKey, key)
+  if (syncToNative) syncNativeAppState({ deviceKey: key })
   return key
 }
 
@@ -129,52 +169,195 @@ function isNativeApp() {
   return Boolean(getNativeBridge())
 }
 
+function syncNativeAppState(patch) {
+  const native = getNativeBridge()
+  if (!native || typeof native.saveAppState !== 'function' || !patch || typeof patch !== 'object') {
+    return Promise.resolve({ ok: false })
+  }
+  const payload = {}
+  if (Object.prototype.hasOwnProperty.call(patch, 'hostsJson')) {
+    payload.hostsJson = String(patch.hostsJson ?? '')
+  }
+  if (Object.prototype.hasOwnProperty.call(patch, 'activeHostId')) {
+    payload.activeHostId = String(patch.activeHostId ?? '')
+  }
+  if (Object.prototype.hasOwnProperty.call(patch, 'deviceKey')) {
+    payload.deviceKey = String(patch.deviceKey ?? '')
+  }
+  if (Object.prototype.hasOwnProperty.call(patch, 'snapshotJson')) {
+    payload.snapshotJson = String(patch.snapshotJson ?? '')
+  }
+  if (Object.prototype.hasOwnProperty.call(patch, 'appearanceJson')) {
+    payload.appearanceJson = String(patch.appearanceJson ?? '')
+  }
+  if (!Object.keys(payload).length) {
+    return Promise.resolve({ ok: false })
+  }
+  return Promise.resolve(native.saveAppState(payload)).catch(() => ({ ok: false }))
+}
+
 function getActiveOrigin() {
   return isNativeApp() ? normalizeOrigin(state.activeOrigin) : normalizeOrigin(window.location.origin)
 }
 
 function loadSavedHosts() {
-  try {
-    const raw = lsGet(STORAGE.hosts, '[]')
-    const arr = JSON.parse(raw)
-    if (!Array.isArray(arr)) return []
-    return arr
-      .filter((h) => h && typeof h === 'object')
-      .map((h) => ({
-        hostId: String(h.hostId || ''),
-        hostName: String(h.hostName || ''),
-        endpoints: {
-          lan: normalizeOrigin(h.endpoints?.lan || ''),
-          tunnel: normalizeOrigin(h.endpoints?.tunnel || ''),
-          custom: normalizeOrigin(h.endpoints?.custom || ''),
-        },
-        activeEndpoint: normalizeOrigin(h.activeEndpoint || ''),
-      }))
-  } catch {
-    return []
-  }
+  return parseHostsJson(lsGet(STORAGE.hosts, '[]'))
 }
 
 function saveHosts(hosts) {
-  lsSet(STORAGE.hosts, JSON.stringify(hosts))
+  const json = JSON.stringify(hosts)
+  lsSet(STORAGE.hosts, json)
+  syncNativeAppState({ hostsJson: json })
+}
+
+function saveActiveHostId(hostId) {
+  const clean = String(hostId || '').trim()
+  state.activeHostId = clean
+  if (clean) {
+    lsSet(STORAGE.activeHostId, clean)
+  } else {
+    lsRemove(STORAGE.activeHostId)
+  }
+  syncNativeAppState({ activeHostId: clean })
 }
 
 function upsertSavedHost(hosts, incoming) {
   return upsertHostRecord(hosts, incoming, getActiveOrigin())
 }
 
+function loadHostSnapshot(hostId) {
+  return readHostSnapshot(hostId, typeof localStorage !== 'undefined' ? localStorage : null, STORAGE.snapshot)
+}
+
+function saveHostSnapshot(hostId, payload) {
+  const entry = writeHostSnapshot(hostId, payload, typeof localStorage !== 'undefined' ? localStorage : null, {
+    key: STORAGE.snapshot,
+  })
+  if (entry) {
+    syncNativeAppState({ snapshotJson: lsGet(STORAGE.snapshot, '') })
+  }
+  return entry
+}
+
+function clearHostSnapshot(hostId = '') {
+  removeHostSnapshot(hostId, typeof localStorage !== 'undefined' ? localStorage : null, STORAGE.snapshot)
+  syncNativeAppState({ snapshotJson: lsGet(STORAGE.snapshot, '') })
+}
+
+function restoreSnapshotJsonToLocal(snapshotJson) {
+  if (!snapshotJson || typeof snapshotJson !== 'string') return false
+  try {
+    const parsed = JSON.parse(snapshotJson)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || !Object.keys(parsed).length) {
+      return false
+    }
+    lsSet(STORAGE.snapshot, snapshotJson)
+    return true
+  } catch {
+    return false
+  }
+}
+
+async function resolveNativeHostToken(native, host) {
+  if (!native || !host || typeof native.getHostToken !== 'function') return ''
+  const primaryId = String(host.hostId || '').trim()
+  if (primaryId) {
+    const direct = await native.getHostToken(primaryId).catch(() => '')
+    if (direct) return direct
+  }
+
+  const fallbackKeys = [
+    host.activeEndpoint,
+    host.endpoints?.lan,
+    host.endpoints?.custom,
+    host.endpoints?.tunnel,
+  ]
+    .map(normalizeOrigin)
+    .filter((k, idx, arr) => k && k !== primaryId && arr.indexOf(k) === idx)
+
+  for (const key of fallbackKeys) {
+    const token = await native.getHostToken(key).catch(() => '')
+    if (token) {
+      if (primaryId && typeof native.setHostToken === 'function') {
+        await native.setHostToken(primaryId, token).catch(() => {})
+      }
+      return token
+    }
+  }
+
+  if (state.hosts.length === 1 && typeof native.loadAppState === 'function') {
+    const saved = await native.loadAppState().catch(() => null)
+    const storedIds = Array.isArray(saved?.storedTokenHostIds)
+      ? [...new Set(saved.storedTokenHostIds.map((id) => String(id || '').trim()).filter(Boolean))]
+      : []
+    if (storedIds.length === 1 && storedIds[0] !== primaryId && !fallbackKeys.includes(storedIds[0])) {
+      const token = await native.getHostToken(storedIds[0]).catch(() => '')
+      if (token) {
+        if (primaryId && typeof native.setHostToken === 'function') {
+          await native.setHostToken(primaryId, token).catch(() => {})
+        }
+        return token
+      }
+    }
+  }
+
+  return ''
+}
+
+function reconcileActiveHostId(prevHostId, mergedHost) {
+  const nextId = String(mergedHost?.hostId || '').trim()
+  const prevId = String(prevHostId || '').trim()
+  if (!nextId) return
+  const changed = (prevId && nextId !== prevId) || state.activeHostId !== nextId
+  if (!changed) return
+
+  if (prevId && prevId !== nextId && !loadHostSnapshot(nextId)) {
+    const prevSnap = loadHostSnapshot(prevId)
+    if (prevSnap) {
+      saveHostSnapshot(nextId, prevSnap)
+    }
+  }
+
+  saveActiveHostId(nextId)
+  const native = getNativeBridge()
+  if (native) {
+    if (state.activeToken && typeof native.setHostToken === 'function') {
+      void native.setHostToken(nextId, state.activeToken).catch(() => {})
+    }
+    syncNativeAppState({
+      hostsJson: JSON.stringify(state.hosts),
+      activeHostId: nextId,
+      snapshotJson: lsGet(STORAGE.snapshot, ''),
+    })
+    void syncNativeNotifications()
+  }
+}
+
+function buildHostCandidateOrigins(host) {
+  return [
+    host?.activeEndpoint,
+    host?.endpoints?.lan,
+    host?.endpoints?.custom,
+    host?.endpoints?.tunnel,
+  ]
+    .map(normalizeOrigin)
+    .filter((u, i, arr) => u && arr.indexOf(u) === i)
+}
+
 // ===== 应用全局状态 =====
 
 const deviceProfile = detectDeviceProfile()
 
+const hadLocalAppearance = Boolean(lsGet(STORAGE.themePreset) || lsGet(STORAGE.theme))
+
 const state = {
   lang: detectInitialLang(),
-  theme: (() => {
-    const v = lsGet(STORAGE.theme, 'auto')
-    return v === 'light' || v === 'dark' ? v : 'auto'
-  })(),
+  theme: normalizeThemeMode(lsGet(STORAGE.theme, 'auto')),
+  themePreset: normalizeThemePreset(lsGet(STORAGE.themePreset, 'ocean')),
+  fontPreset: normalizeFontPreset(lsGet(STORAGE.fontPreset, 'system')),
+  fontScale: normalizeFontScale(lsGet(STORAGE.fontScale, 'default')),
   autoSwitch: lsGet(STORAGE.autoSwitch, '0') === '1',
-  deviceKey: getOrCreateDeviceKey(),
+  deviceKey: getOrCreateDeviceKey({ syncToNative: hadLocalDeviceKey }),
   hosts: loadSavedHosts(),
   activeHostId: lsGet(STORAGE.activeHostId, ''),
   activeOrigin: '',
@@ -193,15 +376,41 @@ const state = {
   instancesError: '',
   pendingStartIds: new Set(),
   pendingStopKeys: new Set(),
+  pendingRestartKeys: new Set(),
+  pendingDeleteLaunchIds: new Set(),
   selectedLogKey: lsGet(STORAGE.lastLogKey, ''),
   logLines: [],
+  logSearch: '',
   logAutoRefresh: true,
   logAutoScroll: true,
   logLoading: false,
+  manage: {
+    subTab: 'versions',
+    profile: '',
+    profiles: [],
+    legacyUnsupported: false,
+    loading: false,
+    error: '',
+    versions: null,
+    versionsChecking: false,
+    versionsBusy: false,
+    plugins: null,
+    pluginsUpdating: false,
+    mcp: null,
+    mcpProbes: {},
+    mcpProbingAll: false,
+    mcpProbingNames: new Set(),
+    skills: null,
+    sync: null,
+    syncBusy: false,
+  },
   devices: [],
   devicesLoaded: false,
   probeResults: [],
   probing: false,
+  sessionGen: 0,
+  probeGen: 0,
+  probeInFlightGen: 0,
   bannerDismissedUrl: '',
   deferredInstallPrompt: null,
   pwaInstalled: isStandalonePwa(),
@@ -221,6 +430,23 @@ const state = {
   },
   instancesTimer: null,
   logsTimer: null,
+  lanUpgradeTimer: null,
+  pollingActive: false,
+  instancesInFlight: false,
+  logsInFlight: false,
+  consecutivePollFailures: 0,
+  lastRouteSwitchAt: 0,
+  failoverPromise: null,
+  lastFailoverAttemptAt: 0,
+  lastFailoverFailedOrigin: '',
+  lastNetworkOnline: true,
+  lastNetworkTransport: '',
+  networkHealTimer: null,
+  networkUnsub: null,
+  lastInstancesRenderSig: '',
+  lastHostSelectSig: '',
+  lastLogsRenderSig: '',
+  lastEndpointsSig: '',
   notifyDefaultsApplied: false,
 }
 
@@ -253,8 +479,15 @@ const el = {
   launchesSection: document.getElementById('launchesSection'),
   launchesCount: document.getElementById('launchesCount'),
   launchesList: document.getElementById('launchesList'),
+  addLaunchBtn: document.getElementById('addLaunchBtn'),
+
+  manageSubNav: document.getElementById('manageSubNav'),
+  manageProfileBar: document.getElementById('manageProfileBar'),
+  manageProfileSelect: document.getElementById('manageProfileSelect'),
+  manageContent: document.getElementById('manageContent'),
 
   logInstanceSelect: document.getElementById('logInstanceSelect'),
+  logSearchInput: document.getElementById('logSearchInput'),
   logRefreshBtn: document.getElementById('logRefreshBtn'),
   logAutoRefreshBtn: document.getElementById('logAutoRefreshBtn'),
   logAutoScrollBtn: document.getElementById('logAutoScrollBtn'),
@@ -264,6 +497,8 @@ const el = {
   logOutput: document.getElementById('logOutput'),
 
   probeRoutesBtn: document.getElementById('probeRoutesBtn'),
+  syncDesktopThemeBtn: document.getElementById('syncDesktopThemeBtn'),
+  themePresetGrid: document.getElementById('themePresetGrid'),
   endpointsList: document.getElementById('endpointsList'),
   customEndpointForm: document.getElementById('customEndpointForm'),
   customEndpointInput: document.getElementById('customEndpointInput'),
@@ -284,8 +519,6 @@ const el = {
   nativeBgRow: document.getElementById('nativeBgRow'),
   nativeBgDesc: document.getElementById('nativeBgDesc'),
   nativeBgBtn: document.getElementById('nativeBgBtn'),
-  nativePillRow: document.getElementById('nativePillRow'),
-  nativePillToggle: document.getElementById('nativePillToggle'),
   unpairSelfBtn: document.getElementById('unpairSelfBtn'),
   appFooterNote: document.getElementById('appFooterNote'),
 
@@ -319,6 +552,25 @@ const el = {
   confirmBody: document.getElementById('confirmBody'),
   confirmCancelBtn: document.getElementById('confirmCancelBtn'),
   confirmOkBtn: document.getElementById('confirmOkBtn'),
+  inputDialog: document.getElementById('inputDialog'),
+  inputDialogForm: document.getElementById('inputDialogForm'),
+  inputDialogTitle: document.getElementById('inputDialogTitle'),
+  inputDialogBody: document.getElementById('inputDialogBody'),
+  inputDialogField: document.getElementById('inputDialogField'),
+  inputDialogError: document.getElementById('inputDialogError'),
+  inputDialogCancelBtn: document.getElementById('inputDialogCancelBtn'),
+  inputDialogOkBtn: document.getElementById('inputDialogOkBtn'),
+  launchDialog: document.getElementById('launchDialog'),
+  launchDialogForm: document.getElementById('launchDialogForm'),
+  launchDialogTitle: document.getElementById('launchDialogTitle'),
+  launchNameInput: document.getElementById('launchNameInput'),
+  launchVersionSelect: document.getElementById('launchVersionSelect'),
+  launchProfileInput: document.getElementById('launchProfileInput'),
+  launchProfileDatalist: document.getElementById('launchProfileDatalist'),
+  launchAutoToggle: document.getElementById('launchAutoToggle'),
+  launchDialogError: document.getElementById('launchDialogError'),
+  launchDialogCancelBtn: document.getElementById('launchDialogCancelBtn'),
+  launchDialogSubmitBtn: document.getElementById('launchDialogSubmitBtn'),
   pwaGuideDialog: document.getElementById('pwaGuideDialog'),
   pwaGuideTitle: document.getElementById('pwaGuideTitle'),
   pwaGuideIntro: document.getElementById('pwaGuideIntro'),
@@ -339,27 +591,102 @@ function linkTypeLabel(type) {
   return formatLinkTypeLabel(state.lang, type)
 }
 
-function applyTheme(mode) {
-  const normalized = mode === 'light' || mode === 'dark' ? mode : 'auto'
-  state.theme = normalized
-  lsSet(STORAGE.theme, normalized)
-  const dark =
-    normalized === 'dark' ||
-    (normalized === 'auto' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches)
-  document.documentElement.dataset.theme = normalized
-  document.documentElement.dataset.colorScheme = dark ? 'dark' : 'light'
-  const meta = document.getElementById('metaThemeColor')
-  if (meta) meta.setAttribute('content', dark ? '#0f1014' : '#f4f6fb')
-  document.querySelectorAll('[data-theme-opt]').forEach((btn) => {
-    btn.setAttribute('aria-pressed', String(btn.dataset.themeOpt === normalized))
+function serializeAppearance() {
+  return JSON.stringify({
+    theme: state.theme,
+    themePreset: state.themePreset,
+    fontPreset: state.fontPreset,
+    fontScale: state.fontScale,
   })
-  getNativeBridge()?.setStatusBarTheme?.(dark)
 }
 
-function applyLanguage(lang) {
+function applyAppearance(
+  { theme, themePreset, fontPreset, fontScale } = {},
+  { markCustomized = false, syncNative = true } = {}
+) {
+  if (theme !== undefined) state.theme = normalizeThemeMode(theme)
+  if (themePreset !== undefined) state.themePreset = normalizeThemePreset(themePreset)
+  if (fontPreset !== undefined) state.fontPreset = normalizeFontPreset(fontPreset)
+  if (fontScale !== undefined) state.fontScale = normalizeFontScale(fontScale)
+
+  lsSet(STORAGE.theme, state.theme)
+  lsSet(STORAGE.themePreset, state.themePreset)
+  lsSet(STORAGE.fontPreset, state.fontPreset)
+  lsSet(STORAGE.fontScale, state.fontScale)
+  if (markCustomized) {
+    lsSet(STORAGE.appearanceCustomized, '1')
+  }
+
+  const dark =
+    state.theme === 'dark' ||
+    (state.theme === 'auto' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches)
+  const colors = getThemeColors(state.themePreset, dark)
+
+  const root = document.documentElement
+  root.dataset.theme = state.theme
+  root.dataset.colorScheme = dark ? 'dark' : 'light'
+  root.dataset.themePreset = state.themePreset
+  root.dataset.fontPreset = state.fontPreset
+  root.dataset.fontScale = state.fontScale
+  root.style.backgroundColor = colors.bg
+  const meta = document.getElementById('metaThemeColor')
+  if (meta) meta.setAttribute('content', colors.bg)
+
+  document.querySelectorAll('[data-theme-opt]').forEach((btn) => {
+    btn.setAttribute('aria-pressed', String(btn.dataset.themeOpt === state.theme))
+  })
+  document.querySelectorAll('[data-theme-preset]').forEach((btn) => {
+    btn.setAttribute('aria-pressed', String(btn.dataset.themePreset === state.themePreset))
+  })
+  document.querySelectorAll('[data-font-preset]').forEach((btn) => {
+    btn.setAttribute('aria-pressed', String(btn.dataset.fontPreset === state.fontPreset))
+  })
+  document.querySelectorAll('[data-font-scale]').forEach((btn) => {
+    btn.setAttribute('aria-pressed', String(btn.dataset.fontScale === state.fontScale))
+  })
+
+  invalidateRenderSignatures()
+  getNativeBridge()?.setStatusBarTheme?.(dark)
+  if (syncNative) {
+    syncNativeAppState({ appearanceJson: serializeAppearance() })
+  }
+}
+
+function applyTheme(mode, opts = {}) {
+  applyAppearance({ theme: mode }, opts)
+}
+
+function restoreAppearanceFromNative(appearanceJson) {
+  if (hadLocalAppearance || !appearanceJson) return false
+  const parsed = parseAppearanceJson(appearanceJson)
+  if (!parsed) return false
+  applyAppearance(parsed, { markCustomized: false, syncNative: false })
+  return true
+}
+
+function renderDesktopAppearanceSyncBtn() {
+  if (!el.syncDesktopThemeBtn) return
+  const app = state.me?.host?.appearance
+  el.syncDesktopThemeBtn.hidden = !(app && typeof app === 'object')
+}
+
+function maybeAdoptDesktopAppearance(appearance) {
+  renderDesktopAppearanceSyncBtn()
+  if (!appearance || typeof appearance !== 'object') return
+  if (lsGet(STORAGE.appearanceCustomized) === '1') return
+  const patch = {}
+  if (appearance.themePreset) patch.themePreset = appearance.themePreset
+  if (appearance.fontPreset) patch.fontPreset = appearance.fontPreset
+  if (appearance.fontScale) patch.fontScale = appearance.fontScale
+  if (!Object.keys(patch).length) return
+  applyAppearance(patch, { markCustomized: false, syncNative: true })
+}
+
+function applyLanguage(lang, { skipRender = false } = {}) {
   state.lang = lang === 'en' ? 'en' : 'zh'
   lsSet(STORAGE.lang, state.lang)
   document.documentElement.lang = state.lang === 'en' ? 'en' : 'zh-CN'
+  invalidateRenderSignatures()
   document.querySelectorAll('[data-i18n]').forEach((node) => {
     const key = node.dataset.i18n
     if (key) node.textContent = t(key)
@@ -372,8 +699,13 @@ function applyLanguage(lang) {
   el.pairServerUrlInput.placeholder = t('serverUrlPlaceholder', {
     origin: getActiveOrigin() || 'http://192.168.1.10:3790',
   })
+  if (el.logSearchInput) el.logSearchInput.placeholder = t('logSearchPlaceholder')
+  if (el.launchNameInput) el.launchNameInput.placeholder = t('launchNamePlaceholder')
+  if (el.launchProfileInput) el.launchProfileInput.placeholder = t('launchProfilePlaceholder')
   updatePairServerHint()
-  renderAll()
+  if (!skipRender) {
+    renderAll()
+  }
   if (!el.pwaGuideDialog.hidden) {
     openPwaGuideDialog(state.pwaDialogScenario)
   }
@@ -412,6 +744,59 @@ function closeConfirm(result) {
     confirmResolver = null
     fn(result)
   }
+}
+
+let inputDialogResolver = null
+
+function askTextInput({ title, body = '', value = '', placeholder = '', okText, maxLength = 64, requiredMsg = '' }) {
+  el.inputDialogTitle.textContent = title
+  el.inputDialogBody.textContent = body
+  el.inputDialogBody.hidden = !body
+  el.inputDialogField.value = String(value || '')
+  el.inputDialogField.placeholder = placeholder
+  el.inputDialogField.maxLength = maxLength
+  el.inputDialogError.hidden = true
+  el.inputDialogError.textContent = ''
+  el.inputDialogCancelBtn.textContent = t('cancel')
+  el.inputDialogOkBtn.textContent = okText || t('save')
+  el.inputDialog.dataset.requiredMsg = requiredMsg || ''
+  el.inputDialog.hidden = false
+  setTimeout(() => {
+    el.inputDialogField.focus()
+    el.inputDialogField.select()
+  }, 20)
+  return new Promise((resolve) => {
+    inputDialogResolver = resolve
+  })
+}
+
+function closeInputDialog(result) {
+  el.inputDialog.hidden = true
+  if (inputDialogResolver) {
+    const fn = inputDialogResolver
+    inputDialogResolver = null
+    fn(result)
+  }
+}
+
+function resetManageState() {
+  state.manage.profile = ''
+  state.manage.profiles = []
+  state.manage.legacyUnsupported = false
+  state.manage.loading = false
+  state.manage.error = ''
+  state.manage.versions = null
+  state.manage.versionsChecking = false
+  state.manage.versionsBusy = false
+  state.manage.plugins = null
+  state.manage.pluginsUpdating = false
+  state.manage.mcp = null
+  state.manage.mcpProbes = {}
+  state.manage.mcpProbingAll = false
+  state.manage.mcpProbingNames = new Set()
+  state.manage.skills = null
+  state.manage.sync = null
+  state.manage.syncBusy = false
 }
 
 function formatRelativeDuration(isoOrMs) {
@@ -492,7 +877,183 @@ class ApiError extends Error {
   }
 }
 
-async function apiFetch(path, { method = 'GET', body, timeoutMs = 10000, skipAuthHandling = false, origin = '', token } = {}) {
+function invalidateRenderSignatures() {
+  state.lastInstancesRenderSig = ''
+  state.lastHostSelectSig = ''
+  state.lastLogsRenderSig = ''
+  state.lastEndpointsSig = ''
+}
+
+function nextSessionGen() {
+  state.sessionGen += 1
+  state.probeGen += 1
+  state.probeInFlightGen = 0
+  state.instancesInFlight = false
+  state.logsInFlight = false
+  state.consecutivePollFailures = 0
+  state.failoverPromise = null
+  resetManageState()
+  invalidateRenderSignatures()
+  return state.sessionGen
+}
+
+function prewarmNativeSession({ origin = '', token = '' } = {}) {
+  const native = getNativeBridge()
+  if (!native || typeof native.prewarmSession !== 'function') return
+  const targetOrigin = normalizeOrigin(origin || state.activeOrigin)
+  const targetToken = String(token || state.activeToken || '')
+  if (!state.authenticated || !targetOrigin || !targetToken) return
+  void Promise.resolve(native.prewarmSession({ origin: targetOrigin, token: targetToken })).catch(() => {})
+}
+
+function canAutoSwitchNativeRoute({ force = false } = {}) {
+  if (force) return true
+  return Date.now() - state.lastRouteSwitchAt >= ROUTE_SWITCH_COOLDOWN_MS
+}
+
+async function failoverNativeOrigin({ failedOrigin = '', gen = state.sessionGen } = {}) {
+  if (!isNativeApp() || !state.authenticated || gen !== state.sessionGen) return ''
+  const normFailed = normalizeOrigin(failedOrigin)
+  if (normFailed && state.activeOrigin && state.activeOrigin !== normFailed) {
+    return state.activeOrigin
+  }
+  if (state.failoverPromise) {
+    return state.failoverPromise
+  }
+  const nowMs = Date.now()
+  if (nowMs - state.lastFailoverAttemptAt < FAILOVER_DEBOUNCE_MS && state.lastFailoverFailedOrigin === normFailed) {
+    return ''
+  }
+
+  const host = getCurrentHostRecord()
+  const candidates = buildCandidateEndpoints(host)
+  if (candidates.length <= 1) return ''
+
+  state.lastFailoverAttemptAt = nowMs
+  state.lastFailoverFailedOrigin = normFailed
+  const expectedHostId = host.hostId && !/^https?:\/\//i.test(host.hostId) ? host.hostId : ''
+
+  const applyElected = (bestRes) => {
+    if (!bestRes?.url || gen !== state.sessionGen) return ''
+    if (normFailed && bestRes.url === normFailed) return ''
+    const currentIsFailing = Boolean(normFailed && state.activeOrigin === normFailed)
+    if (!canAutoSwitchNativeRoute({ force: currentIsFailing })) return ''
+
+    state.activeOrigin = bestRes.url
+    state.lastRouteSwitchAt = Date.now()
+    state.consecutivePollFailures = 0
+    state.bannerDismissedUrl = ''
+    clearUnreachableBanner()
+    if (bestRes.data?.ok) {
+      state.health = bestRes.data
+    }
+    const prevHostId = host.hostId
+    const mergedHost = upsertSavedHost(state.hosts, {
+      hostId: bestRes.data?.hostId || host.hostId,
+      hostName: bestRes.data?.hostName || host.hostName,
+      endpoints: host.endpoints,
+      origin: bestRes.url,
+    })
+    saveHosts(state.hosts)
+    reconcileActiveHostId(prevHostId, mergedHost)
+    state.probeResults = [{ ...bestRes, isCurrent: true }]
+    renderConnectionChip()
+    renderEndpointsPanel()
+    renderFooterNote()
+    void syncNativeNotifications()
+    prewarmNativeSession({ origin: bestRes.url, token: state.activeToken })
+    return bestRes.url
+  }
+
+  const promise = new Promise((resolve) => {
+    let settled = false
+    const finish = (origin) => {
+      if (settled) return
+      settled = true
+      resolve(origin)
+    }
+    const raceCandidates = candidates.map((c) => ({
+      ...c,
+      isCurrent: Boolean(normFailed && c.url === normFailed),
+    }))
+    void raceEndpointProbes(raceCandidates, probeSingleEndpoint, {
+      expectedHostId,
+      isCancelled: () => gen !== state.sessionGen,
+      onFastFailover: (bestRes) => {
+        const elected = applyElected(bestRes)
+        if (elected) finish(elected)
+      },
+    })
+      .then((results) => {
+        if (gen !== state.sessionGen) {
+          finish('')
+          return
+        }
+        if (!settled) {
+          const bestAlt = results
+            .filter((r) => r && r.status === 'ok' && r.url !== normFailed)
+            .filter((r) => !expectedHostId || !r.data?.hostId || String(r.data.hostId).trim() === expectedHostId)
+            .sort((a, b) => (a.rttMs ?? Infinity) - (b.rttMs ?? Infinity))[0]
+          finish(bestAlt ? applyElected(bestAlt) : '')
+        }
+        const curOrigin = getActiveOrigin()
+        state.probeResults = results.map((r) => ({
+          ...r,
+          isCurrent: Boolean(curOrigin && r.url === curOrigin),
+        }))
+        renderConnectionChip()
+        renderEndpointsPanel()
+      })
+      .catch(() => finish(''))
+  }).finally(() => {
+    if (state.failoverPromise === promise) {
+      state.failoverPromise = null
+    }
+  })
+
+  state.failoverPromise = promise
+  return promise
+}
+
+function getCurrentHostId() {
+  return String(state.me?.host?.hostId || state.activeHostId || getCurrentHostRecord()?.hostId || '').trim()
+}
+
+function clearCurrentHostSnapshot(extraHostId = '') {
+  const ids = new Set()
+  for (const id of [extraHostId, state.activeHostId, state.me?.host?.hostId, state.health?.hostId]) {
+    const clean = String(id || '').trim()
+    if (clean) ids.add(clean)
+  }
+  const curOrigin = getActiveOrigin()
+  if (curOrigin) {
+    ids.add(curOrigin)
+    for (const h of state.hosts) {
+      if (h?.hostId && hostContainsOrigin(h, curOrigin)) {
+        ids.add(String(h.hostId).trim())
+      }
+    }
+  }
+  for (const id of ids) {
+    clearHostSnapshot(id)
+  }
+}
+
+async function apiFetch(
+  path,
+  {
+    method = 'GET',
+    body,
+    timeoutMs,
+    connectTimeoutMs,
+    readTimeoutMs,
+    skipAuthHandling = false,
+    skipFailover = false,
+    origin = '',
+    token,
+  } = {}
+) {
+  const reqGen = state.sessionGen
   const native = getNativeBridge()
   if (native) {
     const targetOrigin = normalizeOrigin(origin || getActiveOrigin())
@@ -500,26 +1061,81 @@ async function apiFetch(path, { method = 'GET', body, timeoutMs = 10000, skipAut
       throw new ApiError(t('pairServerRequired'), { status: 0 })
     }
     const authToken = token !== undefined ? token : state.activeToken
-    const res = await native.request(targetOrigin, path, {
-      method,
-      body,
-      token: authToken,
-      timeoutMs,
-    })
+    const epTimeouts = getEndpointTimeouts(targetOrigin)
+    const effectiveReadMs = readTimeoutMs ?? timeoutMs ?? epTimeouts.readMs
+    const effectiveConnectMs =
+      connectTimeoutMs ?? (timeoutMs ? Math.min(timeoutMs, epTimeouts.connectMs) : epTimeouts.connectMs)
+    const effectiveTimeoutMs = timeoutMs ?? effectiveReadMs
+
+    const tryAutoFailoverGet = async (err) => {
+      const upperMethod = String(method || 'GET').toUpperCase()
+      if (
+        upperMethod !== 'GET' ||
+        skipFailover ||
+        path === '/_dshx/api/health' ||
+        reqGen !== state.sessionGen ||
+        !state.authenticated ||
+        !isTransientNetworkError(err) ||
+        isGenuineDshxUnauthorized(err)
+      ) {
+        return null
+      }
+      const curOrigin = getActiveOrigin()
+      if (origin && curOrigin && targetOrigin !== curOrigin) {
+        return null
+      }
+      const switchedOrigin = await failoverNativeOrigin({ failedOrigin: targetOrigin, gen: reqGen })
+      if (!switchedOrigin || switchedOrigin === targetOrigin || reqGen !== state.sessionGen) {
+        return null
+      }
+      return apiFetch(path, {
+        method,
+        body,
+        timeoutMs,
+        connectTimeoutMs,
+        readTimeoutMs,
+        skipAuthHandling,
+        skipFailover: true,
+        origin: switchedOrigin,
+        token: authToken,
+      })
+    }
+
+    let res
+    try {
+      res = await native.request(targetOrigin, path, {
+        method,
+        body,
+        token: authToken,
+        timeoutMs: effectiveTimeoutMs,
+        connectTimeoutMs: effectiveConnectMs,
+        readTimeoutMs: effectiveReadMs,
+      })
+    } catch (err) {
+      const netErr = err instanceof ApiError ? err : new ApiError(err?.message || 'Network error', { status: 0 })
+      const retried = await tryAutoFailoverGet(netErr)
+      if (retried !== null) return retried
+      throw netErr
+    }
     const status = Number(res?.status || 0)
     const data = res?.data ?? null
     if (status < 200 || status >= 300) {
-      if (status === 401 && !skipAuthHandling) {
-        handleSessionUnauthorized()
-      }
       const msg = (data && (data.error || data.message)) || (status ? `HTTP ${status}` : 'Network error')
-      throw new ApiError(msg, { status, data, retryAfterSec: Number(res?.retryAfterSec || 0) })
+      const apiErr = new ApiError(msg, { status, data, retryAfterSec: Number(res?.retryAfterSec || 0) })
+      if (isGenuineDshxUnauthorized(apiErr) && !skipAuthHandling && reqGen === state.sessionGen) {
+        handleSessionUnauthorized({ originToPrefill: targetOrigin })
+      } else {
+        const retried = await tryAutoFailoverGet(apiErr)
+        if (retried !== null) return retried
+      }
+      throw apiErr
     }
     return data || {}
   }
 
+  const effectiveTimeoutMs = timeoutMs ?? 10000
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  const timer = setTimeout(() => controller.abort(), effectiveTimeoutMs)
   try {
     const headers = {}
     let payload
@@ -548,11 +1164,12 @@ async function apiFetch(path, { method = 'GET', body, timeoutMs = 10000, skipAut
       if (Number.isFinite(headerRetry) && headerRetry > 0) retryAfterSec = Math.ceil(headerRetry)
       else if (data && Number(data.retryAfterMs) > 0) retryAfterSec = Math.ceil(Number(data.retryAfterMs) / 1000)
 
-      if (res.status === 401 && !skipAuthHandling) {
+      const msg = (data && (data.error || data.message)) || `HTTP ${res.status}`
+      const apiErr = new ApiError(msg, { status: res.status, data, retryAfterSec })
+      if (isGenuineDshxUnauthorized(apiErr) && !skipAuthHandling && reqGen === state.sessionGen) {
         handleSessionUnauthorized()
       }
-      const msg = (data && (data.error || data.message)) || `HTTP ${res.status}`
-      throw new ApiError(msg, { status: res.status, data, retryAfterSec })
+      throw apiErr
     }
     return data || {}
   } finally {
@@ -576,13 +1193,39 @@ function clearMobileApiCache() {
   }
 }
 
-function handleSessionUnauthorized() {
+function handleSessionUnauthorized({ originToPrefill = '', hostId = '' } = {}) {
+  const targetHostId = String(hostId || state.activeHostId || '').trim()
+  clearCurrentHostSnapshot(hostId)
   clearMobileApiCache()
-  if (!state.authenticated) return
+  clearUnreachableBanner()
+  const wasVisible = state.authenticated || !el.consoleShell.hidden
+  const prefill = normalizeOrigin(originToPrefill || state.activeOrigin)
+  if (isNativeApp()) {
+    const native = getNativeBridge()
+    if (targetHostId) {
+      void native?.deleteHostToken?.(targetHostId).catch(() => {})
+    }
+    void native?.configureNotifications?.({ enabled: false }).catch(() => {})
+    saveActiveHostId('')
+  }
+  nextSessionGen()
   state.authenticated = false
   state.me = null
+  state.activeToken = ''
+  state.probing = false
+  state.probeResults = []
+  state.instances = []
+  state.launches = []
+  state.activeInstanceKey = ''
+  state.instancesLoaded = false
+  state.instancesError = ''
   stopPolling()
+  if (!wasVisible && !el.pairView.hidden) return
   showPairView({ modal: false, errorMessage: t('sessionExpired') })
+  if (isNativeApp() && prefill) {
+    el.pairServerUrlInput.value = prefill
+    updatePairServerHint()
+  }
 }
 
 // ===== 主机与多链路并发测速选路 =====
@@ -618,8 +1261,13 @@ function redirectToEndpoint(targetOrigin) {
   const clean = normalizeOrigin(targetOrigin)
   if (!clean || clean === getActiveOrigin()) return
   if (isNativeApp()) {
+    nextSessionGen()
     state.activeOrigin = clean
+    state.lastRouteSwitchAt = Date.now()
+    state.consecutivePollFailures = 0
     state.bannerDismissedUrl = ''
+    state.probeResults = []
+    state.probing = false
     const host = getCurrentHostRecord()
     if (host.hostId) {
       upsertSavedHost(state.hosts, {
@@ -631,11 +1279,13 @@ function redirectToEndpoint(targetOrigin) {
       saveHosts(state.hosts)
     }
     el.routeBanner.hidden = true
+    el.routeBanner.dataset.kind = ''
     renderAll()
     void syncNativeNotifications()
+    prewarmNativeSession({ origin: clean, token: state.activeToken })
     showToast(t('routeSwitched', { type: linkTypeLabel(classifyEndpointType(clean, host.endpoints)) }))
     void Promise.all([
-      loadInstances({ silent: true }),
+      loadInstances({ silent: true, force: true }),
       probeHostRoutes({ allowAutoSwitch: false }),
     ])
     return
@@ -644,32 +1294,53 @@ function redirectToEndpoint(targetOrigin) {
 }
 
 async function probeHostRoutes({ allowAutoSwitch = false, manual = false } = {}) {
-  if (state.probing) return state.probeResults
+  if (state.probing && state.probeInFlightGen === state.sessionGen) {
+    return state.probeResults
+  }
+  const mySessionGen = state.sessionGen
+  const myProbeGen = ++state.probeGen
+  state.probeInFlightGen = mySessionGen
   state.probing = true
   renderConnectionChip()
   renderEndpointsPanel()
 
   const host = getCurrentHostRecord()
   const candidates = buildCandidateEndpoints(host)
-  const results = await Promise.all(candidates.map((candidate) => probeSingleEndpoint(candidate)))
+  let results = []
+  try {
+    results = await Promise.all(candidates.map((candidate) => probeSingleEndpoint(candidate)))
+  } finally {
+    if (mySessionGen === state.sessionGen && myProbeGen === state.probeGen) {
+      state.probing = false
+      if (state.probeInFlightGen === mySessionGen) state.probeInFlightGen = 0
+    }
+  }
+
+  if (mySessionGen !== state.sessionGen || myProbeGen !== state.probeGen) {
+    return results
+  }
 
   // 用当前端点的健康检查结果顺手刷新 host 元信息与隧道公网地址
   const curRes = results.find((r) => r.isCurrent)
   if (curRes && curRes.status === 'ok' && curRes.data) {
     state.health = curRes.data
+    state.consecutivePollFailures = 0
+    clearUnreachableBanner()
     const discoveredTunnel = normalizeOrigin(curRes.data.tunnel?.publicUrl || '')
-    if (discoveredTunnel && state.authenticated) {
-      upsertSavedHost(state.hosts, {
-        hostId: curRes.data.hostId || host.hostId,
+    const discoveredHostId = String(curRes.data.hostId || '').trim()
+    if ((discoveredTunnel || (discoveredHostId && discoveredHostId !== host.hostId)) && state.authenticated) {
+      const prevHostId = host.hostId
+      const mergedHost = upsertSavedHost(state.hosts, {
+        hostId: discoveredHostId || host.hostId,
         hostName: curRes.data.hostName || host.hostName,
-        endpoints: { tunnel: discoveredTunnel },
+        endpoints: discoveredTunnel ? { tunnel: discoveredTunnel } : {},
       })
       saveHosts(state.hosts)
+      reconcileActiveHostId(prevHostId, mergedHost)
     }
   }
 
   state.probeResults = results
-  state.probing = false
 
   renderConnectionChip()
   renderEndpointsPanel()
@@ -684,6 +1355,7 @@ async function probeHostRoutes({ allowAutoSwitch = false, manual = false } = {})
 function evaluateSmartRouteBanner({ allowAutoSwitch = false } = {}) {
   if (!state.authenticated || state.pairModalOpen) {
     el.routeBanner.hidden = true
+    el.routeBanner.dataset.kind = ''
     return
   }
 
@@ -710,7 +1382,10 @@ function evaluateSmartRouteBanner({ allowAutoSwitch = false } = {}) {
 
   if (decision.kind === 'faster-route') {
     const { current, best } = decision
-    if (allowAutoSwitch && state.autoSwitch && canAutoRedirectNow(best.url)) {
+    const canSwitchNow = isNativeApp()
+      ? canAutoSwitchNativeRoute({ force: false })
+      : canAutoRedirectNow(best.url)
+    if (allowAutoSwitch && state.autoSwitch && canSwitchNow) {
       redirectToEndpoint(best.url)
       return
     }
@@ -726,11 +1401,77 @@ function evaluateSmartRouteBanner({ allowAutoSwitch = false } = {}) {
     }
   }
 
+  if (isNativeApp() && state.probeResults.length > 0 && !state.probeResults.some((r) => r.status === 'ok')) {
+    showUnreachableBanner(getCurrentHostRecord())
+    return
+  }
+
   el.routeBanner.hidden = true
+  el.routeBanner.dataset.kind = ''
+}
+
+function hasHostEphemeralTunnel(host) {
+  const urls = [host?.endpoints?.tunnel, host?.activeEndpoint].filter(Boolean)
+  return urls.some((raw) => {
+    try {
+      return isEphemeralTunnelHost(new URL(raw).hostname)
+    } catch {
+      return isEphemeralTunnelHost(raw)
+    }
+  })
+}
+
+function showUnreachableBanner(host = getCurrentHostRecord()) {
+  if (!state.authenticated || state.pairModalOpen) {
+    el.routeBanner.hidden = true
+    el.routeBanner.dataset.kind = ''
+    return
+  }
+  const ephemeral = hasHostEphemeralTunnel(host)
+  el.routeBanner.className = 'route-banner warn'
+  el.routeBanner.dataset.kind = 'unreachable'
+  el.routeBannerTitle.textContent = t('hostUnreachableTitle')
+  el.routeBannerSub.textContent = ephemeral
+    ? t('hostUnreachableEphemeralSub')
+    : t('hostUnreachableSub')
+  el.routeBannerActions.replaceChildren(
+    createEl('button', {
+      type: 'button',
+      class: 'btn btn-sm btn-primary',
+      text: t('retry'),
+      onClick: () => {
+        if (isNativeApp()) {
+          const curHost = getCurrentHostRecord()
+          if (curHost) {
+            void connectNativeHostLive(curHost, state.sessionGen)
+            return
+          }
+        }
+        void refreshCurrentTab({ manual: true })
+      },
+    }),
+    createEl('button', {
+      type: 'button',
+      class: 'btn btn-sm btn-ghost',
+      text: t('rescanUpdate'),
+      onClick: () => {
+        showPairView({ modal: true })
+      },
+    })
+  )
+  el.routeBanner.hidden = false
+}
+
+function clearUnreachableBanner() {
+  if (el.routeBanner && el.routeBanner.dataset.kind === 'unreachable') {
+    el.routeBanner.hidden = true
+    el.routeBanner.dataset.kind = ''
+  }
 }
 
 function showRouteBanner({ warn, title, sub, targetUrl, actionLabel }) {
   el.routeBanner.className = warn ? 'route-banner warn' : 'route-banner'
+  el.routeBanner.dataset.kind = 'route'
   el.routeBannerTitle.textContent = title
   el.routeBannerSub.textContent = sub
   const primaryAction = isNativeApp()
@@ -754,6 +1495,7 @@ function showRouteBanner({ warn, title, sub, targetUrl, actionLabel }) {
       onClick: () => {
         state.bannerDismissedUrl = targetUrl
         el.routeBanner.hidden = true
+        el.routeBanner.dataset.kind = ''
       },
     })
   )
@@ -762,38 +1504,63 @@ function showRouteBanner({ warn, title, sub, targetUrl, actionLabel }) {
 
 // ===== 业务数据加载 =====
 
-async function loadInstances({ silent = false } = {}) {
+function applyInstancesResponse(data, hostIdOverride = '') {
+  state.consecutivePollFailures = 0
+  clearUnreachableBanner()
+  state.launches = Array.isArray(data.launches) ? data.launches : []
+  state.instances = Array.isArray(data.instances) ? data.instances : []
+  state.activeInstanceKey = String(data.activeInstanceKey || '')
+  state.instancesLoaded = true
+  state.instancesError = ''
+  const targetHostId = String(hostIdOverride || getCurrentHostId() || '').trim()
+  if (targetHostId) {
+    saveHostSnapshot(targetHostId, {
+      instances: state.instances,
+      launches: state.launches,
+      activeInstanceKey: state.activeInstanceKey,
+    })
+  }
+  syncLogInstanceSelection()
+  renderInstancesTab()
+}
+
+async function loadInstances({ silent = false, force = false } = {}) {
   if (!state.authenticated) return
+  if (silent && state.instancesInFlight && !force) return
+  const gen = state.sessionGen
+  const targetHostId = getCurrentHostId()
+  state.instancesInFlight = true
   if (!silent && !state.instancesLoaded) {
     renderInstancesLoading()
   }
   try {
     const data = await apiFetch('/_dshx/api/instances')
-    state.launches = Array.isArray(data.launches) ? data.launches : []
-    state.instances = Array.isArray(data.instances) ? data.instances : []
-    state.activeInstanceKey = String(data.activeInstanceKey || '')
-    state.instancesLoaded = true
-    state.instancesError = ''
-    syncLogInstanceSelection()
-    renderInstancesTab()
+    if (gen !== state.sessionGen || (targetHostId && getCurrentHostId() && targetHostId !== getCurrentHostId())) return
+    applyInstancesResponse(data, targetHostId)
   } catch (err) {
-    if (err && err.status === 401) return
+    if (gen !== state.sessionGen || (targetHostId && getCurrentHostId() && targetHostId !== getCurrentHostId())) return
+    if (isGenuineDshxUnauthorized(err)) return
+    state.consecutivePollFailures += 1
     state.instancesError = err?.message || 'Network error'
     state.instancesLoaded = true
     renderInstancesTab()
+  } finally {
+    if (gen === state.sessionGen) {
+      state.instancesInFlight = false
+    }
   }
 }
 
 function syncLogInstanceSelection() {
   const keys = state.instances.map((i) => i.key)
-  if (state.selectedLogKey && keys.includes(state.selectedLogKey)) {
+  if (state.selectedLogKey === '__launcher__' || (state.selectedLogKey && keys.includes(state.selectedLogKey))) {
     renderLogInstanceSelect()
     return
   }
   const preferred =
     (state.activeInstanceKey && keys.includes(state.activeInstanceKey) && state.activeInstanceKey) ||
     keys[0] ||
-    ''
+    '__launcher__'
   state.selectedLogKey = preferred
   if (preferred) lsSet(STORAGE.lastLogKey, preferred)
   renderLogInstanceSelect()
@@ -801,18 +1568,23 @@ function syncLogInstanceSelection() {
 
 async function loadLogs({ silent = false } = {}) {
   if (!state.authenticated) return
+  if (silent && state.logsInFlight) return
+  const gen = state.sessionGen
   const key = state.selectedLogKey
   if (!key) {
     state.logLines = []
     renderLogsOutput()
     return
   }
+  state.logsInFlight = true
   if (!silent) {
     state.logLoading = true
     el.logRefreshBtn.classList.add('spinning')
   }
   try {
     const data = await apiFetch(`/_dshx/api/logs?key=${encodeURIComponent(key)}&limit=150`)
+    if (gen !== state.sessionGen) return
+    state.consecutivePollFailures = 0
     const rawLines = Array.isArray(data.lines) ? data.lines : []
     state.logLines = rawLines.map((item) => {
       if (typeof item === 'string') return item
@@ -824,61 +1596,212 @@ async function loadLogs({ silent = false } = {}) {
     })
     renderLogsOutput()
   } catch (err) {
-    if (err && err.status === 401) return
+    if (gen !== state.sessionGen) return
+    if (isGenuineDshxUnauthorized(err)) return
+    state.consecutivePollFailures += 1
     if (!silent) showToast(t('actionFailed', { msg: err.message || 'Error' }), { error: true })
   } finally {
-    state.logLoading = false
-    el.logRefreshBtn.classList.remove('spinning')
+    if (gen === state.sessionGen) {
+      state.logsInFlight = false
+      state.logLoading = false
+      el.logRefreshBtn.classList.remove('spinning')
+    }
   }
 }
 
 async function loadDevices() {
   if (!state.authenticated) return
+  const gen = state.sessionGen
   try {
     const data = await apiFetch('/_dshx/api/devices')
+    if (gen !== state.sessionGen) return
     state.devices = Array.isArray(data.devices) ? data.devices : []
     state.devicesLoaded = true
     renderDevicesList()
   } catch (err) {
-    if (err && err.status === 401) return
+    if (gen !== state.sessionGen) return
+    if (isGenuineDshxUnauthorized(err)) return
     showToast(t('actionFailed', { msg: err.message || 'Error' }), { error: true })
   }
 }
 
 async function refreshCurrentTab({ manual = false } = {}) {
   if (!state.authenticated) return
-  if (manual) el.refreshBtn.classList.add('spinning')
+  if (manual) {
+    state.consecutivePollFailures = 0
+    el.refreshBtn.classList.add('spinning')
+  }
   try {
-    const jobs = [loadInstances({ silent: true })]
+    if (manual && isNativeApp() && el.routeBanner?.dataset.kind === 'unreachable') {
+      const curHost = getCurrentHostRecord()
+      if (curHost) {
+        await connectNativeHostLive(curHost, state.sessionGen)
+        return
+      }
+    }
+    const jobs = [loadInstances({ silent: true, force: manual })]
+    if (state.activeTab === 'manage') jobs.push(loadManageActiveView({ silent: !manual, force: manual }))
     if (state.activeTab === 'logs') jobs.push(loadLogs({ silent: !manual }))
     if (state.activeTab === 'settings') jobs.push(loadDevices())
     if (manual) jobs.push(probeHostRoutes({ allowAutoSwitch: false, manual: false }))
     await Promise.all(jobs)
   } finally {
+    if (manual && state.pollingActive) {
+      resetPollingSchedule()
+    }
     el.refreshBtn.classList.remove('spinning')
   }
 }
 
+function getPollDelayMs(baseMs) {
+  if (state.consecutivePollFailures <= 0) return baseMs
+  const idx = Math.min(state.consecutivePollFailures - 1, POLL_BACKOFF_STEPS_MS.length - 1)
+  return POLL_BACKOFF_STEPS_MS[idx]
+}
+
+async function maybeProbeLanUpgrade() {
+  if (
+    document.hidden ||
+    !state.authenticated ||
+    !state.autoSwitch ||
+    state.probing ||
+    state.pairModalOpen ||
+    state.consecutivePollFailures > 0 ||
+    state.lastNetworkOnline === false
+  ) {
+    return
+  }
+  if (!canAutoSwitchNativeRoute({ force: false })) return
+
+  const host = getCurrentHostRecord()
+  const lanOrigin = normalizeOrigin(host?.endpoints?.lan || '')
+  const curOrigin = getActiveOrigin()
+  if (!lanOrigin || !curOrigin || lanOrigin === curOrigin) return
+  if (classifyEndpointType(curOrigin, host.endpoints) === 'lan') return
+
+  const gen = state.sessionGen
+  const expectedHostId = host.hostId && !/^https?:\/\//i.test(host.hostId) ? host.hostId : ''
+  const res = await probeSingleEndpoint({ url: lanOrigin, type: 'lan', isCurrent: false })
+  if (gen !== state.sessionGen || !state.authenticated || !state.autoSwitch) return
+  if (res.status !== 'ok' || !Number.isFinite(res.rttMs)) return
+  if (expectedHostId && res.data?.hostId && String(res.data.hostId).trim() !== expectedHostId) return
+
+  const curProbe = state.probeResults.find((r) => r.isCurrent && r.status === 'ok' && Number.isFinite(r.rttMs))
+  if (curProbe && res.rttMs >= curProbe.rttMs) return
+  const canSwitch = isNativeApp()
+    ? canAutoSwitchNativeRoute({ force: false })
+    : canAutoRedirectNow(lanOrigin)
+  if (!canSwitch) return
+
+  redirectToEndpoint(lanOrigin)
+}
+
+function scheduleInstancesPoll() {
+  if (!state.pollingActive) return
+  if (state.instancesTimer) clearTimeout(state.instancesTimer)
+  const delay = getPollDelayMs(INSTANCES_POLL_MS)
+  state.instancesTimer = setTimeout(async () => {
+    state.instancesTimer = null
+    if (!state.pollingActive) return
+    try {
+      if (!document.hidden && state.authenticated && state.activeTab === 'instances') {
+        const curHost = getCurrentHostRecord()
+        const multiNative = isNativeApp() && buildCandidateEndpoints(curHost).length > 1
+        if (state.consecutivePollFailures > 0 && multiNative) {
+          await connectNativeHostLive(curHost, state.sessionGen)
+        } else {
+          await loadInstances({ silent: true })
+        }
+      }
+    } finally {
+      if (state.pollingActive) scheduleInstancesPoll()
+    }
+  }, delay)
+}
+
+function scheduleLogsPoll() {
+  if (!state.pollingActive) return
+  if (state.logsTimer) clearTimeout(state.logsTimer)
+  const delay = getPollDelayMs(LOGS_POLL_MS)
+  state.logsTimer = setTimeout(async () => {
+    state.logsTimer = null
+    if (!state.pollingActive) return
+    try {
+      if (!document.hidden && state.authenticated && state.activeTab === 'logs' && state.logAutoRefresh && state.selectedLogKey) {
+        await loadLogs({ silent: true })
+      }
+    } finally {
+      if (state.pollingActive) scheduleLogsPoll()
+    }
+  }, delay)
+}
+
+function scheduleLanUpgradeCheck() {
+  if (!state.pollingActive) return
+  if (state.lanUpgradeTimer) clearTimeout(state.lanUpgradeTimer)
+  state.lanUpgradeTimer = setTimeout(async () => {
+    state.lanUpgradeTimer = null
+    if (!state.pollingActive) return
+    try {
+      await maybeProbeLanUpgrade()
+    } finally {
+      if (state.pollingActive) scheduleLanUpgradeCheck()
+    }
+  }, LAN_UPGRADE_POLL_MS)
+}
+
+function resetPollingSchedule() {
+  if (!state.pollingActive) return
+  scheduleInstancesPoll()
+  scheduleLogsPoll()
+}
+
 function startPolling() {
   stopPolling()
-  state.instancesTimer = setInterval(() => {
-    if (document.hidden || !state.authenticated) return
-    if (state.activeTab === 'instances') loadInstances({ silent: true })
-  }, INSTANCES_POLL_MS)
-
-  state.logsTimer = setInterval(() => {
-    if (document.hidden || !state.authenticated) return
-    if (state.activeTab === 'logs' && state.logAutoRefresh && state.selectedLogKey) {
-      loadLogs({ silent: true })
-    }
-  }, LOGS_POLL_MS)
+  state.pollingActive = true
+  scheduleInstancesPoll()
+  scheduleLogsPoll()
+  scheduleLanUpgradeCheck()
 }
 
 function stopPolling() {
-  if (state.instancesTimer) clearInterval(state.instancesTimer)
-  if (state.logsTimer) clearInterval(state.logsTimer)
+  state.pollingActive = false
+  if (state.instancesTimer) clearTimeout(state.instancesTimer)
+  if (state.logsTimer) clearTimeout(state.logsTimer)
+  if (state.lanUpgradeTimer) clearTimeout(state.lanUpgradeTimer)
   state.instancesTimer = null
   state.logsTimer = null
+  state.lanUpgradeTimer = null
+}
+
+function scheduleNetworkHeal({ online = true } = {}) {
+  if (state.networkHealTimer) {
+    clearTimeout(state.networkHealTimer)
+    state.networkHealTimer = null
+  }
+  if (!online) return
+  state.consecutivePollFailures = 0
+  state.networkHealTimer = setTimeout(() => {
+    state.networkHealTimer = null
+    if (!state.authenticated || document.hidden) return
+    state.consecutivePollFailures = 0
+    if (isNativeApp()) {
+      const curHost = getCurrentHostRecord()
+      if (curHost) {
+        void connectNativeHostLive(curHost, state.sessionGen).then(() => {
+          if (state.authenticated && !document.hidden && state.activeTab !== 'instances') {
+            void refreshCurrentTab({ manual: false })
+          }
+        })
+      } else {
+        void refreshCurrentTab({ manual: false })
+      }
+    } else {
+      void probeHostRoutes({ allowAutoSwitch: true })
+      void refreshCurrentTab({ manual: false })
+    }
+    resetPollingSchedule()
+  }, NETWORK_HEAL_DEBOUNCE_MS)
 }
 
 // ===== 实例操作 =====
@@ -896,7 +1819,7 @@ async function startLaunch(launch) {
     showToast(t('instanceStarted'))
     await loadInstances({ silent: true })
   } catch (err) {
-    if (err && err.status !== 401) {
+    if (!isGenuineDshxUnauthorized(err)) {
       showToast(t('actionFailed', { msg: err.message || 'Error' }), { error: true })
     }
   } finally {
@@ -922,7 +1845,7 @@ async function stopInstance(inst) {
     showToast(t('instanceStopped'))
     await loadInstances({ silent: true })
   } catch (err) {
-    if (err && err.status !== 401) {
+    if (!isGenuineDshxUnauthorized(err)) {
       showToast(t('actionFailed', { msg: err.message || 'Error' }), { error: true })
     }
   } finally {
@@ -931,7 +1854,221 @@ async function stopInstance(inst) {
   }
 }
 
-// ===== 设备吊销与退出 =====
+async function restartInstance(inst) {
+  if (!inst?.key || state.pendingRestartKeys.has(inst.key)) return
+  const displayName = `${inst.version || ''} · ${inst.profile || ''}`.replace(/^\s*·\s*|\s*·\s*$/g, '') || inst.key
+  const ok = await askConfirm({
+    title: t('restartConfirmTitle'),
+    body: t('restartConfirmBody', { name: displayName }),
+    okText: t('restart'),
+    danger: false,
+  })
+  if (!ok) return
+
+  state.pendingRestartKeys.add(inst.key)
+  renderInstancesTab()
+  try {
+    await apiFetch('/_dshx/api/instances/restart', {
+      method: 'POST',
+      body: {
+        key: inst.key,
+        launchId: inst.launchId || undefined,
+        version: inst.version || '',
+        profile: inst.profile || '',
+      },
+    })
+    showToast(t('instanceRestarted'))
+    await loadInstances({ silent: true, force: true })
+  } catch (err) {
+    if (!isGenuineDshxUnauthorized(err)) {
+      const msg = Number(err?.status) === 404 ? t('legacyServerUnsupported') : t('actionFailed', { msg: err.message || 'Error' })
+      showToast(msg, { error: true })
+    }
+  } finally {
+    state.pendingRestartKeys.delete(inst.key)
+    renderInstancesTab()
+  }
+}
+
+async function deleteLaunch(launch) {
+  if (!launch?.id || state.pendingDeleteLaunchIds.has(launch.id)) return
+  const name = launch.name || [launch.version, launch.profile].filter(Boolean).join(' · ') || launch.id
+  const ok = await askConfirm({
+    title: t('deleteLaunchConfirmTitle'),
+    body: t('deleteLaunchConfirmBody', { name }),
+    okText: t('deleteLaunch'),
+    danger: true,
+  })
+  if (!ok) return
+
+  state.pendingDeleteLaunchIds.add(launch.id)
+  renderInstancesTab()
+  try {
+    await apiFetch(`/_dshx/api/launches/${encodeURIComponent(launch.id)}`, { method: 'DELETE' })
+    showToast(t('launchDeleted'))
+    await loadInstances({ silent: true, force: true })
+  } catch (err) {
+    if (!isGenuineDshxUnauthorized(err)) {
+      const msg = Number(err?.status) === 404 ? t('legacyServerUnsupported') : t('actionFailed', { msg: err.message || 'Error' })
+      showToast(msg, { error: true })
+    }
+  } finally {
+    state.pendingDeleteLaunchIds.delete(launch.id)
+    renderInstancesTab()
+  }
+}
+
+function populateLaunchDialogOptions(versionsData) {
+  const installed = Array.isArray(versionsData?.installed) ? versionsData.installed : []
+  const versionList = []
+  const seenVer = new Set()
+  for (const item of installed) {
+    const v = typeof item === 'string' ? item : String(item?.version || '').trim()
+    if (v && !seenVer.has(v)) {
+      seenVer.add(v)
+      versionList.push(v)
+    }
+  }
+  for (const inst of state.instances) {
+    const v = String(inst?.version || '').trim()
+    if (v && !seenVer.has(v)) {
+      seenVer.add(v)
+      versionList.push(v)
+    }
+  }
+  const currentVer = String(versionsData?.current || '').trim()
+  const opts = [
+    createEl('option', {
+      value: 'auto',
+      text: currentVer ? `${t('launchVersionAuto')} (${currentVer})` : t('launchVersionAuto'),
+      selected: !currentVer,
+    }),
+  ]
+  for (const ver of versionList) {
+    opts.push(createEl('option', {
+      value: ver,
+      text: ver,
+      selected: Boolean(currentVer && ver === currentVer),
+    }))
+  }
+  el.launchVersionSelect.replaceChildren(...opts)
+
+  const profiles = Array.isArray(versionsData?.profiles) ? versionsData.profiles.filter(Boolean) : []
+  const profileSet = new Set(['web', ...profiles])
+  for (const l of state.launches) {
+    if (l?.profile) profileSet.add(l.profile)
+  }
+  el.launchProfileDatalist.replaceChildren(
+    ...[...profileSet].map((p) => createEl('option', { value: p }))
+  )
+  if (!el.launchProfileInput.value.trim()) {
+    el.launchProfileInput.value = String(versionsData?.activeProfile || 'web')
+  }
+}
+
+async function openLaunchDialog() {
+  el.launchNameInput.value = ''
+  el.launchProfileInput.value = state.manage.profile || state.manage.versions?.activeProfile || 'web'
+  el.launchAutoToggle.checked = false
+  el.launchDialogError.hidden = true
+  el.launchDialogError.textContent = ''
+  el.launchDialogSubmitBtn.disabled = false
+  el.launchDialogSubmitBtn.textContent = t('launchCreateSubmit')
+  populateLaunchDialogOptions(state.manage.versions)
+  el.launchDialog.hidden = false
+  setTimeout(() => el.launchNameInput.focus(), 20)
+
+  if (!state.manage.versions && !state.manage.legacyUnsupported) {
+    try {
+      const data = await apiFetch('/_dshx/api/versions')
+      state.manage.versions = data
+      syncManageProfiles(data.profiles, data.activeProfile)
+      if (!el.launchDialog.hidden) {
+        populateLaunchDialogOptions(data)
+      }
+    } catch (err) {
+      if (Number(err?.status) === 404) {
+        state.manage.legacyUnsupported = true
+      }
+    }
+  }
+}
+
+function closeLaunchDialog() {
+  el.launchDialog.hidden = true
+}
+
+async function handleLaunchDialogSubmit(event) {
+  event.preventDefault()
+  const name = el.launchNameInput.value.trim()
+  const version = el.launchVersionSelect.value || 'auto'
+  const profile = el.launchProfileInput.value.trim() || 'web'
+  const autoLaunch = Boolean(el.launchAutoToggle.checked)
+
+  if (!name || name.length > 32) {
+    el.launchDialogError.textContent = t('launchNameRequired')
+    el.launchDialogError.hidden = false
+    return
+  }
+
+  el.launchDialogError.hidden = true
+  el.launchDialogSubmitBtn.disabled = true
+  el.launchDialogSubmitBtn.textContent = t('launchCreating')
+  try {
+    await apiFetch('/_dshx/api/launches', {
+      method: 'POST',
+      body: { name, version, profile, autoLaunch },
+    })
+    closeLaunchDialog()
+    showToast(t('launchCreated'))
+    await loadInstances({ silent: true, force: true })
+  } catch (err) {
+    if (isGenuineDshxUnauthorized(err)) {
+      closeLaunchDialog()
+      return
+    }
+    el.launchDialogError.textContent =
+      Number(err?.status) === 404 ? t('legacyServerUnsupported') : (err?.message || t('actionFailed', { msg: 'Error' }))
+    el.launchDialogError.hidden = false
+  } finally {
+    el.launchDialogSubmitBtn.disabled = false
+    el.launchDialogSubmitBtn.textContent = t('launchCreateSubmit')
+  }
+}
+
+// ===== 设备重命名、吊销与退出 =====
+
+async function renameDevice(dev) {
+  if (!dev?.deviceId) return
+  const nextName = await askTextInput({
+    title: t('renameDeviceTitle'),
+    body: t('renameDeviceHint'),
+    value: dev.deviceName || '',
+    okText: t('save'),
+    maxLength: 64,
+    requiredMsg: t('deviceNameRequired'),
+  })
+  if (nextName === null) return
+  const trimmed = nextName.trim()
+  if (!trimmed || trimmed === String(dev.deviceName || '').trim()) return
+
+  try {
+    await apiFetch(`/_dshx/api/devices/${encodeURIComponent(dev.deviceId)}`, {
+      method: 'PATCH',
+      body: { deviceName: trimmed },
+    })
+    if (state.me?.device?.deviceId === dev.deviceId) {
+      state.me.device.deviceName = trimmed
+    }
+    showToast(t('deviceRenamed'))
+    await loadDevices()
+  } catch (err) {
+    if (!isGenuineDshxUnauthorized(err)) {
+      const msg = Number(err?.status) === 404 ? t('legacyServerUnsupported') : t('actionFailed', { msg: err.message || 'Error' })
+      showToast(msg, { error: true })
+    }
+  }
+}
 
 async function revokeDevice(dev) {
   const isSelf = Boolean(dev.current || (state.me?.device?.deviceId && dev.deviceId === state.me.device.deviceId))
@@ -949,21 +2086,37 @@ async function revokeDevice(dev) {
     await apiFetch(`/_dshx/api/devices/${encodeURIComponent(dev.deviceId)}`, { method: 'DELETE' })
     showToast(t('deviceRevoked'))
     if (isSelf) {
-      if (isNativeApp() && state.activeHostId) {
+      const revokedHostId = getCurrentHostId()
+      if (isNativeApp() && revokedHostId) {
         await getNativeBridge().configureNotifications?.({ enabled: false }).catch(() => {})
-        await getNativeBridge().deleteHostToken(state.activeHostId).catch(() => {})
+        await getNativeBridge().deleteHostToken(revokedHostId).catch(() => {})
       }
+      clearCurrentHostSnapshot()
       clearMobileApiCache()
+      clearUnreachableBanner()
+      if (revokedHostId) {
+        state.hosts = state.hosts.filter((h) => h.hostId !== revokedHostId)
+        saveHosts(state.hosts)
+      }
+      saveActiveHostId('')
+      nextSessionGen()
       state.authenticated = false
       state.me = null
       state.activeToken = ''
+      state.probing = false
+      state.probeResults = []
+      state.instances = []
+      state.launches = []
+      state.activeInstanceKey = ''
+      state.instancesLoaded = false
+      state.instancesError = ''
       stopPolling()
       showPairView({ modal: false })
       return
     }
     await loadDevices()
   } catch (err) {
-    if (err && err.status !== 401) {
+    if (!isGenuineDshxUnauthorized(err)) {
       showToast(t('actionFailed', { msg: err.message || 'Error' }), { error: true })
     }
   }
@@ -975,14 +2128,30 @@ async function unpairSelf() {
     await revokeDevice({ deviceId: curId, deviceName: state.me?.device?.deviceName || '', current: true })
     return
   }
-  if (isNativeApp() && state.activeHostId) {
+  const revokedHostId = getCurrentHostId()
+  if (isNativeApp() && revokedHostId) {
     await getNativeBridge().configureNotifications?.({ enabled: false }).catch(() => {})
-    await getNativeBridge().deleteHostToken(state.activeHostId).catch(() => {})
+    await getNativeBridge().deleteHostToken(revokedHostId).catch(() => {})
   }
+  clearCurrentHostSnapshot()
   clearMobileApiCache()
+  clearUnreachableBanner()
+  if (revokedHostId) {
+    state.hosts = state.hosts.filter((h) => h.hostId !== revokedHostId)
+    saveHosts(state.hosts)
+  }
+  saveActiveHostId('')
+  nextSessionGen()
   state.authenticated = false
   state.me = null
   state.activeToken = ''
+  state.probing = false
+  state.probeResults = []
+  state.instances = []
+  state.launches = []
+  state.activeInstanceKey = ''
+  state.instancesLoaded = false
+  state.instancesError = ''
   stopPolling()
   showPairView({ modal: false })
 }
@@ -1075,6 +2244,7 @@ function hidePairView() {
   state.pairModalOpen = false
   el.pairView.hidden = true
   el.consoleShell.hidden = false
+  evaluateSmartRouteBanner({ allowAutoSwitch: false })
   renderPwaGuideUI()
 }
 
@@ -1176,11 +2346,36 @@ async function submitPairNow() {
       if (candidates.length === 1) {
         pairOrigin = candidates[0]
       } else {
-        const probeResults = await Promise.all(candidates.map((url) => probeSingleEndpoint({ url, type: 'custom', isCurrent: false })))
-        const fastest = probeResults
-          .filter((r) => r.status === 'ok' && Number.isFinite(r.rttMs))
-          .sort((a, b) => a.rttMs - b.rttMs)[0]
-        pairOrigin = fastest ? fastest.url : candidates[0]
+        const pairEndpoints = {
+          lan: parsedPaste?.endpoints?.lan || state.pendingUrlPair?.endpoints?.lan || '',
+          tunnel: parsedPaste?.endpoints?.tunnel || state.pendingUrlPair?.endpoints?.tunnel || '',
+          custom: parsedPaste?.endpoints?.custom || state.pendingUrlPair?.endpoints?.custom || '',
+        }
+        const probeCandidates = candidates.map((url) => ({
+          url,
+          type: classifyEndpointType(url, pairEndpoints),
+          isCurrent: false,
+        }))
+        const expectedPairHostId = String(parsedPaste?.hostId || state.pendingUrlPair?.hostId || '').trim()
+        pairOrigin = await new Promise((resolve) => {
+          let settled = false
+          const finish = (url) => {
+            if (settled) return
+            settled = true
+            resolve(url)
+          }
+          void raceEndpointProbes(probeCandidates, probeSingleEndpoint, {
+            expectedHostId: expectedPairHostId,
+            onFastFailover: (best) => {
+              if (best?.url) finish(best.url)
+            },
+          }).then((probeResults) => {
+            const fastest = probeResults
+              .filter((r) => r.status === 'ok' && Number.isFinite(r.rttMs))
+              .sort((a, b) => a.rttMs - b.rttMs)[0]
+            finish(fastest ? fastest.url : candidates[0])
+          })
+        })
       }
     }
 
@@ -1217,27 +2412,41 @@ async function submitPairNow() {
       if (data.token) {
         await native.setHostToken(mergedHost.hostId, data.token)
       }
-      state.activeHostId = mergedHost.hostId
-      lsSet(STORAGE.activeHostId, mergedHost.hostId)
+      saveActiveHostId(mergedHost.hostId)
+      syncNativeAppState({ deviceKey: state.deviceKey })
       state.activeOrigin = effectiveOrigin
       state.activeToken = String(data.token || '')
       void syncNativeNotifications()
+    } else {
+      state.activeHostId = mergedHost.hostId
     }
 
+    clearUnreachableBanner()
+    nextSessionGen()
     state.pendingUrlPair = null
     state.authenticated = true
+    if (native) {
+      prewarmNativeSession({ origin: state.activeOrigin, token: state.activeToken })
+    }
     state.me = {
       device: data.device || null,
-      host: mergedHost,
+      host: hostInfo.appearance ? { ...mergedHost, appearance: hostInfo.appearance } : mergedHost,
     }
+    maybeAdoptDesktopAppearance(hostInfo.appearance)
+    state.instances = []
+    state.launches = []
+    state.activeInstanceKey = ''
+    state.instancesLoaded = false
+    state.instancesError = ''
+    state.probeResults = []
+    state.probing = false
 
     el.pairCodeInput.value = ''
     hidePairView()
     showToast(t('pairSuccess'))
     await enterAuthenticatedConsole()
     if (native) {
-      await ensureAppVersionLoaded()
-      renderAppUpdateUI()
+      void ensureAppVersionLoaded().then(() => renderAppUpdateUI())
       setTimeout(() => { void checkAppUpdate({ silent: true }) }, 1800)
     }
     return true
@@ -1262,18 +2471,23 @@ async function submitPairNow() {
 function renderHostSelect() {
   const origin = getActiveOrigin()
   const currentHost = getCurrentHostRecord()
-  const options = []
-
   const list = state.hosts.length ? state.hosts : [currentHost]
-  for (const h of list) {
-    const isCur = h.hostId === currentHost.hostId || (origin && hostContainsOrigin(h, origin))
-    const opt = createEl('option', {
-      value: h.hostId,
-      text: h.hostName || h.activeEndpoint || t('defaultHostName'),
-      selected: isCur,
-    })
-    options.push(opt)
+  const items = list.map((h) => ({
+    hostId: h.hostId,
+    label: h.hostName || h.activeEndpoint || t('defaultHostName'),
+    isCur: h.hostId === currentHost.hostId || (origin && hostContainsOrigin(h, origin)),
+  }))
+  const sig = JSON.stringify([state.lang, items])
+  if (sig === state.lastHostSelectSig && el.hostSelect.value !== '__add__') {
+    return
   }
+  state.lastHostSelectSig = sig
+
+  const options = items.map((item) => createEl('option', {
+    value: item.hostId,
+    text: item.label,
+    selected: item.isCur,
+  }))
 
   options.push(createEl('option', {
     value: '__add__',
@@ -1289,6 +2503,7 @@ function renderConnectionChip() {
   const curType = current?.type || classifyEndpointType(getActiveOrigin(), host.endpoints)
 
   if (state.probing && !current) {
+    if (el.connChip) el.connChip.dataset.state = 'probing'
     el.connDot.className = 'conn-dot probing'
     el.connLabel.textContent = t('connecting')
     el.connRtt.textContent = ''
@@ -1296,6 +2511,7 @@ function renderConnectionChip() {
   }
 
   if (current && current.status === 'ok') {
+    if (el.connChip) el.connChip.dataset.state = 'online'
     el.connDot.className = 'conn-dot online'
     el.connLabel.textContent = linkTypeLabel(curType)
     el.connRtt.textContent = `${current.rttMs}ms`
@@ -1303,12 +2519,15 @@ function renderConnectionChip() {
   }
 
   if (current && current.status !== 'ok') {
+    if (el.connChip) el.connChip.dataset.state = 'offline'
     el.connDot.className = 'conn-dot offline'
     el.connLabel.textContent = t('offline')
     el.connRtt.textContent = ''
     return
   }
 
+  const chipState = state.authenticated ? 'online' : 'probing'
+  if (el.connChip) el.connChip.dataset.state = chipState
   el.connDot.className = state.authenticated ? 'conn-dot online' : 'conn-dot probing'
   el.connLabel.textContent = linkTypeLabel(curType)
   el.connRtt.textContent = ''
@@ -1320,13 +2539,20 @@ async function openNativeDshInstance(instanceKey, instanceTitle = '') {
   if (!native || !origin || !instanceKey) return
   try {
     const host = getCurrentHostRecord()
+    const dark = document.documentElement.dataset.colorScheme === 'dark'
+    const colors = getThemeColors(state.themePreset, dark)
     await native.openDshInstance({
       origin,
       instanceKey,
       token: state.activeToken,
+      hostId: host?.hostId || '',
       hostName: host?.hostName || '',
       instanceTitle,
-      darkTheme: document.documentElement.dataset.colorScheme === 'dark',
+      darkTheme: dark,
+      themePreset: state.themePreset,
+      bgColor: colors.bg,
+      barBgColor: colors.barBg,
+      accentColor: colors.accent,
     })
     await loadInstances({ silent: true })
   } catch (err) {
@@ -1343,6 +2569,9 @@ function openDshInstance(inst, displayTitle) {
 }
 
 function renderInstancesLoading() {
+  state.lastInstancesRenderSig = ''
+  if (el.runningCount) el.runningCount.textContent = '0'
+  if (el.launchesCount) el.launchesCount.textContent = '0'
   if (el.quickSwitchStrip) el.quickSwitchStrip.hidden = true
   el.runningList.replaceChildren(
     createEl('div', { class: 'skeleton-card' }),
@@ -1351,8 +2580,52 @@ function renderInstancesLoading() {
   el.launchesList.replaceChildren(createEl('div', { class: 'skeleton-card' }))
 }
 
+function computeInstancesRenderSignature(stoppedLaunches) {
+  return JSON.stringify([
+    state.lang,
+    isNativeApp(),
+    state.instancesLoaded,
+    state.instancesError,
+    state.activeInstanceKey,
+    [...state.pendingStartIds].sort(),
+    [...state.pendingStopKeys].sort(),
+    [...state.pendingRestartKeys].sort(),
+    [...state.pendingDeleteLaunchIds].sort(),
+    state.instances.map((inst) => [
+      inst.key,
+      inst.version,
+      inst.profile,
+      inst.name,
+      inst.ready !== false,
+      Boolean(inst.active),
+      formatTargetInfo(inst.target).label,
+      formatRelativeDuration(inst.startedAt),
+    ]),
+    stoppedLaunches.map((launch) => [
+      launch.id,
+      launch.name,
+      launch.version,
+      launch.profile,
+      launch.runningKey,
+      formatTargetInfo(launch.target).label,
+    ]),
+  ])
+}
+
 function renderInstancesTab() {
   const stoppedLaunches = state.launches.filter((launch) => !launch.runningKey)
+
+  if (!state.instancesLoaded && !state.instances.length && !state.launches.length) {
+    if (el.launchesSection) el.launchesSection.hidden = false
+    renderInstancesLoading()
+    return
+  }
+
+  const sig = computeInstancesRenderSignature(stoppedLaunches)
+  if (sig === state.lastInstancesRenderSig) {
+    return
+  }
+  state.lastInstancesRenderSig = sig
   el.runningCount.textContent = String(state.instances.length)
   el.launchesCount.textContent = String(stoppedLaunches.length)
 
@@ -1420,6 +2693,8 @@ function renderInstancesTab() {
       const isActive = Boolean(inst.active || (state.activeInstanceKey && inst.key === state.activeInstanceKey))
       const isReady = inst.ready !== false
       const isStopping = state.pendingStopKeys.has(inst.key)
+      const isRestarting = state.pendingRestartKeys.has(inst.key)
+      const busy = isStopping || isRestarting
       const target = formatTargetInfo(inst.target)
       const titleText =
         inst.version && inst.profile ? `${inst.version} · ${inst.profile}` : (inst.name || inst.key || 'DSH')
@@ -1449,24 +2724,23 @@ function renderInstancesTab() {
         createEl('div', { class: 'instance-actions' }, [
           createEl('button', {
             type: 'button',
-            class: 'btn btn-ghost btn-icon-only',
-            title: t('viewLogs'),
-            'aria-label': t('viewLogs'),
+            class: `btn btn-ghost btn-icon-only${isRestarting ? ' spinning' : ''}`,
+            title: isRestarting ? t('restarting') : t('restart'),
+            'aria-label': t('restart'),
+            disabled: busy,
             onClick: (e) => {
               e.stopPropagation()
-              state.selectedLogKey = inst.key
-              lsSet(STORAGE.lastLogKey, inst.key)
-              switchTab('logs')
+              void restartInstance(inst)
             },
           }, [
-            createSvgIcon(['M4 17l6-6-6-6', 'M12 19h8']),
+            createSvgIcon(['M21 12a9 9 0 1 1-2.64-6.36', 'M21 3v6h-6']),
           ]),
           createEl('button', {
             type: 'button',
             class: 'btn btn-danger btn-icon-only',
             title: t('stop'),
             'aria-label': t('stop'),
-            disabled: isStopping,
+            disabled: busy,
             onClick: (e) => {
               e.stopPropagation()
               void stopInstance(inst)
@@ -1492,11 +2766,9 @@ function renderInstancesTab() {
     el.runningList.replaceChildren(...nodes)
   }
 
-  // 渲染未运行的启动项（去重已在运行中显示的项；统一收纳在精简列表卡片中）
+  // 渲染未运行的启动项（始终保留区块头以支持「+ 新建」启动项）
+  if (el.launchesSection) el.launchesSection.hidden = false
   if (!stoppedLaunches.length) {
-    if (el.launchesSection) {
-      el.launchesSection.hidden = state.instances.length > 0
-    }
     if (!state.instances.length) {
       el.launchesList.replaceChildren(
         createEl('div', { class: 'empty-state' }, [
@@ -1505,13 +2777,18 @@ function renderInstancesTab() {
         ])
       )
     } else {
-      el.launchesList.replaceChildren()
+      el.launchesList.replaceChildren(
+        createEl('div', { class: 'list-row' }, [
+          createEl('span', { class: 'row-sub', text: t('allLaunchesRunning') }),
+        ])
+      )
     }
   } else {
-    if (el.launchesSection) el.launchesSection.hidden = false
     const rows = stoppedLaunches.map((launch) => {
       const idKey = launch.id || `${launch.version}@${launch.profile}`
       const isStarting = state.pendingStartIds.has(idKey)
+      const isDeleting = Boolean(launch.id && state.pendingDeleteLaunchIds.has(launch.id))
+      const canDelete = Boolean(launch.id && launch.id !== 'default')
       const target = formatTargetInfo(launch.target)
       const fallbackName = [launch.version, launch.profile].filter(Boolean).join(' · ')
       const name = launch.name || fallbackName || idKey
@@ -1523,10 +2800,22 @@ function renderInstancesTab() {
           subParts.length ? createEl('div', { class: 'row-sub', text: subParts.join(' · ') }) : null,
         ]),
         createEl('div', { class: 'row-actions' }, [
+          canDelete
+            ? createEl('button', {
+                type: 'button',
+                class: 'btn btn-danger btn-icon-only',
+                title: t('deleteLaunch'),
+                'aria-label': t('deleteLaunch'),
+                disabled: isStarting || isDeleting,
+                onClick: () => void deleteLaunch(launch),
+              }, [
+                createSvgIcon(['M3 6h18', 'M8 6V4h8v2', 'M19 6l-1 14H6L5 6', 'M10 11v6', 'M14 11v6']),
+              ])
+            : null,
           createEl('button', {
             type: 'button',
             class: 'btn btn-sm btn-primary',
-            disabled: isStarting,
+            disabled: isStarting || isDeleting,
             text: isStarting ? t('starting') : t('start'),
             onClick: () => startLaunch(launch),
           }),
@@ -1538,13 +2827,6 @@ function renderInstancesTab() {
 }
 
 function renderLogInstanceSelect() {
-  if (!state.instances.length) {
-    el.logInstanceSelect.replaceChildren(
-      createEl('option', { value: '', text: t('noLogsInstance') })
-    )
-    el.logInstanceSelect.disabled = true
-    return
-  }
   el.logInstanceSelect.disabled = false
   const opts = state.instances.map((inst) => {
     const label = inst.version && inst.profile ? `${inst.version} · ${inst.profile}` : inst.key
@@ -1554,21 +2836,49 @@ function renderLogInstanceSelect() {
       selected: inst.key === state.selectedLogKey,
     })
   })
+  opts.push(createEl('option', {
+    value: '__launcher__',
+    text: t('launcherSystemLogs'),
+    selected: state.selectedLogKey === '__launcher__' || !state.selectedLogKey,
+  }))
   el.logInstanceSelect.replaceChildren(...opts)
 }
 
-function renderLogsOutput() {
-  el.logAutoRefreshBtn.setAttribute('aria-pressed', String(state.logAutoRefresh))
-  el.logAutoScrollBtn.setAttribute('aria-pressed', String(state.logAutoScroll))
-  el.logMetaKey.textContent = state.selectedLogKey || '—'
-  el.logMetaLines.textContent = t('linesCount', { n: state.logLines.length })
+function getDisplayedLogLines() {
+  return filterLogLines(state.logLines, state.logSearch)
+}
 
+function renderLogsOutput() {
+  const total = state.logLines.length
+  const filtered = getDisplayedLogLines()
+  const hasFilter = Boolean(state.logSearch && state.logSearch.trim())
+  let content = ''
   if (!state.selectedLogKey) {
-    el.logOutput.textContent = t('noLogsInstance')
+    content = t('noLogsInstance')
+  } else if (!total) {
+    content = t('logsEmpty')
+  } else if (hasFilter && !filtered.length) {
+    content = t('logsNoMatch')
+  } else {
+    content = filtered.join('\n')
+  }
+
+  const sig = `${state.lang}\0${state.selectedLogKey}\0${state.logSearch}\0${state.logAutoRefresh ? 1 : 0}\0${state.logAutoScroll ? 1 : 0}\0${filtered.length}/${total}\0${content}`
+  if (sig === state.lastLogsRenderSig) {
     return
   }
-  el.logOutput.textContent = state.logLines.length ? state.logLines.join('\n') : t('logsEmpty')
-  if (state.logAutoScroll) {
+  state.lastLogsRenderSig = sig
+
+  el.logAutoRefreshBtn.setAttribute('aria-pressed', String(state.logAutoRefresh))
+  el.logAutoScrollBtn.setAttribute('aria-pressed', String(state.logAutoScroll))
+  el.logMetaKey.textContent =
+    state.selectedLogKey === '__launcher__' ? t('launcherSystemLogs') : (state.selectedLogKey || '—')
+  el.logMetaLines.textContent = hasFilter
+    ? t('linesFilteredCount', { shown: filtered.length, total })
+    : t('linesCount', { n: total })
+
+  el.logOutput.textContent = content
+  if (state.selectedLogKey && state.logAutoScroll) {
     el.logOutput.scrollTop = el.logOutput.scrollHeight
   }
 }
@@ -1591,6 +2901,22 @@ function renderEndpointsPanel() {
     el.customEndpointInput.value = host.endpoints?.custom || ''
   }
   el.autoSwitchToggle.checked = state.autoSwitch
+
+  const sig = JSON.stringify([
+    state.lang,
+    isNativeApp(),
+    state.probing,
+    host.hostId,
+    fastestUrl,
+    candidates.map((c) => {
+      const res = resultMap.get(c.url)
+      return [c.url, c.type, c.isCurrent, res?.status || '', res?.rttMs ?? null]
+    }),
+  ])
+  if (sig === state.lastEndpointsSig) {
+    return
+  }
+  state.lastEndpointsSig = sig
 
   if (!candidates.length) {
     el.endpointsList.replaceChildren(
@@ -1694,6 +3020,12 @@ function renderDevicesList() {
       createEl('div', { class: 'row-actions' }, [
         createEl('button', {
           type: 'button',
+          class: 'btn btn-sm btn-ghost',
+          text: t('rename'),
+          onClick: () => renameDevice(dev),
+        }),
+        createEl('button', {
+          type: 'button',
           class: 'btn btn-sm btn-danger',
           text: t('revoke'),
           onClick: () => revokeDevice(dev),
@@ -1753,6 +3085,11 @@ function renderSavedHostsList() {
                 if (!ok) return
                 state.hosts = state.hosts.filter((h) => h.hostId !== host.hostId)
                 saveHosts(state.hosts)
+                clearHostSnapshot(host.hostId)
+                if (isNativeApp() && host.hostId) {
+                  void getNativeBridge()?.deleteHostToken?.(host.hostId).catch(() => {})
+                }
+                clearMobileApiCache()
                 showToast(t('hostRemoved'))
                 renderHostSelect()
                 renderSavedHostsList()
@@ -1796,6 +3133,11 @@ function renderPairSavedHosts() {
 }
 
 async function switchToSavedHost(host) {
+  if (isNativeApp()) {
+    await activateNativeHost(host, { isBoot: false })
+    return
+  }
+
   const candidates = [
     host.endpoints?.lan,
     host.endpoints?.custom,
@@ -1815,63 +3157,17 @@ async function switchToSavedHost(host) {
       type: classifyEndpointType(url, host.endpoints),
       isCurrent: Boolean(curOrigin && url === curOrigin),
     }))
-    const results = await Promise.all(probeCandidates.map(probeSingleEndpoint))
+    let fastHit = ''
+    const results = await raceEndpointProbes(probeCandidates, probeSingleEndpoint, {
+      expectedHostId: host.hostId && !/^https?:\/\//i.test(host.hostId) ? host.hostId : '',
+      onFastFailover: (best) => {
+        if (!fastHit && best?.url) fastHit = best.url
+      },
+    })
     const fastest = results
       .filter((r) => r.status === 'ok' && Number.isFinite(r.rttMs))
       .sort((a, b) => a.rttMs - b.rttMs)[0]
-    targetOrigin = fastest ? fastest.url : (host.activeEndpoint || candidates[0])
-  }
-
-  if (isNativeApp()) {
-    const native = getNativeBridge()
-    const token = await native.getHostToken(host.hostId)
-    state.activeHostId = host.hostId
-    lsSet(STORAGE.activeHostId, host.hostId)
-    state.activeOrigin = targetOrigin
-    state.activeToken = token || ''
-    state.bannerDismissedUrl = ''
-    if (!token) {
-      state.authenticated = false
-      state.me = null
-      stopPolling()
-      showPairView({
-        modal: false,
-        pairPayload: { code: '', hostName: host.hostName, serverUrl: targetOrigin },
-      })
-      el.pairServerUrlInput.value = targetOrigin
-      updatePairServerHint()
-      return
-    }
-    try {
-      const [healthData, meData] = await Promise.all([
-        apiFetch('/_dshx/api/health', { skipAuthHandling: true, timeoutMs: 4000, origin: targetOrigin, token: '' }).catch(() => null),
-        apiFetch('/_dshx/api/me', { skipAuthHandling: true, timeoutMs: 4000, origin: targetOrigin, token }),
-      ])
-      if (healthData?.ok) state.health = healthData
-      if (meData?.device) {
-        state.authenticated = true
-        state.me = meData
-        upsertSavedHost(state.hosts, {
-          hostId: meData.host?.hostId || host.hostId,
-          hostName: meData.host?.hostName || host.hostName,
-          origin: targetOrigin,
-          endpoints: meData.host?.endpoints || host.endpoints,
-        })
-        saveHosts(state.hosts)
-        await syncNativeNotifications()
-        await enterAuthenticatedConsole()
-        return
-      }
-    } catch {
-      // 回落到配对界面
-    }
-    state.authenticated = false
-    state.me = null
-    stopPolling()
-    showPairView({ modal: false, errorMessage: t('sessionExpired') })
-    el.pairServerUrlInput.value = targetOrigin
-    updatePairServerHint()
-    return
+    targetOrigin = fastest ? fastest.url : (fastHit || host.activeEndpoint || candidates[0])
   }
 
   redirectToEndpoint(targetOrigin)
@@ -2284,12 +3580,8 @@ function renderPwaGuideUI() {
   if (el.nativeBgRow) {
     el.nativeBgRow.hidden = !nativeMode
   }
-  if (el.nativePillRow) {
-    el.nativePillRow.hidden = !nativeMode
-  }
   if (nativeMode) {
     void refreshNativeBackgroundState()
-    void refreshFloatingWindowState()
   }
   renderAppUpdateUI()
   const scenario = detectPwaScenario()
@@ -2340,22 +3632,918 @@ function renderFooterNote() {
   if (state.health?.version) {
     parts.push(t('footerVersion', { version: state.health.version }))
   }
-  if (!isStandalonePwa()) {
+  if (!isStandalonePwa() && !isNativeApp()) {
     parts.push(t('footerPwaHint'))
   }
   el.appFooterNote.textContent = parts.join(' · ')
+}
+
+// ===== 管理 Tab（版本 / 插件 / MCP / 技能 / 云同步 + 旧服务端 404 优雅降级） =====
+
+function syncManageProfiles(profiles, activeProfile) {
+  const list = Array.isArray(profiles) ? profiles.map((p) => String(p || '').trim()).filter(Boolean) : []
+  if (list.length) {
+    state.manage.profiles = [...new Set(list)]
+  }
+  const candidate = String(activeProfile || '').trim()
+  if (candidate && (!state.manage.profile || (list.length && !list.includes(state.manage.profile)))) {
+    state.manage.profile = candidate
+  } else if (!state.manage.profile && state.manage.profiles.length) {
+    state.manage.profile = state.manage.profiles[0]
+  }
+  renderManageProfileBar()
+}
+
+function renderManageProfileBar() {
+  if (!el.manageProfileBar || !el.manageProfileSelect) return
+  const needsProfile = ['plugins', 'mcp', 'skills'].includes(state.manage.subTab)
+  if (!needsProfile || state.manage.legacyUnsupported || !state.manage.profiles.length) {
+    el.manageProfileBar.hidden = true
+    return
+  }
+  el.manageProfileBar.hidden = false
+  const opts = state.manage.profiles.map((p) =>
+    createEl('option', {
+      value: p,
+      text: p,
+      selected: p === state.manage.profile,
+    })
+  )
+  el.manageProfileSelect.replaceChildren(...opts)
+}
+
+function manageProfileQuery() {
+  return state.manage.profile ? `?profile=${encodeURIComponent(state.manage.profile)}` : ''
+}
+
+function handleManageError(err, { silent = false } = {}) {
+  if (isGenuineDshxUnauthorized(err)) return
+  if (Number(err?.status) === 404) {
+    state.manage.legacyUnsupported = true
+    state.manage.error = ''
+    renderManageTab()
+    return
+  }
+  state.manage.error = err?.message || 'Network error'
+  renderManageTab()
+  if (!silent) {
+    showToast(t('actionFailed', { msg: state.manage.error }), { error: true })
+  }
+}
+
+async function loadManageVersions({ check = false, silent = false } = {}) {
+  if (!state.authenticated) return
+  const gen = state.sessionGen
+  state.manage.error = ''
+  if (check) state.manage.versionsChecking = true
+  else if (!state.manage.versions && !silent) state.manage.loading = true
+  renderManageTab()
+  try {
+    const path = check ? '/_dshx/api/versions?check=1' : '/_dshx/api/versions'
+    const data = await apiFetch(path, { timeoutMs: check ? 15000 : 10000 })
+    if (gen !== state.sessionGen) return
+    state.manage.legacyUnsupported = false
+    state.manage.versions = data
+    syncManageProfiles(data.profiles, data.activeProfile)
+    if (check) showToast(t('versionsCheckedToast'))
+  } catch (err) {
+    if (gen !== state.sessionGen) return
+    handleManageError(err, { silent })
+  } finally {
+    if (gen === state.sessionGen) {
+      state.manage.loading = false
+      state.manage.versionsChecking = false
+      renderManageTab()
+    }
+  }
+}
+
+async function installManageVersion(version) {
+  if (!version || state.manage.versionsBusy) return
+  state.manage.versionsBusy = true
+  renderManageTab()
+  try {
+    await apiFetch('/_dshx/api/versions/install', {
+      method: 'POST',
+      body: { version },
+      timeoutMs: 60000,
+    })
+    showToast(t('versionsInstalledToast', { ver: version }))
+    await Promise.all([
+      loadManageVersions({ silent: true }),
+      loadInstances({ silent: true, force: true }),
+    ])
+  } catch (err) {
+    if (!isGenuineDshxUnauthorized(err)) {
+      const msg = Number(err?.status) === 404 ? t('legacyServerUnsupported') : t('actionFailed', { msg: err.message || 'Error' })
+      showToast(msg, { error: true })
+    }
+  } finally {
+    state.manage.versionsBusy = false
+    renderManageTab()
+  }
+}
+
+async function uninstallManageVersion(version) {
+  if (!version || state.manage.versionsBusy) return
+  const ok = await askConfirm({
+    title: t('versionsUninstallTitle'),
+    body: t('versionsUninstallBody', { ver: version }),
+    okText: t('versionsUninstall'),
+    danger: true,
+  })
+  if (!ok) return
+  state.manage.versionsBusy = true
+  renderManageTab()
+  try {
+    await apiFetch('/_dshx/api/versions/uninstall', {
+      method: 'POST',
+      body: { version },
+      timeoutMs: 30000,
+    })
+    showToast(t('versionsUninstalledToast', { ver: version }))
+    await loadManageVersions({ silent: true })
+  } catch (err) {
+    if (!isGenuineDshxUnauthorized(err)) {
+      const msg = Number(err?.status) === 404 ? t('legacyServerUnsupported') : t('actionFailed', { msg: err.message || 'Error' })
+      showToast(msg, { error: true })
+    }
+  } finally {
+    state.manage.versionsBusy = false
+    renderManageTab()
+  }
+}
+
+async function loadManagePlugins({ silent = false } = {}) {
+  if (!state.authenticated) return
+  const gen = state.sessionGen
+  state.manage.error = ''
+  if (!state.manage.plugins && !silent) state.manage.loading = true
+  renderManageTab()
+  try {
+    const data = await apiFetch(`/_dshx/api/plugins${manageProfileQuery()}`)
+    if (gen !== state.sessionGen) return
+    state.manage.legacyUnsupported = false
+    state.manage.plugins = data
+    syncManageProfiles(data.profiles, data.profile)
+  } catch (err) {
+    if (gen !== state.sessionGen) return
+    handleManageError(err, { silent })
+  } finally {
+    if (gen === state.sessionGen) {
+      state.manage.loading = false
+      renderManageTab()
+    }
+  }
+}
+
+async function toggleManagePlugin(plugin, enabled, checkboxEl) {
+  try {
+    const data = await apiFetch('/_dshx/api/plugins/toggle', {
+      method: 'POST',
+      body: { name: plugin.name, enabled: Boolean(enabled), profile: state.manage.profile || undefined },
+    })
+    if (Array.isArray(data.plugins)) {
+      state.manage.plugins = { ...(state.manage.plugins || {}), ...data }
+      renderManageTab()
+    } else {
+      await loadManagePlugins({ silent: true })
+    }
+    showToast(t('pluginsToggledToast'))
+  } catch (err) {
+    if (checkboxEl) checkboxEl.checked = !enabled
+    if (!isGenuineDshxUnauthorized(err)) {
+      showToast(t('actionFailed', { msg: err.message || 'Error' }), { error: true })
+    }
+  }
+}
+
+async function updateManagePlugins({ name = '', all = false } = {}) {
+  if (state.manage.pluginsUpdating) return
+  state.manage.pluginsUpdating = true
+  renderManageTab()
+  try {
+    const body = { profile: state.manage.profile || undefined }
+    if (all) body.all = true
+    else if (name) body.name = name
+    const data = await apiFetch('/_dshx/api/plugins/update', {
+      method: 'POST',
+      body,
+      timeoutMs: 45000,
+    })
+    if (Array.isArray(data.plugins)) {
+      state.manage.plugins = { ...(state.manage.plugins || {}), ...data }
+    } else {
+      await loadManagePlugins({ silent: true })
+    }
+    showToast(t('pluginsUpdatedToast'))
+  } catch (err) {
+    if (!isGenuineDshxUnauthorized(err)) {
+      showToast(t('actionFailed', { msg: err.message || 'Error' }), { error: true })
+    }
+  } finally {
+    state.manage.pluginsUpdating = false
+    renderManageTab()
+  }
+}
+
+async function loadManageMcp({ silent = false } = {}) {
+  if (!state.authenticated) return
+  const gen = state.sessionGen
+  state.manage.error = ''
+  if (!state.manage.mcp && !silent) state.manage.loading = true
+  renderManageTab()
+  try {
+    const data = await apiFetch(`/_dshx/api/mcp${manageProfileQuery()}`)
+    if (gen !== state.sessionGen) return
+    state.manage.legacyUnsupported = false
+    state.manage.mcp = data
+    syncManageProfiles(data.profiles, data.profile)
+  } catch (err) {
+    if (gen !== state.sessionGen) return
+    handleManageError(err, { silent })
+  } finally {
+    if (gen === state.sessionGen) {
+      state.manage.loading = false
+      renderManageTab()
+    }
+  }
+}
+
+async function toggleManageMcp(srv, enabled, checkboxEl) {
+  try {
+    const data = await apiFetch('/_dshx/api/mcp/toggle', {
+      method: 'POST',
+      body: {
+        serverName: srv.serverName,
+        id: srv.id || undefined,
+        enabled: Boolean(enabled),
+        profile: state.manage.profile || undefined,
+      },
+    })
+    if (Array.isArray(data.servers)) {
+      state.manage.mcp = { ...(state.manage.mcp || {}), ...data }
+      renderManageTab()
+    } else {
+      await loadManageMcp({ silent: true })
+    }
+    showToast(t('mcpToggledToast'))
+  } catch (err) {
+    if (checkboxEl) checkboxEl.checked = !enabled
+    if (!isGenuineDshxUnauthorized(err)) {
+      showToast(t('actionFailed', { msg: err.message || 'Error' }), { error: true })
+    }
+  }
+}
+
+async function probeManageMcp(serverNames = null) {
+  const isAll = !Array.isArray(serverNames) || !serverNames.length
+  if (isAll) {
+    if (state.manage.mcpProbingAll) return
+    state.manage.mcpProbingAll = true
+  } else {
+    for (const n of serverNames) state.manage.mcpProbingNames.add(n)
+  }
+  renderManageTab()
+  try {
+    const body = { profile: state.manage.profile || undefined }
+    if (!isAll) body.serverNames = serverNames
+    const data = await apiFetch('/_dshx/api/mcp/probe', {
+      method: 'POST',
+      body,
+      timeoutMs: 25000,
+    })
+    const results = Array.isArray(data.results) ? data.results : []
+    for (const r of results) {
+      if (r && r.serverName) state.manage.mcpProbes[r.serverName] = r
+    }
+    showToast(t('mcpProbeDone'))
+  } catch (err) {
+    if (!isGenuineDshxUnauthorized(err)) {
+      showToast(t('actionFailed', { msg: err.message || 'Error' }), { error: true })
+    }
+  } finally {
+    if (isAll) {
+      state.manage.mcpProbingAll = false
+    } else {
+      for (const n of serverNames) state.manage.mcpProbingNames.delete(n)
+    }
+    renderManageTab()
+  }
+}
+
+async function loadManageSkills({ silent = false } = {}) {
+  if (!state.authenticated) return
+  const gen = state.sessionGen
+  state.manage.error = ''
+  if (!state.manage.skills && !silent) state.manage.loading = true
+  renderManageTab()
+  try {
+    const data = await apiFetch(`/_dshx/api/skills${manageProfileQuery()}`)
+    if (gen !== state.sessionGen) return
+    state.manage.legacyUnsupported = false
+    state.manage.skills = data
+    syncManageProfiles(data.profiles, data.profile)
+  } catch (err) {
+    if (gen !== state.sessionGen) return
+    handleManageError(err, { silent })
+  } finally {
+    if (gen === state.sessionGen) {
+      state.manage.loading = false
+      renderManageTab()
+    }
+  }
+}
+
+async function toggleManageSkill(skill, enabled, checkboxEl) {
+  try {
+    const data = await apiFetch('/_dshx/api/skills/toggle', {
+      method: 'POST',
+      body: {
+        root: skill.root,
+        path: skill.path,
+        enabled: Boolean(enabled),
+        profile: state.manage.profile || undefined,
+      },
+    })
+    if (Array.isArray(data.skills)) {
+      state.manage.skills = { ...(state.manage.skills || {}), ...data }
+      renderManageTab()
+    } else {
+      await loadManageSkills({ silent: true })
+    }
+    showToast(t('skillsToggledToast'))
+  } catch (err) {
+    if (checkboxEl) checkboxEl.checked = !enabled
+    if (!isGenuineDshxUnauthorized(err)) {
+      showToast(t('actionFailed', { msg: err.message || 'Error' }), { error: true })
+    }
+  }
+}
+
+async function setManageLocalSkills(enabled, checkboxEl) {
+  try {
+    const data = await apiFetch('/_dshx/api/skills/local', {
+      method: 'POST',
+      body: { enabled: Boolean(enabled), profile: state.manage.profile || undefined },
+    })
+    state.manage.skills = { ...(state.manage.skills || {}), ...data, localSkills: Boolean(data.localSkills ?? enabled) }
+    renderManageTab()
+    showToast(t('skillsToggledToast'))
+  } catch (err) {
+    if (checkboxEl) checkboxEl.checked = !enabled
+    if (!isGenuineDshxUnauthorized(err)) {
+      showToast(t('actionFailed', { msg: err.message || 'Error' }), { error: true })
+    }
+  }
+}
+
+async function loadManageSync({ silent = false } = {}) {
+  if (!state.authenticated) return
+  const gen = state.sessionGen
+  state.manage.error = ''
+  if (!state.manage.sync && !silent) state.manage.loading = true
+  renderManageTab()
+  try {
+    const data = await apiFetch('/_dshx/api/sync')
+    if (gen !== state.sessionGen) return
+    state.manage.legacyUnsupported = false
+    state.manage.sync = data
+  } catch (err) {
+    if (gen !== state.sessionGen) return
+    handleManageError(err, { silent })
+  } finally {
+    if (gen === state.sessionGen) {
+      state.manage.loading = false
+      renderManageTab()
+    }
+  }
+}
+
+async function runManageSync(mode) {
+  if (state.manage.syncBusy) return
+  state.manage.syncBusy = true
+  renderManageTab()
+  try {
+    const data = await apiFetch('/_dshx/api/sync/run', {
+      method: 'POST',
+      body: { mode },
+      timeoutMs: 60000,
+    })
+    state.manage.sync = { ...(state.manage.sync || {}), ...data }
+    showToast(mode === 'up' ? t('syncUploadedToast') : t('syncDownloadedToast'))
+  } catch (err) {
+    if (!isGenuineDshxUnauthorized(err)) {
+      showToast(t('actionFailed', { msg: err.message || 'Error' }), { error: true })
+    }
+  } finally {
+    state.manage.syncBusy = false
+    renderManageTab()
+  }
+}
+
+async function stopManageSync() {
+  if (state.manage.syncBusy) return
+  state.manage.syncBusy = true
+  renderManageTab()
+  try {
+    const data = await apiFetch('/_dshx/api/sync/stop', { method: 'POST', body: {} })
+    state.manage.sync = { ...(state.manage.sync || {}), ...data }
+    showToast(t('syncStoppedToast'))
+  } catch (err) {
+    if (!isGenuineDshxUnauthorized(err)) {
+      showToast(t('actionFailed', { msg: err.message || 'Error' }), { error: true })
+    }
+  } finally {
+    state.manage.syncBusy = false
+    renderManageTab()
+  }
+}
+
+async function loadManageActiveView({ silent = false, force = false } = {}) {
+  if (!state.authenticated) return
+  if (state.manage.legacyUnsupported && !force) {
+    renderManageTab()
+    return
+  }
+  const sub = state.manage.subTab
+  if (sub === 'versions') return loadManageVersions({ silent })
+  if (sub === 'plugins') return loadManagePlugins({ silent })
+  if (sub === 'mcp') return loadManageMcp({ silent })
+  if (sub === 'skills') return loadManageSkills({ silent })
+  if (sub === 'sync') return loadManageSync({ silent })
+}
+
+function switchManageSubTab(subTab) {
+  if (!['versions', 'plugins', 'mcp', 'skills', 'sync'].includes(subTab)) return
+  state.manage.subTab = subTab
+  state.manage.error = ''
+  document.querySelectorAll('[data-manage-tab]').forEach((btn) => {
+    btn.setAttribute('aria-selected', String(btn.dataset.manageTab === subTab))
+  })
+  renderManageProfileBar()
+  renderManageTab()
+  void loadManageActiveView({ silent: false })
+}
+
+function formatSyncStateSummary(rawState) {
+  if (!rawState) return ''
+  if (typeof rawState === 'string') return rawState
+  if (typeof rawState === 'object') {
+    const parts = []
+    if (rawState.phase || rawState.status) parts.push(String(rawState.phase || rawState.status))
+    if (rawState.mode) parts.push(String(rawState.mode))
+    if (rawState.label) parts.push(String(rawState.label))
+    if (rawState.message) parts.push(String(rawState.message))
+    if (rawState.error) parts.push(String(rawState.error))
+    if (rawState.at || rawState.updatedAt) {
+      const rel = formatRelativeDuration(rawState.at || rawState.updatedAt)
+      if (rel) parts.push(rel)
+    }
+    return parts.join(' · ')
+  }
+  return ''
+}
+
+function renderManageVersionsView() {
+  const data = state.manage.versions
+  const installedRaw = Array.isArray(data?.installed) ? data.installed : []
+  const installed = installedRaw
+    .map((item) => {
+      if (typeof item === 'string') return { version: item, current: item === data?.current, running: false }
+      if (item && typeof item === 'object' && item.version) {
+        return {
+          version: String(item.version),
+          current: Boolean(item.current || (data?.current && item.version === data.current)),
+          running: Boolean(item.running),
+        }
+      }
+      return null
+    })
+    .filter(Boolean)
+
+  const current = String(data?.current || '')
+  const latest = String(data?.latest || '')
+  const hasNewLatest = Boolean(
+    latest &&
+    !installed.some((v) => v.version === latest) &&
+    (!current || compareSemver(latest, current) > 0)
+  )
+
+  const bannerActions = [
+    createEl('button', {
+      type: 'button',
+      class: 'btn btn-sm btn-ghost',
+      disabled: state.manage.versionsChecking || state.manage.versionsBusy,
+      text: state.manage.versionsChecking ? t('versionsChecking') : t('versionsCheckBtn'),
+      onClick: () => void loadManageVersions({ check: true }),
+    }),
+  ]
+  if (hasNewLatest) {
+    bannerActions.unshift(
+      createEl('button', {
+        type: 'button',
+        class: 'btn btn-sm btn-primary',
+        disabled: state.manage.versionsBusy,
+        text: state.manage.versionsBusy ? t('versionsInstalling') : `${t('versionsInstallLatest')} (${latest})`,
+        onClick: () => void installManageVersion(latest),
+      })
+    )
+  }
+
+  const bannerCard = createEl('div', { class: 'card manage-banner-card' }, [
+    createEl('div', { class: 'manage-kv-grid' }, [
+      createEl('div', { class: 'manage-kv' }, [
+        createEl('span', { class: 'manage-kv-label', text: t('versionsCurrentLabel') }),
+        createEl('span', { class: 'manage-kv-val', text: current || '—' }),
+      ]),
+      createEl('div', { class: 'manage-kv' }, [
+        createEl('span', { class: 'manage-kv-label', text: t('versionsLatestLabel') }),
+        createEl('span', { class: 'manage-kv-val', text: latest || '—' }),
+      ]),
+    ]),
+    createEl('div', { class: 'manage-actions-row' }, [
+      ...bannerActions,
+      data?.channel ? createEl('span', { class: 'badge', text: String(data.channel) }) : null,
+    ]),
+  ])
+
+  const listNode = installed.length
+    ? createEl('div', { class: 'card list-card' }, installed.map((item) =>
+        createEl('div', { class: 'list-row' }, [
+          createEl('div', { class: 'row-info' }, [
+            createEl('div', { class: 'row-title' }, [
+              createEl('span', { class: 'mono', text: item.version }),
+              item.current ? createEl('span', { class: 'badge status-active', text: t('versionsBadgeCurrent') }) : null,
+              item.running ? createEl('span', { class: 'badge status-running', text: t('versionsBadgeRunning') }) : null,
+            ]),
+          ]),
+          createEl('div', { class: 'row-actions' }, [
+            createEl('button', {
+              type: 'button',
+              class: 'btn btn-sm btn-danger',
+              disabled: item.running || state.manage.versionsBusy,
+              text: t('versionsUninstall'),
+              onClick: () => void uninstallManageVersion(item.version),
+            }),
+          ]),
+        ])
+      ))
+    : createEl('div', { class: 'empty-state' }, [
+        createEl('p', { class: 'empty-desc', text: t('versionsEmpty') }),
+      ])
+
+  return [
+    bannerCard,
+    createEl('div', { class: 'section' }, [
+      createEl('div', { class: 'section-head' }, [
+        createEl('h2', { class: 'section-title' }, [
+          createEl('span', { text: t('versionsInstalledTitle') }),
+          createEl('span', { class: 'count-pill', text: String(installed.length) }),
+        ]),
+      ]),
+      listNode,
+    ]),
+  ]
+}
+
+function renderManagePluginsView() {
+  const plugins = Array.isArray(state.manage.plugins?.plugins) ? state.manage.plugins.plugins : []
+  const hasUpdates = plugins.some((p) => p && p.latest && p.latest !== p.version)
+
+  const head = createEl('div', { class: 'section-head' }, [
+    createEl('h2', { class: 'section-title' }, [
+      createEl('span', { text: t('pluginsCountTitle') }),
+      createEl('span', { class: 'count-pill', text: String(plugins.length) }),
+    ]),
+    plugins.length
+      ? createEl('button', {
+          type: 'button',
+          class: `btn btn-sm ${hasUpdates ? 'btn-primary' : 'btn-ghost'}`,
+          disabled: state.manage.pluginsUpdating,
+          text: state.manage.pluginsUpdating ? t('pluginsUpdating') : t('pluginsUpdateAll'),
+          onClick: () => void updateManagePlugins({ all: true }),
+        })
+      : null,
+  ])
+
+  const body = plugins.length
+    ? createEl('div', { class: 'card list-card' }, plugins.map((plugin) => {
+        const canUpdate = Boolean(plugin.latest && plugin.latest !== plugin.version)
+        const checkbox = createEl('input', {
+          type: 'checkbox',
+          checked: Boolean(plugin.enabled),
+        })
+        checkbox.addEventListener('change', () => {
+          void toggleManagePlugin(plugin, checkbox.checked, checkbox)
+        })
+        return createEl('div', { class: 'list-row' }, [
+          createEl('div', { class: 'row-info' }, [
+            createEl('div', { class: 'row-title' }, [
+              createEl('span', { text: plugin.displayName || plugin.name }),
+              plugin.version ? createEl('span', { class: 'badge mono', text: plugin.version }) : null,
+              plugin.official ? createEl('span', { class: 'badge status-active', text: t('pluginsBadgeOfficial') }) : null,
+              canUpdate ? createEl('span', { class: 'badge status-running mono', text: `→ ${plugin.latest}` }) : null,
+              plugin.incompatible ? createEl('span', { class: 'badge status-danger', text: t('pluginsBadgeIncompatible') }) : null,
+            ]),
+            plugin.description || (plugin.displayName && plugin.name !== plugin.displayName)
+              ? createEl('div', { class: 'row-sub', text: plugin.description || plugin.name })
+              : null,
+          ]),
+          createEl('div', { class: 'row-actions' }, [
+            canUpdate
+              ? createEl('button', {
+                  type: 'button',
+                  class: 'btn btn-sm btn-ghost',
+                  disabled: state.manage.pluginsUpdating,
+                  text: t('pluginsUpdateOne'),
+                  onClick: () => void updateManagePlugins({ name: plugin.name }),
+                })
+              : null,
+            createEl('label', { class: 'switch' }, [
+              checkbox,
+              createEl('span', { class: 'switch-track' }),
+            ]),
+          ]),
+        ])
+      }))
+    : createEl('div', { class: 'empty-state' }, [
+        createEl('p', { class: 'empty-desc', text: t('pluginsEmpty') }),
+      ])
+
+  return [createEl('div', { class: 'section' }, [head, body])]
+}
+
+function renderManageMcpView() {
+  const servers = Array.isArray(state.manage.mcp?.servers) ? state.manage.mcp.servers : []
+  const head = createEl('div', { class: 'section-head' }, [
+    createEl('h2', { class: 'section-title' }, [
+      createEl('span', { text: t('mcpCountTitle') }),
+      createEl('span', { class: 'count-pill', text: String(servers.length) }),
+    ]),
+    servers.length
+      ? createEl('button', {
+          type: 'button',
+          class: 'btn btn-sm btn-ghost',
+          disabled: state.manage.mcpProbingAll,
+          text: state.manage.mcpProbingAll ? t('mcpProbing') : t('mcpProbeAll'),
+          onClick: () => void probeManageMcp(null),
+        })
+      : null,
+  ])
+
+  const body = servers.length
+    ? createEl('div', { class: 'card list-card' }, servers.map((srv) => {
+        const probe = state.manage.mcpProbes[srv.serverName]
+        const probing = state.manage.mcpProbingAll || state.manage.mcpProbingNames.has(srv.serverName)
+        const checkbox = createEl('input', {
+          type: 'checkbox',
+          checked: Boolean(srv.enabled),
+        })
+        checkbox.addEventListener('change', () => {
+          void toggleManageMcp(srv, checkbox.checked, checkbox)
+        })
+        let probeBadge = null
+        if (probe) {
+          if (probe.ok) {
+            const label = Number.isFinite(Number(probe.latencyMs)) ? `${probe.latencyMs}ms` : t('mcpProbeOk')
+            probeBadge = createEl('span', { class: 'badge status-running mono', text: label })
+          } else {
+            probeBadge = createEl('span', { class: 'badge status-danger', text: probe.stage || t('mcpProbeFailed') })
+          }
+        }
+        const endpointText = srv.url || srv.command || srv.description || ''
+        return createEl('div', { class: 'list-row' }, [
+          createEl('div', { class: 'row-info' }, [
+            createEl('div', { class: 'row-title' }, [
+              createEl('span', { text: srv.serverName }),
+              srv.transport ? createEl('span', { class: 'badge mono', text: String(srv.transport).toLowerCase() }) : null,
+              probeBadge,
+            ]),
+            endpointText ? createEl('div', { class: 'row-sub mono', text: endpointText }) : null,
+            probe && !probe.ok && probe.error
+              ? createEl('div', { class: 'row-sub', text: String(probe.error) })
+              : null,
+          ]),
+          createEl('div', { class: 'row-actions' }, [
+            createEl('button', {
+              type: 'button',
+              class: 'btn btn-sm btn-ghost',
+              disabled: probing,
+              text: probing ? t('mcpProbing') : t('mcpProbeOne'),
+              onClick: () => void probeManageMcp([srv.serverName]),
+            }),
+            createEl('label', { class: 'switch' }, [
+              checkbox,
+              createEl('span', { class: 'switch-track' }),
+            ]),
+          ]),
+        ])
+      }))
+    : createEl('div', { class: 'empty-state' }, [
+        createEl('p', { class: 'empty-desc', text: t('mcpEmpty') }),
+      ])
+
+  return [createEl('div', { class: 'section' }, [head, body])]
+}
+
+function renderManageSkillsView() {
+  const data = state.manage.skills || {}
+  const skills = Array.isArray(data.skills) ? data.skills : []
+  const localCheckbox = createEl('input', {
+    type: 'checkbox',
+    checked: Boolean(data.localSkills),
+  })
+  localCheckbox.addEventListener('change', () => {
+    void setManageLocalSkills(localCheckbox.checked, localCheckbox)
+  })
+
+  const localCard = createEl('div', { class: 'card list-card' }, [
+    createEl('div', { class: 'list-row' }, [
+      createEl('div', { class: 'row-info' }, [
+        createEl('div', { class: 'row-title', text: t('skillsLocalTitle') }),
+        createEl('div', { class: 'row-sub', text: t('skillsLocalDesc') }),
+      ]),
+      createEl('label', { class: 'switch' }, [
+        localCheckbox,
+        createEl('span', { class: 'switch-track' }),
+      ]),
+    ]),
+  ])
+
+  const listNode = skills.length
+    ? createEl('div', { class: 'card list-card' }, skills.map((skill) => {
+        const checkbox = createEl('input', {
+          type: 'checkbox',
+          checked: Boolean(skill.enabled),
+        })
+        checkbox.addEventListener('change', () => {
+          void toggleManageSkill(skill, checkbox.checked, checkbox)
+        })
+        return createEl('div', { class: 'list-row' }, [
+          createEl('div', { class: 'row-info' }, [
+            createEl('div', { class: 'row-title' }, [
+              createEl('span', { text: skill.name || skill.path }),
+              skill.root ? createEl('span', { class: 'badge', text: String(skill.root) }) : null,
+            ]),
+            skill.description || skill.path
+              ? createEl('div', { class: 'row-sub', text: skill.description || skill.path })
+              : null,
+          ]),
+          createEl('label', { class: 'switch' }, [
+            checkbox,
+            createEl('span', { class: 'switch-track' }),
+          ]),
+        ])
+      }))
+    : createEl('div', { class: 'empty-state' }, [
+        createEl('p', { class: 'empty-desc', text: t('skillsEmpty') }),
+      ])
+
+  return [
+    localCard,
+    createEl('div', { class: 'section' }, [
+      createEl('div', { class: 'section-head' }, [
+        createEl('h2', { class: 'section-title' }, [
+          createEl('span', { text: t('skillsCountTitle') }),
+          createEl('span', { class: 'count-pill', text: String(skills.length) }),
+        ]),
+      ]),
+      listNode,
+    ]),
+  ]
+}
+
+function renderManageSyncView() {
+  const sync = state.manage.sync || {}
+  const configured = Boolean(sync.configured)
+  const running = Boolean(sync.running)
+  const storeLabel = sync.store ? String(sync.store).toUpperCase() : t('syncTitle')
+  const stateSummary = formatSyncStateSummary(sync.state)
+  const missingList = Array.isArray(sync.missing) ? sync.missing.filter(Boolean) : []
+
+  const metaLines = []
+  metaLines.push(createEl('div', { class: 'mono', text: sync.remoteUrl || t('syncNoRemote') }))
+  if (!configured && missingList.length) {
+    metaLines.push(createEl('div', { text: t('syncMissingPrefix', { items: missingList.join(', ') }) }))
+  }
+  if (stateSummary) {
+    metaLines.push(createEl('div', { text: stateSummary }))
+  }
+
+  const actions = [
+    createEl('button', {
+      type: 'button',
+      class: 'btn btn-sm btn-primary',
+      disabled: !configured || running || state.manage.syncBusy,
+      text: t('syncUploadBtn'),
+      onClick: () => void runManageSync('up'),
+    }),
+    createEl('button', {
+      type: 'button',
+      class: 'btn btn-sm btn-ghost',
+      disabled: !configured || running || state.manage.syncBusy,
+      text: t('syncDownloadBtn'),
+      onClick: () => void runManageSync('down'),
+    }),
+  ]
+  if (running) {
+    actions.push(
+      createEl('button', {
+        type: 'button',
+        class: 'btn btn-sm btn-danger',
+        disabled: state.manage.syncBusy,
+        text: t('syncStopBtn'),
+        onClick: () => void stopManageSync(),
+      })
+    )
+  }
+
+  return [
+    createEl('div', { class: 'card manage-sync-card' }, [
+      createEl('div', { class: 'manage-sync-head' }, [
+        createEl('span', { class: 'manage-sync-title', text: storeLabel }),
+        createEl('div', { class: 'row-actions' }, [
+          createEl('span', {
+            class: `badge ${configured ? 'status-running' : 'status-starting'}`,
+            text: configured ? t('syncConfigured') : t('syncNotConfigured'),
+          }),
+          createEl('span', {
+            class: `badge ${running ? 'status-active' : ''}`,
+            text: running ? t('syncRunning') : t('syncIdle'),
+          }),
+        ]),
+      ]),
+      createEl('div', { class: 'manage-sync-meta' }, metaLines),
+      createEl('div', { class: 'manage-sync-actions' }, actions),
+    ]),
+  ]
+}
+
+function renderManageTab() {
+  if (!el.manageContent) return
+  renderManageProfileBar()
+
+  if (state.manage.legacyUnsupported) {
+    el.manageContent.replaceChildren(
+      createEl('div', { class: 'empty-state' }, [
+        createEl('p', { class: 'empty-title', text: t('manageUpgradeTitle') }),
+        createEl('p', { class: 'empty-desc', text: t('manageUpgradeHint') }),
+      ])
+    )
+    return
+  }
+
+  if (state.manage.loading) {
+    el.manageContent.replaceChildren(
+      createEl('div', { class: 'skeleton-card' }),
+      createEl('div', { class: 'skeleton-card' })
+    )
+    return
+  }
+
+  if (state.manage.error) {
+    el.manageContent.replaceChildren(
+      createEl('div', { class: 'empty-state' }, [
+        createEl('p', { class: 'empty-title', text: t('loadFailedTitle') }),
+        createEl('p', { class: 'empty-desc', text: state.manage.error }),
+        createEl('button', {
+          type: 'button',
+          class: 'btn btn-sm btn-primary',
+          text: t('retry'),
+          onClick: () => void loadManageActiveView({ silent: false, force: true }),
+        }),
+      ])
+    )
+    return
+  }
+
+  const sub = state.manage.subTab
+  let nodes = []
+  if (sub === 'versions') nodes = renderManageVersionsView()
+  else if (sub === 'plugins') nodes = renderManagePluginsView()
+  else if (sub === 'mcp') nodes = renderManageMcpView()
+  else if (sub === 'skills') nodes = renderManageSkillsView()
+  else if (sub === 'sync') nodes = renderManageSyncView()
+
+  el.manageContent.replaceChildren(...nodes)
 }
 
 function renderAll() {
   renderHostSelect()
   renderConnectionChip()
   renderInstancesTab()
+  renderManageTab()
   renderLogInstanceSelect()
   renderLogsOutput()
+  renderDesktopAppearanceSyncBtn()
   renderEndpointsPanel()
   renderDevicesList()
   renderSavedHostsList()
   renderPairSavedHosts()
+  if (el.routeBanner && !el.routeBanner.hidden && el.routeBanner.dataset.kind === 'unreachable') {
+    showUnreachableBanner(getCurrentHostRecord())
+  }
   renderPwaGuideUI()
   renderFooterNote()
 }
@@ -2363,24 +4551,28 @@ function renderAll() {
 // ===== Tab 切换 =====
 
 function switchTab(tab) {
-  if (!['instances', 'logs', 'settings'].includes(tab)) return
+  if (!['instances', 'manage', 'logs', 'settings'].includes(tab)) return
   state.activeTab = tab
   document.querySelectorAll('.tab-btn').forEach((btn) => {
     btn.setAttribute('aria-selected', String(btn.dataset.tab === tab))
   })
   document.getElementById('panel-instances').hidden = tab !== 'instances'
+  document.getElementById('panel-manage').hidden = tab !== 'manage'
   document.getElementById('panel-logs').hidden = tab !== 'logs'
   document.getElementById('panel-settings').hidden = tab !== 'settings'
 
-  if (tab === 'logs') {
+  if (tab === 'manage') {
+    void loadManageActiveView({ silent: false })
+  } else if (tab === 'logs') {
+    syncLogInstanceSelection()
     loadLogs()
   } else if (tab === 'settings') {
     loadDevices()
+    renderDesktopAppearanceSyncBtn()
     renderEndpointsPanel()
     renderSavedHostsList()
     if (isNativeApp()) {
       void refreshNativeBackgroundState()
-      void refreshFloatingWindowState()
       void syncNativeNotificationToggleState()
     }
   } else if (tab === 'instances') {
@@ -2422,11 +4614,9 @@ async function enterAuthenticatedConsole({ keepPairModal = false } = {}) {
   if (!keepPairModal) el.pairView.hidden = true
   renderAll()
   startPolling()
-  await Promise.all([
-    loadInstances(),
-    probeHostRoutes({ allowAutoSwitch: !keepPairModal }),
-  ])
-  await ensureNativeNotificationDefaults()
+  void probeHostRoutes({ allowAutoSwitch: !keepPairModal })
+  void ensureNativeNotificationDefaults()
+  await loadInstances()
 }
 
 async function syncNativeNotifications(explicitEnabled) {
@@ -2505,58 +4695,6 @@ async function syncNativeNotificationToggleState() {
   }
 }
 
-/** 系统悬浮窗（悬浮球）：默认关闭，开启前必须先拿到「显示在其他应用上层」权限。 */
-async function refreshFloatingWindowState() {
-  if (!isNativeApp()) return null
-  const native = getNativeBridge()
-  if (!native || typeof native.getFloatingWindowState !== 'function') return null
-  const state = await native.getFloatingWindowState().catch(() => null)
-  if (!state) return null
-  if (el.nativePillToggle) {
-    el.nativePillToggle.checked = Boolean(state.enabled)
-  }
-  return state
-}
-
-async function enableFloatingWindowWithPermission() {
-  const native = getNativeBridge()
-  if (!native) return false
-  const perm = await native.requestOverlayPermission().catch(() => null)
-  if (!perm?.granted) {
-    lsSet(STORAGE.nativeOverlayPending, '1')
-    showToast(t('nativePillNeedPermission'))
-    if (el.nativePillToggle) el.nativePillToggle.checked = false
-    return false
-  }
-  const res = await native.setFloatingWindowEnabled(true).catch(() => null)
-  if (el.nativePillToggle) el.nativePillToggle.checked = Boolean(res?.enabled)
-  if (res?.enabled) {
-    showToast(t('nativePillOn'))
-  } else {
-    showToast(t('nativePillFailed'), { error: true })
-  }
-  return Boolean(res?.enabled)
-}
-
-/** 从系统授权页返回后，如果刚申请过悬浮窗权限且已授权，就自动打开悬浮球。 */
-async function resumeFloatingWindowIfPending() {
-  if (!isNativeApp() || lsGet(STORAGE.nativeOverlayPending, '0') !== '1') return
-  const native = getNativeBridge()
-  if (!native || typeof native.getFloatingWindowState !== 'function') return
-  const state = await native.getFloatingWindowState().catch(() => null)
-  if (!state?.granted) {
-    // 用户没给权限：清掉待办，设置页保持关闭，避免以后再回来“自动打开”。
-    lsSet(STORAGE.nativeOverlayPending, '0')
-    return
-  }
-  lsSet(STORAGE.nativeOverlayPending, '0')
-  const res = await native.setFloatingWindowEnabled(true).catch(() => null)
-  if (res?.enabled) {
-    if (el.nativePillToggle) el.nativePillToggle.checked = true
-    showToast(t('nativePillGrantedLater'))
-  }
-}
-
 /**
  * 系统通知默认开启：前台拿到活跃主机后自动申请通知权限并启动后台同步，
  * 用户显式关掉后写入 localStorage，之后不再自动打开。
@@ -2583,6 +4721,416 @@ async function ensureNativeNotificationDefaults() {
   }
 }
 
+async function connectNativeHostLive(host, gen) {
+  const myProbeGen = ++state.probeGen
+  state.probeInFlightGen = gen
+  state.probing = true
+  renderConnectionChip()
+
+  let currentHost = host
+  const initialOrigin = state.activeOrigin
+  const candidates = buildCandidateEndpoints(currentHost)
+  const hasMultipleCandidates = candidates.length > 1
+  const expectedHostId = currentHost.hostId && !/^https?:\/\//i.test(currentHost.hostId) ? currentHost.hostId : ''
+
+  let activeFetchSeq = 0
+  let initialSucceeded = false
+  let failoverTriggered = false
+  let probesSettled = false
+  let lastInstancesError = ''
+  let confirmedInitialHostId = ''
+  let pendingUnauthorized = null
+
+  const isStale = () => gen !== state.sessionGen
+  const matchesExpectedHost = (res) => {
+    if (!expectedHostId) return true
+    const got = String(res?.data?.hostId || '').trim()
+    return !got || got === expectedHostId
+  }
+
+  const handleCandidateUnauthorized = (targetOrigin) => {
+    const isConfirmedDifferentHost = Boolean(
+      targetOrigin === initialOrigin &&
+      expectedHostId &&
+      confirmedInitialHostId &&
+      confirmedInitialHostId !== expectedHostId
+    )
+    if (isConfirmedDifferentHost) {
+      return
+    }
+    const isInitialPending =
+      targetOrigin === initialOrigin &&
+      hasMultipleCandidates &&
+      !failoverTriggered &&
+      !probesSettled
+    const initialConfirmedMatch = Boolean(
+      expectedHostId && confirmedInitialHostId && confirmedInitialHostId === expectedHostId
+    )
+    if (!isInitialPending || initialConfirmedMatch) {
+      handleSessionUnauthorized({ originToPrefill: targetOrigin, hostId: currentHost.hostId })
+      return
+    }
+    pendingUnauthorized = { origin: targetOrigin, hostId: currentHost.hostId }
+  }
+
+  const fetchLiveForOrigin = (targetOrigin) => {
+    const fetchSeq = ++activeFetchSeq
+    const isOriginStale = () => isStale() || fetchSeq !== activeFetchSeq || state.activeOrigin !== targetOrigin
+
+    const meTask = apiFetch('/_dshx/api/me', {
+      skipAuthHandling: true,
+      skipFailover: true,
+      timeoutMs: 4000,
+      origin: targetOrigin,
+      token: state.activeToken,
+    })
+      .then((meData) => {
+        if (isOriginStale()) return
+        if (targetOrigin === initialOrigin) initialSucceeded = true
+        pendingUnauthorized = null
+        clearUnreachableBanner()
+        if (meData?.device) {
+          state.me = meData
+          const hostInfo = meData.host || {}
+          maybeAdoptDesktopAppearance(hostInfo.appearance)
+          const prevHostId = currentHost.hostId
+          const mergedHost = upsertSavedHost(state.hosts, {
+            hostId: hostInfo.hostId || currentHost.hostId,
+            hostName: hostInfo.hostName || currentHost.hostName || t('defaultHostName'),
+            origin: targetOrigin,
+            endpoints: {
+              lan: hostInfo.endpoints?.lan || currentHost.endpoints?.lan || '',
+              tunnel: hostInfo.endpoints?.tunnel || state.health?.tunnel?.publicUrl || currentHost.endpoints?.tunnel || '',
+              custom: hostInfo.endpoints?.custom || currentHost.endpoints?.custom || '',
+            },
+          })
+          currentHost = mergedHost
+          saveHosts(state.hosts)
+          reconcileActiveHostId(prevHostId, mergedHost)
+          renderHostSelect()
+          renderSavedHostsList()
+          renderEndpointsPanel()
+          renderFooterNote()
+        }
+      })
+      .catch((err) => {
+        if (isOriginStale()) return
+        if (isGenuineDshxUnauthorized(err)) {
+          handleCandidateUnauthorized(targetOrigin)
+        }
+      })
+
+    const instancesTask = apiFetch('/_dshx/api/instances', {
+      skipAuthHandling: true,
+      skipFailover: true,
+      timeoutMs: 5000,
+      origin: targetOrigin,
+      token: state.activeToken,
+    })
+      .then((data) => {
+        if (isOriginStale()) return
+        if (targetOrigin === initialOrigin) initialSucceeded = true
+        pendingUnauthorized = null
+        applyInstancesResponse(data, getCurrentHostId() || currentHost.hostId)
+      })
+      .catch((err) => {
+        if (isOriginStale()) return
+        if (isGenuineDshxUnauthorized(err)) {
+          handleCandidateUnauthorized(targetOrigin)
+          return
+        }
+        lastInstancesError = err?.message || 'Network error'
+        // 多链路竞速尚未结束且未触发故障转移时，暂缓展示错误卡，等备选链路结果返回再定
+        if (!hasMultipleCandidates || failoverTriggered || probesSettled) {
+          state.instancesError = lastInstancesError
+          state.instancesLoaded = true
+          renderInstancesTab()
+        }
+      })
+
+    return Promise.allSettled([meTask, instancesTask])
+  }
+
+  const triggerFailover = (bestRes) => {
+    failoverTriggered = true
+    pendingUnauthorized = null
+    state.consecutivePollFailures = 0
+    state.lastRouteSwitchAt = Date.now()
+    clearUnreachableBanner()
+    state.activeOrigin = bestRes.url
+    state.bannerDismissedUrl = ''
+    if (bestRes.data?.ok) {
+      state.health = bestRes.data
+    }
+    const prevHostId = currentHost.hostId
+    const mergedHost = upsertSavedHost(state.hosts, {
+      hostId: bestRes.data?.hostId || currentHost.hostId,
+      hostName: bestRes.data?.hostName || currentHost.hostName,
+      endpoints: currentHost.endpoints,
+      origin: bestRes.url,
+    })
+    currentHost = mergedHost
+    saveHosts(state.hosts)
+    reconcileActiveHostId(prevHostId, mergedHost)
+    state.probeResults = [{ ...bestRes, isCurrent: true }]
+    renderConnectionChip()
+    renderEndpointsPanel()
+    renderFooterNote()
+    void syncNativeNotifications()
+    prewarmNativeSession({ origin: bestRes.url, token: state.activeToken })
+    fetchLiveForOrigin(bestRes.url)
+  }
+
+  // 立即并行发起活跃端点的 /me + /instances 与全候选端点的 /health 竞速探测（零串行等待）
+  fetchLiveForOrigin(initialOrigin)
+
+  let rawResults = []
+  try {
+    rawResults = await raceEndpointProbes(candidates, probeSingleEndpoint, {
+      expectedHostId,
+      isCancelled: () => isStale() || myProbeGen !== state.probeGen,
+      hasCurrentSucceeded: () => initialSucceeded,
+      onCurrentOk: (curRes) => {
+        if (isStale() || myProbeGen !== state.probeGen) return
+        confirmedInitialHostId = String(curRes.data?.hostId || '').trim()
+        if (expectedHostId && confirmedInitialHostId && confirmedInitialHostId !== expectedHostId) {
+          return
+        }
+        initialSucceeded = true
+        if (pendingUnauthorized && pendingUnauthorized.origin === initialOrigin && expectedHostId && confirmedInitialHostId === expectedHostId) {
+          const deferred = pendingUnauthorized
+          pendingUnauthorized = null
+          handleSessionUnauthorized({ originToPrefill: deferred.origin, hostId: deferred.hostId })
+          return
+        }
+        clearUnreachableBanner()
+        state.consecutivePollFailures = 0
+        if (curRes.data?.ok) {
+          state.health = curRes.data
+        }
+        state.probeResults = [curRes]
+        renderConnectionChip()
+        renderFooterNote()
+        prewarmNativeSession({ origin: curRes.url, token: state.activeToken })
+      },
+      onCurrentFail: (curRes) => {
+        if (isStale() || myProbeGen !== state.probeGen) return
+        const gotId = String(curRes?.data?.hostId || '').trim()
+        if (gotId) confirmedInitialHostId = gotId
+      },
+      onFastFailover: (bestRes) => {
+        if (isStale() || myProbeGen !== state.probeGen) return
+        triggerFailover(bestRes)
+      },
+    })
+  } finally {
+    probesSettled = true
+    if (!isStale() && myProbeGen === state.probeGen) {
+      state.probing = false
+      if (state.probeInFlightGen === gen) state.probeInFlightGen = 0
+    }
+  }
+
+  if (isStale() || myProbeGen !== state.probeGen) return
+
+  let finalOrigin = getActiveOrigin()
+  let finalResults = rawResults.map((r) => ({
+    ...r,
+    isCurrent: Boolean(finalOrigin && r.url === finalOrigin),
+  }))
+
+  // 若初始链路的真实 401 在多链路探测期间被暂缓，待探测全部落定后再做最终裁决
+  if (!failoverTriggered && pendingUnauthorized && state.activeOrigin === pendingUnauthorized.origin) {
+    const healthyMatchingAlt = finalResults
+      .filter((r) => !r.isCurrent && r.status === 'ok' && matchesExpectedHost(r))
+      .sort((a, b) => (a.rttMs ?? Infinity) - (b.rttMs ?? Infinity))[0]
+    if (healthyMatchingAlt) {
+      triggerFailover(healthyMatchingAlt)
+      finalOrigin = getActiveOrigin()
+      finalResults = rawResults.map((r) => ({
+        ...r,
+        isCurrent: Boolean(finalOrigin && r.url === finalOrigin),
+      }))
+    } else {
+      const curProbe = finalResults.find((r) => r.isCurrent)
+      const isDifferentHost = Boolean(
+        expectedHostId && curProbe?.data?.hostId && String(curProbe.data.hostId).trim() !== expectedHostId
+      )
+      const deferred = pendingUnauthorized
+      pendingUnauthorized = null
+      if (!isDifferentHost) {
+        handleSessionUnauthorized({ originToPrefill: deferred.origin, hostId: deferred.hostId })
+        return
+      }
+    }
+  }
+
+  const curRes = finalResults.find((r) => r.isCurrent)
+  if (curRes && curRes.status === 'ok' && curRes.data && matchesExpectedHost(curRes)) {
+    state.health = curRes.data
+    const discoveredTunnel = normalizeOrigin(curRes.data.tunnel?.publicUrl || '')
+    const discoveredHostId = String(curRes.data.hostId || '').trim()
+    if ((discoveredTunnel || (discoveredHostId && discoveredHostId !== currentHost.hostId)) && state.authenticated) {
+      const prevHostId = currentHost.hostId
+      const mergedHost = upsertSavedHost(state.hosts, {
+        hostId: discoveredHostId || currentHost.hostId,
+        hostName: curRes.data.hostName || currentHost.hostName,
+        endpoints: discoveredTunnel ? { tunnel: discoveredTunnel } : {},
+      })
+      currentHost = mergedHost
+      saveHosts(state.hosts)
+      reconcileActiveHostId(prevHostId, mergedHost)
+    }
+  }
+
+  state.probeResults = finalResults
+
+  const anyHealthy = finalResults.some((r) => r.status === 'ok' && matchesExpectedHost(r))
+  if (!failoverTriggered && !anyHealthy && !state.instancesLoaded) {
+    state.instancesError = lastInstancesError || 'Network error'
+    state.instancesLoaded = true
+    renderInstancesTab()
+  }
+
+  renderConnectionChip()
+  renderEndpointsPanel()
+  evaluateSmartRouteBanner({ allowAutoSwitch: !failoverTriggered })
+  if (!failoverTriggered && !anyHealthy) {
+    state.consecutivePollFailures += 1
+    showUnreachableBanner(currentHost)
+  } else if (anyHealthy) {
+    state.consecutivePollFailures = 0
+    clearUnreachableBanner()
+  }
+  renderPwaGuideUI()
+  renderFooterNote()
+}
+
+async function syncNativeStateOnBoot(host, gen, { hadLocalSnapshot = false } = {}) {
+  const native = getNativeBridge()
+  if (!native) return
+  const needNativeLoad =
+    (!hadLocalSnapshot || !hadLocalDeviceKey || !hadLocalAppearance) && typeof native.loadAppState === 'function'
+  if (needNativeLoad) {
+    const saved = await native.loadAppState().catch(() => null)
+    if (gen !== state.sessionGen) return
+    if (saved) {
+      if (!hadLocalDeviceKey && saved.deviceKey && DEVICE_KEY_PATTERN.test(saved.deviceKey)) {
+        state.deviceKey = saved.deviceKey
+        lsSet(STORAGE.deviceKey, saved.deviceKey)
+        hadLocalDeviceKey = true
+      }
+      if (saved.appearanceJson) {
+        restoreAppearanceFromNative(saved.appearanceJson)
+      }
+      if (!hadLocalSnapshot && saved.snapshotJson && restoreSnapshotJsonToLocal(saved.snapshotJson)) {
+        if (!state.instancesLoaded) {
+          const restoredSnap = loadHostSnapshot(host.hostId) || loadHostSnapshot(state.activeHostId)
+          if (restoredSnap) {
+            state.instances = restoredSnap.instances
+            state.launches = restoredSnap.launches
+            state.activeInstanceKey = restoredSnap.activeInstanceKey
+            state.instancesLoaded = true
+            syncLogInstanceSelection()
+            renderInstancesTab()
+          }
+        }
+      }
+    }
+  }
+  if (gen !== state.sessionGen) return
+  syncNativeAppState({
+    hostsJson: JSON.stringify(state.hosts),
+    activeHostId: state.activeHostId || host.hostId || '',
+    deviceKey: state.deviceKey,
+    snapshotJson: lsGet(STORAGE.snapshot, ''),
+    appearanceJson: serializeAppearance(),
+  })
+}
+
+async function activateNativeHost(host, { isBoot = false } = {}) {
+  const native = getNativeBridge()
+  if (!native || !host) return
+
+  const gen = nextSessionGen()
+  saveActiveHostId(host.hostId)
+
+  const candidates = buildHostCandidateOrigins(host)
+  state.activeOrigin = normalizeOrigin(host.activeEndpoint) || candidates[0] || ''
+  state.health = null
+  state.me = null
+  state.probeResults = []
+  state.devices = []
+  state.devicesLoaded = false
+  state.instancesError = ''
+  state.bannerDismissedUrl = ''
+  clearUnreachableBanner()
+
+  // 在任何 await 之前同步回填该主机的本地快照并立刻展示控制台外壳（无快照时自动渲染骨架卡）
+  const snap = loadHostSnapshot(host.hostId)
+  if (snap) {
+    state.instances = snap.instances
+    state.launches = snap.launches
+    state.activeInstanceKey = snap.activeInstanceKey
+    state.instancesLoaded = true
+    syncLogInstanceSelection()
+  } else {
+    state.instances = []
+    state.launches = []
+    state.activeInstanceKey = ''
+    state.instancesLoaded = false
+  }
+  state.probing = true
+  state.pairModalOpen = false
+  el.consoleShell.hidden = false
+  el.pairView.hidden = true
+  renderAll()
+
+  const token = await resolveNativeHostToken(native, host)
+  if (gen !== state.sessionGen) return
+  state.activeToken = token || ''
+
+  if (!state.activeOrigin || !state.activeToken) {
+    clearHostSnapshot(host.hostId)
+    clearMobileApiCache()
+    saveActiveHostId('')
+    nextSessionGen()
+    state.authenticated = false
+    state.probing = false
+    state.instances = []
+    state.launches = []
+    state.activeInstanceKey = ''
+    state.instancesLoaded = false
+    stopPolling()
+    showPairView({ modal: false })
+    if (state.activeOrigin) {
+      el.pairServerUrlInput.value = state.activeOrigin
+      updatePairServerHint()
+    }
+    return
+  }
+
+  state.authenticated = true
+  startPolling()
+  prewarmNativeSession({ origin: state.activeOrigin, token: state.activeToken })
+
+  if (isBoot) {
+    void syncNativeStateOnBoot(host, gen, { hadLocalSnapshot: Boolean(snap) })
+  }
+
+  // 原生辅助能力全部改为后台非阻塞执行，不拖慢首屏交互
+  void ensureAppVersionLoaded().then(() => {
+    if (gen === state.sessionGen) renderAppUpdateUI()
+  })
+  void syncNativeNotifications()
+  void ensureNativeNotificationDefaults()
+  if (isBoot) {
+    setTimeout(() => { void checkAppUpdate({ silent: true }) }, 1800)
+  }
+
+  void connectNativeHostLive(host, gen)
+}
+
 async function bootstrapNative() {
   const native = getNativeBridge()
   native.onDeepLink((rawUrl) => {
@@ -2597,87 +5145,70 @@ async function bootstrapNative() {
   })
 
   if (!state.hosts.length) {
+    let saved = null
+    if (typeof native.loadAppState === 'function') {
+      saved = await native.loadAppState().catch(() => null)
+    }
+    if (saved) {
+      if (saved.deviceKey && DEVICE_KEY_PATTERN.test(saved.deviceKey)) {
+        state.deviceKey = saved.deviceKey
+        lsSet(STORAGE.deviceKey, saved.deviceKey)
+        hadLocalDeviceKey = true
+      }
+      if (saved.appearanceJson) {
+        restoreAppearanceFromNative(saved.appearanceJson)
+      }
+
+      const restoredHosts = parseHostsJson(saved.hostsJson)
+      if (restoredHosts.length > 0) {
+        state.hosts = restoredHosts
+        lsSet(STORAGE.hosts, JSON.stringify(restoredHosts))
+        const preferredId = String(saved.activeHostId || '').trim()
+        const host = restoredHosts.find((h) => preferredId && h.hostId === preferredId) || restoredHosts[0]
+        state.activeHostId = host.hostId
+        lsSet(STORAGE.activeHostId, host.hostId)
+        restoreSnapshotJsonToLocal(saved.snapshotJson)
+        if (!saved.deviceKey && state.deviceKey) {
+          syncNativeAppState({ deviceKey: state.deviceKey })
+        }
+        await activateNativeHost(host, { isBoot: true })
+        return
+      }
+
+      if (saved.fallbackHost?.hostId && Array.isArray(saved.fallbackHost.origins) && saved.fallbackHost.origins.length > 0) {
+        const rebuilt = buildHostFromFallback(saved.fallbackHost)
+        if (rebuilt) {
+          state.hosts = [rebuilt]
+          state.activeHostId = rebuilt.hostId
+          lsSet(STORAGE.hosts, JSON.stringify(state.hosts))
+          lsSet(STORAGE.activeHostId, rebuilt.hostId)
+          restoreSnapshotJsonToLocal(saved.snapshotJson)
+          await syncNativeAppState({
+            hostsJson: JSON.stringify(state.hosts),
+            activeHostId: rebuilt.hostId,
+            deviceKey: state.deviceKey,
+          })
+          await activateNativeHost(rebuilt, { isBoot: true })
+          return
+        }
+      }
+    }
+
+    if (state.deviceKey && (!saved || !saved.deviceKey)) {
+      syncNativeAppState({ deviceKey: state.deviceKey })
+    }
     state.authenticated = false
     showPairView({ modal: false })
     return
   }
 
   const host = state.hosts.find((h) => state.activeHostId && h.hostId === state.activeHostId) || state.hosts[0]
-  state.activeHostId = host.hostId
-  lsSet(STORAGE.activeHostId, host.hostId)
-  const token = await native.getHostToken(host.hostId)
-  state.activeToken = token || ''
-
-  const candidates = [
-    host.endpoints?.lan,
-    host.endpoints?.custom,
-    host.endpoints?.tunnel,
-    host.activeEndpoint,
-  ]
-    .map(normalizeOrigin)
-    .filter((u, i, arr) => u && arr.indexOf(u) === i)
-
-  if (candidates.length > 1) {
-    const probeResults = await Promise.all(candidates.map((url) => probeSingleEndpoint({ url, type: 'custom', isCurrent: false })))
-    const fastest = probeResults
-      .filter((r) => r.status === 'ok' && Number.isFinite(r.rttMs))
-      .sort((a, b) => a.rttMs - b.rttMs)[0]
-    state.activeOrigin = fastest ? fastest.url : (host.activeEndpoint || candidates[0])
-  } else {
-    state.activeOrigin = candidates[0] || ''
-  }
-
-  if (!state.activeOrigin || !state.activeToken) {
-    state.authenticated = false
-    showPairView({ modal: false })
-    if (state.activeOrigin) {
-      el.pairServerUrlInput.value = state.activeOrigin
-      updatePairServerHint()
-    }
-    return
-  }
-
-  const [healthRes, meRes] = await Promise.allSettled([
-    apiFetch('/_dshx/api/health', { skipAuthHandling: true, timeoutMs: 4000, token: '' }),
-    apiFetch('/_dshx/api/me', { skipAuthHandling: true, timeoutMs: 4000 }),
-  ])
-
-  if (healthRes.status === 'fulfilled' && healthRes.value?.ok) {
-    state.health = healthRes.value
-  }
-  if (meRes.status === 'fulfilled' && meRes.value?.device) {
-    state.authenticated = true
-    state.me = meRes.value
-    const hostInfo = meRes.value.host || {}
-    upsertSavedHost(state.hosts, {
-      hostId: hostInfo.hostId || host.hostId,
-      hostName: hostInfo.hostName || host.hostName || t('defaultHostName'),
-      origin: state.activeOrigin,
-      endpoints: {
-        lan: hostInfo.endpoints?.lan || host.endpoints?.lan || '',
-        tunnel: hostInfo.endpoints?.tunnel || state.health?.tunnel?.publicUrl || host.endpoints?.tunnel || '',
-        custom: hostInfo.endpoints?.custom || host.endpoints?.custom || '',
-      },
-    })
-    saveHosts(state.hosts)
-    await syncNativeNotifications()
-    await ensureAppVersionLoaded()
-    await enterAuthenticatedConsole()
-    setTimeout(() => { void checkAppUpdate({ silent: true }) }, 1800)
-    return
-  }
-
-  state.authenticated = false
-  showPairView({ modal: false, errorMessage: meRes.status === 'rejected' && meRes.reason?.status === 401 ? t('sessionExpired') : '' })
-  if (state.activeOrigin) {
-    el.pairServerUrlInput.value = state.activeOrigin
-    updatePairServerHint()
-  }
+  await activateNativeHost(host, { isBoot: true })
 }
 
 async function bootstrap() {
-  applyTheme(state.theme)
-  applyLanguage(state.lang)
+  applyAppearance({}, { markCustomized: false, syncNative: false })
+  applyLanguage(state.lang, { skipRender: true })
 
   if (isNativeApp()) {
     await bootstrapNative()
@@ -2690,6 +5221,112 @@ async function bootstrap() {
   }
 
   state.pendingUrlPair = parseUrlPairing()
+  const curOrigin = normalizeOrigin(window.location.origin)
+  const savedHost = !state.pendingUrlPair
+    ? (state.hosts.find((h) => hostContainsOrigin(h, curOrigin)) || null)
+    : null
+
+  // 秒开路径：浏览器/PWA 已保存当前源主机且无待处理扫码参数 → 同步回填快照并立刻展现控制台外壳
+  if (savedHost) {
+    const gen = nextSessionGen()
+    state.activeHostId = savedHost.hostId || curOrigin
+    const snap = loadHostSnapshot(savedHost.hostId) || loadHostSnapshot(curOrigin)
+    if (snap) {
+      state.instances = snap.instances
+      state.launches = snap.launches
+      state.activeInstanceKey = snap.activeInstanceKey
+      state.instancesLoaded = true
+      syncLogInstanceSelection()
+    } else {
+      state.instances = []
+      state.launches = []
+      state.activeInstanceKey = ''
+      state.instancesLoaded = false
+    }
+    state.instancesError = ''
+    state.probeResults = []
+    state.probing = true
+    el.consoleShell.hidden = false
+    el.pairView.hidden = true
+    renderAll()
+
+    const [healthRes, meRes, instancesRes] = await Promise.allSettled([
+      apiFetch('/_dshx/api/health', { skipAuthHandling: true, timeoutMs: 4000 }),
+      apiFetch('/_dshx/api/me', { skipAuthHandling: true, timeoutMs: 4000 }),
+      apiFetch('/_dshx/api/instances', { skipAuthHandling: true, timeoutMs: 5000 }),
+    ])
+    if (gen !== state.sessionGen) return
+
+    if (healthRes.status === 'fulfilled' && healthRes.value?.ok) {
+      state.health = healthRes.value
+    }
+
+    const me401 = meRes.status === 'rejected' && isGenuineDshxUnauthorized(meRes.reason)
+    const inst401 = instancesRes.status === 'rejected' && isGenuineDshxUnauthorized(instancesRes.reason)
+    const meOnlineNoDevice = meRes.status === 'fulfilled' && meRes.value?.ok === true && !meRes.value?.device && !meRes.value?.offline
+
+    if (me401 || inst401 || meOnlineNoDevice) {
+      clearCurrentHostSnapshot(savedHost.hostId)
+      clearMobileApiCache()
+      state.authenticated = false
+      state.me = null
+      state.probing = false
+      state.instances = []
+      state.launches = []
+      state.activeInstanceKey = ''
+      state.instancesLoaded = false
+      state.instancesError = ''
+      stopPolling()
+      showPairView({ modal: false, errorMessage: (me401 || inst401) ? t('sessionExpired') : '' })
+      return
+    }
+
+    if (meRes.status === 'fulfilled' && meRes.value?.device) {
+      state.authenticated = true
+      state.me = meRes.value
+      const hostInfo = meRes.value.host || {}
+      maybeAdoptDesktopAppearance(hostInfo.appearance)
+      const merged = upsertSavedHost(state.hosts, {
+        hostId: hostInfo.hostId || state.health?.hostId || savedHost.hostId || curOrigin,
+        hostName: hostInfo.hostName || state.health?.hostName || savedHost.hostName || t('defaultHostName'),
+        endpoints: {
+          lan: hostInfo.endpoints?.lan || '',
+          tunnel: hostInfo.endpoints?.tunnel || state.health?.tunnel?.publicUrl || '',
+          custom: hostInfo.endpoints?.custom || '',
+        },
+      })
+      state.activeHostId = merged.hostId
+      saveHosts(state.hosts)
+
+      if (instancesRes.status === 'fulfilled') {
+        applyInstancesResponse(instancesRes.value, merged.hostId)
+      } else {
+        state.instancesError = instancesRes.reason?.message || 'Network error'
+        state.instancesLoaded = true
+      }
+      state.probing = false
+      renderAll()
+      startPolling()
+      void probeHostRoutes({ allowAutoSwitch: true })
+      return
+    }
+
+    // 离线或暂时不可达：留在控制台展示本地快照（或重试卡片），由后台测速标红离线或提示备用链路
+    state.authenticated = true
+    if (instancesRes.status === 'fulfilled' && !instancesRes.value?.offline) {
+      applyInstancesResponse(instancesRes.value, savedHost.hostId || curOrigin)
+    } else {
+      state.instancesError = instancesRes.status === 'rejected'
+        ? (instancesRes.reason?.message || 'Network error')
+        : 'Network unavailable'
+      state.instancesLoaded = true
+    }
+    state.probing = false
+    renderAll()
+    startPolling()
+    void probeHostRoutes({ allowAutoSwitch: true })
+    return
+  }
 
   // 并行拉取公开健康信息与当前设备会话状态
   const [healthRes, meRes] = await Promise.allSettled([
@@ -2707,7 +5344,8 @@ async function bootstrap() {
       state.authenticated = true
       state.me = meRes.value
       const hostInfo = meRes.value.host || {}
-      upsertSavedHost(state.hosts, {
+      maybeAdoptDesktopAppearance(hostInfo.appearance)
+      const merged = upsertSavedHost(state.hosts, {
         hostId: hostInfo.hostId || state.health?.hostId || window.location.origin,
         hostName: hostInfo.hostName || state.health?.hostName || t('defaultHostName'),
         endpoints: {
@@ -2716,6 +5354,7 @@ async function bootstrap() {
           custom: hostInfo.endpoints?.custom || '',
         },
       })
+      state.activeHostId = merged.hostId
       saveHosts(state.hosts)
       showPairView({ modal: true, pairPayload: state.pendingUrlPair, autoSubmit: true })
       const ok = await submitPairNow()
@@ -2733,7 +5372,8 @@ async function bootstrap() {
     state.authenticated = true
     state.me = meRes.value
     const hostInfo = meRes.value.host || {}
-    upsertSavedHost(state.hosts, {
+    maybeAdoptDesktopAppearance(hostInfo.appearance)
+    const merged = upsertSavedHost(state.hosts, {
       hostId: hostInfo.hostId || state.health?.hostId || window.location.origin,
       hostName: hostInfo.hostName || state.health?.hostName || t('defaultHostName'),
       endpoints: {
@@ -2742,6 +5382,7 @@ async function bootstrap() {
         custom: hostInfo.endpoints?.custom || '',
       },
     })
+    state.activeHostId = merged.hostId
     saveHosts(state.hosts)
     await enterAuthenticatedConsole()
     return
@@ -2785,11 +5426,37 @@ function bindEvents() {
     btn.addEventListener('click', () => switchTab(btn.dataset.tab))
   })
 
+  // 启动项新建按钮与弹窗
+  el.addLaunchBtn?.addEventListener('click', () => void openLaunchDialog())
+  el.launchDialogCancelBtn?.addEventListener('click', closeLaunchDialog)
+  el.launchDialog?.addEventListener('click', (e) => {
+    if (e.target === el.launchDialog) closeLaunchDialog()
+  })
+  el.launchDialogForm?.addEventListener('submit', handleLaunchDialogSubmit)
+
+  // 管理 Tab 子导航与配置集切换
+  document.querySelectorAll('[data-manage-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => switchManageSubTab(btn.dataset.manageTab))
+  })
+  el.manageProfileSelect?.addEventListener('change', () => {
+    state.manage.profile = el.manageProfileSelect.value
+    state.manage.plugins = null
+    state.manage.mcp = null
+    state.manage.mcpProbes = {}
+    state.manage.skills = null
+    void loadManageActiveView({ silent: false })
+  })
+
   // 日志页交互
   el.logInstanceSelect.addEventListener('change', () => {
     state.selectedLogKey = el.logInstanceSelect.value
     if (state.selectedLogKey) lsSet(STORAGE.lastLogKey, state.selectedLogKey)
     loadLogs()
+  })
+
+  el.logSearchInput?.addEventListener('input', () => {
+    state.logSearch = el.logSearchInput.value
+    renderLogsOutput()
   })
 
   el.logRefreshBtn.addEventListener('click', () => loadLogs())
@@ -2818,7 +5485,7 @@ function bindEvents() {
   }, { passive: true })
 
   el.logCopyBtn.addEventListener('click', async () => {
-    const text = state.logLines.join('\n')
+    const text = getDisplayedLogLines().join('\n')
     const ok = await copyTextSafe(text)
     showToast(ok ? t('logsCopied') : t('logsCopyFailed'), { error: !ok })
   })
@@ -2891,22 +5558,6 @@ function bindEvents() {
       showToast(t('actionFailed', { msg: err?.message || 'Error' }), { error: true })
     }
   })
-  el.nativePillToggle?.addEventListener('change', async () => {
-    const desired = Boolean(el.nativePillToggle.checked)
-    const native = getNativeBridge()
-    if (!native) return
-    try {
-      if (!desired) {
-        await native.setFloatingWindowEnabled(false)
-        showToast(t('nativePillOff'))
-        return
-      }
-      await enableFloatingWindowWithPermission()
-    } catch (err) {
-      el.nativePillToggle.checked = false
-      showToast(t('actionFailed', { msg: err?.message || 'Error' }), { error: true })
-    }
-  })
   el.nativeNotifyTestBtn?.addEventListener('click', async () => {
     try {
       const res = await syncNativeNotifications(true)
@@ -2922,9 +5573,32 @@ function bindEvents() {
   })
   el.unpairSelfBtn.addEventListener('click', () => unpairSelf())
 
-  // 主题与语言切换
+  // 主题、色板、排版字体、字号密度、同步电脑端与语言切换
   document.querySelectorAll('[data-theme-opt]').forEach((btn) => {
-    btn.addEventListener('click', () => applyTheme(btn.dataset.themeOpt))
+    btn.addEventListener('click', () => applyAppearance({ theme: btn.dataset.themeOpt }, { markCustomized: true }))
+  })
+  document.querySelectorAll('[data-theme-preset]').forEach((btn) => {
+    btn.addEventListener('click', () => applyAppearance({ themePreset: btn.dataset.themePreset }, { markCustomized: true }))
+  })
+  document.querySelectorAll('[data-font-preset]').forEach((btn) => {
+    btn.addEventListener('click', () => applyAppearance({ fontPreset: btn.dataset.fontPreset }, { markCustomized: true }))
+  })
+  document.querySelectorAll('[data-font-scale]').forEach((btn) => {
+    btn.addEventListener('click', () => applyAppearance({ fontScale: btn.dataset.fontScale }, { markCustomized: true }))
+  })
+  el.syncDesktopThemeBtn?.addEventListener('click', () => {
+    const app = state.me?.host?.appearance
+    if (!app || typeof app !== 'object') return
+    lsRemove(STORAGE.appearanceCustomized)
+    applyAppearance(
+      {
+        themePreset: app.themePreset,
+        fontPreset: app.fontPreset,
+        fontScale: app.fontScale,
+      },
+      { markCustomized: false, syncNative: true }
+    )
+    showToast(t('appearanceSyncedDesktop'))
   })
   document.querySelectorAll('[data-lang-opt]').forEach((btn) => {
     btn.addEventListener('click', () => applyLanguage(btn.dataset.langOpt))
@@ -2994,6 +5668,23 @@ function bindEvents() {
     if (e.target === el.confirmDialog) closeConfirm(false)
   })
 
+  // 通用文本输入弹窗
+  el.inputDialogCancelBtn?.addEventListener('click', () => closeInputDialog(null))
+  el.inputDialog?.addEventListener('click', (e) => {
+    if (e.target === el.inputDialog) closeInputDialog(null)
+  })
+  el.inputDialogForm?.addEventListener('submit', (e) => {
+    e.preventDefault()
+    const val = el.inputDialogField.value.trim()
+    if (!val) {
+      el.inputDialogError.textContent = el.inputDialog.dataset.requiredMsg || t('deviceNameRequired')
+      el.inputDialogError.hidden = false
+      el.inputDialogField.focus()
+      return
+    }
+    closeInputDialog(val)
+  })
+
   // PWA 安装引导弹窗与浏览器安装事件
   el.pwaSettingsBtn.addEventListener('click', () => {
     const scenario = detectPwaScenario()
@@ -3006,9 +5697,11 @@ function bindEvents() {
     if (e.target === el.pwaGuideDialog) closePwaGuideDialog()
   })
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && !el.pwaGuideDialog.hidden) {
-      closePwaGuideDialog()
-    }
+    if (e.key !== 'Escape') return
+    if (!el.confirmDialog.hidden) closeConfirm(false)
+    else if (el.inputDialog && !el.inputDialog.hidden) closeInputDialog(null)
+    else if (el.launchDialog && !el.launchDialog.hidden) closeLaunchDialog()
+    else if (!el.pwaGuideDialog.hidden) closePwaGuideDialog()
   })
 
   window.addEventListener('beforeinstallprompt', (e) => {
@@ -3034,14 +5727,53 @@ function bindEvents() {
     renderFooterNote()
   })
 
+  // 原生 ConnectivityManager 实时网络推送 + 浏览器 online/offline 瞬时自愈
+  const native = getNativeBridge()
+  if (native && typeof native.onNetworkChange === 'function') {
+    state.networkUnsub = native.onNetworkChange((evt) => {
+      const online = evt?.online !== false
+      const transport = String(evt?.transport || '')
+      const prevOnline = state.lastNetworkOnline
+      const prevTransport = state.lastNetworkTransport
+      state.lastNetworkOnline = online
+      state.lastNetworkTransport = transport
+      if (!online) {
+        if (state.networkHealTimer) {
+          clearTimeout(state.networkHealTimer)
+          state.networkHealTimer = null
+        }
+        return
+      }
+      const recovered = !prevOnline && online
+      const transportChanged = Boolean(prevTransport && transport && prevTransport !== transport)
+      if (recovered || transportChanged || state.consecutivePollFailures > 0) {
+        scheduleNetworkHeal({ online: true })
+      }
+    })
+  }
+
+  window.addEventListener('online', () => {
+    state.lastNetworkOnline = true
+    scheduleNetworkHeal({ online: true })
+  })
+
+  window.addEventListener('offline', () => {
+    state.lastNetworkOnline = false
+    if (state.networkHealTimer) {
+      clearTimeout(state.networkHealTimer)
+      state.networkHealTimer = null
+    }
+  })
+
   // 页面从后台切回前台时立即刷新状态与路由延迟
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden && state.authenticated) {
+      state.consecutivePollFailures = 0
+      resetPollingSchedule()
       refreshCurrentTab({ manual: false })
       if (isNativeApp()) {
+        prewarmNativeSession({ origin: state.activeOrigin, token: state.activeToken })
         void refreshNativeBackgroundState()
-        void refreshFloatingWindowState()
-        void resumeFloatingWindowIfPending()
       }
     }
   })

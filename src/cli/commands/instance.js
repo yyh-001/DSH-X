@@ -14,17 +14,18 @@ async function resolveProfileName(client, flags) {
   return state?.profile || 'web'
 }
 
-async function runInstancePlugin(client, sub, args, flags) {
+async function runInstancePlugin(client, sub, args, flags, globalOpts = {}) {
   const action = sub || 'list'
   const instanceRef = flags.string('instance')
 
   if (action === 'list') {
     if (instanceRef) {
-      const { instance } = await resolveInstance(client, instanceRef)
+      const { instance } = await resolveInstance(client, instanceRef, { includeIcons: Boolean(globalOpts.full) })
       return { instanceId: instance.id, instanceName: instance.name, plugins: instance.plugins || [] }
     }
     const profile = await resolveProfileName(client, flags)
-    const res = await client.get('/api/plugins', { query: { profile } })
+    const query = globalOpts.full ? { profile } : { profile, icons: '0' }
+    const res = await client.get('/api/plugins', { query })
     return {
       profile: res?.profile || profile,
       plugins: Array.isArray(res?.plugins) ? res.plugins : [],
@@ -305,11 +306,11 @@ async function runInstanceSkill(client, sub, args, flags) {
   throw usageError(`Unknown skill subcommand: "${action}". Expected list|detail|create|toggle|install|delete|local.`)
 }
 
-export async function runInstance(client, sub, args, flags, globalOpts) {
+export async function runInstance(client, sub, args, flags, globalOpts = {}) {
   const action = sub || 'list'
 
   if (action === 'plugin' || action === 'plugins') {
-    return await runInstancePlugin(client, args[0], args.slice(1), flags)
+    return await runInstancePlugin(client, args[0], args.slice(1), flags, globalOpts)
   }
   if (action === 'mcp') {
     return await runInstanceMcp(client, args[0], args.slice(1), flags)
@@ -319,7 +320,7 @@ export async function runInstance(client, sub, args, flags, globalOpts) {
   }
 
   if (action === 'list') {
-    const data = await client.get('/api/environments')
+    const data = await client.get('/api/environments', { query: globalOpts.full ? {} : { icons: '0' } })
     const list = Array.isArray(data?.environments) ? data.environments : []
     if (globalOpts.full) return data
     return {
@@ -337,7 +338,10 @@ export async function runInstance(client, sub, args, flags, globalOpts) {
 
   if (action === 'get') {
     const target = requirePositional(args, 0, 'id|name')
-    const { instance } = await resolveInstance(client, target, { commandPrefix: 'dshx instance get' })
+    const { instance } = await resolveInstance(client, target, {
+      commandPrefix: 'dshx instance get',
+      includeIcons: Boolean(globalOpts.full),
+    })
     return { instance }
   }
 

@@ -2,11 +2,11 @@
  * `dshx` 守护进程发现、无头自动拉起（DSH_NO_OPEN=1）、Bearer 鉴权与作用域请求客户端。
  */
 import { spawn } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { APP_DIR } from '../filemanager.js'
 import { readManagerSession } from '../manager-auth.js'
-import { resolvePort } from '../settings.js'
 import {
   CliError,
   EXIT_CODES,
@@ -14,8 +14,58 @@ import {
   daemonUnreachableError,
 } from './errors.js'
 
+const DEFAULT_PORT = 3780
 const PORT_SCAN = 16
+const PORT_SCAN_BATCH_SIZE = 4
+const PORT_SCAN_PROBE_TIMEOUT_MS = 450
 const DEFAULT_PING_TIMEOUT_MS = 1200
+
+function isValidPort(value) {
+  return Number.isInteger(value) && value >= 1 && value <= 65535
+}
+
+/** 轻量读取配置端口（PORT 环境变量 > APP_DIR/settings.json > 3780），避免拉入 settings.js -> sync.js。 */
+export function resolveConfiguredPort() {
+  const fromEnv = Number(process.env.PORT || 0)
+  if (isValidPort(fromEnv)) return fromEnv
+  try {
+    const file = join(APP_DIR, 'settings.json')
+    if (existsSync(file)) {
+      const parsed = JSON.parse(readFileSync(file, 'utf8'))
+      const fromFile = Number(parsed?.port)
+      if (isValidPort(fromFile)) return fromFile
+    }
+  } catch { /* ignore unreadable or invalid settings.json */ }
+  return DEFAULT_PORT
+}
+
+/** 分批并发探测本机端口窗口（每批 4 并发），按端口升序确定性返回首个命中的管理器。 */
+export async function scanManagerPorts(preferredPort, {
+  scanCount = PORT_SCAN,
+  batchSize = PORT_SCAN_BATCH_SIZE,
+  timeoutMs = PORT_SCAN_PROBE_TIMEOUT_MS,
+  probe = probeManagerUrl,
+} = {}) {
+  const start = Number(preferredPort)
+  if (!isValidPort(start)) return null
+  const step = Math.max(1, Math.trunc(Number(batchSize) || PORT_SCAN_BATCH_SIZE))
+  const total = Math.max(1, Math.trunc(Number(scanCount) || PORT_SCAN))
+  for (let offset = 0; offset < total; offset += step) {
+    const batch = []
+    for (let i = 0; i < step && offset + i < total; i += 1) {
+      const candidate = start + offset + i
+      if (candidate > 65535) break
+      batch.push(candidate)
+    }
+    if (!batch.length) break
+    const results = await Promise.all(
+      batch.map((candidate) => probe(`http://127.0.0.1:${candidate}`, timeoutMs)),
+    )
+    const matched = results.find(Boolean)
+    if (matched) return matched
+  }
+  return null
+}
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms))
@@ -114,14 +164,10 @@ export async function discoverManager(globalOpts = {}) {
     } catch { /* ignore */ }
   }
 
-  // 5. 配置端口及其顺延窗口（PORT / settings.json / 3780）
-  const preferred = resolvePort()
-  for (let offset = 0; offset < PORT_SCAN; offset += 1) {
-    const candidate = preferred + offset
-    if (candidate > 65535) break
-    const found = await probeManagerUrl(`http://127.0.0.1:${candidate}`, 450)
-    if (found) return attachToken(found)
-  }
+  // 5. 配置端口及其顺延窗口（PORT / settings.json / 3780），按 4 并发分批探测
+  const preferred = resolveConfiguredPort()
+  const scanned = await scanManagerPorts(preferred)
+  if (scanned) return attachToken(scanned)
 
   return null
 }
@@ -189,7 +235,7 @@ export async function ensureManager(globalOpts = {}, { autoStart = true } = {}) 
   if (existing) return { ...existing, autoStarted: false }
 
   if (!autoStart || globalOpts.noAutoStart || globalOpts.url) {
-    const targetDesc = globalOpts.url || (globalOpts.port ? `http://127.0.0.1:${globalOpts.port}` : `port ${resolvePort()}`)
+    const targetDesc = globalOpts.url || (globalOpts.port ? `http://127.0.0.1:${globalOpts.port}` : `port ${resolveConfiguredPort()}`)
     throw daemonUnreachableError(`DSH-X manager is not reachable at ${targetDesc}.`, {
       hint: globalOpts.url
         ? 'Verify --url is running and reachable.'

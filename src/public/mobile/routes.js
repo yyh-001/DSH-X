@@ -1,7 +1,13 @@
 // DSH-X 手机版 PWA 路由、原点规范化、配对参数解析与多链路测速选路（纯原生 ESM）
 
 export const REDIRECT_GUARD_KEY = 'dshx_mobile_route_redirected'
-export const PROBE_TIMEOUT_MS = 2500
+export const PROBE_LAN_TIMEOUT_MS = 1200
+export const PROBE_REMOTE_TIMEOUT_MS = 2500
+export const PROBE_TIMEOUT_MS = PROBE_REMOTE_TIMEOUT_MS
+export const SNAPSHOT_STORAGE_KEY = 'dshx_mobile_snapshot_v1'
+export const MAX_SNAPSHOT_HOSTS = 8
+
+const TRANSIENT_HTTP_STATUSES = new Set([502, 503, 504, 520, 522, 524, 530])
 
 export function normalizeOrigin(raw) {
   if (!raw || typeof raw !== 'string') return ''
@@ -28,6 +34,41 @@ export function isPrivateLanHost(hostname) {
   if (a === 192 && b === 168) return true
   if (a === 172 && b >= 16 && b <= 31) return true
   return false
+}
+
+export function getEndpointTimeouts(origin) {
+  let hostname = ''
+  const norm = normalizeOrigin(origin)
+  if (norm) {
+    try {
+      hostname = new URL(norm).hostname
+    } catch {
+      hostname = ''
+    }
+  } else if (typeof origin === 'string') {
+    hostname = origin.trim()
+  }
+  if (hostname && isPrivateLanHost(hostname)) {
+    return {
+      probeMs: PROBE_LAN_TIMEOUT_MS,
+      connectMs: 1800,
+      readMs: 5000,
+    }
+  }
+  return {
+    probeMs: PROBE_REMOTE_TIMEOUT_MS,
+    connectMs: 4000,
+    readMs: 8500,
+  }
+}
+
+export function isTransientNetworkError(err) {
+  if (!err || typeof err !== 'object') return false
+  const rawStatus = err.status
+  if (rawStatus === undefined || rawStatus === null || rawStatus === '') return true
+  const status = Number(rawStatus)
+  if (!Number.isFinite(status) || status === 0) return true
+  return TRANSIENT_HTTP_STATUSES.has(status)
 }
 
 export function isEphemeralTunnelHost(hostname) {
@@ -343,7 +384,7 @@ export function selectSmartRoute(results = []) {
 }
 
 export async function probeSingleEndpoint(candidate, options = {}) {
-  const timeoutMs = options.timeoutMs ?? PROBE_TIMEOUT_MS
+  const timeoutMs = options.timeoutMs ?? getEndpointTimeouts(candidate?.url).probeMs
   if (options.nativeBridge) {
     const res = await options.nativeBridge.probeHealth(candidate.url, timeoutMs)
     return {
@@ -429,4 +470,392 @@ export function redirectToEndpoint(targetOrigin) {
     // 忽略
   }
   window.location.href = `${clean}/_dshx/m/`
+}
+
+/**
+ * 清理实例/启动项的 target 元信息，仅保留用于展示的白名单字段，避免落盘任何非展示属性。
+ */
+export function sanitizeSnapshotTarget(target) {
+  if (typeof target === 'string') return target.trim()
+  if (!target || typeof target !== 'object') return ''
+  const out = {}
+  for (const field of ['type', 'kind', 'label', 'name', 'host', 'distro']) {
+    if (typeof target[field] === 'string' && target[field].trim()) {
+      out[field] = target[field].trim()
+    }
+  }
+  return Object.keys(out).length ? out : ''
+}
+
+export function sanitizeSnapshotInstance(inst) {
+  if (!inst || typeof inst !== 'object') return null
+  const key = String(inst.key || '').trim()
+  if (!key) return null
+  const out = {
+    key,
+    version: String(inst.version || ''),
+    profile: String(inst.profile || ''),
+    name: String(inst.name || ''),
+    ready: inst.ready !== false,
+    active: Boolean(inst.active),
+    target: sanitizeSnapshotTarget(inst.target),
+  }
+  if (typeof inst.startedAt === 'number' && Number.isFinite(inst.startedAt)) {
+    out.startedAt = inst.startedAt
+  } else if (typeof inst.startedAt === 'string' && inst.startedAt.trim()) {
+    out.startedAt = inst.startedAt.trim()
+  }
+  return out
+}
+
+export function sanitizeSnapshotLaunch(launch) {
+  if (!launch || typeof launch !== 'object') return null
+  const id = String(launch.id || '').trim()
+  const version = String(launch.version || '')
+  const profile = String(launch.profile || '')
+  const name = String(launch.name || '')
+  if (!id && !version && !profile && !name) return null
+  return {
+    id,
+    name,
+    version,
+    profile,
+    runningKey: String(launch.runningKey || ''),
+    target: sanitizeSnapshotTarget(launch.target),
+  }
+}
+
+function readSnapshotMap(storage, key = SNAPSHOT_STORAGE_KEY) {
+  if (!storage || typeof storage.getItem !== 'function') return {}
+  try {
+    const raw = storage.getItem(key)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+    return parsed
+  } catch {
+    return {}
+  }
+}
+
+function writeSnapshotMap(map, storage, key = SNAPSHOT_STORAGE_KEY) {
+  if (!storage || typeof storage.setItem !== 'function') return
+  try {
+    const keys = Object.keys(map)
+    if (!keys.length) {
+      if (typeof storage.removeItem === 'function') storage.removeItem(key)
+      else storage.setItem(key, '{}')
+      return
+    }
+    storage.setItem(key, JSON.stringify(map))
+  } catch {
+    // 隐私模式或存储配额不足时静默忽略
+  }
+}
+
+export function loadHostSnapshot(
+  hostId,
+  storage = typeof localStorage !== 'undefined' ? localStorage : null,
+  key = SNAPSHOT_STORAGE_KEY
+) {
+  const id = String(hostId || '').trim()
+  if (!id) return null
+  const map = readSnapshotMap(storage, key)
+  const entry = map[id]
+  if (!entry || typeof entry !== 'object') return null
+  if (!Array.isArray(entry.instances) || !Array.isArray(entry.launches)) return null
+  return {
+    instances: entry.instances.map(sanitizeSnapshotInstance).filter(Boolean),
+    launches: entry.launches.map(sanitizeSnapshotLaunch).filter(Boolean),
+    activeInstanceKey: String(entry.activeInstanceKey || ''),
+    updatedAt: Number.isFinite(Number(entry.updatedAt)) ? Number(entry.updatedAt) : 0,
+  }
+}
+
+export function saveHostSnapshot(
+  hostId,
+  { instances = [], launches = [], activeInstanceKey = '' } = {},
+  storage = typeof localStorage !== 'undefined' ? localStorage : null,
+  { key = SNAPSHOT_STORAGE_KEY, maxHosts = MAX_SNAPSHOT_HOSTS, nowMs = Date.now() } = {}
+) {
+  const id = String(hostId || '').trim()
+  if (!id) return null
+  const map = readSnapshotMap(storage, key)
+  const entry = {
+    instances: (Array.isArray(instances) ? instances : []).map(sanitizeSnapshotInstance).filter(Boolean),
+    launches: (Array.isArray(launches) ? launches : []).map(sanitizeSnapshotLaunch).filter(Boolean),
+    activeInstanceKey: String(activeInstanceKey || ''),
+    updatedAt: Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now(),
+  }
+  map[id] = entry
+
+  const ids = Object.keys(map)
+  if (ids.length > maxHosts) {
+    ids.sort((a, b) => Number(map[b]?.updatedAt || 0) - Number(map[a]?.updatedAt || 0))
+    const keep = new Set(ids.slice(0, maxHosts))
+    for (const k of ids) {
+      if (!keep.has(k)) delete map[k]
+    }
+  }
+
+  writeSnapshotMap(map, storage, key)
+  return entry
+}
+
+export function clearHostSnapshot(
+  hostId = '',
+  storage = typeof localStorage !== 'undefined' ? localStorage : null,
+  key = SNAPSHOT_STORAGE_KEY
+) {
+  if (!storage) return
+  const id = String(hostId || '').trim()
+  if (!id) {
+    try {
+      if (typeof storage.removeItem === 'function') storage.removeItem(key)
+      else if (typeof storage.setItem === 'function') storage.setItem(key, '{}')
+    } catch {
+      // 忽略
+    }
+    return
+  }
+  const map = readSnapshotMap(storage, key)
+  if (!(id in map)) return
+  delete map[id]
+  writeSnapshotMap(map, storage, key)
+}
+
+/**
+ * 并发竞速探测多条候选链路并支持快速故障转移：
+ * - 任一候选探测完成时立即评估，不必等待死链路的 2.5s 超时；
+ * - 若当前链路（isCurrent）尚未成功（或已失败），一旦发现首个健康且 hostId 匹配的备选链路，
+ *   立刻触发 onFastFailover(bestCandidate)（最多一次），让调用方马上切链并重拉数据。
+ */
+export async function raceEndpointProbes(candidates = [], probeFn, options = {}) {
+  if (!Array.isArray(candidates) || !candidates.length) return []
+  const {
+    expectedHostId = '',
+    onCurrentOk,
+    onCurrentFail,
+    onFastFailover,
+    isCancelled = () => false,
+    hasCurrentSucceeded = () => false,
+  } = options
+
+  let currentOk = false
+  let failoverFired = false
+  const results = new Array(candidates.length)
+
+  const matchesHost = (res) => {
+    if (!expectedHostId) return true
+    const got = String(res?.data?.hostId || '').trim()
+    return !got || got === expectedHostId
+  }
+
+  await Promise.all(
+    candidates.map(async (candidate, idx) => {
+      const res = await probeFn(candidate)
+      results[idx] = res
+      if (isCancelled()) return
+
+      if (candidate.isCurrent) {
+        if (res && res.status === 'ok' && matchesHost(res)) {
+          currentOk = true
+          if (typeof onCurrentOk === 'function') onCurrentOk(res)
+        } else {
+          if (typeof onCurrentFail === 'function') onCurrentFail(res)
+          if (!failoverFired && !hasCurrentSucceeded()) {
+            const healthyAlt = results.find(
+              (r) => r && !r.isCurrent && r.status === 'ok' && matchesHost(r)
+            )
+            if (healthyAlt) {
+              failoverFired = true
+              if (typeof onFastFailover === 'function') onFastFailover(healthyAlt)
+            }
+          }
+        }
+        return
+      }
+
+      if (res && res.status === 'ok' && !currentOk && !hasCurrentSucceeded() && !failoverFired && matchesHost(res)) {
+        failoverFired = true
+        if (typeof onFastFailover === 'function') onFastFailover(res)
+      }
+    })
+  )
+
+  return results.filter(Boolean)
+}
+
+/**
+ * 安全解析并规范化本地/原生持久化的主机列表 JSON，剔除无效项与非白名单字段（绝不保留任何 token）。
+ */
+export function parseHostsJson(rawJson) {
+  if (!rawJson || typeof rawJson !== 'string') return []
+  let arr
+  try {
+    arr = JSON.parse(rawJson)
+  } catch {
+    return []
+  }
+  if (!Array.isArray(arr)) return []
+  const seenIds = new Set()
+  const out = []
+  for (const h of arr) {
+    if (!h || typeof h !== 'object' || Array.isArray(h)) continue
+    const endpoints = {
+      lan: normalizeOrigin(h.endpoints?.lan || ''),
+      tunnel: normalizeOrigin(h.endpoints?.tunnel || ''),
+      custom: normalizeOrigin(h.endpoints?.custom || ''),
+    }
+    const activeEndpoint = normalizeOrigin(h.activeEndpoint || '')
+    const rawHostId = String(h.hostId || '').trim()
+    const hostId = rawHostId || activeEndpoint || endpoints.lan || endpoints.custom || endpoints.tunnel
+    if (!hostId || seenIds.has(hostId)) continue
+    seenIds.add(hostId)
+    out.push({
+      hostId,
+      hostName: String(h.hostName || '').trim(),
+      endpoints,
+      activeEndpoint,
+    })
+  }
+  return out
+}
+
+/**
+ * 从原生 NoticeSyncService 兜底元数据（`{ hostId, hostName, origins }`）重建主机记录，
+ * 自动按局域网 / Tailscale 自定义 / 公网隧道归类全部有效地址。
+ */
+export function buildHostFromFallback(fallbackHost) {
+  if (!fallbackHost || typeof fallbackHost !== 'object') return null
+  const hostId = String(fallbackHost.hostId || '').trim()
+  const rawOrigins = Array.isArray(fallbackHost.origins) ? fallbackHost.origins : []
+  const origins = rawOrigins
+    .map(normalizeOrigin)
+    .filter((u, idx, arr) => u && arr.indexOf(u) === idx)
+  if (!hostId || !origins.length) return null
+
+  const endpoints = { lan: '', tunnel: '', custom: '' }
+  const isEphemeralUrl = (origin) => {
+    try {
+      return isEphemeralTunnelHost(new URL(origin).hostname)
+    } catch {
+      return false
+    }
+  }
+
+  for (const origin of origins) {
+    const type = classifyEndpointType(origin)
+    if (!endpoints[type]) {
+      endpoints[type] = origin
+    } else if (type === 'tunnel' && isEphemeralUrl(origin) && !isEphemeralUrl(endpoints.tunnel) && !endpoints.custom) {
+      endpoints.custom = endpoints.tunnel
+      endpoints.tunnel = origin
+    } else if (!endpoints.custom) {
+      endpoints.custom = origin
+    }
+  }
+
+  return {
+    hostId,
+    hostName: String(fallbackHost.hostName || '').trim(),
+    endpoints,
+    activeEndpoint: origins[0],
+  }
+}
+
+/**
+ * 仅在收到 DSH-X 网关真实返回的 JSON 401 鉴权拒绝响应时返回 true，
+ * 防止酒店 Wi-Fi 认证页、反代错误页或其他占用旧端口服务返回的非 DSH-X 401 误清本地会话与快照。
+ */
+export function isGenuineDshxUnauthorized(err) {
+  if (!err || Number(err.status) !== 401) return false
+  const data = err.data
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return false
+  return data.ok === false || (typeof data.error === 'string' && data.error.trim().length > 0)
+}
+
+// ===== 外观预设（与桌面端 theme.css 6 套色彩主题 × 明暗双模式 + 4 套字体 + 3 档字号密度 1:1 对齐） =====
+
+export const THEME_MODES = ['auto', 'light', 'dark']
+export const THEME_PRESETS = ['ocean', 'graphite', 'sakura', 'forest', 'amber', 'violet']
+export const FONT_PRESETS = ['system', 'editorial', 'rounded', 'mono']
+export const FONT_SCALES = ['compact', 'default', 'comfortable']
+
+export const THEME_PALETTES = {
+  ocean: {
+    light: { bg: '#eef3fd', barBg: '#ffffff', accent: '#2f66df' },
+    dark: { bg: '#0f1624', barBg: '#172236', accent: '#5b9dff' },
+  },
+  graphite: {
+    light: { bg: '#f3f4f6', barBg: '#ffffff', accent: '#18191e' },
+    dark: { bg: '#121316', barBg: '#1c1d22', accent: '#e9eaee' },
+  },
+  sakura: {
+    light: { bg: '#fbf3f5', barBg: '#fffdfe', accent: '#c9466d' },
+    dark: { bg: '#1a1218', barBg: '#261b24', accent: '#f07fa1' },
+  },
+  forest: {
+    light: { bg: '#eff6f2', barBg: '#fcfefd', accent: '#1d7f57' },
+    dark: { bg: '#0f1915', barBg: '#172720', accent: '#4ad295' },
+  },
+  amber: {
+    light: { bg: '#f8f3ea', barBg: '#fffdf9', accent: '#a65a0e' },
+    dark: { bg: '#181410', barBg: '#251e18', accent: '#f0ab4c' },
+  },
+  violet: {
+    light: { bg: '#f3f0fc', barBg: '#fdfcff', accent: '#6d4aff' },
+    dark: { bg: '#121020', barBg: '#1d1a33', accent: '#a78bfa' },
+  },
+}
+
+export function normalizeThemeMode(raw) {
+  const v = String(raw || '').trim().toLowerCase()
+  if (v === 'light' || v === 'dark') return v
+  return 'auto'
+}
+
+export function normalizeThemePreset(raw) {
+  const v = String(raw || '').trim().toLowerCase()
+  return THEME_PRESETS.includes(v) ? v : 'ocean'
+}
+
+export function normalizeFontPreset(raw) {
+  const v = String(raw || '').trim().toLowerCase()
+  return FONT_PRESETS.includes(v) ? v : 'system'
+}
+
+export function normalizeFontScale(raw) {
+  const v = String(raw || '').trim().toLowerCase()
+  return FONT_SCALES.includes(v) ? v : 'default'
+}
+
+export function getThemeColors(preset, dark = false) {
+  const key = normalizeThemePreset(preset)
+  const palette = THEME_PALETTES[key] || THEME_PALETTES.ocean
+  return dark ? { ...palette.dark } : { ...palette.light }
+}
+
+export function parseAppearanceJson(rawJson) {
+  if (!rawJson || typeof rawJson !== 'string') return null
+  let parsed
+  try {
+    parsed = JSON.parse(rawJson)
+  } catch {
+    return null
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+  const out = {}
+  if (parsed.theme !== undefined) out.theme = normalizeThemeMode(parsed.theme)
+  if (parsed.themePreset !== undefined) out.themePreset = normalizeThemePreset(parsed.themePreset)
+  if (parsed.fontPreset !== undefined) out.fontPreset = normalizeFontPreset(parsed.fontPreset)
+  if (parsed.fontScale !== undefined) out.fontScale = normalizeFontScale(parsed.fontScale)
+  return Object.keys(out).length ? out : null
+}
+
+export function filterLogLines(lines = [], query = '') {
+  const arr = Array.isArray(lines) ? lines : []
+  const q = String(query || '').trim().toLowerCase()
+  if (!q) return arr
+  return arr.filter((line) => String(line ?? '').toLowerCase().includes(q))
 }

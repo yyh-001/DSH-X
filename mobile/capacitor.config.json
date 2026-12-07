@@ -2,6 +2,7 @@
   "appId": "com.dshx.mobile",
   "appName": "DSH-X",
   "webDir": "www",
+  "backgroundColor": "#f4f6fb",
   "plugins": {
     "CapacitorHttp": {
       "enabled": false

@@ -4,18 +4,8 @@
  */
 import { CORE_VERSION } from '../app-version.js'
 import { parseArgv } from './args.js'
-import { createClient } from './client.js'
-import { runData } from './commands/data.js'
-import { runInstance } from './commands/instance.js'
-import { runLaunch } from './commands/launch.js'
-import { runMobile } from './commands/mobile.js'
-import { runApi, runBackup, runDoctor, runLogs, runRepair, runSettings } from './commands/ops.js'
-import { runRemote } from './commands/remote.js'
-import { runDaemon, runStatus } from './commands/status.js'
-import { runVersion } from './commands/version.js'
 import { EXIT_CODES, normalizeError, usageError } from './errors.js'
 import { redactText, redactValue } from './redact.js'
-import { applyGlobalScope } from './resolvers.js'
 import { COMMAND_GROUPS, buildSchemaPayload } from './schema.js'
 
 function formatJson(payload, pretty = false) {
@@ -72,8 +62,17 @@ export async function executeCli(argv) {
 
     commandLabel = sub && !['status', 'doctor', 'logs', 'api'].includes(group) ? `${group} ${sub}` : group
 
+    if (!Object.hasOwn(COMMAND_GROUPS, group)) {
+      throw usageError(`Unknown command group: "${group}".`, {
+        hint: 'Run `dshx schema` to inspect all supported command groups.',
+        candidates: Object.keys(COMMAND_GROUPS).map((name) => ({ group: name, summary: COMMAND_GROUPS[name].summary })),
+        suggestedCommands: ['dshx schema', 'dshx status'],
+      })
+    }
+
     // 独立处理 daemon（status 永不自动拉起，start 自己拉起，stop 自己停止）
     if (group === 'daemon') {
+      const { runDaemon } = await import('./commands/status.js')
       const data = await runDaemon(sub, rest, flags, globalOpts)
       const payload = {
         ok: true,
@@ -85,6 +84,7 @@ export async function executeCli(argv) {
 
     // 离线优先命令：doctor --offline / logs --offline 绝不自动拉起守护进程
     if (group === 'doctor' && globalOpts.offline) {
+      const { runDoctor } = await import('./commands/ops.js')
       const data = await runDoctor(null, positionals.slice(1), flags, globalOpts)
       const payload = {
         ok: true,
@@ -94,6 +94,7 @@ export async function executeCli(argv) {
       return { exitCode: EXIT_CODES.OK, payload, stdout: formatJson(payload, pretty) }
     }
     if (group === 'logs' && globalOpts.offline) {
+      const { runLogs } = await import('./commands/ops.js')
       const data = await runLogs(null, positionals.slice(1), flags, globalOpts)
       const payload = {
         ok: true,
@@ -103,20 +104,19 @@ export async function executeCli(argv) {
       return { exitCode: EXIT_CODES.OK, payload, stdout: formatJson(payload, pretty) }
     }
 
-    if (!Object.hasOwn(COMMAND_GROUPS, group)) {
-      throw usageError(`Unknown command group: "${group}".`, {
-        hint: 'Run `dshx schema` to inspect all supported command groups.',
-        candidates: Object.keys(COMMAND_GROUPS).map((name) => ({ group: name, summary: COMMAND_GROUPS[name].summary })),
-        suggestedCommands: ['dshx schema', 'dshx status'],
-      })
-    }
-
+    const { createClient } = await import('./client.js')
     const client = await createClient(globalOpts, { autoStart: true })
-    await applyGlobalScope(client, globalOpts, {
-      scopeDevice: ['instance', 'backup', 'version', 'api', 'status'].includes(group),
-      scopeLaunch: ['instance', 'backup', 'api'].includes(group),
-      scopeHome: ['instance', 'backup', 'version', 'api'].includes(group),
-    })
+
+    const scopeDevice = ['instance', 'backup', 'version', 'api', 'status'].includes(group)
+    const scopeLaunch = ['instance', 'backup', 'api'].includes(group)
+    const scopeHome = ['instance', 'backup', 'version', 'api'].includes(group)
+    const needsScope = (scopeDevice && Boolean(globalOpts.device) && String(globalOpts.device).trim().toLowerCase() !== 'local')
+      || (scopeLaunch && Boolean(globalOpts.launch))
+      || (scopeHome && Boolean(globalOpts.home))
+    if (needsScope) {
+      const { applyGlobalScope } = await import('./resolvers.js')
+      await applyGlobalScope(client, globalOpts, { scopeDevice, scopeLaunch, scopeHome })
+    }
     metaExtras = {
       managerUrl: client.baseUrl,
       device: client.deviceMeta,
@@ -125,30 +125,43 @@ export async function executeCli(argv) {
 
     let rawData
     if (group === 'status') {
+      const { runStatus } = await import('./commands/status.js')
       rawData = await runStatus(client, globalOpts)
     } else if (group === 'launch') {
+      const { runLaunch } = await import('./commands/launch.js')
       rawData = await runLaunch(client, sub, rest, flags, globalOpts)
     } else if (group === 'instance') {
+      const { runInstance } = await import('./commands/instance.js')
       rawData = await runInstance(client, sub, rest, flags, globalOpts)
     } else if (group === 'data') {
+      const { runData } = await import('./commands/data.js')
       rawData = await runData(client, sub, rest, flags, globalOpts)
     } else if (group === 'version') {
+      const { runVersion } = await import('./commands/version.js')
       rawData = await runVersion(client, sub, rest, flags)
     } else if (group === 'remote') {
+      const { runRemote } = await import('./commands/remote.js')
       rawData = await runRemote(client, sub, rest, flags, globalOpts)
     } else if (group === 'mobile') {
+      const { runMobile } = await import('./commands/mobile.js')
       rawData = await runMobile(client, sub, rest, flags, globalOpts)
     } else if (group === 'doctor') {
+      const { runDoctor } = await import('./commands/ops.js')
       rawData = await runDoctor(client, positionals.slice(1), flags, globalOpts)
     } else if (group === 'repair') {
+      const { runRepair } = await import('./commands/ops.js')
       rawData = await runRepair(client, sub, rest, flags)
     } else if (group === 'backup') {
+      const { runBackup } = await import('./commands/ops.js')
       rawData = await runBackup(client, sub, rest, flags)
     } else if (group === 'logs') {
+      const { runLogs } = await import('./commands/ops.js')
       rawData = await runLogs(client, positionals.slice(1), flags, globalOpts)
     } else if (group === 'settings') {
+      const { runSettings } = await import('./commands/ops.js')
       rawData = await runSettings(client, sub, rest, flags)
     } else if (group === 'api') {
+      const { runApi } = await import('./commands/ops.js')
       rawData = await runApi(client, positionals.slice(1), flags)
     }
 

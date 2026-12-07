@@ -751,6 +751,217 @@ test('桌面管理页 /api/remote-access/* 路由端到端：默认关闭、CSRF
   assert.equal(mobilePairRes.status, 200)
   const mobilePaired = await mobilePairRes.json()
   const devId = mobilePaired.device.deviceId
+  const mobileAuthHeaders = {
+    authorization: `Bearer ${mobilePaired.token}`,
+    'content-type': 'application/json',
+  }
+
+  // 4b. 真实 server.js 接线端到端：外观同步、启动项 CRUD、设备改名、版本/插件/MCP/技能/云同步脱敏与启动器日志
+  const saveAppearanceRes = await fetch(`${base}/api/settings`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', origin: base },
+    body: JSON.stringify({ themePreset: 'violet', fontPreset: 'mono', fontScale: 'compact' }),
+  })
+  assert.equal(saveAppearanceRes.status, 200)
+
+  const serverMeRes = await fetch(`${cfgData.gateway.localUrl}/_dshx/api/me`, { headers: mobileAuthHeaders })
+  assert.equal(serverMeRes.status, 200)
+  const serverMe = await serverMeRes.json()
+  assert.deepEqual(serverMe.host.appearance, {
+    themePreset: 'violet',
+    fontPreset: 'mono',
+    fontScale: 'compact',
+  })
+
+  // 写入含密钥的 MCP、本地技能与 S3/WebDAV 同步配置，验证通过真实 server.js 读取时零敏感信息泄漏
+  const mcpSaveRes = await fetch(`${base}/api/mcp/save`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', origin: base },
+    body: JSON.stringify({
+      profile: 'web',
+      serverName: 'demo-http',
+      transport: 'streamable-http',
+      url: 'https://mcpuser:mcppass@mcp.example.com/v1/mcp?token=SECRET_MCP_QUERY',
+      headers: { Authorization: 'Bearer SECRET_MCP_HEADER_VAL' },
+    }),
+  })
+  assert.equal(mcpSaveRes.status, 200)
+  const mcpStdioRes = await fetch(`${base}/api/mcp/save`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', origin: base },
+    body: JSON.stringify({
+      profile: 'web',
+      serverName: 'demo-stdio',
+      transport: 'stdio',
+      command: 'npx',
+      args: ['-y', '--api-key=SECRET_STDIO_ARG', 'demo-mcp'],
+      env: { API_TOKEN: 'SECRET_STDIO_ENV_VAL' },
+    }),
+  })
+  assert.equal(mcpStdioRes.status, 200)
+
+  const remoteMcpRes = await fetch(`${cfgData.gateway.localUrl}/_dshx/api/mcp?profile=web`, { headers: mobileAuthHeaders })
+  assert.equal(remoteMcpRes.status, 200)
+  const remoteMcpText = await remoteMcpRes.text()
+  for (const forbidden of ['mcppass', 'mcpuser', 'SECRET_MCP_QUERY', 'SECRET_MCP_HEADER_VAL', 'SECRET_STDIO_ARG', 'SECRET_STDIO_ENV_VAL', 'API_TOKEN']) {
+    assert.equal(remoteMcpText.includes(forbidden), false, `真实 server.js /_dshx/api/mcp 不应泄漏 ${forbidden}`)
+  }
+  const remoteMcp = JSON.parse(remoteMcpText)
+  const httpSrv = remoteMcp.servers.find((s) => s.serverName === 'demo-http')
+  const stdioSrv = remoteMcp.servers.find((s) => s.serverName === 'demo-stdio')
+  assert.equal(httpSrv.url, 'https://mcp.example.com/v1/mcp')
+  assert.equal(httpSrv.enabled, true)
+  assert.equal(stdioSrv.command, 'npx')
+  assert.equal(stdioSrv.envCount, 1)
+
+  const remoteMcpToggleRes = await fetch(`${cfgData.gateway.localUrl}/_dshx/api/mcp/toggle`, {
+    method: 'POST',
+    headers: mobileAuthHeaders,
+    body: JSON.stringify({ serverName: 'demo-http', enabled: false, profile: 'web' }),
+  })
+  assert.equal(remoteMcpToggleRes.status, 200)
+  const toggledMcp = await remoteMcpToggleRes.json()
+  assert.equal(toggledMcp.ok, true)
+  assert.equal(toggledMcp.servers.find((s) => s.serverName === 'demo-http').enabled, false)
+
+  // 创建真实本地技能并验证零 OS 绝对路径泄漏 + 开关生效
+  const skillDir = join(SUITE_HOME, 'profiles', 'web', 'skills', 'demo-skill')
+  mkdirSync(skillDir, { recursive: true })
+  writeFileSync(join(skillDir, 'SKILL.md'), '---\nname: demo-skill\ndescription: Demo skill description\n---\n\nBody\n')
+
+  const remoteSkillsRes = await fetch(`${cfgData.gateway.localUrl}/_dshx/api/skills?profile=web`, { headers: mobileAuthHeaders })
+  assert.equal(remoteSkillsRes.status, 200)
+  const remoteSkillsText = await remoteSkillsRes.text()
+  assert.equal(remoteSkillsText.includes(SUITE_HOME), false, '真实 /_dshx/api/skills 不应泄漏 SUITE_HOME 路径')
+  assert.equal(remoteSkillsText.includes(SUITE_ROOT), false, '真实 /_dshx/api/skills 不应泄漏 SUITE_ROOT 路径')
+  const remoteSkills = JSON.parse(remoteSkillsText)
+  assert.equal(remoteSkills.ok, true)
+  const demoSkill = remoteSkills.skills.find((s) => s.name === 'demo-skill')
+  assert.ok(demoSkill)
+  assert.equal(demoSkill.path, 'demo-skill/SKILL.md')
+  assert.equal(demoSkill.root, 'dsh')
+  assert.equal(demoSkill.enabled, true)
+
+  const toggleSkillRes = await fetch(`${cfgData.gateway.localUrl}/_dshx/api/skills/toggle`, {
+    method: 'POST',
+    headers: mobileAuthHeaders,
+    body: JSON.stringify({ root: 'dsh', path: 'demo-skill/SKILL.md', enabled: false, profile: 'web' }),
+  })
+  assert.equal(toggleSkillRes.status, 200)
+  const toggleSkillData = await toggleSkillRes.json()
+  assert.equal(toggleSkillData.skills.find((s) => s.name === 'demo-skill').enabled, false)
+
+  const localSkillRes = await fetch(`${cfgData.gateway.localUrl}/_dshx/api/skills/local`, {
+    method: 'POST',
+    headers: mobileAuthHeaders,
+    body: JSON.stringify({ enabled: true, profile: 'web' }),
+  })
+  assert.equal(localSkillRes.status, 200)
+  assert.equal((await localSkillRes.json()).localSkills, true)
+
+  // 保存含 S3 与 WebDAV 凭据的同步配置，验证 /_dshx/api/sync 绝不泄漏凭据或本机路径
+  const saveSyncRes = await fetch(`${base}/api/sync/save`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', origin: base },
+    body: JSON.stringify({
+      s3: {
+        endpoint: 'https://s3.example.com',
+        bucket: 'dsh-bucket',
+        prefix: 'team',
+        accessKeyId: 'AKIA_SERVER_KEY_ID',
+        secretAccessKey: 'SERVER_S3_SECRET_VALUE',
+        sessionToken: 'SERVER_S3_SESSION_TOKEN',
+      },
+      webdav: {
+        url: 'https://dav.example.com/dav/dsh',
+        username: 'SERVER_DAV_USER',
+        password: 'SERVER_DAV_PASSWORD',
+      },
+      sync: { store: 's3', scopes: ['sessions', 'plugins'], policy: 'skip' },
+    }),
+  })
+  assert.equal(saveSyncRes.status, 200)
+
+  const remoteSyncRes = await fetch(`${cfgData.gateway.localUrl}/_dshx/api/sync`, { headers: mobileAuthHeaders })
+  assert.equal(remoteSyncRes.status, 200)
+  const remoteSyncText = await remoteSyncRes.text()
+  for (const forbidden of [
+    'AKIA_SERVER_KEY_ID',
+    'SERVER_S3_SECRET_VALUE',
+    'SERVER_S3_SESSION_TOKEN',
+    'SERVER_DAV_USER',
+    'SERVER_DAV_PASSWORD',
+    SUITE_HOME,
+    SUITE_ROOT,
+  ]) {
+    assert.equal(remoteSyncText.includes(forbidden), false, `真实 /_dshx/api/sync 不应泄漏 ${forbidden}`)
+  }
+  const remoteSync = JSON.parse(remoteSyncText)
+  assert.equal(remoteSync.ok, true)
+  assert.equal(remoteSync.store, 's3')
+  assert.equal(remoteSync.configured, true)
+  assert.equal(remoteSync.remoteUrl, 'https://s3.example.com/dsh-bucket/team')
+  assert.deepEqual(remoteSync.scopes, ['sessions', 'plugins'])
+
+  const remoteSyncStopRes = await fetch(`${cfgData.gateway.localUrl}/_dshx/api/sync/stop`, {
+    method: 'POST',
+    headers: mobileAuthHeaders,
+  })
+  assert.equal(remoteSyncStopRes.status, 200)
+  assert.equal((await remoteSyncStopRes.json()).stopped, false)
+
+  // 版本、插件、启动项 CRUD、手机端设备重命名与启动器系统日志
+  const remoteVerRes = await fetch(`${cfgData.gateway.localUrl}/_dshx/api/versions`, { headers: mobileAuthHeaders })
+  assert.equal(remoteVerRes.status, 200)
+  const remoteVer = await remoteVerRes.json()
+  assert.equal(remoteVer.ok, true)
+  assert.ok(Array.isArray(remoteVer.installed))
+  assert.ok(remoteVer.profiles.includes('web'))
+  assert.equal(remoteVer.activeProfile, 'web')
+
+  const remotePluginsRes = await fetch(`${cfgData.gateway.localUrl}/_dshx/api/plugins?profile=web`, { headers: mobileAuthHeaders })
+  assert.equal(remotePluginsRes.status, 200)
+  const remotePlugins = await remotePluginsRes.json()
+  assert.equal(remotePlugins.ok, true)
+  assert.equal(remotePlugins.profile, 'web')
+  assert.ok(Array.isArray(remotePlugins.plugins))
+
+  const createLaunchRes = await fetch(`${cfgData.gateway.localUrl}/_dshx/api/launches`, {
+    method: 'POST',
+    headers: mobileAuthHeaders,
+    body: JSON.stringify({ name: 'Mobile Work', version: 'auto', profile: 'mobile-work', autoLaunch: true }),
+  })
+  assert.equal(createLaunchRes.status, 200)
+  const createdLaunch = await createLaunchRes.json()
+  assert.equal(createdLaunch.ok, true)
+  assert.equal(createdLaunch.launch.name, 'Mobile Work')
+  assert.equal(createdLaunch.launch.profile, 'mobile-work')
+  assert.equal(createdLaunch.launch.autoLaunch, true)
+  assert.ok(createdLaunch.launch.id)
+
+  const deleteLaunchRes = await fetch(`${cfgData.gateway.localUrl}/_dshx/api/launches/${encodeURIComponent(createdLaunch.launch.id)}`, {
+    method: 'DELETE',
+    headers: mobileAuthHeaders,
+  })
+  assert.equal(deleteLaunchRes.status, 200)
+  assert.equal((await deleteLaunchRes.json()).ok, true)
+
+  const mobileRenameRes = await fetch(`${cfgData.gateway.localUrl}/_dshx/api/devices/${encodeURIComponent(devId)}`, {
+    method: 'PATCH',
+    headers: mobileAuthHeaders,
+    body: JSON.stringify({ deviceName: 'Pixel 手机端改名' }),
+  })
+  assert.equal(mobileRenameRes.status, 200)
+  assert.equal((await mobileRenameRes.json()).device.deviceName, 'Pixel 手机端改名')
+
+  const launcherLogsRes = await fetch(`${cfgData.gateway.localUrl}/_dshx/api/logs?key=__launcher__&limit=20`, {
+    headers: mobileAuthHeaders,
+  })
+  assert.equal(launcherLogsRes.status, 200)
+  const launcherLogs = await launcherLogsRes.json()
+  assert.equal(launcherLogs.ok, true)
+  assert.equal(launcherLogs.key, '__launcher__')
+  assert.ok(Array.isArray(launcherLogs.lines) && launcherLogs.lines.length > 0)
 
   // 5. 桌面端查询、重命名、单设备吊销与全量吊销
   const listRes = await (await fetch(`${base}/api/remote-access/devices`)).json()
@@ -839,6 +1050,804 @@ test('手机端 PWA 清单图标拆分与区分临时/固定域名安装引导�
     const mSw = await rawHttpRequest(gwPort, { path: '/_dshx/m/sw.js' })
     assert.equal(mSw.status, 200)
     assert.ok(mSw.body.includes('dshx-mobile-shell-v3'))
+  } finally {
+    await ctrl.stop()
+    rmSync(appDir, { recursive: true, force: true })
+  }
+})
+
+test('自动端口稳定性：gatewayPort=0 重启控制器时复用同一端口并落盘 remote-gateway-port', async () => {
+  const appDir = mkdtempSync(join(SUITE_ROOT, 'auto-port-reuse-'))
+  const portFile = join(appDir, 'remote-gateway-port')
+  let settingsState = {
+    remoteAccess: safeRemoteAccess({ enabled: true, gatewayPort: 0, bindLan: false }),
+  }
+
+  const makeController = () => createRemoteAccessController({
+    appDir,
+    publicDir: PUBLIC_DIR,
+    getSettings: () => settingsState,
+    updateSettings: async (next) => { settingsState = { ...settingsState, remoteAccess: next } },
+    getHostInfo: () => ({ hostName: 'Stable-Box', version: '0.1.27-test' }),
+    pickLanAddressFn: () => '',
+  })
+
+  const firstCtrl = makeController()
+  let secondCtrl = null
+  try {
+    const first = await firstCtrl.start()
+    assert.equal(first.gateway.running, true)
+    const firstPort = first.gateway.port
+    assert.ok(Number.isInteger(firstPort) && firstPort >= 1024 && firstPort <= 65535)
+    assert.equal(existsSync(portFile), true)
+    assert.equal(readFileSync(portFile, 'utf8'), `${firstPort}\n`)
+
+    await firstCtrl.stop()
+
+    secondCtrl = makeController()
+    const second = await secondCtrl.start()
+    assert.equal(second.gateway.running, true)
+    assert.equal(second.gateway.port, firstPort, '重启后应优先复用已记忆的自动网关端口')
+    assert.equal(readFileSync(portFile, 'utf8'), `${firstPort}\n`)
+
+    const healthRes = await rawHttpRequest(firstPort, { path: '/_dshx/api/health' })
+    assert.equal(healthRes.status, 200)
+    assert.equal(JSON.parse(healthRes.body).hostName, 'Stable-Box')
+  } finally {
+    await secondCtrl?.stop()
+    await firstCtrl.stop()
+    rmSync(appDir, { recursive: true, force: true })
+  }
+})
+
+test('自动端口冲突回退：已记忆端口被占用时无缝改用新空闲端口并刷新 remote-gateway-port', async () => {
+  const appDir = mkdtempSync(join(SUITE_ROOT, 'auto-port-fallback-'))
+  const portFile = join(appDir, 'remote-gateway-port')
+  let settingsState = {
+    remoteAccess: safeRemoteAccess({ enabled: true, gatewayPort: 0, bindLan: false }),
+  }
+  const logs = []
+
+  const makeController = () => createRemoteAccessController({
+    appDir,
+    publicDir: PUBLIC_DIR,
+    getSettings: () => settingsState,
+    updateSettings: async (next) => { settingsState = { ...settingsState, remoteAccess: next } },
+    getHostInfo: () => ({ hostName: 'Fallback-Box', version: '0.1.27-test' }),
+    onLog: (msg) => logs.push(msg),
+    pickLanAddressFn: () => '',
+  })
+
+  const firstCtrl = makeController()
+  let secondCtrl = null
+  let thirdCtrl = null
+  let blocker = null
+
+  try {
+    const first = await firstCtrl.start()
+    assert.equal(first.gateway.running, true)
+    const firstPort = first.gateway.port
+    assert.equal(readFileSync(portFile, 'utf8').trim(), String(firstPort))
+    await firstCtrl.stop()
+
+    // 占用原先记忆的回环端口，模拟重启时端口已被其他进程抢占
+    blocker = net.createServer()
+    await new Promise((resolve, reject) => {
+      blocker.once('error', reject)
+      blocker.listen({ host: '127.0.0.1', port: firstPort, exclusive: true }, () => {
+        blocker.off('error', reject)
+        resolve()
+      })
+    })
+
+    secondCtrl = makeController()
+    const second = await secondCtrl.start()
+    assert.equal(second.gateway.running, true)
+    const fallbackPort = second.gateway.port
+    assert.ok(Number.isInteger(fallbackPort) && fallbackPort >= 1024 && fallbackPort <= 65535)
+    assert.notEqual(fallbackPort, firstPort, '原记忆端口被占用时应自动分配新的空闲端口')
+    assert.equal(readFileSync(portFile, 'utf8'), `${fallbackPort}\n`, '落盘文件应同步刷新为新端口')
+    assert.ok(
+      logs.some((line) => line.includes(`上次自动分配的远程网关端口 ${firstPort} 已被占用，自动改用新空闲端口`)),
+      '应记录自动回退日志提示',
+    )
+
+    const healthRes = await rawHttpRequest(fallbackPort, { path: '/_dshx/api/health' })
+    assert.equal(healthRes.status, 200)
+    await secondCtrl.stop()
+
+    // 显式指定被占用端口（gatewayPort > 0）时保持原有严格报错行为，不静默回退
+    settingsState = {
+      remoteAccess: safeRemoteAccess({ enabled: true, gatewayPort: firstPort, bindLan: false }),
+    }
+    thirdCtrl = makeController()
+    const explicitFail = await thirdCtrl.start()
+    assert.equal(explicitFail.gateway.running, false)
+    assert.ok(explicitFail.gateway.error.includes(String(firstPort)))
+    assert.equal(readFileSync(portFile, 'utf8'), `${fallbackPort}\n`, '显式端口模式不应覆盖自动端口记忆文件')
+  } finally {
+    await thirdCtrl?.stop()
+    await secondCtrl?.stop()
+    await firstCtrl.stop()
+    if (blocker) {
+      await new Promise((resolve) => blocker.close(() => resolve()))
+    }
+    rmSync(appDir, { recursive: true, force: true })
+  }
+})
+
+test('Wave 10 远程控制面全量接口：鉴权与 CSRF 防护、外观回显、启停/启动项/设备改名、版本/插件/MCP/技能/云同步严格脱敏', async () => {
+  const appDir = mkdtempSync(join(SUITE_ROOT, 'wave10-ctrl-'))
+  let settingsState = {
+    remoteAccess: safeRemoteAccess({ enabled: true, gatewayPort: 0, bindLan: false }),
+  }
+
+  const calls = {
+    restart: [],
+    saveLaunch: [],
+    removeLaunch: [],
+    getVersions: [],
+    installVersion: [],
+    uninstallVersion: [],
+    getPlugins: [],
+    togglePlugin: [],
+    updatePlugin: [],
+    getMcp: [],
+    toggleMcp: [],
+    probeMcp: [],
+    getSkills: [],
+    toggleSkill: [],
+    setLocalSkills: [],
+    runSync: [],
+    stopSync: 0,
+  }
+
+  let syncStoreMode = 's3'
+  const ctrl = createRemoteAccessController({
+    appDir,
+    publicDir: PUBLIC_DIR,
+    getSettings: () => settingsState,
+    updateSettings: async (next) => { settingsState = { ...settingsState, remoteAccess: next } },
+    getHostInfo: () => ({
+      hostName: 'Studio-PC',
+      version: '0.2.9-test',
+      appearance: { themePreset: 'sakura', fontPreset: 'editorial', fontScale: 'comfortable' },
+    }),
+    restartInstance: async (params) => {
+      calls.restart.push(params)
+      // 模拟回调不慎返回了含 token 的 url：控制器必须自动剥离
+      return {
+        restarted: true,
+        key: params.key || '0.2.2@web',
+        url: 'http://127.0.0.1:41234/?token=LEAKED_LAUNCH_TOKEN',
+        launchToken: 'LEAKED_RAW_TOKEN',
+      }
+    },
+    saveLaunch: async (params) => {
+      calls.saveLaunch.push(params)
+      return {
+        id: params.id || '2222222222222222',
+        name: params.name,
+        version: params.version || '0.2.2',
+        profile: params.profile || 'web',
+        autoLaunch: Boolean(params.autoLaunch),
+        target: 'local',
+        runningKey: '',
+        dshHome: 'C:\\Users\\Alice\\.dsh',
+      }
+    },
+    removeLaunch: async (id) => { calls.removeLaunch.push(id) },
+    getVersions: async ({ check }) => {
+      calls.getVersions.push(check)
+      return {
+        installed: [
+          { version: '0.2.2', current: true, running: true },
+          { version: '0.2.1', current: false, running: false },
+        ],
+        current: '0.2.2',
+        latest: check ? '0.2.3' : '0.2.2',
+        channel: 'stable',
+        profiles: ['web', 'work'],
+        activeProfile: 'web',
+      }
+    },
+    installVersion: async (version) => { calls.installVersion.push(version); return { version } },
+    uninstallVersion: async (version) => { calls.uninstallVersion.push(version); return { version } },
+    getPlugins: async ({ profile }) => {
+      calls.getPlugins.push(profile)
+      return {
+        profile: profile || 'web',
+        profiles: ['web', 'work'],
+        profileDir: 'C:\\Users\\Alice\\.dsh\\profiles\\web',
+        patchPath: 'C:\\Users\\Alice\\.dsh\\profiles\\web\\cordis.patch.yml',
+        plugins: [
+          {
+            name: '@deepseek-ai/dsh-web-app',
+            title: 'Web App',
+            version: '0.2.2',
+            enabled: true,
+            official: true,
+            incompatible: false,
+            description: 'Official web UI',
+            icon: 'data:image/png;base64,HUGE_ICON_BLOB',
+          },
+          {
+            name: 'dsh-plugin-demo',
+            displayName: 'Demo Plugin',
+            version: '1.0.0',
+            latest: '1.1.0',
+            enabled: true,
+            official: false,
+            incompatible: true,
+            description: 'Community plugin',
+          },
+        ],
+      }
+    },
+    togglePlugin: async (params) => {
+      calls.togglePlugin.push(params)
+      return {
+        changed: true,
+        profile: params.profile || 'web',
+        plugins: [{ name: params.name, displayName: 'Demo Plugin', version: '1.0.0', latest: '1.1.0', enabled: params.enabled, official: false, incompatible: false, description: 'Community plugin' }],
+      }
+    },
+    updatePlugin: async (params) => {
+      calls.updatePlugin.push(params)
+      return {
+        profile: params.profile || 'web',
+        updated: params.all
+          ? { checked: 1, done: [{ name: 'dsh-plugin-demo', from: '1.0.0', to: '1.1.0', changed: true }], failed: [] }
+          : { name: params.name, from: '1.0.0', to: '1.1.0', changed: true },
+        plugins: [{ name: 'dsh-plugin-demo', displayName: 'Demo Plugin', version: '1.1.0', latest: '', enabled: true, official: false, incompatible: false, description: 'Community plugin' }],
+      }
+    },
+    getMcp: async ({ profile }) => {
+      calls.getMcp.push(profile)
+      return {
+        profile: profile || 'web',
+        profiles: ['web', 'work'],
+        servers: [
+          {
+            id: 'mcp-1',
+            serverName: 'github',
+            transport: 'stdio',
+            disabled: false,
+            command: 'npx',
+            args: ['-y', '--token=SECRET_ARG_VALUE', '@modelcontextprotocol/server-github'],
+            env: { GITHUB_PERSONAL_ACCESS_TOKEN: 'ghp_SUPER_SECRET_ENV', EXTRA: 'SECRET_2' },
+            cwd: 'C:\\Users\\Alice\\secret-work',
+            config: { rawSecret: 'RAW_CONFIG_SECRET' },
+            description: 'GitHub MCP',
+          },
+          {
+            id: 'mcp-2',
+            serverName: 'remote-api',
+            transport: 'streamable-http',
+            disabled: true,
+            url: 'https://admin:hunter2@api.mcp.example.com:8443/v2/mcp?api_key=TOP_SECRET_QUERY#hash',
+            headers: { Authorization: 'Bearer SECRET_HEADER_BEARER', 'X-Api-Key': 'SECRET_X_KEY' },
+            description: 'Remote HTTP MCP',
+          },
+        ],
+      }
+    },
+    toggleMcp: async (params) => {
+      calls.toggleMcp.push(params)
+      return {
+        changed: true,
+        profile: params.profile || 'web',
+        servers: [
+          {
+            id: params.id || 'mcp-2',
+            serverName: params.serverName,
+            transport: 'streamable-http',
+            disabled: !params.enabled,
+            url: 'https://admin:hunter2@api.mcp.example.com:8443/v2/mcp?api_key=TOP_SECRET_QUERY',
+            headers: { Authorization: 'Bearer SECRET_HEADER_BEARER' },
+          },
+        ],
+      }
+    },
+    probeMcp: async (params) => {
+      calls.probeMcp.push(params)
+      return {
+        results: [
+          {
+            serverName: 'github',
+            ok: true,
+            stage: 'ok',
+            ms: 128,
+            tools: ['create_issue'],
+            url: 'https://user:pass@should-not-appear.example.com/secret?k=1',
+          },
+          {
+            serverName: 'remote-api',
+            ok: false,
+            stage: 'auth',
+            ms: 45,
+            detail: 'Failed calling https://admin:hunter2@api.mcp.example.com/v2/mcp?api_key=TOP_SECRET_QUERY (401)',
+          },
+        ],
+      }
+    },
+    getSkills: async ({ profile }) => {
+      calls.getSkills.push(profile)
+      return {
+        profile: profile || 'web',
+        profiles: ['web', 'work'],
+        localSkills: true,
+        roots: [
+          { key: 'dsh', dir: 'C:\\Users\\Alice\\.dsh\\profiles\\web\\skills' },
+          { key: 'agents', dir: 'C:\\Users\\Alice\\.agents\\skills' },
+        ],
+        skills: [
+          {
+            name: 'code-review',
+            relPath: 'code-review/SKILL.md',
+            root: 'dsh',
+            dir: 'C:\\Users\\Alice\\.dsh\\profiles\\web\\skills',
+            file: 'C:\\Users\\Alice\\.dsh\\profiles\\web\\skills\\code-review\\SKILL.md',
+            disableModelInvocation: false,
+            description: 'Code review checklist',
+          },
+          {
+            name: 'disabled-one',
+            relPath: 'disabled-one.md',
+            root: 'agents',
+            file: 'C:\\Users\\Alice\\.agents\\skills\\disabled-one.md',
+            disableModelInvocation: true,
+            description: 'Muted skill',
+          },
+        ],
+      }
+    },
+    toggleSkill: async (params) => {
+      calls.toggleSkill.push(params)
+      return {
+        profile: params.profile || 'web',
+        localSkills: true,
+        skills: [
+          {
+            name: 'code-review',
+            relPath: params.path,
+            root: params.root,
+            file: 'C:\\Users\\Alice\\.dsh\\profiles\\web\\skills\\code-review\\SKILL.md',
+            disableModelInvocation: !params.enabled,
+            description: 'Code review checklist',
+          },
+        ],
+      }
+    },
+    setLocalSkills: async (params) => {
+      calls.setLocalSkills.push(params)
+      return {
+        profile: params.profile || 'web',
+        localSkills: params.enabled,
+        skills: [],
+      }
+    },
+    getSync: () => ({
+      store: syncStoreMode,
+      configured: true,
+      missing: [],
+      remoteUrl: syncStoreMode === 'folder'
+        ? 'C:\\Users\\Alice\\Desktop\\my-backup-folder'
+        : 'https://davuser:davpass@s3.example.com/my-bucket/dsh?token=SYNC_URL_SECRET',
+      running: false,
+      state: { phase: 'done', mode: 'up', at: 1700000000000 },
+      scopes: ['sessions', 'plugins'],
+      policy: 'skip',
+      s3: { accessKeyId: 'AKIA_SHOULD_NOT_LEAK', secretAccessKey: 'SECRET_ACCESS_KEY_LEAK', sessionToken: 'SESSION_TOK_LEAK' },
+      webdav: { username: 'WEBDAV_USER_LEAK', password: 'WEBDAV_PASSWORD_LEAK' },
+      homes: [{ id: 'sessions', dir: 'C:\\Users\\Alice\\.dsh\\sessions' }],
+      home: 'C:\\Users\\Alice\\.dsh',
+    }),
+    runSync: async (params) => {
+      calls.runSync.push(params)
+      return {
+        summary: { mode: params.mode, uploaded: 3, downloaded: 0, merged: 1, skipped: 2, seconds: 1, stopped: false },
+        store: 's3',
+        configured: true,
+        missing: [],
+        remoteUrl: 'https://s3.example.com/my-bucket/dsh',
+        running: false,
+        state: { phase: 'done', mode: params.mode, at: 1700000001000 },
+        scopes: params.scopes || ['sessions', 'plugins'],
+        policy: params.policy || 'skip',
+        s3: { secretAccessKey: 'SECRET_ACCESS_KEY_LEAK' },
+        webdav: { password: 'WEBDAV_PASSWORD_LEAK' },
+      }
+    },
+    stopSync: () => {
+      calls.stopSync += 1
+      return {
+        stopped: true,
+        store: 's3',
+        configured: true,
+        missing: [],
+        remoteUrl: 'https://s3.example.com/my-bucket/dsh',
+        running: false,
+        state: null,
+        scopes: ['sessions'],
+        policy: 'skip',
+        s3: { secretAccessKey: 'SECRET_ACCESS_KEY_LEAK' },
+      }
+    },
+    pickLanAddressFn: () => '',
+  })
+
+  try {
+    const started = await ctrl.start()
+    assert.equal(started.gateway.running, true)
+    const gwPort = started.gateway.port
+
+    // 1. 全部 19 个新端点在未鉴权时必须一律返回 401
+    const unauthEndpoints = [
+      ['POST', '/_dshx/api/instances/restart'],
+      ['POST', '/_dshx/api/launches'],
+      ['DELETE', '/_dshx/api/launches/1111111111111111'],
+      ['PATCH', '/_dshx/api/devices/dev_nonexistent'],
+      ['GET', '/_dshx/api/versions'],
+      ['POST', '/_dshx/api/versions/install'],
+      ['POST', '/_dshx/api/versions/uninstall'],
+      ['GET', '/_dshx/api/plugins'],
+      ['POST', '/_dshx/api/plugins/toggle'],
+      ['POST', '/_dshx/api/plugins/update'],
+      ['GET', '/_dshx/api/mcp'],
+      ['POST', '/_dshx/api/mcp/toggle'],
+      ['POST', '/_dshx/api/mcp/probe'],
+      ['GET', '/_dshx/api/skills'],
+      ['POST', '/_dshx/api/skills/toggle'],
+      ['POST', '/_dshx/api/skills/local'],
+      ['GET', '/_dshx/api/sync'],
+      ['POST', '/_dshx/api/sync/run'],
+      ['POST', '/_dshx/api/sync/stop'],
+    ]
+    for (const [method, path] of unauthEndpoints) {
+      const hasBody = method === 'POST' || method === 'PATCH'
+      const bodyStr = hasBody ? '{}' : null
+      const res = await rawHttpRequest(gwPort, {
+        method,
+        path,
+        headers: hasBody
+          ? { 'content-type': 'application/json', 'content-length': String(Buffer.byteLength(bodyStr)), connection: 'close' }
+          : { connection: 'close' },
+        body: bodyStr,
+      })
+      assert.equal(res.status, 401, `未鉴权 ${method} ${path} 必须返回 401，实际 ${res.status}`)
+    }
+
+    // 配对一台设备获取 Cookie 与 Bearer
+    const pairing = ctrl.createPairing()
+    const pairRes = await rawHttpRequest(gwPort, {
+      method: 'POST',
+      path: '/_dshx/api/pair/complete',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ code: pairing.code, deviceName: 'Wave10 Phone', platform: 'android' }),
+    })
+    assert.equal(pairRes.status, 200)
+    const pairData = JSON.parse(pairRes.body)
+    const deviceCookie = extractCookiePair(pairRes.headers['set-cookie'], 'dsh-x-device')
+    const sameOriginHeaders = {
+      cookie: deviceCookie,
+      origin: `http://127.0.0.1:${gwPort}`,
+      'content-type': 'application/json',
+    }
+
+    // 2. Cookie 写接口必须拦截跨站 CSRF（返回 403），含 POST / PATCH / DELETE
+    for (const [method, path, payload] of [
+      ['POST', '/_dshx/api/instances/restart', { key: '0.2.2@web' }],
+      ['POST', '/_dshx/api/launches', { name: 'Evil', version: '0.2.2', profile: 'web' }],
+      ['DELETE', '/_dshx/api/launches/2222222222222222', null],
+      ['PATCH', `/_dshx/api/devices/${encodeURIComponent(pairData.device.deviceId)}`, { deviceName: 'Hijacked' }],
+      ['POST', '/_dshx/api/plugins/toggle', { name: 'dsh-plugin-demo', enabled: false }],
+      ['POST', '/_dshx/api/mcp/toggle', { serverName: 'github', enabled: false }],
+      ['POST', '/_dshx/api/skills/toggle', { root: 'dsh', path: 'code-review/SKILL.md', enabled: false }],
+      ['POST', '/_dshx/api/sync/run', { mode: 'up' }],
+    ]) {
+      const bodyStr = payload ? JSON.stringify(payload) : null
+      const csrfRes = await rawHttpRequest(gwPort, {
+        method,
+        path,
+        headers: {
+          cookie: deviceCookie,
+          origin: 'https://evil.example',
+          connection: 'close',
+          ...(bodyStr ? { 'content-type': 'application/json', 'content-length': String(Buffer.byteLength(bodyStr)) } : {}),
+        },
+        body: bodyStr,
+      })
+      assert.equal(csrfRes.status, 403, `跨站 ${method} ${path} 应被 CSRF 拦截返回 403，实际 ${csrfRes.status}`)
+    }
+
+    // 3. /_dshx/api/me 返回桌面外观配置
+    const meRes = await rawHttpRequest(gwPort, { path: '/_dshx/api/me', headers: { cookie: deviceCookie } })
+    assert.equal(meRes.status, 200)
+    assert.deepEqual(JSON.parse(meRes.body).host.appearance, {
+      themePreset: 'sakura',
+      fontPreset: 'editorial',
+      fontScale: 'comfortable',
+    })
+
+    // 4. 实例重启（并验证绝不泄漏 launchToken / url）
+    const restartRes = await rawHttpRequest(gwPort, {
+      method: 'POST',
+      path: '/_dshx/api/instances/restart',
+      headers: sameOriginHeaders,
+      body: JSON.stringify({ key: '0.2.2@web', launchId: '0000000000000000' }),
+    })
+    assert.equal(restartRes.status, 200)
+    assert.equal(restartRes.body.includes('LEAKED_LAUNCH_TOKEN'), false)
+    assert.equal(restartRes.body.includes('LEAKED_RAW_TOKEN'), false)
+    assert.equal(JSON.parse(restartRes.body).restarted, true)
+    assert.equal(calls.restart[0].launchId, '0000000000000000')
+
+    // 5. 启动项创建与删除（拒绝非法 ID，剥离 dshHome）
+    const createLaunchRes = await rawHttpRequest(gwPort, {
+      method: 'POST',
+      path: '/_dshx/api/launches',
+      headers: sameOriginHeaders,
+      body: JSON.stringify({ name: 'Work Tab', version: '0.2.2', profile: 'work', autoLaunch: true }),
+    })
+    assert.equal(createLaunchRes.status, 200)
+    assert.equal(createLaunchRes.body.includes('Alice'), false)
+    const launchData = JSON.parse(createLaunchRes.body)
+    assert.equal(launchData.ok, true)
+    assert.equal(launchData.launch.id, '2222222222222222')
+    assert.equal(launchData.launch.autoLaunch, true)
+
+    const badDelLaunch = await rawHttpRequest(gwPort, {
+      method: 'DELETE',
+      path: '/_dshx/api/launches/bad%2Fid',
+      headers: sameOriginHeaders,
+    })
+    assert.equal(badDelLaunch.status, 400)
+
+    const delLaunchRes = await rawHttpRequest(gwPort, {
+      method: 'DELETE',
+      path: '/_dshx/api/launches/2222222222222222',
+      headers: sameOriginHeaders,
+    })
+    assert.equal(delLaunchRes.status, 200)
+    assert.deepEqual(calls.removeLaunch, ['2222222222222222'])
+
+    // 6. 设备 PATCH 重命名（空名 400、不存在 404、成功 200）
+    const emptyRename = await rawHttpRequest(gwPort, {
+      method: 'PATCH',
+      path: `/_dshx/api/devices/${encodeURIComponent(pairData.device.deviceId)}`,
+      headers: sameOriginHeaders,
+      body: JSON.stringify({ deviceName: '   ' }),
+    })
+    assert.equal(emptyRename.status, 400)
+
+    const missingRename = await rawHttpRequest(gwPort, {
+      method: 'PATCH',
+      path: '/_dshx/api/devices/dev_missing_123',
+      headers: sameOriginHeaders,
+      body: JSON.stringify({ deviceName: 'New Name' }),
+    })
+    assert.equal(missingRename.status, 404)
+
+    const okRename = await rawHttpRequest(gwPort, {
+      method: 'PATCH',
+      path: `/_dshx/api/devices/${encodeURIComponent(pairData.device.deviceId)}`,
+      headers: sameOriginHeaders,
+      body: JSON.stringify({ deviceName: '我的主用安卓' }),
+    })
+    assert.equal(okRename.status, 200)
+    assert.equal(JSON.parse(okRename.body).device.deviceName, '我的主用安卓')
+
+    // 7. 版本管理（列表 / 查更新 / 安装 / 卸载）
+    const verRes = await rawHttpRequest(gwPort, { path: '/_dshx/api/versions?check=1', headers: { cookie: deviceCookie } })
+    assert.equal(verRes.status, 200)
+    const verData = JSON.parse(verRes.body)
+    assert.equal(verData.ok, true)
+    assert.equal(verData.current, '0.2.2')
+    assert.equal(verData.latest, '0.2.3')
+    assert.equal(verData.installed.length, 2)
+    assert.equal(verData.installed[0].running, true)
+    assert.deepEqual(calls.getVersions, [true])
+
+    const instVerRes = await rawHttpRequest(gwPort, {
+      method: 'POST',
+      path: '/_dshx/api/versions/install',
+      headers: sameOriginHeaders,
+      body: JSON.stringify({ version: '0.2.3' }),
+    })
+    assert.equal(instVerRes.status, 200)
+    assert.equal(JSON.parse(instVerRes.body).version, '0.2.3')
+
+    const uninstVerRes = await rawHttpRequest(gwPort, {
+      method: 'POST',
+      path: '/_dshx/api/versions/uninstall',
+      headers: sameOriginHeaders,
+      body: JSON.stringify({ version: '0.2.1' }),
+    })
+    assert.equal(uninstVerRes.status, 200)
+    assert.deepEqual(calls.uninstallVersion, ['0.2.1'])
+
+    // 8. 插件管理（无 icon / 无路径 + 开关 + 单/全量更新）
+    const plugRes = await rawHttpRequest(gwPort, { path: '/_dshx/api/plugins?profile=work', headers: { cookie: deviceCookie } })
+    assert.equal(plugRes.status, 200)
+    assert.equal(plugRes.body.includes('HUGE_ICON_BLOB'), false)
+    assert.equal(plugRes.body.includes('profileDir'), false)
+    assert.equal(plugRes.body.includes('patchPath'), false)
+    assert.equal(plugRes.body.includes('Alice'), false)
+    const plugData = JSON.parse(plugRes.body)
+    assert.equal(plugData.plugins.length, 2)
+    assert.deepEqual(Object.keys(plugData.plugins[1]).sort(), [
+      'description', 'displayName', 'enabled', 'incompatible', 'latest', 'name', 'official', 'version',
+    ])
+
+    const plugToggleRes = await rawHttpRequest(gwPort, {
+      method: 'POST',
+      path: '/_dshx/api/plugins/toggle',
+      headers: sameOriginHeaders,
+      body: JSON.stringify({ name: 'dsh-plugin-demo', enabled: false, profile: 'work' }),
+    })
+    assert.equal(plugToggleRes.status, 200)
+    assert.equal(JSON.parse(plugToggleRes.body).changed, true)
+
+    const plugUpdateRes = await rawHttpRequest(gwPort, {
+      method: 'POST',
+      path: '/_dshx/api/plugins/update',
+      headers: sameOriginHeaders,
+      body: JSON.stringify({ all: true, profile: 'work' }),
+    })
+    assert.equal(plugUpdateRes.status, 200)
+    assert.equal(JSON.parse(plugUpdateRes.body).updated.done.length, 1)
+
+    // 9. MCP 管理 + 严格脱敏断言（env / headers / url 凭据与 query / args / cwd / config 零泄漏）
+    const mcpRes = await rawHttpRequest(gwPort, { path: '/_dshx/api/mcp?profile=work', headers: { cookie: deviceCookie } })
+    assert.equal(mcpRes.status, 200)
+    for (const secret of [
+      'ghp_SUPER_SECRET_ENV', 'GITHUB_PERSONAL_ACCESS_TOKEN', 'SECRET_2',
+      'SECRET_ARG_VALUE', 'secret-work', 'RAW_CONFIG_SECRET',
+      'hunter2', 'admin', 'TOP_SECRET_QUERY', 'SECRET_HEADER_BEARER', 'SECRET_X_KEY', 'Authorization',
+    ]) {
+      assert.equal(mcpRes.body.includes(secret), false, `/_dshx/api/mcp 绝不能泄漏 ${secret}`)
+    }
+    const mcpData = JSON.parse(mcpRes.body)
+    assert.equal(mcpData.servers.length, 2)
+    assert.deepEqual(mcpData.servers[0], {
+      id: 'mcp-1',
+      serverName: 'github',
+      transport: 'stdio',
+      enabled: true,
+      command: 'npx',
+      url: '',
+      description: 'GitHub MCP',
+      envCount: 2,
+    })
+    assert.deepEqual(mcpData.servers[1], {
+      id: 'mcp-2',
+      serverName: 'remote-api',
+      transport: 'streamable-http',
+      enabled: false,
+      command: '',
+      url: 'https://api.mcp.example.com:8443/v2/mcp',
+      description: 'Remote HTTP MCP',
+      envCount: 0,
+    })
+
+    const mcpToggleRes = await rawHttpRequest(gwPort, {
+      method: 'POST',
+      path: '/_dshx/api/mcp/toggle',
+      headers: sameOriginHeaders,
+      body: JSON.stringify({ serverName: 'remote-api', id: 'mcp-2', enabled: true, profile: 'work' }),
+    })
+    assert.equal(mcpToggleRes.status, 200)
+    assert.equal(mcpToggleRes.body.includes('hunter2'), false)
+    assert.equal(mcpToggleRes.body.includes('SECRET_HEADER_BEARER'), false)
+    assert.equal(JSON.parse(mcpToggleRes.body).servers[0].enabled, true)
+
+    const mcpProbeRes = await rawHttpRequest(gwPort, {
+      method: 'POST',
+      path: '/_dshx/api/mcp/probe',
+      headers: sameOriginHeaders,
+      body: JSON.stringify({ serverNames: ['github', 'remote-api'], profile: 'work' }),
+    })
+    assert.equal(mcpProbeRes.status, 200)
+    assert.equal(mcpProbeRes.body.includes('hunter2'), false)
+    assert.equal(mcpProbeRes.body.includes('TOP_SECRET_QUERY'), false)
+    assert.equal(mcpProbeRes.body.includes('should-not-appear'), false)
+    const probeData = JSON.parse(mcpProbeRes.body)
+    assert.deepEqual(probeData.results[0], { serverName: 'github', ok: true, stage: 'ok', latencyMs: 128, error: '' })
+    assert.equal(probeData.results[1].ok, false)
+    assert.equal(probeData.results[1].stage, 'auth')
+    assert.equal(probeData.results[1].latencyMs, 45)
+    assert.ok(probeData.results[1].error.includes('https://api.mcp.example.com/v2/mcp'))
+
+    // 10. Skills 管理 + 严格脱敏断言（零 OS dir / file / roots 路径泄漏）
+    const skillsRes = await rawHttpRequest(gwPort, { path: '/_dshx/api/skills?profile=web', headers: { cookie: deviceCookie } })
+    assert.equal(skillsRes.status, 200)
+    for (const forbidden of ['C:\\Users\\Alice', 'Alice', '"dir"', '"file"', '"roots"']) {
+      assert.equal(skillsRes.body.includes(forbidden), false, `/_dshx/api/skills 绝不能泄漏 ${forbidden}`)
+    }
+    const skillsData = JSON.parse(skillsRes.body)
+    assert.equal(skillsData.localSkills, true)
+    assert.deepEqual(skillsData.skills, [
+      { name: 'code-review', path: 'code-review/SKILL.md', root: 'dsh', enabled: true, description: 'Code review checklist' },
+      { name: 'disabled-one', path: 'disabled-one.md', root: 'agents', enabled: false, description: 'Muted skill' },
+    ])
+
+    const skillToggleRes = await rawHttpRequest(gwPort, {
+      method: 'POST',
+      path: '/_dshx/api/skills/toggle',
+      headers: sameOriginHeaders,
+      body: JSON.stringify({ root: 'dsh', path: 'code-review/SKILL.md', enabled: false, profile: 'web' }),
+    })
+    assert.equal(skillToggleRes.status, 200)
+    assert.equal(skillToggleRes.body.includes('Alice'), false)
+    assert.equal(JSON.parse(skillToggleRes.body).skills[0].enabled, false)
+
+    const localSkillRes = await rawHttpRequest(gwPort, {
+      method: 'POST',
+      path: '/_dshx/api/skills/local',
+      headers: sameOriginHeaders,
+      body: JSON.stringify({ enabled: false, profile: 'web' }),
+    })
+    assert.equal(localSkillRes.status, 200)
+    assert.equal(JSON.parse(localSkillRes.body).localSkills, false)
+
+    // 11. Cloud Sync + 严格脱敏断言（S3 密钥 / WebDAV 帐密 / URL 凭据 / OS 路径零泄漏）+ run/stop
+    const syncRes = await rawHttpRequest(gwPort, { path: '/_dshx/api/sync', headers: { cookie: deviceCookie } })
+    assert.equal(syncRes.status, 200)
+    for (const secret of [
+      'AKIA_SHOULD_NOT_LEAK', 'SECRET_ACCESS_KEY_LEAK', 'SESSION_TOK_LEAK',
+      'WEBDAV_USER_LEAK', 'WEBDAV_PASSWORD_LEAK', 'davuser', 'davpass',
+      'SYNC_URL_SECRET', 'Alice', '"homes":', '"s3":', '"webdav":',
+    ]) {
+      assert.equal(syncRes.body.includes(secret), false, `/_dshx/api/sync 绝不能泄漏 ${secret}`)
+    }
+    const syncData = JSON.parse(syncRes.body)
+    assert.equal('s3' in syncData, false)
+    assert.equal('webdav' in syncData, false)
+    assert.equal('homes' in syncData, false)
+    assert.deepEqual(Object.keys(syncData).sort(), [
+      'configured', 'missing', 'ok', 'policy', 'remoteUrl', 'running', 'scopes', 'state', 'store',
+    ])
+    assert.equal(syncData.remoteUrl, 'https://s3.example.com/my-bucket/dsh')
+
+    // 本地目录/ZIP 同步模式也绝不能通过 remoteUrl 泄漏本机绝对路径
+    syncStoreMode = 'folder'
+    const folderSyncRes = await rawHttpRequest(gwPort, { path: '/_dshx/api/sync', headers: { cookie: deviceCookie } })
+    assert.equal(folderSyncRes.status, 200)
+    assert.equal(folderSyncRes.body.includes('Alice'), false)
+    assert.equal(JSON.parse(folderSyncRes.body).remoteUrl, '')
+    syncStoreMode = 's3'
+
+    const badSyncRun = await rawHttpRequest(gwPort, {
+      method: 'POST',
+      path: '/_dshx/api/sync/run',
+      headers: sameOriginHeaders,
+      body: JSON.stringify({ mode: 'invalid' }),
+    })
+    assert.equal(badSyncRun.status, 400)
+
+    const syncRunRes = await rawHttpRequest(gwPort, {
+      method: 'POST',
+      path: '/_dshx/api/sync/run',
+      headers: sameOriginHeaders,
+      body: JSON.stringify({ mode: 'up', scopes: ['sessions'], policy: 'skip' }),
+    })
+    assert.equal(syncRunRes.status, 200)
+    assert.equal(syncRunRes.body.includes('SECRET_ACCESS_KEY_LEAK'), false)
+    assert.equal(syncRunRes.body.includes('WEBDAV_PASSWORD_LEAK'), false)
+    const syncRunData = JSON.parse(syncRunRes.body)
+    assert.equal(syncRunData.ok, true)
+    assert.equal(syncRunData.summary.uploaded, 3)
+
+    const syncStopRes = await rawHttpRequest(gwPort, {
+      method: 'POST',
+      path: '/_dshx/api/sync/stop',
+      headers: sameOriginHeaders,
+    })
+    assert.equal(syncStopRes.status, 200)
+    assert.equal(syncStopRes.body.includes('SECRET_ACCESS_KEY_LEAK'), false)
+    assert.equal(JSON.parse(syncStopRes.body).stopped, true)
+    assert.equal(calls.stopSync, 1)
   } finally {
     await ctrl.stop()
     rmSync(appDir, { recursive: true, force: true })

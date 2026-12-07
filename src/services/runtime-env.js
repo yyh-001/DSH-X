@@ -157,8 +157,10 @@ export function createRuntimeEnvService(deps = {}) {
   const inElectron = deps.inElectron ?? IN_ELECTRON
   const runtimeNode = deps.runtimeNode || RUNTIME_NODE
   const runtimeNodeEnv = deps.runtimeNodeEnv || RUNTIME_NODE_ENV
-  const execFile = deps.execFile || nodeExecFile
-  const spawnSync = deps.spawnSync || nodeSpawnSync
+  const hasInjectedExecFile = typeof deps.execFile === 'function'
+  const hasInjectedSpawnSync = typeof deps.spawnSync === 'function'
+  const getExecFile = () => (hasInjectedExecFile ? deps.execFile : nodeExecFile)
+  const getSpawnSync = () => (hasInjectedSpawnSync ? deps.spawnSync : nodeSpawnSync)
   const loadSettingsSync = deps.loadSettingsSync || defaultLoadSettingsSync
   const currentRegistry = deps.currentRegistry || defaultCurrentRegistry
   const proxyEnv = deps.proxyEnv || defaultProxyEnv
@@ -177,6 +179,8 @@ export function createRuntimeEnvService(deps = {}) {
   const pnpmStoreCache = new Map()
   const nodeVersionCache = new Map()
   let userDshHomeCache = null
+  let userDshHomeInFlight = null
+  let userDshHomeGeneration = 0
 
   function hasCommand(dir, name) {
     return fileManager.hasCommand(dir, name)
@@ -194,7 +198,7 @@ export function createRuntimeEnvService(deps = {}) {
         ? ['cmd', ['/c', 'pnpm', 'store', 'path']]
         : ['pnpm', ['store', 'path']]
     return new Promise((resolvePromise) => {
-      execFile(command, args, {
+      getExecFile()(command, args, {
         cwd: dir,
         timeout: 20_000,
         windowsHide: true,
@@ -342,7 +346,7 @@ export function createRuntimeEnvService(deps = {}) {
   /** 读/写用户级 PATH（Windows：HKCU\Environment，按 REG_EXPAND_SZ 原样写，不展开变量）。 */
   function readUserPath() {
     // 不传 encoding: 'utf8'，让 decodeProcessOutput 按中文 Windows 的本地代码页解码，避免写回时把中文路径变成 U+FFFD
-    const out = spawnSync('reg', ['query', 'HKCU\\Environment', '/v', 'Path'], { windowsHide: true })
+    const out = getSpawnSync()('reg', ['query', 'HKCU\\Environment', '/v', 'Path'], { windowsHide: true })
     if (out.status !== 0) return ''
     const text = out.stdout ? decodeProcessOutput(out.stdout) : ''
     const line = text.split(/\r?\n/).find((item) => /\bPath\b\s+REG_/i.test(item))
@@ -351,7 +355,7 @@ export function createRuntimeEnvService(deps = {}) {
   }
 
   function writeUserPath(value) {
-    const out = spawnSync('reg', ['add', 'HKCU\\Environment', '/v', 'Path', '/t', 'REG_EXPAND_SZ', '/d', value, '/f'], { encoding: 'utf8', windowsHide: true })
+    const out = getSpawnSync()('reg', ['add', 'HKCU\\Environment', '/v', 'Path', '/t', 'REG_EXPAND_SZ', '/d', value, '/f'], { encoding: 'utf8', windowsHide: true })
     return out.status === 0
   }
 
@@ -370,12 +374,8 @@ export function createRuntimeEnvService(deps = {}) {
     return { ok: true, dir }
   }
 
-  /** 读当前用户环境变量 DSH_HOME（Windows 读 HKCU\Environment；其他平台返回空串）。 */
-  function readUserDshHome() {
-    if (!isWindows) return ''
-    const out = spawnSync('reg', ['query', 'HKCU\\Environment', '/v', 'DSH_HOME'], { windowsHide: true })
-    if (out.status !== 0) return ''
-    const stdout = typeof out.stdout === 'string' ? out.stdout : (out.stdout ? decodeProcessOutput(out.stdout) : '')
+  function parseUserDshHomeOutput(stdoutRaw) {
+    const stdout = typeof stdoutRaw === 'string' ? stdoutRaw : (stdoutRaw ? decodeProcessOutput(stdoutRaw) : '')
     const line = stdout.split(/\r?\n/).find((item) => /\bDSH_HOME\b\s+REG_/i.test(item))
     if (!line) return ''
     const raw = line.replace(/^.*?REG_(?:EXPAND_)?SZ\s+/i, '').trim()
@@ -383,10 +383,72 @@ export function createRuntimeEnvService(deps = {}) {
     try { return safeDshHome(raw) } catch { return isAbsolute(raw) ? resolve(raw) : raw }
   }
 
+  /** 读当前用户环境变量 DSH_HOME（Windows 读 HKCU\Environment；其他平台返回空串）。 */
+  function readUserDshHome() {
+    if (!isWindows) return ''
+    const out = getSpawnSync()('reg', ['query', 'HKCU\\Environment', '/v', 'DSH_HOME'], { windowsHide: true })
+    if (out.status !== 0) return ''
+    return parseUserDshHomeOutput(out.stdout)
+  }
+
+  /** 异步读取用户环境变量 DSH_HOME（不阻塞事件循环；测试仅注入/mock spawnSync 时自动回退到同步读以尊重 mock）。 */
+  function readUserDshHomeAsync() {
+    if (!isWindows) return Promise.resolve('')
+    const activeSpawnSync = getSpawnSync()
+    const activeExecFile = getExecFile()
+    const spawnSyncMocked = hasInjectedSpawnSync || Boolean(activeSpawnSync?.mock)
+    const execFileMocked = hasInjectedExecFile || Boolean(activeExecFile?.mock)
+    if (spawnSyncMocked && !execFileMocked) {
+      return Promise.resolve().then(() => readUserDshHome())
+    }
+    return new Promise((resolvePromise) => {
+      try {
+        activeExecFile('reg', ['query', 'HKCU\\Environment', '/v', 'DSH_HOME'], {
+          encoding: 'buffer',
+          timeout: 5000,
+          windowsHide: true,
+        }, (error, stdout) => {
+          if (error) {
+            resolvePromise('')
+            return
+          }
+          resolvePromise(parseUserDshHomeOutput(stdout))
+        })
+      } catch {
+        resolvePromise('')
+      }
+    })
+  }
+
   /** 取已缓存的用户环境变量 DSH_HOME；需要与系统同步时传 { refresh: true }。 */
   function currentUserDshHome({ refresh = false } = {}) {
-    if (refresh || userDshHomeCache === null) userDshHomeCache = readUserDshHome()
+    if (refresh || userDshHomeCache === null) {
+      userDshHomeGeneration += 1
+      userDshHomeInFlight = null
+      userDshHomeCache = readUserDshHome()
+    }
     return userDshHomeCache
+  }
+
+  /** 异步取用户环境变量 DSH_HOME（并发复用同一次注册表探测，且不覆盖后发生的写入）。 */
+  async function currentUserDshHomeAsync({ refresh = false } = {}) {
+    if (!refresh && userDshHomeCache !== null) return userDshHomeCache
+    if (userDshHomeInFlight) return userDshHomeInFlight
+    const gen = userDshHomeGeneration
+    const pending = Promise.resolve()
+      .then(() => readUserDshHomeAsync())
+      .then((value) => {
+        if (gen === userDshHomeGeneration) {
+          userDshHomeCache = value
+          return value
+        }
+        return userDshHomeCache ?? value
+      })
+      .finally(() => {
+        if (userDshHomeInFlight === pending) userDshHomeInFlight = null
+      })
+    userDshHomeInFlight = pending
+    return pending
   }
 
   /**
@@ -405,20 +467,24 @@ export function createRuntimeEnvService(deps = {}) {
       }
     }
     if (target) {
-      const out = spawnSync('reg', ['add', 'HKCU\\Environment', '/v', 'DSH_HOME', '/t', 'REG_SZ', '/d', target, '/f'], { encoding: 'utf8', windowsHide: true })
+      const out = getSpawnSync()('reg', ['add', 'HKCU\\Environment', '/v', 'DSH_HOME', '/t', 'REG_SZ', '/d', target, '/f'], { encoding: 'utf8', windowsHide: true })
       if (out.status !== 0) {
         return { ok: false, home: currentUserDshHome(), mode: 'automatic', message: '写用户环境变量 DSH_HOME 失败（注册表 HKCU\\Environment 不可写？）' }
       }
+      userDshHomeGeneration += 1
+      userDshHomeInFlight = null
       userDshHomeCache = target
       pushLog(`已把用户环境变量 DSH_HOME 设为 ${target}（新开的终端或重新读取用户变量后生效）`)
       return { ok: true, home: target, mode: 'automatic' }
     }
     if (currentUserDshHome({ refresh: true })) {
-      const out = spawnSync('reg', ['delete', 'HKCU\\Environment', '/v', 'DSH_HOME', '/f'], { encoding: 'utf8', windowsHide: true })
+      const out = getSpawnSync()('reg', ['delete', 'HKCU\\Environment', '/v', 'DSH_HOME', '/f'], { encoding: 'utf8', windowsHide: true })
       if (out.status !== 0) {
         return { ok: false, home: currentUserDshHome(), mode: 'automatic', message: '移除用户环境变量 DSH_HOME 失败（注册表 HKCU\\Environment 不可写？）' }
       }
     }
+    userDshHomeGeneration += 1
+    userDshHomeInFlight = null
     userDshHomeCache = ''
     pushLog('已移除用户环境变量 DSH_HOME')
     return { ok: true, home: '', mode: 'automatic' }
@@ -445,7 +511,7 @@ export function createRuntimeEnvService(deps = {}) {
     }
     let version = ''
     try {
-      const out = spawnSync(file, ['--version'], { encoding: 'utf8', timeout: 5000, windowsHide: true })
+      const out = getSpawnSync()(file, ['--version'], { encoding: 'utf8', timeout: 5000, windowsHide: true })
       const match = /^v?(\d+\.\d+\.\d+)/.exec(String(out.stdout || '').trim())
       if (match) version = match[1]
     } catch { /* 不是 node / 跑不起来 */ }
@@ -571,7 +637,9 @@ export function createRuntimeEnvService(deps = {}) {
     systemBinDir,
     applySystemPath,
     readUserDshHome,
+    readUserDshHomeAsync,
     currentUserDshHome,
+    currentUserDshHomeAsync,
     applyUserDshHome,
     withBundledRuntime,
     nodeVersionOf,

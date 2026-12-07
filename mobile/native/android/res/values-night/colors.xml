@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="dshx_launch_bg">#0F1014</color>
+    <color name="colorPrimary">#181A20</color>
+    <color name="colorPrimaryDark">#0F1014</color>
+    <color name="colorAccent">#F4F4F6</color>
+</resources>

@@ -4,10 +4,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { APP_DIR } from '../../filemanager.js'
-import { readManagerSession } from '../../manager-auth.js'
-import { loadSettingsSync, resolveDataDir, resolvePort } from '../../settings.js'
 import { requirePositional } from '../args.js'
-import { discoverManager } from '../client.js'
 import { usageError } from '../errors.js'
 
 function readLocalLogText() {
@@ -60,6 +57,7 @@ export async function runDoctor(client, _args, flags, globalOpts) {
     addCheck('settings-json', 'fail', 'settings.json is invalid JSON', error instanceof Error ? error.message : String(error))
   }
 
+  const { resolveDataDir } = await import('../../settings.js')
   const dataDir = resolveDataDir()
   const shimDir = join(dataDir, '.bin')
   const hasDshxShim = existsSync(join(shimDir, process.platform === 'win32' ? 'dshx.cmd' : 'dshx'))
@@ -72,12 +70,16 @@ export async function runDoctor(client, _args, flags, globalOpts) {
   )
 
   if (!client || globalOpts.offline) {
+    const [{ discoverManager, resolveConfiguredPort }, { readManagerSession }] = await Promise.all([
+      import('../client.js'),
+      import('../../manager-auth.js'),
+    ])
     const found = await discoverManager(globalOpts)
     const session = readManagerSession(APP_DIR)
     addCheck(
       'daemon',
       found ? 'ok' : 'warn',
-      found ? `Manager reachable at ${found.baseUrl}` : `Manager offline (configured port ${globalOpts.port || resolvePort()})`,
+      found ? `Manager reachable at ${found.baseUrl}` : `Manager offline (configured port ${globalOpts.port || resolveConfiguredPort()})`,
       found ? `v${found.version}` : (session ? `stale session port ${session.port}` : ''),
       found ? '' : 'Run `dshx daemon start` to launch headlessly.',
     )
@@ -289,6 +291,7 @@ export async function runApi(client, args, flags) {
   }
 }
 
-export function offlineSettingsSummary() {
+export async function offlineSettingsSummary() {
+  const { loadSettingsSync } = await import('../../settings.js')
   return loadSettingsSync()
 }

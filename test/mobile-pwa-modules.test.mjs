@@ -1,23 +1,49 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
+import vm from 'node:vm'
 
 import { I18N, detectInitialLang, linkTypeLabel, translate } from '../src/public/mobile/i18n.js'
 import {
+  FONT_PRESETS,
+  FONT_SCALES,
+  MAX_SNAPSHOT_HOSTS,
+  PROBE_LAN_TIMEOUT_MS,
+  PROBE_REMOTE_TIMEOUT_MS,
+  PROBE_TIMEOUT_MS,
+  SNAPSHOT_STORAGE_KEY,
+  THEME_PALETTES,
+  THEME_PRESETS,
   buildCandidateEndpoints,
+  buildHostFromFallback,
   canAutoRedirectNow,
   classifyEndpointType,
+  clearHostSnapshot,
   decodeBase64UrlJson,
+  filterLogLines,
+  getEndpointTimeouts,
+  getThemeColors,
   hostContainsOrigin,
   isEphemeralTunnelHost,
+  isGenuineDshxUnauthorized,
   isMixedContentUrl,
   isPrivateLanHost,
   isTailscaleHost,
+  isTransientNetworkError,
+  loadHostSnapshot,
+  normalizeFontPreset,
+  normalizeFontScale,
   normalizeOrigin,
+  normalizeThemeMode,
+  normalizeThemePreset,
+  parseAppearanceJson,
+  parseHostsJson,
   parsePairingText,
   parseUrlPairing,
   probeSingleEndpoint,
+  raceEndpointProbes,
   rankProbeResults,
+  saveHostSnapshot,
   selectSmartRoute,
   upsertSavedHost,
 } from '../src/public/mobile/routes.js'
@@ -293,4 +319,1106 @@ test('mobile/sw.js：SHELL_CORE_URLS 预缓存全部拆分出的移动端 ES 模
   for (const url of ['/_dshx/m/app.js', '/_dshx/m/i18n.js', '/_dshx/m/routes.js', '/_dshx/m/pwa-guide.js']) {
     assert.ok(sw.includes(`'${url}'`), `SW 必须预缓存 ${url}`)
   }
+})
+
+test('mobile/routes.js：每主机快照缓存仅保留展示字段、上限 8 台并支持按主机或全量清除', () => {
+  assert.equal(SNAPSHOT_STORAGE_KEY, 'dshx_mobile_snapshot_v1')
+  assert.equal(MAX_SNAPSHOT_HOSTS, 8)
+
+  const backing = new Map()
+  const storage = {
+    getItem: (k) => (backing.has(k) ? backing.get(k) : null),
+    setItem: (k, v) => backing.set(k, String(v)),
+    removeItem: (k) => backing.delete(k),
+  }
+
+  // 保存时应剥离所有敏感/非展示字段（token、secret、env 等）
+  saveHostSnapshot(
+    'host-1',
+    {
+      instances: [
+        {
+          key: '0.2.1@dev',
+          version: '0.2.1',
+          profile: 'dev',
+          name: 'Dev Box',
+          ready: true,
+          active: true,
+          startedAt: 1700000000000,
+          target: { type: 'wsl', distro: 'Ubuntu', secretToken: 'MUST_DROP' },
+          token: 'bearer-leak',
+          cookie: 'dsh-x-device=leak',
+        },
+      ],
+      launches: [
+        {
+          id: 'launch-1',
+          name: 'Main',
+          version: '0.2.1',
+          profile: 'main',
+          runningKey: '',
+          target: 'local',
+          env: { API_KEY: 'MUST_DROP' },
+        },
+      ],
+      activeInstanceKey: '0.2.1@dev',
+    },
+    storage,
+    { nowMs: 1000 }
+  )
+
+  const rawJson = backing.get(SNAPSHOT_STORAGE_KEY)
+  assert.ok(rawJson && !rawJson.includes('MUST_DROP') && !rawJson.includes('bearer-leak') && !rawJson.includes('dsh-x-device'))
+
+  const loaded = loadHostSnapshot('host-1', storage)
+  assert.equal(loaded.activeInstanceKey, '0.2.1@dev')
+  assert.equal(loaded.instances.length, 1)
+  assert.equal(loaded.instances[0].key, '0.2.1@dev')
+  assert.deepEqual(loaded.instances[0].target, { type: 'wsl', distro: 'Ubuntu' })
+  assert.equal('token' in loaded.instances[0], false)
+  assert.equal(loaded.launches.length, 1)
+  assert.equal('env' in loaded.launches[0], false)
+
+  // 写入 10 台主机，只应保留最近更新的 8 台
+  for (let i = 2; i <= 10; i += 1) {
+    saveHostSnapshot(`host-${i}`, { instances: [], launches: [], activeInstanceKey: '' }, storage, { nowMs: i * 1000 })
+  }
+  const mapAfterCap = JSON.parse(backing.get(SNAPSHOT_STORAGE_KEY))
+  assert.equal(Object.keys(mapAfterCap).length, 8)
+  assert.equal(loadHostSnapshot('host-1', storage), null)
+  assert.equal(loadHostSnapshot('host-2', storage), null)
+  assert.ok(loadHostSnapshot('host-3', storage))
+  assert.ok(loadHostSnapshot('host-10', storage))
+
+  // 单主机清除与无参全量清除
+  clearHostSnapshot('host-10', storage)
+  assert.equal(loadHostSnapshot('host-10', storage), null)
+  assert.ok(loadHostSnapshot('host-9', storage))
+  clearHostSnapshot('', storage)
+  assert.equal(backing.has(SNAPSHOT_STORAGE_KEY), false)
+
+  // 损坏 JSON 不抛异常
+  backing.set(SNAPSHOT_STORAGE_KEY, '{broken-json')
+  assert.equal(loadHostSnapshot('host-9', storage), null)
+})
+
+test('mobile/routes.js：raceEndpointProbes 快速故障转移、hostId 隔离与并发取消保护', async () => {
+  // 场景 1：Wi-Fi 切 4G — 当前 LAN 卡死超时，隧道先返回 ok → 必须不等 LAN 立即触发一次 failover
+  let releaseLan
+  const lanDeferred = new Promise((resolve) => {
+    releaseLan = resolve
+  })
+  const failoverHits = []
+  const racePromise = raceEndpointProbes(
+    [
+      { url: 'http://192.168.1.10:3790', type: 'lan', isCurrent: true },
+      { url: 'https://box.example.com', type: 'tunnel', isCurrent: false },
+    ],
+    async (c) => {
+      if (c.type === 'lan') {
+        await lanDeferred
+        return { ...c, status: 'timeout', rttMs: null, data: null }
+      }
+      return { ...c, status: 'ok', rttMs: 42, data: { ok: true, hostId: 'host-A' } }
+    },
+    {
+      expectedHostId: 'host-A',
+      onFastFailover: (res) => failoverHits.push(res.url),
+    }
+  )
+
+  // 在 LAN 仍未释放时，tunnel 已立即触发 fast failover
+  await new Promise((r) => setTimeout(r, 15))
+  assert.deepEqual(failoverHits, ['https://box.example.com'])
+  releaseLan()
+  const allRes = await racePromise
+  assert.equal(allRes.length, 2)
+  assert.deepEqual(failoverHits, ['https://box.example.com'])
+
+  // 场景 2：当前链路先成功 → 不应触发 failover
+  let curOkUrl = ''
+  const noFailoverHits = []
+  await raceEndpointProbes(
+    [
+      { url: 'http://192.168.1.10:3790', type: 'lan', isCurrent: true },
+      { url: 'https://box.example.com', type: 'tunnel', isCurrent: false },
+    ],
+    async (c) => {
+      if (c.type === 'tunnel') await new Promise((r) => setTimeout(r, 25))
+      return { ...c, status: 'ok', rttMs: c.type === 'lan' ? 5 : 80, data: { ok: true, hostId: 'host-A' } }
+    },
+    {
+      expectedHostId: 'host-A',
+      onCurrentOk: (r) => { curOkUrl = r.url },
+      onFastFailover: (r) => noFailoverHits.push(r.url),
+    }
+  )
+  assert.equal(curOkUrl, 'http://192.168.1.10:3790')
+  assert.deepEqual(noFailoverHits, [])
+
+  // 场景 3：备选链路返回不同 hostId → 拒绝错误切到其他主机
+  const wrongHostHits = []
+  await raceEndpointProbes(
+    [
+      { url: 'http://192.168.1.10:3790', type: 'lan', isCurrent: true },
+      { url: 'http://192.168.1.99:3790', type: 'custom', isCurrent: false },
+    ],
+    async (c) => {
+      if (c.isCurrent) return { ...c, status: 'error', rttMs: null, data: null }
+      return { ...c, status: 'ok', rttMs: 4, data: { ok: true, hostId: 'host-OTHER' } }
+    },
+    {
+      expectedHostId: 'host-A',
+      onFastFailover: (r) => wrongHostHits.push(r.url),
+    }
+  )
+  assert.deepEqual(wrongHostHits, [])
+
+  // 场景 4：已取消（快速切换主机代次变化）→ 不触发任何回调
+  const cancelledHits = []
+  let cancelled = false
+  await raceEndpointProbes(
+    [
+      { url: 'http://192.168.1.10:3790', type: 'lan', isCurrent: true },
+      { url: 'https://box.example.com', type: 'tunnel', isCurrent: false },
+    ],
+    async (c) => {
+      await new Promise((r) => setTimeout(r, 15))
+      cancelled = true
+      return { ...c, status: 'ok', rttMs: 12, data: { ok: true, hostId: 'host-A' } }
+    },
+    {
+      expectedHostId: 'host-A',
+      isCancelled: () => cancelled,
+      onCurrentOk: () => cancelledHits.push('cur'),
+      onFastFailover: () => cancelledHits.push('failover'),
+    }
+  )
+  assert.deepEqual(cancelledHits, [])
+})
+
+test('mobile/index.html：首帧主题底色脚本与 Frame-0 同步骨架屏脚本行为正确且无 XSS / 路径污染', () => {
+  const html = readFileSync(new URL('../src/public/mobile/index.html', import.meta.url), 'utf8')
+  const inlineScripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1])
+  assert.ok(inlineScripts.length >= 2, 'index.html 应包含 <head> 主题防闪脚本与 Frame-0 预启动脚本')
+  const [themeScript, prebootScript] = inlineScripts
+
+  assert.equal(prebootScript.includes('innerHTML'), false, 'Frame-0 脚本严禁使用 innerHTML')
+  assert.equal(prebootScript.includes('/_dshx/m/'), false, 'Frame-0 脚本不得包含 /_dshx/m/，避免 Capacitor 路径替换污染')
+  assert.ok(html.includes('<script type="module" src="/_dshx/m/app.js"></script>'))
+
+  const runFrame0 = ({ ls = {}, href = 'https://box.example.com/_dshx/m/', isNative = false, dark = false, navLang = 'zh-CN' } = {}) => {
+    const makeEl = (id, { hidden = false } = {}) => ({
+      id,
+      hidden,
+      textContent: '',
+      value: '',
+      className: '',
+      selected: false,
+      attrs: {},
+      children: [],
+      get childElementCount() { return this.children.length },
+      setAttribute(k, v) { this.attrs[k] = String(v) },
+      replaceChildren(...nodes) { this.children = nodes },
+    })
+
+    const els = {
+      metaThemeColor: makeEl('metaThemeColor'),
+      consoleShell: makeEl('consoleShell', { hidden: true }),
+      pairView: makeEl('pairView', { hidden: true }),
+      hostSelect: makeEl('hostSelect'),
+      connLabel: makeEl('connLabel'),
+      runningList: makeEl('runningList'),
+      launchesList: makeEl('launchesList'),
+      pairScanQrBtn: makeEl('pairScanQrBtn', { hidden: true }),
+      pairManualToggle: makeEl('pairManualToggle', { hidden: true }),
+      pairForm: makeEl('pairForm', { hidden: false }),
+    }
+
+    const u = new URL(href)
+    const docEl = { lang: 'zh-CN', dataset: {}, style: {} }
+    const sandbox = {
+      URL,
+      URLSearchParams,
+      navigator: { language: navLang },
+      localStorage: {
+        getItem: (k) => (Object.prototype.hasOwnProperty.call(ls, k) ? ls[k] : null),
+      },
+      document: {
+        documentElement: docEl,
+        getElementById: (id) => els[id] || null,
+        createElement: (tag) => makeEl(tag),
+      },
+      window: {
+        location: { origin: u.origin, hash: u.hash, search: u.search, href: u.href },
+        matchMedia: () => ({ matches: dark }),
+        Capacitor: isNative ? { isNativePlatform: () => true } : undefined,
+      },
+    }
+    sandbox.globalThis = sandbox
+    vm.runInNewContext(themeScript, sandbox)
+    vm.runInNewContext(prebootScript, sandbox)
+    return { docEl, els }
+  }
+
+  // 1. 原生 App 且已有保存主机：暗色底色防白闪 + 立即展示控制台外壳 + XSS 安全 hostName + 骨架卡
+  const xssName = '<img src=x onerror=alert(1)>'
+  const nativeSaved = runFrame0({
+    isNative: true,
+    dark: true,
+    navLang: 'en-US',
+    ls: {
+      dshx_mobile_theme: 'dark',
+      dshx_mobile_lang: 'en',
+      dshx_mobile_active_host_id: 'h-2',
+      dshx_mobile_hosts_v1: JSON.stringify([
+        { hostId: 'h-1', hostName: 'Old', activeEndpoint: 'http://192.168.1.2:3790' },
+        { hostId: 'h-2', hostName: xssName, activeEndpoint: 'https://box.example.com' },
+      ]),
+    },
+  })
+  assert.equal(nativeSaved.docEl.dataset.themePreset, 'ocean')
+  assert.equal(nativeSaved.docEl.dataset.fontPreset, 'system')
+  assert.equal(nativeSaved.docEl.dataset.fontScale, 'default')
+  assert.equal(nativeSaved.docEl.style.backgroundColor, '#0f1624')
+  assert.equal(nativeSaved.els.metaThemeColor.attrs.content, '#0f1624')
+  assert.equal(nativeSaved.els.consoleShell.hidden, false)
+  assert.equal(nativeSaved.els.pairView.hidden, true)
+  assert.equal(nativeSaved.els.hostSelect.children.length, 1)
+  assert.equal(nativeSaved.els.hostSelect.children[0].textContent, xssName)
+  assert.equal(nativeSaved.els.connLabel.textContent, 'Connecting')
+  assert.equal(nativeSaved.els.runningList.children.length, 2)
+  assert.equal(nativeSaved.els.runningList.children[0].className, 'skeleton-card')
+  assert.equal(nativeSaved.els.launchesList.children.length, 1)
+  assert.equal(nativeSaved.els.launchesList.children[0].className, 'skeleton-card')
+
+  // 2. 原生 App 无保存主机：首帧直接展示配对页 + 扫码按钮可见 + 手动表单折叠
+  const nativeEmpty = runFrame0({ isNative: true, dark: false })
+  assert.equal(nativeEmpty.docEl.style.backgroundColor, '#eef3fd')
+  assert.equal(nativeEmpty.els.metaThemeColor.attrs.content, '#eef3fd')
+  assert.equal(nativeEmpty.els.consoleShell.hidden, true)
+  assert.equal(nativeEmpty.els.pairView.hidden, false)
+  assert.equal(nativeEmpty.els.pairScanQrBtn.hidden, false)
+  assert.equal(nativeEmpty.els.pairManualToggle.hidden, false)
+  assert.equal(nativeEmpty.els.pairManualToggle.attrs['aria-expanded'], 'false')
+  assert.equal(nativeEmpty.els.pairForm.hidden, true)
+
+  // 3. 浏览器/PWA 有匹配当前 origin 的已保存主机且无 URL 配对参数：首帧秒开控制台
+  const webSaved = runFrame0({
+    isNative: false,
+    href: 'https://box.example.com/_dshx/m/',
+    ls: {
+      dshx_mobile_hosts_v1: JSON.stringify([
+        { hostId: 'h-1', hostName: 'Home PC', endpoints: { tunnel: 'https://box.example.com' } },
+      ]),
+    },
+  })
+  assert.equal(webSaved.els.consoleShell.hidden, false)
+  assert.equal(webSaved.els.pairView.hidden, true)
+  assert.equal(webSaved.els.connLabel.textContent, '连接中')
+  assert.equal(webSaved.els.hostSelect.children[0].textContent, 'Home PC')
+
+  // 4. 浏览器/PWA 携带 #pair= 参数：即使存在匹配主机也必须首帧展示配对页
+  const webPairing = runFrame0({
+    isNative: false,
+    href: 'https://box.example.com/_dshx/m/#pair=ONE_TIME_CODE',
+    ls: {
+      dshx_mobile_hosts_v1: JSON.stringify([
+        { hostId: 'h-1', hostName: 'Home PC', endpoints: { tunnel: 'https://box.example.com' } },
+      ]),
+    },
+  })
+  assert.equal(webPairing.els.consoleShell.hidden, true)
+  assert.equal(webPairing.els.pairView.hidden, false)
+  assert.equal(webPairing.els.pairScanQrBtn.hidden, true)
+  assert.equal(webPairing.els.pairForm.hidden, false)
+})
+
+test('mobile/sw.js：/_dshx/m/* 采用 Stale-While-Revalidate，/_dshx/api/* 保持网络优先且绝不拦截上游路径', async () => {
+  const swCode = readFileSync(new URL('../src/public/mobile/sw.js', import.meta.url), 'utf8')
+  const listeners = new Map()
+  const store = new Map() // cacheName -> Map(url -> Response)
+
+  const getCache = (name) => {
+    if (!store.has(name)) store.set(name, new Map())
+    const m = store.get(name)
+    const keyOf = (req) => {
+      const raw = typeof req === 'string' ? req : req.url
+      return raw.startsWith('/') ? `https://box.example.com${raw}` : raw
+    }
+    return {
+      async match(req) {
+        const hit = m.get(keyOf(req))
+        return hit ? hit.clone() : undefined
+      },
+      async put(req, res) {
+        m.set(keyOf(req), res.clone())
+      },
+      async addAll() {},
+    }
+  }
+
+  let releaseBgFetch
+  const bgFetchDeferred = new Promise((resolve) => {
+    releaseBgFetch = resolve
+  })
+  const fetchedUrls = []
+
+  const sandbox = {
+    URL,
+    Request,
+    Response,
+    caches: {
+      async open(name) { return getCache(name) },
+      async match(req) {
+        for (const name of store.keys()) {
+          const hit = await getCache(name).match(req)
+          if (hit) return hit
+        }
+        return undefined
+      },
+      async keys() { return [...store.keys()] },
+      async delete(name) { return store.delete(name) },
+    },
+    fetch: async (req) => {
+      const url = typeof req === 'string' ? req : req.url
+      fetchedUrls.push(url)
+      if (url.endsWith('/_dshx/m/app.js')) {
+        await bgFetchDeferred
+        return new Response('console.log("v2")', { status: 200, headers: { 'Content-Type': 'application/javascript' } })
+      }
+      if (url.endsWith('/_dshx/m/')) {
+        return new Response('<html>v2</html>', { status: 200, headers: { 'Content-Type': 'text/html' } })
+      }
+      if (url.endsWith('/_dshx/api/instances')) {
+        return new Response(JSON.stringify({ ok: true, live: true }), { status: 200 })
+      }
+      return new Response('not found', { status: 404 })
+    },
+    self: {
+      location: { origin: 'https://box.example.com' },
+      addEventListener(type, fn) { listeners.set(type, fn) },
+      skipWaiting: async () => {},
+      clients: { claim: async () => {} },
+    },
+  }
+  sandbox.globalThis = sandbox
+  vm.runInNewContext(swCode, sandbox)
+
+  const onFetch = listeners.get('fetch')
+  assert.equal(typeof onFetch, 'function')
+
+  // 预置旧缓存
+  const shellCache = await sandbox.caches.open('dshx-mobile-shell-v3')
+  await shellCache.put('https://box.example.com/_dshx/m/app.js', new Response('console.log("v1")', { status: 200 }))
+  await shellCache.put('https://box.example.com/_dshx/m/', new Response('<html>v1</html>', { status: 200 }))
+
+  // 1. 静态壳命中缓存时应 0ms 立即返回 v1，并通过 waitUntil 后台静默刷新为 v2
+  let respondPromise = null
+  const waitUntilTasks = []
+  onFetch({
+    request: new Request('https://box.example.com/_dshx/m/app.js', { method: 'GET' }),
+    respondWith(p) { respondPromise = p },
+    waitUntil(p) { waitUntilTasks.push(p) },
+  })
+  assert.ok(respondPromise, '/_dshx/m/app.js 必须由 SW 接管')
+  const immediateRes = await respondPromise
+  assert.equal(await immediateRes.text(), 'console.log("v1")', '应立即返回缓存的 v1，不等待网络响应')
+  assert.equal(waitUntilTasks.length, 1, '后台刷新必须注册到 event.waitUntil')
+
+  releaseBgFetch()
+  await Promise.all(waitUntilTasks)
+  const refreshed = await shellCache.match('https://box.example.com/_dshx/m/app.js')
+  assert.equal(await refreshed.text(), 'console.log("v2")', '后台刷新完成后缓存应更新为 v2')
+
+  // 2. 带 ?pair= 查询参数的壳页导航命中无参缓存，且不得将一次性配对链接写入 CacheStorage
+  let pairResp = null
+  const pairWait = []
+  onFetch({
+    request: new Request('https://box.example.com/_dshx/m/?pair=SECRET_ONE_TIME', { method: 'GET' }),
+    respondWith(p) { pairResp = p },
+    waitUntil(p) { pairWait.push(p) },
+  })
+  const pairNavRes = await pairResp
+  assert.equal(await pairNavRes.text(), '<html>v1</html>')
+  await Promise.all(pairWait)
+  const shellKeys = [...store.get('dshx-mobile-shell-v3').keys()]
+  assert.equal(shellKeys.some((k) => k.includes('SECRET_ONE_TIME')), false, '绝不能将 ?pair= 参数写入静态缓存')
+
+  // 3. /_dshx/api/instances 保持网络优先
+  const apiCache = await sandbox.caches.open('dshx-mobile-api-v1')
+  await apiCache.put('https://box.example.com/_dshx/api/instances', new Response(JSON.stringify({ ok: true, live: false }), { status: 200 }))
+  let apiResp = null
+  onFetch({
+    request: new Request('https://box.example.com/_dshx/api/instances', { method: 'GET' }),
+    respondWith(p) { apiResp = p },
+    waitUntil() {},
+  })
+  const apiData = await (await apiResp).json()
+  assert.equal(apiData.live, true, '/_dshx/api/* 必须保持网络优先')
+
+  // 4. 根路径 / 与 /_dshx/open/* 绝不拦截
+  for (const passthroughUrl of ['https://box.example.com/', 'https://box.example.com/_dshx/open/0.2.1%40dev']) {
+    let intercepted = false
+    onFetch({
+      request: new Request(passthroughUrl, { method: 'GET' }),
+      respondWith() { intercepted = true },
+      waitUntil() {},
+    })
+    assert.equal(intercepted, false, `SW 不得拦截 ${passthroughUrl}`)
+  }
+})
+
+test('mobile/app.js：快照缓存与登出/吊销/移除清理钩子完整落位', () => {
+  const appJs = readFileSync(new URL('../src/public/mobile/app.js', import.meta.url), 'utf8')
+  assert.ok(appJs.includes("snapshot: 'dshx_mobile_snapshot_v1'"))
+  assert.ok(appJs.includes('loadHostSnapshot('))
+  assert.ok(appJs.includes('saveHostSnapshot('))
+  assert.ok(appJs.includes('clearHostSnapshot('))
+  assert.ok(appJs.includes('raceEndpointProbes('))
+  assert.ok(appJs.includes('nextSessionGen('))
+
+  // 校验 handleSessionUnauthorized / revokeDevice / unpairSelf / 移除主机均同步清快照与 API 缓存
+  const unauthBlock = appJs.slice(appJs.indexOf('function handleSessionUnauthorized'), appJs.indexOf('// ===== 主机与多链路并发测速选路'))
+  assert.ok(unauthBlock.includes('clearCurrentHostSnapshot('))
+  assert.ok(unauthBlock.includes('clearMobileApiCache()'))
+
+  const revokeBlock = appJs.slice(appJs.indexOf('async function revokeDevice'), appJs.indexOf('async function unpairSelf'))
+  assert.ok(revokeBlock.includes('clearCurrentHostSnapshot()'))
+  assert.ok(revokeBlock.includes('clearMobileApiCache()'))
+
+  const unpairBlock = appJs.slice(appJs.indexOf('async function unpairSelf'), appJs.indexOf('// ===== 配对视图与提交'))
+  assert.ok(unpairBlock.includes('clearCurrentHostSnapshot()'))
+  assert.ok(unpairBlock.includes('clearMobileApiCache()'))
+  assert.ok(unpairBlock.includes("saveActiveHostId('')"))
+})
+
+test('mobile/routes.js：isGenuineDshxUnauthorized 精准放行网关真实 401 并拦截门户/代理伪 401', () => {
+  // 真实 DSH-X 网关 JSON 401
+  assert.equal(isGenuineDshxUnauthorized({ status: 401, data: { ok: false, error: 'unauthorized' } }), true)
+  assert.equal(isGenuineDshxUnauthorized({ status: 401, data: { ok: false } }), true)
+  assert.equal(isGenuineDshxUnauthorized({ status: 401, data: { error: 'device revoked' } }), true)
+
+  // 酒店 Wi-Fi 认证页 / 反代 HTML / 空响应体 / 第三方服务占用旧端口的伪 401
+  assert.equal(isGenuineDshxUnauthorized({ status: 401, data: null }), false)
+  assert.equal(isGenuineDshxUnauthorized({ status: 401, data: undefined }), false)
+  assert.equal(isGenuineDshxUnauthorized({ status: 401, data: {} }), false)
+  assert.equal(isGenuineDshxUnauthorized({ status: 401, data: [] }), false)
+  assert.equal(isGenuineDshxUnauthorized({ status: 401, data: { error: '   ' } }), false)
+  assert.equal(isGenuineDshxUnauthorized({ status: 401, data: { code: 401, message: 'login required' } }), false)
+
+  // 非 401 状态或异常输入
+  assert.equal(isGenuineDshxUnauthorized({ status: 403, data: { ok: false, error: 'forbidden' } }), false)
+  assert.equal(isGenuineDshxUnauthorized({ status: 500, data: { ok: false, error: 'boom' } }), false)
+  assert.equal(isGenuineDshxUnauthorized({ status: 0, data: { ok: false } }), false)
+  assert.equal(isGenuineDshxUnauthorized(null), false)
+  assert.equal(isGenuineDshxUnauthorized(undefined), false)
+})
+
+test('mobile/routes.js：parseHostsJson 安全规范化、去重并剥离非白名单字段', () => {
+  const raw = JSON.stringify([
+    {
+      hostId: 'host-1',
+      hostName: ' Dev PC ',
+      endpoints: {
+        lan: 'http://192.168.1.10:3790/extra',
+        tunnel: 'https://demo.trycloudflare.com/',
+        custom: 'javascript:alert(1)',
+      },
+      activeEndpoint: 'http://192.168.1.10:3790/',
+      token: 'MUST_STRIP',
+      cookie: 'MUST_STRIP',
+    },
+    {
+      hostId: 'host-1',
+      hostName: 'Duplicate Should Drop',
+      activeEndpoint: 'http://192.168.1.11:3790',
+    },
+    {
+      hostName: 'Fallback Id Host',
+      endpoints: { lan: 'http://10.0.0.8:3790' },
+    },
+    {},
+    null,
+    'bad-item',
+  ])
+
+  const parsed = parseHostsJson(raw)
+  assert.equal(parsed.length, 2)
+  assert.deepEqual(parsed[0], {
+    hostId: 'host-1',
+    hostName: 'Dev PC',
+    endpoints: {
+      lan: 'http://192.168.1.10:3790',
+      tunnel: 'https://demo.trycloudflare.com',
+      custom: '',
+    },
+    activeEndpoint: 'http://192.168.1.10:3790',
+  })
+  assert.equal('token' in parsed[0], false)
+  assert.equal('cookie' in parsed[0], false)
+  assert.equal(parsed[1].hostId, 'http://10.0.0.8:3790')
+  assert.equal(parsed[1].endpoints.lan, 'http://10.0.0.8:3790')
+
+  assert.deepEqual(parseHostsJson(''), [])
+  assert.deepEqual(parseHostsJson('{broken'), [])
+  assert.deepEqual(parseHostsJson('{"not":"array"}'), [])
+  assert.deepEqual(parseHostsJson('[{}]'), [])
+  assert.deepEqual(parseHostsJson(null), [])
+})
+
+test('mobile/routes.js：buildHostFromFallback 按端点类型重建主机并保留全部有效地址', () => {
+  const rebuilt = buildHostFromFallback({
+    hostId: 'host-stable-1',
+    hostName: ' Studio PC ',
+    origins: [
+      'http://192.168.1.20:3790/',
+      'https://studio.tail123.ts.net/path',
+      'https://quick-abc.trycloudflare.com',
+      'http://192.168.1.20:3790',
+      'javascript:alert(1)',
+    ],
+  })
+  assert.deepEqual(rebuilt, {
+    hostId: 'host-stable-1',
+    hostName: 'Studio PC',
+    endpoints: {
+      lan: 'http://192.168.1.20:3790',
+      custom: 'https://studio.tail123.ts.net',
+      tunnel: 'https://quick-abc.trycloudflare.com',
+    },
+    activeEndpoint: 'http://192.168.1.20:3790',
+  })
+
+  // 同时存在自定义固定反代与临时 trycloudflare 隧道时，两条地址都保留且临时隧道归入 tunnel 槽位
+  const dualHttps = buildHostFromFallback({
+    hostId: 'host-2',
+    hostName: 'Dual',
+    origins: ['https://dsh.mydomain.com', 'https://temp-xyz.trycloudflare.com'],
+  })
+  assert.equal(dualHttps.endpoints.tunnel, 'https://temp-xyz.trycloudflare.com')
+  assert.equal(dualHttps.endpoints.custom, 'https://dsh.mydomain.com')
+  assert.equal(dualHttps.activeEndpoint, 'https://dsh.mydomain.com')
+
+  assert.equal(buildHostFromFallback(null), null)
+  assert.equal(buildHostFromFallback({ hostId: '', origins: ['http://192.168.1.1:3790'] }), null)
+  assert.equal(buildHostFromFallback({ hostId: 'h-1', origins: [] }), null)
+  assert.equal(buildHostFromFallback({ hostId: 'h-1', origins: ['ftp://bad.example'] }), null)
+})
+
+test('mobile/routes.js：raceEndpointProbes 在当前局域网端口被其他 DSH-X 主机占用时立即故障转移', async () => {
+  const failoverHits = []
+  const currentOkHits = []
+  await raceEndpointProbes(
+    [
+      { url: 'http://192.168.1.10:3790', type: 'lan', isCurrent: true },
+      { url: 'https://my-host.example.com', type: 'tunnel', isCurrent: false },
+    ],
+    async (c) => {
+      if (c.isCurrent) {
+        return { ...c, status: 'ok', rttMs: 3, data: { ok: true, hostId: 'host-OTHER' } }
+      }
+      await new Promise((r) => setTimeout(r, 10))
+      return { ...c, status: 'ok', rttMs: 40, data: { ok: true, hostId: 'host-MINE' } }
+    },
+    {
+      expectedHostId: 'host-MINE',
+      onCurrentOk: (r) => currentOkHits.push(r.url),
+      onFastFailover: (r) => failoverHits.push(r.url),
+    }
+  )
+  assert.deepEqual(currentOkHits, [])
+  assert.deepEqual(failoverHits, ['https://my-host.example.com'])
+})
+
+test('mobile/app.js：Wave 8 原生状态镜像、冷启动恢复、Token 迁移、真实 401 保护与离线横幅钩子完整落位', () => {
+  const appJs = readFileSync(new URL('../src/public/mobile/app.js', import.meta.url), 'utf8')
+
+  // 1. 原生状态镜像白名单与特性检测（严禁写入 token）
+  const syncBlock = appJs.slice(appJs.indexOf('function syncNativeAppState'), appJs.indexOf('function getActiveOrigin'))
+  assert.ok(syncBlock.includes("typeof native.saveAppState !== 'function'"))
+  for (const field of ['hostsJson', 'activeHostId', 'deviceKey', 'snapshotJson']) {
+    assert.ok(syncBlock.includes(`'${field}'`), `syncNativeAppState 必须镜像 ${field}`)
+  }
+  assert.equal(syncBlock.includes('activeToken'), false, 'syncNativeAppState 绝不能写入 Bearer Token')
+
+  // saveHosts / saveActiveHostId / saveHostSnapshot / clearHostSnapshot 均镜像到原生状态
+  const persistHelpersBlock = appJs.slice(appJs.indexOf('function saveHosts'), appJs.indexOf('function restoreSnapshotJsonToLocal'))
+  assert.ok(persistHelpersBlock.includes('syncNativeAppState({ hostsJson:'))
+  assert.ok(persistHelpersBlock.includes('syncNativeAppState({ activeHostId:'))
+  assert.ok(persistHelpersBlock.includes('syncNativeAppState({ snapshotJson:'))
+
+  // 2. bootstrapNative 支持 hostsJson 与 fallbackHost 双层恢复，且有 hosts 时保持 Frame-0 同步首屏不阻塞
+  const bootNativeBlock = appJs.slice(appJs.indexOf('async function bootstrapNative'), appJs.indexOf('async function bootstrap()'))
+  assert.ok(bootNativeBlock.includes("typeof native.loadAppState === 'function'"))
+  assert.ok(bootNativeBlock.includes('parseHostsJson(saved.hostsJson)'))
+  assert.ok(bootNativeBlock.includes('buildHostFromFallback(saved.fallbackHost)'))
+
+  const activateBlock = appJs.slice(appJs.indexOf('async function activateNativeHost'), appJs.indexOf('async function bootstrapNative'))
+  const activateCode = activateBlock.replace(/\/\/[^\n]*/g, '')
+  const shellRevealIdx = activateCode.indexOf('el.consoleShell.hidden = false')
+  const firstAwaitIdx = activateCode.indexOf('await ')
+  assert.ok(shellRevealIdx > 0 && firstAwaitIdx > shellRevealIdx, 'activateNativeHost 必须在首个 await 之前同步展示 #consoleShell')
+  assert.ok(activateBlock.includes('resolveNativeHostToken(native, host)'))
+  assert.ok(activateBlock.includes('syncNativeStateOnBoot('))
+
+  // 3. Token 兜底查找与 hostId 漂移迁移
+  const tokenBlock = appJs.slice(appJs.indexOf('async function resolveNativeHostToken'), appJs.indexOf('function reconcileActiveHostId'))
+  assert.ok(tokenBlock.includes('native.getHostToken(primaryId)'))
+  assert.ok(tokenBlock.includes('storedTokenHostIds'))
+  assert.ok(tokenBlock.includes('native.setHostToken(primaryId, token)'))
+
+  const reconcileBlock = appJs.slice(appJs.indexOf('function reconcileActiveHostId'), appJs.indexOf('function buildHostCandidateOrigins'))
+  assert.ok(reconcileBlock.includes('saveActiveHostId(nextId)'))
+  assert.ok(reconcileBlock.includes('native.setHostToken(nextId, state.activeToken)'))
+  assert.ok(reconcileBlock.includes('syncNativeAppState('))
+  assert.ok(reconcileBlock.includes('syncNativeNotifications()'))
+
+  // 4. 真实 401 守卫覆盖 apiFetch / connectNativeHostLive / bootstrap，不再使用裸 status === 401 踢出
+  assert.equal(appJs.includes('res.status === 401'), false)
+  assert.equal(appJs.includes('status === 401'), false)
+  const apiFetchBlock = appJs.slice(appJs.indexOf('async function apiFetch'), appJs.indexOf('function clearMobileApiCache'))
+  assert.ok(apiFetchBlock.includes('isGenuineDshxUnauthorized(apiErr)'))
+  const connectBlock = appJs.slice(appJs.indexOf('async function connectNativeHostLive'), appJs.indexOf('async function syncNativeStateOnBoot'))
+  assert.ok(connectBlock.includes('isGenuineDshxUnauthorized(err)'))
+  assert.ok(connectBlock.includes('pendingUnauthorized'))
+  assert.ok(connectBlock.includes('reconcileActiveHostId('))
+  assert.ok(connectBlock.includes('showUnreachableBanner('))
+  assert.ok(connectBlock.includes('clearUnreachableBanner()'))
+
+  // 5. 离线恢复横幅：区分临时隧道文案并提供重试 + 弹层扫码更新
+  const bannerBlock = appJs.slice(appJs.indexOf('function showUnreachableBanner'), appJs.indexOf('function showRouteBanner'))
+  assert.ok(bannerBlock.includes("t('hostUnreachableTitle')"))
+  assert.ok(bannerBlock.includes("t('hostUnreachableEphemeralSub')"))
+  assert.ok(bannerBlock.includes("t('hostUnreachableSub')"))
+  assert.ok(bannerBlock.includes("t('retry')"))
+  assert.ok(bannerBlock.includes("t('rescanUpdate')"))
+  assert.ok(bannerBlock.includes('showPairView({ modal: true })'))
+
+  // 6. 新双语文案存在且可翻译
+  assert.equal(translate('zh', 'hostUnreachableTitle'), '无法连接到电脑端')
+  assert.equal(translate('en', 'hostUnreachableTitle'), 'Cannot reach host')
+  assert.ok(translate('zh', 'hostUnreachableEphemeralSub').includes('trycloudflare.com'))
+  assert.ok(translate('en', 'hostUnreachableEphemeralSub').includes('trycloudflare.com'))
+  assert.equal(translate('zh', 'rescanUpdate'), '扫码更新')
+  assert.equal(translate('en', 'rescanUpdate'), 'Scan to Update')
+})
+
+test('Wave 9：routes.js 自适应 LAN/远端超时与 isTransientNetworkError 瞬时网络错误判定', async () => {
+  assert.equal(PROBE_LAN_TIMEOUT_MS, 1200)
+  assert.equal(PROBE_REMOTE_TIMEOUT_MS, 2500)
+  assert.equal(PROBE_TIMEOUT_MS, 2500)
+
+  // LAN 端点使用快失败超时（1200 / 1800 / 5000）
+  for (const lanOrigin of [
+    'http://192.168.1.10:3790',
+    'http://10.0.0.5:3790',
+    'http://172.16.8.1:3790',
+    'http://127.0.0.1:3790',
+    'http://localhost:3790',
+    'http://dev-box.local:3790',
+  ]) {
+    assert.deepEqual(getEndpointTimeouts(lanOrigin), {
+      probeMs: 1200,
+      connectMs: 1800,
+      readMs: 5000,
+    })
+  }
+
+  // 公网隧道 / Tailscale / 非法空地址使用远端超时（2500 / 4000 / 8500）
+  for (const remoteOrigin of [
+    'https://demo.trycloudflare.com',
+    'https://box.tail123.ts.net',
+    'https://dsh.example.com',
+    '',
+    'not-a-url',
+  ]) {
+    assert.deepEqual(getEndpointTimeouts(remoteOrigin), {
+      probeMs: 2500,
+      connectMs: 4000,
+      readMs: 8500,
+    })
+  }
+
+  // probeSingleEndpoint 未显式传 timeoutMs 时按 LAN=1200ms / 远端=2500ms 自动选择
+  const seenTimeouts = []
+  await probeSingleEndpoint(
+    { url: 'http://192.168.1.20:3790', type: 'lan', isCurrent: false },
+    {
+      nativeBridge: {
+        probeHealth: async (_url, ms) => {
+          seenTimeouts.push(ms)
+          return { ok: true, rttMs: 5, data: { ok: true } }
+        },
+      },
+    }
+  )
+  await probeSingleEndpoint(
+    { url: 'https://dsh.example.com', type: 'tunnel', isCurrent: false },
+    {
+      nativeBridge: {
+        probeHealth: async (_url, ms) => {
+          seenTimeouts.push(ms)
+          return { ok: true, rttMs: 45, data: { ok: true } }
+        },
+      },
+    }
+  )
+  assert.deepEqual(seenTimeouts, [1200, 2500])
+
+  // isTransientNetworkError：网络/超时/中止与网关瞬断状态返回 true
+  assert.equal(isTransientNetworkError(new TypeError('Failed to fetch')), true)
+  assert.equal(isTransientNetworkError({ name: 'AbortError', message: 'aborted' }), true)
+  assert.equal(isTransientNetworkError({ status: 0, message: 'Network error' }), true)
+  for (const status of [502, 503, 504, 520, 522, 524, 530]) {
+    assert.equal(isTransientNetworkError({ status }), true, `HTTP ${status} 应判定为瞬时网关错误`)
+  }
+
+  // 4xx 客户端/鉴权错误、500、200 及空值返回 false
+  for (const status of [200, 400, 401, 403, 404, 422, 429, 500]) {
+    assert.equal(isTransientNetworkError({ status }), false, `HTTP ${status} 不应判定为瞬时网络错误`)
+  }
+  assert.equal(isTransientNetworkError(null), false)
+  assert.equal(isTransientNetworkError(undefined), false)
+})
+
+test('Wave 9：彻底移除系统悬浮窗 UI、保留折叠设备区并落位 CSS 性能与动画减缓规则', () => {
+  const html = readFileSync(new URL('../src/public/mobile/index.html', import.meta.url), 'utf8')
+  const i18nJs = readFileSync(new URL('../src/public/mobile/i18n.js', import.meta.url), 'utf8')
+  const appJs = readFileSync(new URL('../src/public/mobile/app.js', import.meta.url), 'utf8')
+  const css = readFileSync(new URL('../src/public/mobile/style.css', import.meta.url), 'utf8')
+
+  // 1. 悬浮窗 UI、存储键、翻译键与方法均已彻底移除
+  assert.equal(html.includes('nativePillRow'), false)
+  assert.equal(html.includes('nativePillToggle'), false)
+  assert.equal(html.includes('nativePillTitle'), false)
+  assert.equal(i18nJs.includes('nativePill'), false)
+  assert.equal('nativePillTitle' in I18N.zh, false)
+  assert.equal('nativePillTitle' in I18N.en, false)
+  for (const removedToken of [
+    'nativeOverlayPending',
+    'nativePillRow',
+    'nativePillToggle',
+    'FloatingWindow',
+    'getFloatingWindowState',
+    'requestOverlayPermission',
+    'setFloatingWindowEnabled',
+  ]) {
+    assert.equal(appJs.includes(removedToken), false, `app.js 不得再包含已移除符号 ${removedToken}`)
+  }
+
+  // 2. 设置页折叠已配对设备保留完整功能 ID
+  assert.ok(html.includes('id="devicesSection"'))
+  assert.ok(html.includes('class="card list-card disclosure-card"'))
+  assert.ok(html.includes('id="devicesCount"'))
+  assert.ok(html.includes('id="devicesList"'))
+  assert.ok(html.includes('id="connChip"'))
+  assert.ok(html.includes('data-state="probing"'))
+
+  // 3. CSS 性能优化与无障碍动画降级
+  assert.equal(css.includes('blur(20px)'), false, '不应保留高开销 blur(20px)')
+  assert.equal(css.includes('blur(18px)'), false, '不应保留高开销 blur(18px)')
+  assert.ok(css.includes('blur(10px)'))
+  assert.ok(css.includes('contain: layout style'))
+  assert.ok(css.includes('@media (prefers-reduced-motion: reduce)'))
+  assert.ok(css.includes('.conn-chip[data-state="online"]'))
+  assert.ok(css.includes('.conn-chip[data-state="probing"]'))
+  assert.ok(css.includes('.conn-chip[data-state="offline"]'))
+  assert.ok(css.includes('.disclosure-card'))
+})
+
+test('Wave 9：app.js 稳定性自愈、预热、自适应退避轮询、单飞故障转移与 DOM 签名去重钩子完整落位', () => {
+  const appJs = readFileSync(new URL('../src/public/mobile/app.js', import.meta.url), 'utf8')
+
+  // 1. 自适应连接/读取超时与透明 GET 单飞故障转移
+  const apiFetchBlock = appJs.slice(appJs.indexOf('async function apiFetch'), appJs.indexOf('function clearMobileApiCache'))
+  assert.ok(apiFetchBlock.includes('getEndpointTimeouts(targetOrigin)'))
+  assert.ok(apiFetchBlock.includes('connectTimeoutMs: effectiveConnectMs'))
+  assert.ok(apiFetchBlock.includes('readTimeoutMs: effectiveReadMs'))
+  assert.ok(apiFetchBlock.includes('isTransientNetworkError(err)'))
+  assert.ok(apiFetchBlock.includes('failoverNativeOrigin('))
+  assert.ok(apiFetchBlock.includes('skipFailover: true'))
+  assert.ok(appJs.includes('async function failoverNativeOrigin'))
+  assert.ok(appJs.includes('state.failoverPromise'))
+
+  // 2. 原生网络变更推送 + 浏览器 online/offline 250ms 防抖自愈
+  assert.ok(appJs.includes('native.onNetworkChange'))
+  assert.ok(appJs.includes("window.addEventListener('online'"))
+  assert.ok(appJs.includes("window.addEventListener('offline'"))
+  assert.ok(appJs.includes('NETWORK_HEAL_DEBOUNCE_MS = 250'))
+  assert.ok(appJs.includes('function scheduleNetworkHeal'))
+
+  // 3. 自适应 setTimeout 链式轮询、并发防重入、有界指数退避与 45s 局域网静默回切
+  assert.equal(appJs.includes('setInterval('), false, '轮询必须使用 setTimeout 链式调度而非 setInterval')
+  assert.ok(appJs.includes('POLL_BACKOFF_STEPS_MS = [3000, 6000, 12000, 20000]'))
+  assert.ok(appJs.includes('LAN_UPGRADE_POLL_MS = 45000'))
+  assert.ok(appJs.includes('ROUTE_SWITCH_COOLDOWN_MS = 15000'))
+  assert.ok(appJs.includes('state.instancesInFlight'))
+  assert.ok(appJs.includes('state.logsInFlight'))
+  assert.ok(appJs.includes('state.consecutivePollFailures'))
+  assert.ok(appJs.includes('async function maybeProbeLanUpgrade'))
+
+  // 4. WebView 会话 Cookie 预热（带特性检测）
+  assert.ok(appJs.includes("typeof native.prewarmSession !== 'function'"))
+  assert.ok(appJs.includes('native.prewarmSession({ origin: targetOrigin, token: targetToken })'))
+  assert.ok(appJs.includes('prewarmNativeSession('))
+
+  // 5. QR 配对多候选竞速选路（不再串行等待死 LAN）
+  const pairSubmitBlock = appJs.slice(appJs.indexOf('async function submitPairNow'), appJs.indexOf('// ===== 渲染函数'))
+  assert.ok(pairSubmitBlock.includes('raceEndpointProbes('))
+  assert.equal(pairSubmitBlock.includes('Promise.all(candidates.map'), false)
+
+  // 6. DOM 渲染签名去重与语言/主题失效重置
+  for (const sigField of [
+    'lastInstancesRenderSig',
+    'lastHostSelectSig',
+    'lastLogsRenderSig',
+    'lastEndpointsSig',
+  ]) {
+    assert.ok(appJs.includes(sigField), `app.js 必须维护渲染签名 ${sigField}`)
+  }
+  assert.ok(appJs.includes('function invalidateRenderSignatures'))
+})
+
+test('Wave 10：routes.js 外观预设规范化、6 套明暗色板与日志关键词过滤', () => {
+  assert.deepEqual(THEME_PRESETS, ['ocean', 'graphite', 'sakura', 'forest', 'amber', 'violet'])
+  assert.deepEqual(FONT_PRESETS, ['system', 'editorial', 'rounded', 'mono'])
+  assert.deepEqual(FONT_SCALES, ['compact', 'default', 'comfortable'])
+
+  assert.equal(normalizeThemeMode('DARK'), 'dark')
+  assert.equal(normalizeThemeMode('light'), 'light')
+  assert.equal(normalizeThemeMode('invalid'), 'auto')
+
+  for (const preset of THEME_PRESETS) {
+    assert.equal(normalizeThemePreset(` ${preset.toUpperCase()} `), preset)
+    const light = getThemeColors(preset, false)
+    const dark = getThemeColors(preset, true)
+    assert.match(light.bg, /^#[0-9a-f]{6}$/i)
+    assert.match(light.barBg, /^#[0-9a-f]{6}$/i)
+    assert.match(light.accent, /^#[0-9a-f]{6}$/i)
+    assert.match(dark.bg, /^#[0-9a-f]{6}$/i)
+    assert.match(dark.barBg, /^#[0-9a-f]{6}$/i)
+    assert.match(dark.accent, /^#[0-9a-f]{6}$/i)
+    assert.notEqual(light.bg, dark.bg)
+  }
+  assert.equal(normalizeThemePreset('neon-bad'), 'ocean')
+  assert.equal(normalizeFontPreset('EDITORIAL'), 'editorial')
+  assert.equal(normalizeFontPreset('comic-sans'), 'system')
+  assert.equal(normalizeFontScale('comfortable'), 'comfortable')
+  assert.equal(normalizeFontScale('huge'), 'default')
+
+  // 与桌面端 theme.css 色值严格 1:1 对齐
+  assert.equal(THEME_PALETTES.ocean.light.bg, '#eef3fd')
+  assert.equal(THEME_PALETTES.ocean.dark.bg, '#0f1624')
+  assert.equal(THEME_PALETTES.sakura.light.accent, '#c9466d')
+  assert.equal(THEME_PALETTES.sakura.dark.accent, '#f07fa1')
+  assert.equal(THEME_PALETTES.forest.light.accent, '#1d7f57')
+  assert.equal(THEME_PALETTES.forest.dark.accent, '#4ad295')
+  assert.equal(THEME_PALETTES.amber.light.accent, '#a65a0e')
+  assert.equal(THEME_PALETTES.violet.dark.accent, '#a78bfa')
+
+  assert.deepEqual(
+    parseAppearanceJson(JSON.stringify({ theme: 'dark', themePreset: 'sakura', fontPreset: 'mono', fontScale: 'compact' })),
+    { theme: 'dark', themePreset: 'sakura', fontPreset: 'mono', fontScale: 'compact' }
+  )
+  assert.deepEqual(
+    parseAppearanceJson(JSON.stringify({ themePreset: 'bad', fontPreset: 'rounded' })),
+    { themePreset: 'ocean', fontPreset: 'rounded' }
+  )
+  assert.equal(parseAppearanceJson('{broken'), null)
+  assert.equal(parseAppearanceJson('[]'), null)
+
+  const sampleLogs = ['[INFO] Server ready on 3790', '[WARN] Retry tunnel', '[ERROR] Timeout on LAN']
+  assert.deepEqual(filterLogLines(sampleLogs, ''), sampleLogs)
+  assert.deepEqual(filterLogLines(sampleLogs, '   '), sampleLogs)
+  assert.deepEqual(filterLogLines(sampleLogs, 'tunnel'), ['[WARN] Retry tunnel'])
+  assert.deepEqual(filterLogLines(sampleLogs, 'LAN'), ['[ERROR] Timeout on LAN'])
+  assert.deepEqual(filterLogLines(sampleLogs, 'missing'), [])
+})
+
+test('Wave 10：index.html Frame-0 首帧完整水合 6 套色彩主题 × 明暗底色 + 4 套字体 + 3 档密度', () => {
+  const html = readFileSync(new URL('../src/public/mobile/index.html', import.meta.url), 'utf8')
+  const inlineScripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1])
+  const [themeScript] = inlineScripts
+  assert.equal(themeScript.includes('innerHTML'), false)
+  assert.equal(themeScript.includes('/_dshx/m/'), false)
+
+  const runHead = (ls = {}, systemDark = false) => {
+    const docEl = { dataset: {}, style: {} }
+    const metaAttrs = {}
+    const sandbox = {
+      localStorage: {
+        getItem: (k) => (Object.prototype.hasOwnProperty.call(ls, k) ? ls[k] : null),
+      },
+      document: {
+        documentElement: docEl,
+        getElementById: (id) =>
+          id === 'metaThemeColor' ? { setAttribute: (k, v) => { metaAttrs[k] = String(v) } } : null,
+      },
+      window: {
+        matchMedia: () => ({ matches: systemDark }),
+      },
+    }
+    sandbox.globalThis = sandbox
+    vm.runInNewContext(themeScript, sandbox)
+    return { docEl, metaContent: metaAttrs.content }
+  }
+
+  for (const preset of THEME_PRESETS) {
+    const lightRun = runHead({
+      dshx_mobile_theme: 'light',
+      dshx_mobile_theme_preset: preset,
+      dshx_mobile_font_preset: 'editorial',
+      dshx_mobile_font_scale: 'comfortable',
+    })
+    assert.equal(lightRun.docEl.dataset.colorScheme, 'light')
+    assert.equal(lightRun.docEl.dataset.themePreset, preset)
+    assert.equal(lightRun.docEl.dataset.fontPreset, 'editorial')
+    assert.equal(lightRun.docEl.dataset.fontScale, 'comfortable')
+    assert.equal(lightRun.docEl.style.backgroundColor, THEME_PALETTES[preset].light.bg)
+    assert.equal(lightRun.metaContent, THEME_PALETTES[preset].light.bg)
+
+    const darkRun = runHead({
+      dshx_mobile_theme: 'dark',
+      dshx_mobile_theme_preset: preset,
+      dshx_mobile_font_preset: 'mono',
+      dshx_mobile_font_scale: 'compact',
+    })
+    assert.equal(darkRun.docEl.dataset.colorScheme, 'dark')
+    assert.equal(darkRun.docEl.dataset.themePreset, preset)
+    assert.equal(darkRun.docEl.dataset.fontPreset, 'mono')
+    assert.equal(darkRun.docEl.dataset.fontScale, 'compact')
+    assert.equal(darkRun.docEl.style.backgroundColor, THEME_PALETTES[preset].dark.bg)
+    assert.equal(darkRun.metaContent, THEME_PALETTES[preset].dark.bg)
+  }
+
+  // 非法本地值安全回退默认预设
+  const dirty = runHead({
+    dshx_mobile_theme: 'bogus',
+    dshx_mobile_theme_preset: 'rainbow',
+    dshx_mobile_font_preset: 'papyrus',
+    dshx_mobile_font_scale: 'giant',
+  }, true)
+  assert.equal(dirty.docEl.dataset.theme, 'auto')
+  assert.equal(dirty.docEl.dataset.colorScheme, 'dark')
+  assert.equal(dirty.docEl.dataset.themePreset, 'ocean')
+  assert.equal(dirty.docEl.dataset.fontPreset, 'system')
+  assert.equal(dirty.docEl.dataset.fontScale, 'default')
+  assert.equal(dirty.docEl.style.backgroundColor, THEME_PALETTES.ocean.dark.bg)
+})
+
+test('Wave 10：style.css 完整移植 6 主题 × 明暗色板、4 套字体、3 档字号密度与 4-Tab 布局', () => {
+  const css = readFileSync(new URL('../src/public/mobile/style.css', import.meta.url), 'utf8')
+  const desktopTheme = readFileSync(new URL('../src/public/theme.css', import.meta.url), 'utf8')
+
+  for (const preset of THEME_PRESETS) {
+    assert.ok(css.includes(`html[data-theme-preset="${preset}"]`), `style.css 必须包含浅色 ${preset}`)
+    assert.ok(css.includes(`html[data-color-scheme="dark"][data-theme-preset="${preset}"]`), `style.css 必须包含深色 ${preset}`)
+    assert.ok(css.includes(THEME_PALETTES[preset].light.bg), `style.css 浅色 ${preset} 必须含精确 --bg`)
+    assert.ok(css.includes(THEME_PALETTES[preset].dark.bg), `style.css 深色 ${preset} 必须含精确 --bg`)
+    assert.ok(css.includes(THEME_PALETTES[preset].light.accent), `style.css 浅色 ${preset} 必须含精确 --accent`)
+    assert.ok(css.includes(THEME_PALETTES[preset].dark.accent), `style.css 深色 ${preset} 必须含精确 --accent`)
+    assert.ok(desktopTheme.includes(THEME_PALETTES[preset].light.bg))
+    assert.ok(desktopTheme.includes(THEME_PALETTES[preset].dark.bg))
+  }
+
+  for (const font of FONT_PRESETS) {
+    assert.ok(css.includes(`html[data-font-preset="${font}"]`), `style.css 必须包含字体预设 ${font}`)
+  }
+  assert.ok(css.includes('html[data-font-scale="compact"] { --font-scale: 0.93; }'))
+  assert.ok(css.includes('html[data-font-scale="default"] { --font-scale: 1; }'))
+  assert.ok(css.includes('html[data-font-scale="comfortable"] { --font-scale: 1.07; }'))
+  assert.ok(css.includes('calc(14.5px * var(--font-scale, 1))'))
+  assert.ok(css.includes('var(--font-sans)'))
+  assert.ok(css.includes('var(--font-ui-control)'))
+  assert.ok(css.includes('var(--font-mono)'))
+  assert.ok(css.includes('grid-template-columns: repeat(4, 1fr)'))
+  assert.ok(css.includes('.theme-swatch-grid'))
+})
+
+test('Wave 10：4-Tab 导航、管理 5 子视图、404 兼容回退、日志搜索与自定义弹窗完整接线且零 XSS/window.prompt', () => {
+  const html = readFileSync(new URL('../src/public/mobile/index.html', import.meta.url), 'utf8')
+  const appJs = readFileSync(new URL('../src/public/mobile/app.js', import.meta.url), 'utf8')
+
+  // 1. 4-Tab 导航与管理子视图 DOM
+  for (const id of [
+    'tab-instances',
+    'tab-manage',
+    'tab-logs',
+    'tab-settings',
+    'panel-instances',
+    'panel-manage',
+    'panel-logs',
+    'panel-settings',
+    'manageSubNav',
+    'manageProfileSelect',
+    'manageContent',
+    'addLaunchBtn',
+    'launchDialog',
+    'inputDialog',
+    'logSearchInput',
+    'themePresetGrid',
+    'syncDesktopThemeBtn',
+  ]) {
+    assert.ok(html.includes(`id="${id}"`), `index.html 必须包含 #${id}`)
+  }
+  for (const sub of ['versions', 'plugins', 'mcp', 'skills', 'sync']) {
+    assert.ok(html.includes(`data-manage-tab="${sub}"`), `管理子导航必须包含 ${sub}`)
+  }
+  for (const preset of THEME_PRESETS) {
+    assert.ok(html.includes(`data-theme-preset="${preset}"`), `色板网格必须包含 ${preset}`)
+  }
+
+  // 2. 严禁 innerHTML 与 window.prompt
+  assert.equal(appJs.includes('innerHTML'), false, 'app.js 严禁使用 innerHTML')
+  assert.equal(appJs.includes('window.prompt'), false, 'app.js 严禁使用 window.prompt')
+
+  // 3. 外观持久化与原生桥接透传
+  for (const token of [
+    "themePreset: 'dshx_mobile_theme_preset'",
+    "fontPreset: 'dshx_mobile_font_preset'",
+    "fontScale: 'dshx_mobile_font_scale'",
+    "appearanceCustomized: 'dshx_mobile_appearance_customized'",
+    'appearanceJson',
+    'maybeAdoptDesktopAppearance(',
+    'themePreset: state.themePreset',
+    'bgColor: colors.bg',
+    'barBgColor: colors.barBg',
+    'accentColor: colors.accent',
+  ]) {
+    assert.ok(appJs.includes(token), `app.js 必须包含外观同步/桥接项 ${token}`)
+  }
+
+  // 4. 全部 Wave 10 远端控制面 API 与 404 优雅降级
+  for (const apiPath of [
+    '/_dshx/api/instances/restart',
+    '/_dshx/api/launches',
+    '/_dshx/api/devices/',
+    '/_dshx/api/versions',
+    '/_dshx/api/versions/install',
+    '/_dshx/api/versions/uninstall',
+    '/_dshx/api/plugins',
+    '/_dshx/api/plugins/toggle',
+    '/_dshx/api/plugins/update',
+    '/_dshx/api/mcp',
+    '/_dshx/api/mcp/toggle',
+    '/_dshx/api/mcp/probe',
+    '/_dshx/api/skills',
+    '/_dshx/api/skills/toggle',
+    '/_dshx/api/skills/local',
+    '/_dshx/api/sync',
+    '/_dshx/api/sync/run',
+    '/_dshx/api/sync/stop',
+  ]) {
+    assert.ok(appJs.includes(apiPath), `app.js 必须接线端点 ${apiPath}`)
+  }
+
+  assert.ok(appJs.includes("value: '__launcher__'"))
+  assert.ok(appJs.includes('filterLogLines('))
+  assert.ok(appJs.includes('state.manage.legacyUnsupported = true'))
+  assert.ok(appJs.includes("t('manageUpgradeHint')"))
+  assert.equal(
+    translate('zh', 'manageUpgradeHint'),
+    '电脑端 DSH-X 版本较旧，升级后即可在手机管理版本、插件、MCP、技能与云同步'
+  )
 })
