@@ -700,6 +700,14 @@ export function startRemoteGateway(options = {}) {
   const trackedInAll = new WeakSet()
   /** 记录已被吊销过的设备当前代数，防止在途异步 WS 握手在吊销后继续建连。 */
   const deviceRevokeGeneration = new Map()
+  /** 上游回环 dsh 专用 HTTP/1.1 Keep-Alive 连接池，避免每次代理与认证桥接重复 TCP 握手。 */
+  const upstreamAgent = new http.Agent({
+    keepAlive: true,
+    keepAliveMsecs: 30_000,
+    maxSockets: 64,
+    maxFreeSockets: 16,
+    noDelay: true,
+  })
 
   const cacheKeyOf = (deviceId, instanceKey) => `${deviceId}\0${instanceKey}`
   const getInstanceGen = (instanceKey) => instanceGenerations.get(instanceKey) || 0
@@ -852,33 +860,57 @@ export function startRemoteGateway(options = {}) {
     const startDeviceGen = deviceRevokeGeneration.get(deviceId) || 0
 
     const task = new Promise((resolve, reject) => {
-      const req = http.request({
-        host: upstreamHost,
-        port: upstreamPort,
-        method: 'GET',
-        path: `/?token=${encodeURIComponent(launchToken)}`,
-        headers: {
-          host: `${upstreamHost}:${upstreamPort}`,
-          'accept-encoding': 'identity',
-        },
-        timeout: BRIDGE_TIMEOUT_MS,
-      }, (res) => {
-        res.resume()
-        // 实例已重启或设备已吊销时丢弃过期的桥接结果
-        if (getInstanceGen(instanceKey) !== startInstanceGen || (deviceRevokeGeneration.get(deviceId) || 0) !== startDeviceGen) {
-          resolve({ bridged: false, stale: true })
-          return
-        }
-        const bucket = ensureCookieBucket(deviceId, instanceKey)
-        if (force) bucket.clear()
-        const { captured } = processUpstreamSetCookies(res.headers['set-cookie'], bucket)
-        resolve({ bridged: captured > 0, statusCode: res.statusCode })
-      })
-      req.on('timeout', () => {
-        req.destroy(new Error('上游 dsh 认证桥接超时'))
-      })
-      req.on('error', reject)
-      req.end()
+      const sendBridge = (attempt) => {
+        let responded = false
+        const req = http.request({
+          host: upstreamHost,
+          port: upstreamPort,
+          method: 'GET',
+          path: `/?token=${encodeURIComponent(launchToken)}`,
+          agent: upstreamAgent,
+          headers: {
+            host: `${upstreamHost}:${upstreamPort}`,
+            'accept-encoding': 'identity',
+          },
+          timeout: BRIDGE_TIMEOUT_MS,
+        }, (res) => {
+          responded = true
+          res.resume()
+          let settled = false
+          const finish = () => {
+            if (settled) return
+            settled = true
+            // 实例已重启或设备已吊销时丢弃过期的桥接结果
+            if (getInstanceGen(instanceKey) !== startInstanceGen || (deviceRevokeGeneration.get(deviceId) || 0) !== startDeviceGen) {
+              resolve({ bridged: false, stale: true })
+              return
+            }
+            const bucket = ensureCookieBucket(deviceId, instanceKey)
+            if (force) bucket.clear()
+            const { captured } = processUpstreamSetCookies(res.headers['set-cookie'], bucket)
+            resolve({ bridged: captured > 0, statusCode: res.statusCode })
+          }
+          res.once('end', finish)
+          res.once('close', finish)
+          res.once('error', (error) => {
+            if (settled) return
+            settled = true
+            reject(error)
+          })
+        })
+        req.on('timeout', () => {
+          req.destroy(new Error('上游 dsh 认证桥接超时'))
+        })
+        req.on('error', (error) => {
+          if (!responded && req.reusedSocket && attempt === 0) {
+            sendBridge(1)
+            return
+          }
+          reject(error)
+        })
+        req.end()
+      }
+      sendBridge(0)
     }).finally(() => {
       if (bridgingInFlight.get(key) === task) bridgingInFlight.delete(key)
     })
@@ -999,16 +1031,28 @@ export function startRemoteGateway(options = {}) {
         stripAuthorization: authSource === 'bearer',
         forceIdentityEncoding: wantPillCheck,
       })
+      // 剥离客户端逐跳连接头，避免下游 Connection: close 阻断网关到回环 dsh 的 Keep-Alive 连接复用
+      delete headers.connection
+      delete headers['keep-alive']
 
-      const upstreamReq = http.request({
+      let responseReceived = false
+      let upstreamReq = null
+      const onResClose = () => {
+        if (!res.writableEnded) upstreamReq?.destroy()
+      }
+
+      upstreamReq = http.request({
         host: upstreamHost,
         port: upstreamPort,
         method: req.method,
         path: req.url,
+        agent: upstreamAgent,
         headers,
       }, (upstreamRes) => {
+        responseReceived = true
         // 上游返回 401 且手头有 launchToken（例如 dsh 刚重启换了签名密钥）：重跑一次桥接并透明重试 GET/HEAD
         if (upstreamRes.statusCode === HTTP_UNAUTHORIZED && attempt === 0 && canAutoRetry) {
+          res.off('close', onResClose)
           upstreamRes.resume()
           bridgeUpstreamAuth(auth.deviceId, instanceKey, instance, { force: true })
             .then(() => {
@@ -1027,6 +1071,8 @@ export function startRemoteGateway(options = {}) {
         }
 
         const outHeaders = { ...upstreamRes.headers }
+        delete outHeaders.connection
+        delete outHeaders['keep-alive']
         // 截留上游 dsh-auth-* Cookie 存进内存表，绝不发给手机浏览器
         if (outHeaders['set-cookie'] !== undefined) {
           const targetBucket = getInstanceGen(instanceKey) === startInstanceGen
@@ -1343,14 +1389,25 @@ export function startRemoteGateway(options = {}) {
       })
 
       upstreamReq.on('error', (error) => {
+        res.off('close', onResClose)
+        // 回环 Keep-Alive 池复用陈旧空闲连接偶发断连时，对幂等 GET/HEAD 透明重建一次连接
+        if (
+          !responseReceived
+          && upstreamReq.reusedSocket
+          && attempt === 0
+          && (req.method === 'GET' || req.method === 'HEAD')
+          && !res.headersSent
+          && !res.destroyed
+        ) {
+          sendUpstream(1)
+          return
+        }
         onError(error.message)
         if (res.headersSent) res.destroy()
         else res.writeHead(HTTP_BAD_GATEWAY).end()
       })
 
-      res.on('close', () => {
-        if (!res.writableEnded) upstreamReq.destroy()
-      })
+      res.on('close', onResClose)
 
       if (attempt === 0 && req.method !== 'GET' && req.method !== 'HEAD') {
         req.pipe(upstreamReq)
@@ -1723,6 +1780,7 @@ export function startRemoteGateway(options = {}) {
   const close = () => new Promise((resolve) => {
     upstreamCookies.clear()
     bridgingInFlight.clear()
+    upstreamAgent.destroy()
     server.close(() => resolve())
     server.closeAllConnections()
     for (const socket of [...allSockets]) socket.destroy()

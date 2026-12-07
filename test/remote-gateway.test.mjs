@@ -27,7 +27,9 @@ import {
 async function fakeDsh(name, initialToken) {
   let launchToken = initialToken
   let authSecret = `secret-${name}-1`
+  let connectionCount = 0
   const seen = []
+  const sockets = new Set()
   const upgraded = new Set()
 
   const server = http.createServer((req, res) => {
@@ -130,6 +132,12 @@ async function fakeDsh(name, initialToken) {
     })
   })
 
+  server.on('connection', (socket) => {
+    connectionCount++
+    sockets.add(socket)
+    socket.once('close', () => sockets.delete(socket))
+  })
+
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
   const port = server.address().port
 
@@ -137,6 +145,8 @@ async function fakeDsh(name, initialToken) {
     name,
     port,
     seen,
+    sockets,
+    get connectionCount() { return connectionCount },
     get url() { return `http://127.0.0.1:${port}/?token=${launchToken}` },
     get launchToken() { return launchToken },
     rotateAuth(newToken, newSecret) {
@@ -845,5 +855,104 @@ test('HTTP Keep-Alive / headersTimeout / requestTimeout 配置、TCP_NODELAY、�
   } finally {
     agent.destroy()
     if (!closed) await gw.close()
+  }
+})
+
+test('上游回环 Keep-Alive 连接池：桥接与顺序代理复用单条 TCP、忽略下游 Connection: close 且 close() 立即释放', async () => {
+  const dsh = await fakeDsh('pool', 'tok-pool')
+  const gw = await startRemoteGateway({
+    host: '127.0.0.1',
+    port: 0,
+    authenticateRequest: () => ({ deviceId: 'dev_pool', source: 'cookie' }),
+    resolveInstance: () => ({ key: 'pool', port: dsh.port, url: dsh.url }),
+    listRunningInstances: () => [{ key: 'pool', port: dsh.port, url: dsh.url }],
+  })
+
+  let gwClosed = false
+  try {
+    // 连续 3 次请求均显式携带 Connection: close + Keep-Alive，首次还会先触发 bridgeUpstreamAuth
+    for (let i = 0; i < 3; i++) {
+      const res = await httpCall(gw.port, {
+        path: '/api/ping',
+        headers: {
+          connection: 'close',
+          'keep-alive': 'timeout=1',
+        },
+      })
+      assert.equal(res.status, 200)
+      assert.deepEqual(JSON.parse(res.body), { instance: 'pool', port: dsh.port })
+      assert.equal(res.headers.connection, 'close', '响应侧不得将上游 keep-alive 覆盖回请求 Connection: close 的下游客户端')
+    }
+
+    assert.equal(dsh.seen.length, 4, '应包含 1 次认证桥接 + 3 次 /api/ping')
+    assert.equal(dsh.connectionCount, 1, '桥接与 3 次顺序代理请求应复用同一条上游回环 TCP 连接')
+    assert.equal(dsh.sockets.size, 1, '请求结束后上游回环 Keep-Alive socket 应保持空闲可复用')
+    for (const entry of dsh.seen) {
+      assert.notEqual(entry.headers.connection, 'close', '客户端 Connection: close 不得透传给上游连接池')
+      assert.equal(entry.headers['keep-alive'], undefined, '客户端 Keep-Alive 逐跳头不得透传给上游')
+    }
+
+    // 存在空闲上游 Keep-Alive 连接时，gw.close() 必须通过 upstreamAgent.destroy() 即时关闭并退出
+    const [idleUpstreamSocket] = [...dsh.sockets]
+    assert.ok(idleUpstreamSocket, '应持有 1 条空闲上游 socket')
+    const upstreamClosed = waitSocketClose(idleUpstreamSocket, 1500)
+    const closeStart = Date.now()
+    await gw.close()
+    gwClosed = true
+    const closeElapsedMs = Date.now() - closeStart
+    assert.ok(closeElapsedMs < 1500, `gw.close() 不得因空闲上游 Keep-Alive 连接挂起（耗时 ${closeElapsedMs}ms）`)
+    assert.equal(await upstreamClosed, true, 'gw.close() 必须立即关闭空闲上游回环 socket')
+  } finally {
+    if (!gwClosed) await gw.close()
+    await dsh.close()
+  }
+})
+
+test('上游 Keep-Alive 池复用陈旧连接断连时：GET 透明重试恢复，POST 不重放', async () => {
+  let upstreamConnections = 0
+  let requestSeq = 0
+  const upstream = http.createServer((req, res) => {
+    requestSeq++
+    // 第 2 次 GET 与 POST 落在复用 socket 上时直接断连，模拟陈旧空闲连接被上游关闭
+    if (requestSeq === 2 || (req.method === 'POST' && req.url === '/api/action')) {
+      req.socket.destroy()
+      return
+    }
+    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ seq: requestSeq }))
+  })
+  upstream.on('connection', () => { upstreamConnections++ })
+  await new Promise((resolve) => upstream.listen(0, '127.0.0.1', resolve))
+  const upPort = upstream.address().port
+
+  const gw = await startRemoteGateway({
+    host: '127.0.0.1',
+    port: 0,
+    authenticateRequest: () => ({ deviceId: 'dev_stale', source: 'bearer' }),
+    resolveInstance: () => ({ key: 'stale', port: upPort }),
+    listRunningInstances: () => [{ key: 'stale', port: upPort }],
+  })
+
+  try {
+    const first = await httpCall(gw.port, { path: '/api/ping' })
+    assert.equal(first.status, 200)
+    assert.deepEqual(JSON.parse(first.body), { seq: 1 })
+    assert.equal(upstreamConnections, 1)
+
+    // 第 2 次 GET 复用连接触发上游静默断连 -> 网关透明重建第 2 条连接并重试成功
+    const recovered = await httpCall(gw.port, { path: '/api/ping' })
+    assert.equal(recovered.status, 200)
+    assert.deepEqual(JSON.parse(recovered.body), { seq: 3 })
+    assert.equal(upstreamConnections, 2)
+
+    // 非幂等 POST 落在复用连接断连时不得重试，直接返回 502 且不再建第 3 条连接
+    const postRes = await httpCall(gw.port, { method: 'POST', path: '/api/action', body: 'payload' })
+    assert.equal(postRes.status, 502)
+    assert.equal(upstreamConnections, 2)
+  } finally {
+    await gw.close()
+    await new Promise((resolve) => {
+      upstream.close(() => resolve())
+      upstream.closeAllConnections()
+    })
   }
 })

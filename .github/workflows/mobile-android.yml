@@ -153,6 +153,19 @@ jobs:
             echo "::error::APK 缺少 android.permission.POST_NOTIFICATIONS 权限声明。"
             exit 1
           fi
+          if ! grep -Fq "android.permission.ACCESS_NETWORK_STATE" <<< "$badging"; then
+            echo "::error::APK 缺少 android.permission.ACCESS_NETWORK_STATE 权限声明。"
+            exit 1
+          fi
+          if grep -Fq "android.permission.SYSTEM_ALERT_WINDOW" <<< "$badging"; then
+            echo "::error::APK 不得声明 android.permission.SYSTEM_ALERT_WINDOW 权限。"
+            exit 1
+          fi
+          manifest_xml="$("$aapt2" dump xmltree "$apk" --file AndroidManifest.xml)"
+          if ! grep -Eq 'android:allowBackup\([^)]*\)=(\(type 0x12\)0x0|false)($|[^0-9A-Za-z_])' <<< "$manifest_xml"; then
+            echo "::error::APK 的 AndroidManifest.xml 缺少 android:allowBackup=\"false\" 配置。"
+            exit 1
+          fi
 
           "$zipalign" -c -P 16 4 "$apk"
           certs="$("$apksigner" verify --min-sdk-version 24 --verbose --print-certs "$apk")"
