@@ -1575,22 +1575,27 @@ test('Wave 12 sync-web.mjs 词法压缩器：CSS/JS 边界语法安全、体积�
     rmSync(tmpJsDir, { recursive: true, force: true })
   }
 
-  // 3. 校验真实同步产物 mobile/www/*.js 全部通过 node --check、导入完整，且较源文件有显著压缩
-  const wwwDir = join(MOBILE_DIR, 'www')
+  // 3. 校验真实 syncWeb() 产物 *.js 全部通过 node --check、导入完整，且较源文件有显著压缩（不依赖预先存在的 mobile/www）
+  const wwwDir = mkdtempSync(join(tmpdir(), 'dshx-mobile-minify-www-'))
   const srcMobileDir = join(REPO_ROOT, 'src', 'public', 'mobile')
-  assert.doesNotThrow(() => verifyBundledEsmImports(wwwDir))
+  try {
+    syncWeb({ outDir: wwwDir })
+    assert.doesNotThrow(() => verifyBundledEsmImports(wwwDir))
 
-  const jsFiles = readdirSync(wwwDir).filter((name) => name.endsWith('.js'))
-  assert.ok(jsFiles.length >= 6, 'mobile/www 应包含全部 6 个同步后的 JS 文件')
-  for (const name of jsFiles) {
-    execFileSync(process.execPath, ['--check', join(wwwDir, name)], { stdio: 'pipe' })
-  }
+    const jsFiles = readdirSync(wwwDir).filter((name) => name.endsWith('.js'))
+    assert.ok(jsFiles.length >= 6, 'syncWeb 产物应包含全部 6 个同步后的 JS 文件')
+    for (const name of jsFiles) {
+      execFileSync(process.execPath, ['--check', join(wwwDir, name)], { stdio: 'pipe' })
+    }
 
-  let srcTotal = 0
-  let wwwTotal = 0
-  for (const name of ['style.css', 'app.js', 'i18n.js', 'routes.js', 'pwa-guide.js', 'manage.js']) {
-    srcTotal += readFileSync(join(srcMobileDir, name), 'utf8').length
-    wwwTotal += readFileSync(join(wwwDir, name), 'utf8').length
+    let srcTotal = 0
+    let wwwTotal = 0
+    for (const name of ['style.css', 'app.js', 'i18n.js', 'routes.js', 'pwa-guide.js', 'manage.js']) {
+      srcTotal += readFileSync(join(srcMobileDir, name), 'utf8').length
+      wwwTotal += readFileSync(join(wwwDir, name), 'utf8').length
+    }
+    assert.ok(wwwTotal < srcTotal * 0.9, `syncWeb 压缩后应至少缩减 10%（实际 ${wwwTotal}/${srcTotal}）`)
+  } finally {
+    rmSync(wwwDir, { recursive: true, force: true })
   }
-  assert.ok(wwwTotal < srcTotal * 0.9, `mobile/www 压缩后应至少缩减 10%（实际 ${wwwTotal}/${srcTotal}）`)
 })
