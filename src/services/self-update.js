@@ -702,6 +702,11 @@ export function createSelfUpdateService(deps = {}) {
         stdio: 'ignore',
         windowsHide: true,
       })
+      // 助手没起来（runtime node 不存在等）时不能退出启动器，也不能让 error 事件无人接而 uncaughtException
+      await new Promise((resolveSpawn, rejectSpawn) => {
+        child.once('error', rejectSpawn)
+        child.once('spawn', resolveSpawn)
+      })
       child.unref()
       pushLog(`核心更新：替换助手已启动（${stagedApp.version}），启动器即将退出`)
       setTimeout(() => shutdown().finally(() => getHost().exit(0)), 200)
