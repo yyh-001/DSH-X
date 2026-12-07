@@ -1,9 +1,10 @@
-import { mkdir, copyFile, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, copyFile, readFile, rm, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const output = path.resolve(root, 'release/wallpaper/DSH-X');
+await rm(path.join(output, 'assets/mascot'), { recursive: true, force: true });
 await mkdir(path.join(output, 'assets/mascot'), { recursive: true });
 
 for (const name of ['index.html', 'terminal.css', 'wallpaper.js', 'ambient.js', 'spectrum.js', 'intro.js', 'project.json', 'preview.jpg']) {
@@ -13,10 +14,10 @@ for (const name of ['mascot.css', 'background-character.png']) {
   await copyFile(path.join(root, 'src/public', name), path.join(output, 'assets', name));
 }
 
-// 5 款矢量 SVG 看板娘全收录：经典大肥鱼使用双耳完整版，与其余 4 款矢量立绘风格与姿态完全统一，任意分辨率无损锐利。
-await copyFile(path.join(root, 'docs/mascot/style-classic.svg'), path.join(output, 'assets/mascot/style-classic.svg'));
+// 5 款高清去边透明 WebP 看板娘全收录：经典大肥鱼使用双耳完整版，与其余 4 款立绘风格与姿态完全统一，高分屏细腻平滑。
+await copyFile(path.join(root, 'docs/mascot/style-classic.webp'), path.join(output, 'assets/mascot/style-classic.webp'));
 for (const style of ['whale', 'sakura-cat', 'kitsune', 'cyber-fish']) {
-  const name = `style-${style}.svg`;
+  const name = `style-${style}.webp`;
   await copyFile(path.join(root, 'src/public/mascot', name), path.join(output, 'assets/mascot', name));
 }
 
@@ -62,8 +63,8 @@ adaptWater(
       gl_FragColor=vec4(mix(color,darkWater,clamp(night,0.,1.)),1.);`
 );
 adaptWater(
-  "['resolution','time','night','uTop','uMid','uDeep','uFoam','ripples[0]']",
-  "['resolution','time','night','uAudio','uTop','uMid','uDeep','uFoam','ripples[0]']"
+  "['resolution','time','night','uTop','uMid','uDeep','uFoam','uActiveRipples','ripples[0]']",
+  "['resolution','time','night','uAudio','uTop','uMid','uDeep','uFoam','uActiveRipples','ripples[0]']"
 );
 adaptWater(
   'let frame=0,last=0,time=0,slot=0,lastRipple=-1,lost=false;',

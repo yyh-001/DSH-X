@@ -765,7 +765,7 @@ function createMascotLazyHarness({
   for (const styleId of EXPECTED_STYLES) {
     const card = makeNode('label', { class: 'mascot-card', 'data-mascot-option': styleId })
     const thumb = makeNode('span', { class: 'mascot-thumb' })
-    thumb.innerHTML = `<img class="mascot-thumb-img" src="/mascot/${styleId === 'classic' ? 'head-v8.svg' : `style-${styleId}.svg`}" loading="lazy"/>`
+    thumb.innerHTML = `<img class="mascot-thumb-img" src="/mascot/${styleId === 'classic' ? 'head-v8.webp' : `style-${styleId}.webp`}" loading="lazy"/>`
     card.append(thumb)
     grid.append(card)
   }
@@ -983,7 +983,7 @@ test('mascot.js：IntersectionObserver 触发水合、无观察器环境兜底�
   // 5) 在外观页从未打开前 classic 丢图触发 teardownToStaticFallback：全部观察器干净断开
   const failEarly = createMascotLazyHarness({ settingsPaneActive: false, appearanceHidden: true })
   assert.equal(failEarly.hydratedCount(), 0)
-  const classicProbe = failEarly.images.find((im) => im.src.endsWith('/mascot/head-v8.svg'))
+  const classicProbe = failEarly.images.find((im) => im.src.endsWith('/mascot/head-v8.webp'))
   assert.ok(classicProbe)
   classicProbe.onerror()
   assert.equal(failEarly.mutationObservers.every((obs) => obs.disconnected), true, '降级卸载必须断开所有 MutationObserver')

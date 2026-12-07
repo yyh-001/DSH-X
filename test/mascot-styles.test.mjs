@@ -246,7 +246,7 @@ function createMockDom({
     for (const styleId of EXPECTED_STYLES) {
       const card = makeNode('label', { class: 'mascot-card', 'data-mascot-option': styleId })
       const thumb = makeNode('span', { class: 'mascot-thumb' })
-      thumb.innerHTML = `<img class="mascot-thumb-img" src="/mascot/${styleId === 'classic' ? 'head-v8.svg' : `style-${styleId}.svg`}"/>`
+      thumb.innerHTML = `<img class="mascot-thumb-img" src="/mascot/${styleId === 'classic' ? 'head-v8.webp' : `style-${styleId}.webp`}"/>`
       card.append(thumb)
       grid.append(card)
     }
@@ -432,7 +432,7 @@ function createMockDom({
   }
 }
 
-test('5 套看板娘样式清单、settings 契约与磁盘 SVG 素材校验', () => {
+test('5 套看板娘样式清单、settings 契约与磁盘 WebP 素材校验', () => {
   assert.deepEqual([...MASCOT_STYLES], EXPECTED_STYLES, 'MASCOT_STYLES 应严格包含 5 套样式')
 
   const h = createMockDom({ reduced: true })
@@ -443,21 +443,23 @@ test('5 套看板娘样式清单、settings 契约与磁盘 SVG 素材校验', (
   assert.equal(h.api.getStyle(), 'classic')
 
   const mascotDir = join(ROOT, 'src/public/mascot')
+  const skipBlock = packCommon.match(/const\s+SKIP_PUBLIC\s*=\s*new\s+Set\(\[([\s\S]*?)\]\)/)?.[1] || ''
   for (const styleId of EXPECTED_STYLES) {
     const cfg = h.api.configs[styleId]
     assert.ok(cfg, `缺少样式配置: ${styleId}`)
     const files = cfg.kind === 'layered' ? cfg.files : [cfg.file]
     assert.ok(files.length > 0, `${styleId} 应声明素材文件`)
     for (const file of files) {
+      assert.equal(file.endsWith('.webp'), true, `看板娘素材应为 .webp 格式: ${file}`)
+      assert.equal(skipBlock.includes(file), false, `SKIP_PUBLIC 不得排除运行时素材: ${file}`)
       const fullPath = join(mascotDir, file)
       assert.equal(existsSync(fullPath), true, `看板娘素材文件不存在: src/public/mascot/${file}`)
       const stat = statSync(fullPath)
       assert.ok(stat.size > 1024, `素材文件体积异常过小: ${file} (${stat.size}B)`)
-      assert.ok(stat.size < 2 * 1024 * 1024, `素材文件体积过大（应合理优化）: ${file} (${stat.size}B)`)
-      const svgText = readFileSync(fullPath, 'utf8')
-      assert.match(svgText, /^\s*<svg\b[^>]*xmlns="http:\/\/www\.w3\.org\/2000\/svg"/, `素材文件不是有效 SVG: ${file}`)
-      assert.match(svgText, /\bviewBox="/, `SVG 素材缺少 viewBox: ${file}`)
-      assert.equal(/data:image\//i.test(svgText), false, `SVG 素材不得内嵌栅格 base64: ${file}`)
+      assert.ok(stat.size < 250 * 1024, `素材文件体积过大（应控制在 250KB 内）: ${file} (${stat.size}B)`)
+      const head = readFileSync(fullPath).subarray(0, 12)
+      assert.equal(head.subarray(0, 4).toString('ascii'), 'RIFF', `素材文件缺少 RIFF 头: ${file}`)
+      assert.equal(head.subarray(8, 12).toString('ascii'), 'WEBP', `素材文件不是有效 WebP: ${file}`)
     }
   }
 })
@@ -695,8 +697,8 @@ test('优雅按样式降级：Krea 样式丢图回退 classic；仅 classic 自�
   assert.equal(h.api.getStyle(), 'cyber-fish')
   assert.equal(h.api.getRenderedStyle(), 'cyber-fish')
 
-  const cyberProbe = h.images.find((im) => im.src.endsWith('/mascot/style-cyber-fish.svg'))
-  assert.ok(cyberProbe, '应探测 style-cyber-fish.svg')
+  const cyberProbe = h.images.find((im) => im.src.endsWith('/mascot/style-cyber-fish.webp'))
+  assert.ok(cyberProbe, '应探测 style-cyber-fish.webp')
   h.resetRootWriteCount()
   cyberProbe.onerror()
 
@@ -707,7 +709,7 @@ test('优雅按样式降级：Krea 样式丢图回退 classic；仅 classic 自�
   assert.notEqual(h.backdrop.style.display, 'block', '不应过早退回静态插画')
   assert.equal(h.rootWriteCount, 0, '降级回退绝不能写入 documentElement')
 
-  const classicProbe = h.images.find((im) => im.src.endsWith('/mascot/head-v8.svg'))
+  const classicProbe = h.images.find((im) => im.src.endsWith('/mascot/head-v8.webp'))
   assert.ok(classicProbe, '回退到 classic 后应探测 classic 分层图')
   classicProbe.onerror()
 
@@ -727,7 +729,7 @@ test('预览页、打包排除名单与既有无障碍/减少动态契约兼容'
 
   const skipBlock = packCommon.match(/const\s+SKIP_PUBLIC\s*=\s*new\s+Set\(\[([\s\S]*?)\]\)/)?.[1] || ''
   for (const styleId of EXPECTED_STYLES.filter((id) => id !== 'classic')) {
-    assert.equal(skipBlock.includes(`style-${styleId}.svg`), false, `SKIP_PUBLIC 不得排除 style-${styleId}.svg`)
+    assert.equal(skipBlock.includes(`style-${styleId}.webp`), false, `SKIP_PUBLIC 不得排除 style-${styleId}.webp`)
   }
 
   assert.match(mascotJs, /data-i18n-aria-label="互动看板娘"/)
@@ -765,9 +767,9 @@ test('外观页 #mascotStyleGrid 缩略图原地增强为零动画静态胶囊�
 
     if (styleId === 'classic') {
       assert.ok(html.includes('mascot-light-layer') && html.includes('mascot-dark-layer'), 'classic 缩略图应保留浅/深色切换层')
-      assert.ok(html.includes('head-v8.svg') && html.includes('head-v9.svg'))
+      assert.ok(html.includes('head-v8.webp') && html.includes('head-v9.webp'))
     } else {
-      assert.ok(html.includes(`style-${styleId}.svg`), `${styleId} 缩略图应引用对应矢量 SVG 立绘`)
+      assert.ok(html.includes(`style-${styleId}.webp`), `${styleId} 缩略图应引用对应透明 WebP 立绘`)
     }
   }
 

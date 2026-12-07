@@ -100,7 +100,7 @@ const SKIP_PUBLIC = new Set([
   'base.png', 'base-dark.png', 'base-dark-soft.png', 'tuft.svg', 'tuft-dark.svg', 'bow.svg', 'bow-dark.svg',
   // v8 排布（docs/mascot-design/prepare-v8.py）后退役的 v7 均匀倍率版
   'head-v7.png', 'tuft-v7.png', 'bow-v7.png', 'ear-v7.png',
-  // 全套看板娘矢量化（.svg）后退役的位图原稿（留在仓库备重描/回滚，不打进安装包）
+  // 全套看板娘转为透明 WebP（.webp）后退役的 PNG 原稿（留在仓库备重制/回滚，不打进安装包）
   'head-v8.png', 'tuft-v8.png', 'bow-v8.png', 'ear-v8.png',
   'head-v9.png', 'tuft-v9.png', 'bow-v9.png', 'ear-v9.png',
   'style-whale.png', 'style-sakura-cat.png', 'style-kitsune.png', 'style-cyber-fish.png',
