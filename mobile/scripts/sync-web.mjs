@@ -15,6 +15,7 @@ export const MOBILE_WEB_ASSETS = [
   'i18n.js',
   'routes.js',
   'pwa-guide.js',
+  'manage.js',
   'manifest.json',
 ]
 
@@ -31,13 +32,14 @@ export function extractRelativeEsmSpecifiers(source) {
   const patterns = [
     /(?:^|[;\n])\s*(?:import|export)\s+(?:[\w$]+\s*,\s*)?(?:\{[^}]*\}|\*(?:\s+as\s+[\w$]+)?|[\w$]+)\s+from\s+['"](\.\.?\/[^'"]+)['"]/g,
     /(?:^|[;\n])\s*import\s+['"](\.\.?\/[^'"]+)['"]/g,
-    /\bimport\s*\(\s*['"](\.\.?\/[^'"]+)['"]\s*\)/g,
+    /\bimport\s*\(\s*(?:['"](\.\.?\/[^'"]+)['"]|`(\.\.?\/[^`$]+)`)\s*(?:,[^)]*)?\)/g,
   ]
 
   for (const re of patterns) {
     let match
     while ((match = re.exec(cleaned)) !== null) {
-      if (match[1]) specifiers.add(match[1])
+      const spec = match[1] || match[2]
+      if (spec) specifiers.add(spec)
     }
   }
   return [...specifiers]

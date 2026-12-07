@@ -676,6 +676,7 @@ a {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 10px;
   font-size: 12.5px;
 }
@@ -707,6 +708,7 @@ a {
   flex-direction: column;
   gap: 2px;
   min-width: 0;
+  flex: 1 1 180px;
 }
 
 .route-banner-title,
@@ -727,6 +729,7 @@ a {
 .pwa-banner-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
   flex-shrink: 0;
 }
@@ -845,6 +848,76 @@ a {
   justify-content: space-between;
   gap: 8px;
   padding: 0 4px;
+}
+
+.section-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+/* ===== 下拉刷新指示条 ===== */
+.ptr-indicator {
+  height: 0;
+  opacity: 0;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  margin-bottom: 0;
+  transition: height 180ms var(--ease), opacity 160ms var(--ease), margin-bottom 160ms var(--ease);
+}
+
+.ptr-indicator[data-state="pull"],
+.ptr-indicator[data-state="ready"],
+.ptr-indicator[data-state="refreshing"] {
+  opacity: 1;
+  margin-bottom: 6px;
+}
+
+.ptr-indicator.is-dragging {
+  transition: opacity 80ms linear;
+}
+
+.ptr-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--card);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  box-shadow: var(--shadow-sm);
+  white-space: nowrap;
+}
+
+.ptr-icon {
+  transition: transform 160ms var(--ease);
+}
+
+.ptr-indicator[data-state="ready"] .ptr-pill {
+  border-color: var(--accent-dim);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.ptr-indicator[data-state="ready"] .ptr-icon {
+  transform: rotate(180deg);
+}
+
+.ptr-indicator[data-state="refreshing"] .ptr-pill {
+  border-color: var(--accent-dim);
+  color: var(--accent);
+}
+
+.ptr-indicator[data-state="refreshing"] .ptr-icon {
+  animation: spin 800ms linear infinite;
 }
 
 .section-title {
@@ -1434,6 +1507,31 @@ a {
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+.manage-filter-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.manage-filter-icon {
+  position: absolute;
+  left: 11px;
+  color: var(--muted);
+  pointer-events: none;
+}
+
+.manage-filter-input {
+  min-height: 36px;
+  padding: 6px 10px 6px 32px;
+  font-size: calc(13px * var(--font-scale, 1));
+}
+
+.manage-list-slot {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 
 .manage-banner-card {
@@ -2173,6 +2271,7 @@ html[data-theme="dark"] .theme-swatch-card[data-theme-preset="violet"]   { --sw-
 @media (prefers-reduced-motion: reduce) {
   .conn-dot.probing,
   .icon-btn.spinning .icon,
+  .ptr-indicator[data-state="refreshing"] .ptr-icon,
   .skeleton-card,
   .toast {
     animation: none !important;

@@ -3,7 +3,9 @@ package com.dshx.mobile;
 import android.Manifest;
 import android.annotation.SuppressLint;
 import android.content.Context;
+import android.content.DialogInterface;
 import android.content.Intent;
+import android.content.MutableContextWrapper;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
@@ -22,11 +24,14 @@ import android.net.Network;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewParent;
 import android.view.Window;
 import android.webkit.CookieManager;
 import android.webkit.ValueCallback;
@@ -37,18 +42,22 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.annotation.Nullable;
+import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.ContextCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
@@ -57,6 +66,7 @@ import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -64,6 +74,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
@@ -273,6 +284,7 @@ public class DshWebViewActivity extends AppCompatActivity {
 
     private static final int ICON_CHEVRON_LEFT = 1;
     private static final int ICON_RELOAD = 2;
+    private static final int ICON_CHEVRON_DOWN = 3;
     private static final int ICON_ALERT = 7;
 
     private static final int STATUS_LOADING = 0;
@@ -283,10 +295,28 @@ public class DshWebViewActivity extends AppCompatActivity {
     private static final long TRANSIENT_RETRY_DELAY_MS = 700L;
     private static final int PREWARM_CONNECT_TIMEOUT_MS = 3_000;
     private static final int PREWARM_READ_TIMEOUT_MS = 5_000;
+    private static final int SWITCHER_CONNECT_TIMEOUT_MS = 3_000;
+    private static final int SWITCHER_READ_TIMEOUT_MS = 5_000;
+    private static final int MAX_DRAIN_BYTES = 64 * 1024;
     private static final long WARM_SESSION_TTL_MS = 10L * 60L * 1000L;
     private static final long WARM_SESSION_REFRESH_MS = 5L * 60L * 1000L;
     private static final int MAX_WARM_SESSIONS = 32;
     private static final ConcurrentHashMap<String, Long> WARM_SESSIONS = new ConcurrentHashMap<>();
+    private static WebView WARM_WEBVIEW;
+
+    private static final class SwitcherInstanceItem {
+        final String key;
+        final String title;
+        final String subtitle;
+        final boolean ready;
+
+        SwitcherInstanceItem(String key, String title, String subtitle, boolean ready) {
+            this.key = key;
+            this.title = title;
+            this.subtitle = subtitle;
+            this.ready = ready;
+        }
+    }
 
     /** 24×24 几何矢量绘制图标，避免各机型的 Unicode 字体基线歪斜与锯齿。 */
     private static final class VectorIconView extends View {
@@ -349,6 +379,12 @@ public class DshWebViewActivity extends AppCompatActivity {
                     canvas.drawPath(path, paint);
                     break;
                 }
+                case ICON_CHEVRON_DOWN:
+                    path.moveTo(6.5f * s, 9.5f * s);
+                    path.lineTo(12f * s, 15f * s);
+                    path.lineTo(17.5f * s, 9.5f * s);
+                    canvas.drawPath(path, paint);
+                    break;
                 case ICON_ALERT:
                     canvas.drawCircle(12f * s, 12f * s, 9f * s, paint);
                     path.moveTo(12f * s, 8f * s);
@@ -372,11 +408,15 @@ public class DshWebViewActivity extends AppCompatActivity {
     private LinearLayout consoleBackBtn;
     private VectorIconView consoleBackIcon;
     private TextView consoleBackLabel;
+    private LinearLayout headerTitleWrap;
     private View headerStatusDot;
     private TextView headerTitleView;
+    private VectorIconView headerChevronIcon;
     private FrameLayout consoleReloadBtn;
     private VectorIconView consoleReloadIcon;
     private int headerStatusState = STATUS_LOADING;
+    private boolean switcherLoading = false;
+    private AlertDialog instanceSwitcherDialog;
 
     private WebView webView;
     private ProgressBar progressBar;
@@ -461,7 +501,7 @@ public class DshWebViewActivity extends AppCompatActivity {
 
         FrameLayout contentWrap = new FrameLayout(this);
 
-        webView = new WebView(this);
+        webView = acquireWebView();
         webView.setBackgroundColor(colorBg());
         contentWrap.addView(webView, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -526,6 +566,7 @@ public class DshWebViewActivity extends AppCompatActivity {
         if (intent == null) {
             return;
         }
+        dismissInstanceSwitcherDialog();
         setIntent(intent);
         String prevOrigin = targetOrigin;
         String prevKey = instanceKey;
@@ -649,17 +690,31 @@ public class DshWebViewActivity extends AppCompatActivity {
             dp(36)
         ));
 
-        // 中部：实时状态点 + 实例标题（单行省略）
-        LinearLayout centerWrap = new LinearLayout(this);
-        centerWrap.setOrientation(LinearLayout.HORIZONTAL);
-        centerWrap.setGravity(Gravity.CENTER);
-        centerWrap.setPadding(dp(8), 0, dp(8), 0);
+        // 中部：可点击实例切换区（实时状态点 + 实例标题 + 下拉箭头）
+        headerTitleWrap = new LinearLayout(this) {
+            @Override
+            protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+                int avail = MeasureSpec.getSize(widthMeasureSpec) - getPaddingLeft() - getPaddingRight() - dp(36);
+                if (headerTitleView != null && avail > dp(40)) {
+                    headerTitleView.setMaxWidth(avail);
+                }
+                super.onMeasure(widthMeasureSpec, heightMeasureSpec);
+            }
+        };
+        headerTitleWrap.setOrientation(LinearLayout.HORIZONTAL);
+        headerTitleWrap.setGravity(Gravity.CENTER);
+        headerTitleWrap.setClickable(true);
+        headerTitleWrap.setFocusable(true);
+        headerTitleWrap.setContentDescription("切换实例");
+        headerTitleWrap.setPadding(dp(8), 0, dp(8), 0);
+        headerTitleWrap.setBackground(makeRippleDrawable(Color.TRANSPARENT, dp(10), 0, 0));
+        headerTitleWrap.setOnClickListener(v -> openInstanceSwitcher());
 
         headerStatusDot = new View(this);
         headerStatusDot.setBackground(makeCircle(colorAccent()));
         LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(7), dp(7));
         dotLp.rightMargin = dp(6);
-        centerWrap.addView(headerStatusDot, dotLp);
+        headerTitleWrap.addView(headerStatusDot, dotLp);
 
         headerTitleView = new TextView(this);
         headerTitleView.setText(resolveHeaderTitle());
@@ -669,14 +724,19 @@ public class DshWebViewActivity extends AppCompatActivity {
         headerTitleView.setSingleLine(true);
         headerTitleView.setMaxLines(1);
         headerTitleView.setEllipsize(TextUtils.TruncateAt.END);
-        centerWrap.addView(headerTitleView, new LinearLayout.LayoutParams(
+        headerTitleWrap.addView(headerTitleView, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
         ));
 
-        consoleBarRow.addView(centerWrap, new LinearLayout.LayoutParams(
+        headerChevronIcon = new VectorIconView(this, ICON_CHEVRON_DOWN, colorMuted(), 1.9f);
+        LinearLayout.LayoutParams downLp = new LinearLayout.LayoutParams(dp(14), dp(14));
+        downLp.leftMargin = dp(3);
+        headerTitleWrap.addView(headerChevronIcon, downLp);
+
+        consoleBarRow.addView(headerTitleWrap, new LinearLayout.LayoutParams(
             0,
-            ViewGroup.LayoutParams.MATCH_PARENT,
+            dp(34),
             1f
         ));
 
@@ -746,6 +806,312 @@ public class DshWebViewActivity extends AppCompatActivity {
         bootstrapAndOpen();
     }
 
+    /** 点击控制台条中央标题区：拉取当前主机运行中的实例列表，支持原地无闪烁切换。 */
+    private void openInstanceSwitcher() {
+        if (switcherLoading || isFinishing() || isDestroyed()) {
+            return;
+        }
+        if (instanceSwitcherDialog != null && instanceSwitcherDialog.isShowing()) {
+            return;
+        }
+        if (targetOrigin.isEmpty() || bearerToken.isEmpty()) {
+            returnToConsole();
+            return;
+        }
+        switcherLoading = true;
+        final String reqOrigin = normalizeOrigin(targetOrigin);
+        final String reqToken = bearerToken;
+        executor.execute(() -> {
+            JSONObject resp = fetchJsonKeepAlive(
+                reqOrigin + "/_dshx/api/instances",
+                reqToken,
+                SWITCHER_CONNECT_TIMEOUT_MS,
+                SWITCHER_READ_TIMEOUT_MS
+            );
+            boolean fetchOk = resp != null && resp.optBoolean("ok", false);
+            List<SwitcherInstanceItem> items = parseRunningInstances(resp);
+            runOnUiThread(() -> {
+                switcherLoading = false;
+                if (!isFinishing() && !isDestroyed() && reqOrigin.equals(normalizeOrigin(targetOrigin))) {
+                    showInstanceSwitcherDialog(items, fetchOk);
+                }
+            });
+        });
+    }
+
+    private static List<SwitcherInstanceItem> parseRunningInstances(@Nullable JSONObject resp) {
+        List<SwitcherInstanceItem> list = new ArrayList<>();
+        if (resp == null || !resp.optBoolean("ok", false)) {
+            return list;
+        }
+        JSONArray arr = resp.optJSONArray("instances");
+        if (arr == null) {
+            return list;
+        }
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject obj = arr.optJSONObject(i);
+            if (obj == null) {
+                continue;
+            }
+            String key = safeTrim(obj.optString("key", ""));
+            String status = safeTrim(obj.optString("status", ""));
+            if (key.isEmpty() || !"running".equalsIgnoreCase(status)) {
+                continue;
+            }
+            String name = safeTrim(obj.optString("name", ""));
+            String profile = safeTrim(obj.optString("profile", ""));
+            String version = safeTrim(obj.optString("version", ""));
+            boolean ready = obj.optBoolean("ready", true);
+
+            String title;
+            if (!name.isEmpty()) {
+                title = name;
+            } else if (!profile.isEmpty() && !version.isEmpty()) {
+                title = profile + " · " + version;
+            } else if (!profile.isEmpty()) {
+                title = profile;
+            } else {
+                title = key;
+            }
+
+            String subtitle = "";
+            if (!version.isEmpty() && !profile.isEmpty()) {
+                String meta = profile + " · v" + version;
+                if (!meta.equals(title)) {
+                    subtitle = meta;
+                }
+            } else if (!key.equals(title)) {
+                subtitle = key;
+            }
+            list.add(new SwitcherInstanceItem(key, title, subtitle, ready));
+        }
+        return list;
+    }
+
+    private void showInstanceSwitcherDialog(List<SwitcherInstanceItem> items, boolean fetchOk) {
+        dismissInstanceSwitcherDialog();
+
+        LinearLayout container = new LinearLayout(this);
+        container.setOrientation(LinearLayout.VERTICAL);
+        container.setBackgroundColor(colorCard());
+
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.VERTICAL);
+        header.setPadding(dp(20), dp(18), dp(20), dp(12));
+
+        TextView titleView = new TextView(this);
+        titleView.setText("切换运行中实例");
+        titleView.setTextColor(colorText());
+        titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
+        titleView.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        header.addView(titleView, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+
+        if (!hostName.isEmpty()) {
+            TextView subView = new TextView(this);
+            subView.setText(hostName);
+            subView.setTextColor(colorMuted());
+            subView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+            subView.setSingleLine(true);
+            subView.setEllipsize(TextUtils.TruncateAt.END);
+            LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            );
+            subLp.topMargin = dp(2);
+            header.addView(subView, subLp);
+        }
+        container.addView(header, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+
+        View divider = new View(this);
+        divider.setBackgroundColor(colorDivider());
+        container.addView(divider, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            Math.max(1, dp(1))
+        ));
+
+        if (!fetchOk || items.isEmpty()) {
+            TextView emptyView = new TextView(this);
+            emptyView.setText(!fetchOk
+                ? "无法获取运行中的实例列表，请检查网络后重试。"
+                : "当前主机暂无运行中的实例。");
+            emptyView.setTextColor(colorMuted());
+            emptyView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+            emptyView.setPadding(dp(20), dp(18), dp(20), dp(12));
+            container.addView(emptyView, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ));
+        } else {
+            ScrollView scrollView = new ScrollView(this);
+            LinearLayout listLayout = new LinearLayout(this);
+            listLayout.setOrientation(LinearLayout.VERTICAL);
+            listLayout.setPadding(dp(8), dp(8), dp(8), dp(4));
+
+            for (SwitcherInstanceItem item : items) {
+                boolean isCurrent = item.key.equals(instanceKey);
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setClickable(true);
+                row.setFocusable(true);
+                row.setMinimumHeight(dp(48));
+                row.setPadding(dp(12), dp(10), dp(12), dp(10));
+                int rowBg = isCurrent ? colorPillBg() : Color.TRANSPARENT;
+                row.setBackground(makeRippleDrawable(rowBg, dp(12), 0, 0));
+
+                View dot = new View(this);
+                dot.setBackground(makeCircle(item.ready ? colorGreen() : colorAccent()));
+                LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(8), dp(8));
+                dotLp.rightMargin = dp(10);
+                row.addView(dot, dotLp);
+
+                LinearLayout textCol = new LinearLayout(this);
+                textCol.setOrientation(LinearLayout.VERTICAL);
+                TextView rowTitle = new TextView(this);
+                rowTitle.setText(item.title);
+                rowTitle.setTextColor(colorText());
+                rowTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
+                rowTitle.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+                rowTitle.setSingleLine(true);
+                rowTitle.setEllipsize(TextUtils.TruncateAt.END);
+                textCol.addView(rowTitle, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ));
+
+                if (!item.subtitle.isEmpty()) {
+                    TextView rowSub = new TextView(this);
+                    rowSub.setText(item.subtitle);
+                    rowSub.setTextColor(colorMuted());
+                    rowSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+                    rowSub.setSingleLine(true);
+                    rowSub.setEllipsize(TextUtils.TruncateAt.END);
+                    LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    );
+                    subLp.topMargin = dp(1);
+                    textCol.addView(rowSub, subLp);
+                }
+
+                row.addView(textCol, new LinearLayout.LayoutParams(
+                    0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    1f
+                ));
+
+                if (isCurrent) {
+                    TextView badge = new TextView(this);
+                    badge.setText("当前");
+                    badge.setTextColor(colorAccent());
+                    badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+                    badge.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+                    badge.setPadding(dp(8), dp(3), dp(8), dp(3));
+                    badge.setBackground(makeRoundedRect(colorCard(), dp(1), colorDivider(), dp(999)));
+                    LinearLayout.LayoutParams badgeLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    );
+                    badgeLp.leftMargin = dp(8);
+                    row.addView(badge, badgeLp);
+                }
+
+                row.setOnClickListener(v -> {
+                    dismissInstanceSwitcherDialog();
+                    if (!isCurrent) {
+                        switchToInstanceInPlace(item.key, item.title);
+                    }
+                });
+
+                LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                );
+                rowLp.bottomMargin = dp(4);
+                listLayout.addView(row, rowLp);
+            }
+
+            scrollView.addView(listLayout, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ));
+            container.addView(scrollView, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ));
+        }
+
+        AlertDialog.Builder builder = new AlertDialog.Builder(this)
+            .setView(container)
+            .setNeutralButton("返回控制台", (d, which) -> returnToConsole())
+            .setNegativeButton("关闭", null);
+        if (!fetchOk) {
+            builder.setPositiveButton("重试", (d, which) -> {
+                dismissInstanceSwitcherDialog();
+                openInstanceSwitcher();
+            });
+        }
+        AlertDialog dialog = builder.create();
+        dialog.setOnDismissListener(d -> {
+            if (instanceSwitcherDialog == dialog) {
+                instanceSwitcherDialog = null;
+            }
+        });
+        instanceSwitcherDialog = dialog;
+        dialog.show();
+
+        if (dialog.getWindow() != null) {
+            dialog.getWindow().setBackgroundDrawable(makeRoundedRect(colorCard(), dp(1), colorDivider(), dp(18)));
+        }
+        Button neutralBtn = dialog.getButton(DialogInterface.BUTTON_NEUTRAL);
+        if (neutralBtn != null) {
+            neutralBtn.setTextColor(colorAccent());
+        }
+        Button negativeBtn = dialog.getButton(DialogInterface.BUTTON_NEGATIVE);
+        if (negativeBtn != null) {
+            negativeBtn.setTextColor(colorMuted());
+        }
+        Button positiveBtn = dialog.getButton(DialogInterface.BUTTON_POSITIVE);
+        if (positiveBtn != null) {
+            positiveBtn.setTextColor(colorAccent());
+        }
+    }
+
+    private void dismissInstanceSwitcherDialog() {
+        if (instanceSwitcherDialog != null) {
+            try {
+                if (instanceSwitcherDialog.isShowing()) {
+                    instanceSwitcherDialog.dismiss();
+                }
+            } catch (Exception ignored) {
+            }
+            instanceSwitcherDialog = null;
+        }
+    }
+
+    /** 原地切换到同一主机上的另一运行中实例，不销毁 DshWebViewActivity 与现有 WebView。 */
+    private void switchToInstanceInPlace(String nextKey, String nextTitle) {
+        String cleanKey = safeTrim(nextKey);
+        if (cleanKey.isEmpty() || cleanKey.equals(instanceKey)) {
+            return;
+        }
+        instanceKey = cleanKey;
+        instanceTitle = safeTrim(nextTitle);
+        Intent currentIntent = getIntent();
+        if (currentIntent != null) {
+            currentIntent.putExtra(EXTRA_INSTANCE_KEY, instanceKey);
+            currentIntent.putExtra(EXTRA_TITLE, instanceTitle);
+        }
+        updateHeaderTitle();
+        bootstrapAndOpen();
+    }
+
     /**
      * 返回控制台：从通知冷启动直达实例时栈底没有 MainActivity（isTaskRoot 为真），
      * 直接 finish 会退出到桌面，因此主动拉起 MainActivity 并透传当前主机上下文。
@@ -802,8 +1168,14 @@ public class DshWebViewActivity extends AppCompatActivity {
         if (consoleBackLabel != null) {
             consoleBackLabel.setTextColor(colorText());
         }
+        if (headerTitleWrap != null) {
+            headerTitleWrap.setBackground(makeRippleDrawable(Color.TRANSPARENT, dp(10), 0, 0));
+        }
         if (headerTitleView != null) {
             headerTitleView.setTextColor(colorText());
+        }
+        if (headerChevronIcon != null) {
+            headerChevronIcon.setIconColor(colorMuted());
         }
         if (consoleReloadBtn != null) {
             consoleReloadBtn.setBackground(makeRippleDrawable(Color.TRANSPARENT, dp(10), 0, 0));
@@ -866,9 +1238,58 @@ public class DshWebViewActivity extends AppCompatActivity {
         }
     }
 
+    /**
+     * 在主线程惰性预热单个包装在 MutableContextWrapper(appContext) 下的 WebView 实例：
+     * 静态槽位绝不持有 Activity 引用（零泄漏），由 DshxNativePlugin 延迟触发以免竞争冷启动。
+     */
+    static void prewarmWebView(@Nullable Context context) {
+        if (context == null) {
+            return;
+        }
+        final Context appContext = context.getApplicationContext();
+        if (appContext == null) {
+            return;
+        }
+        Runnable task = () -> {
+            if (WARM_WEBVIEW != null) {
+                return;
+            }
+            try {
+                MutableContextWrapper wrapper = new MutableContextWrapper(appContext);
+                WebView wv = new WebView(wrapper);
+                applyBaseWebSettings(wv);
+                WARM_WEBVIEW = wv;
+            } catch (Throwable ignored) {
+                // 系统 WebView 更新中或环境受限时静默忽略，打开页面时按常规路径创建即可。
+            }
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            task.run();
+        } else {
+            new Handler(Looper.getMainLooper()).post(task);
+        }
+    }
+
+    private WebView acquireWebView() {
+        WebView wv = WARM_WEBVIEW;
+        WARM_WEBVIEW = null;
+        if (wv != null) {
+            Context ctx = wv.getContext();
+            if (ctx instanceof MutableContextWrapper) {
+                ((MutableContextWrapper) ctx).setBaseContext(this);
+            }
+            ViewParent parent = wv.getParent();
+            if (parent instanceof ViewGroup) {
+                ((ViewGroup) parent).removeView(wv);
+            }
+            return wv;
+        }
+        return new WebView(this);
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
-    private void configureWebView() {
-        WebSettings settings = webView.getSettings();
+    private static void applyBaseWebSettings(WebView target) {
+        WebSettings settings = target.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
         settings.setDatabaseEnabled(true);
@@ -881,6 +1302,11 @@ public class DshWebViewActivity extends AppCompatActivity {
         if (baseUa != null && !baseUa.contains(NATIVE_UA_MARKER)) {
             settings.setUserAgentString(baseUa + " " + NATIVE_UA_MARKER);
         }
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private void configureWebView() {
+        applyBaseWebSettings(webView);
 
         CookieManager cookieManager = CookieManager.getInstance();
         cookieManager.setAcceptCookie(true);
@@ -1233,6 +1659,70 @@ public class DshWebViewActivity extends AppCompatActivity {
         }
     }
 
+    private static void drainResponseQuietly(HttpURLConnection conn, int status) {
+        if (conn == null) {
+            return;
+        }
+        InputStream stream = null;
+        try {
+            stream = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
+        } catch (Exception ignored) {
+            stream = conn.getErrorStream();
+        }
+        if (stream == null) {
+            return;
+        }
+        try (InputStream in = stream) {
+            byte[] buf = new byte[1024];
+            int drained = 0;
+            int read;
+            while ((read = in.read(buf)) != -1) {
+                drained += read;
+                if (drained >= MAX_DRAIN_BYTES) {
+                    conn.disconnect();
+                    return;
+                }
+            }
+        } catch (Exception ignored) {
+            conn.disconnect();
+        }
+    }
+
+    private static JSONObject fetchJsonKeepAlive(
+        String urlStr,
+        String reqToken,
+        int connectTimeoutMs,
+        int readTimeoutMs
+    ) {
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(urlStr).openConnection();
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(connectTimeoutMs);
+            conn.setReadTimeout(readTimeoutMs);
+            conn.setRequestProperty("Authorization", "Bearer " + reqToken);
+            conn.setRequestProperty("Accept", "application/json");
+            int code = conn.getResponseCode();
+            if (code != HttpURLConnection.HTTP_OK) {
+                drainResponseQuietly(conn, code);
+                return null;
+            }
+            try (InputStream in = conn.getInputStream(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+                byte[] buf = new byte[4096];
+                int read;
+                while ((read = in.read(buf)) != -1) {
+                    out.write(buf, 0, read);
+                }
+                return new JSONObject(new String(out.toByteArray(), StandardCharsets.UTF_8));
+            }
+        } catch (Exception ignored) {
+            if (conn != null) {
+                conn.disconnect();
+            }
+            return null;
+        }
+    }
+
     private static void performSessionBootstrap(
         String normOrigin,
         String reqToken,
@@ -1240,6 +1730,7 @@ public class DshWebViewActivity extends AppCompatActivity {
         int readTimeoutMs
     ) throws Exception {
         HttpURLConnection conn = null;
+        int code;
         try {
             URL url = new URL(normOrigin + "/_dshx/api/session/bootstrap");
             conn = (HttpURLConnection) url.openConnection();
@@ -1251,9 +1742,22 @@ public class DshWebViewActivity extends AppCompatActivity {
             conn.setRequestProperty("Accept", "application/json");
             conn.setFixedLengthStreamingMode(0);
 
-            int code = conn.getResponseCode();
+            code = conn.getResponseCode();
             CookieManager cookieManager = CookieManager.getInstance();
             cookieManager.setAcceptCookie(true);
+            if (code >= 200 && code < 300) {
+                for (Map.Entry<String, List<String>> entry : conn.getHeaderFields().entrySet()) {
+                    if (entry.getKey() != null && entry.getKey().equalsIgnoreCase("Set-Cookie") && entry.getValue() != null) {
+                        for (String cookieVal : entry.getValue()) {
+                            cookieManager.setCookie(normOrigin, cookieVal);
+                        }
+                    }
+                }
+                drainResponseQuietly(conn, code);
+                cookieManager.flush();
+                return;
+            }
+            drainResponseQuietly(conn, code);
             if (code == HttpURLConnection.HTTP_NOT_FOUND) {
                 // 兼容 < 0.2.1-rc.1 的旧版电脑端核心（尚无 /_dshx/api/session/bootstrap 接口）：
                 // 直接将设备 Bearer Token 写入同源 dsh-x-device 会话 Cookie 后继续进入 /_dshx/open/<key>
@@ -1264,26 +1768,18 @@ public class DshWebViewActivity extends AppCompatActivity {
                 }
                 cookieManager.setCookie(normOrigin, fallbackCookie.toString());
                 cookieManager.flush();
-            } else if (code < 200 || code >= 300) {
-                if (code == HttpURLConnection.HTTP_UNAUTHORIZED || code == HttpURLConnection.HTTP_FORBIDDEN) {
-                    invalidateWarmSession(normOrigin);
-                }
-                throw new IllegalStateException("Session bootstrap failed (HTTP " + code + ")");
-            } else {
-                for (Map.Entry<String, List<String>> entry : conn.getHeaderFields().entrySet()) {
-                    if (entry.getKey() != null && entry.getKey().equalsIgnoreCase("Set-Cookie") && entry.getValue() != null) {
-                        for (String cookieVal : entry.getValue()) {
-                            cookieManager.setCookie(normOrigin, cookieVal);
-                        }
-                    }
-                }
-                cookieManager.flush();
+                return;
             }
-        } finally {
+        } catch (Exception ex) {
             if (conn != null) {
                 conn.disconnect();
             }
+            throw ex;
         }
+        if (code == HttpURLConnection.HTTP_UNAUTHORIZED || code == HttpURLConnection.HTTP_FORBIDDEN) {
+            invalidateWarmSession(normOrigin);
+        }
+        throw new IllegalStateException("Session bootstrap failed (HTTP " + code + ")");
     }
 
     private static String buildOpenUrl(String normOrigin, String reqKey) {
@@ -1747,6 +2243,7 @@ public class DshWebViewActivity extends AppCompatActivity {
 
     @Override
     protected void onDestroy() {
+        dismissInstanceSwitcherDialog();
         unregisterNetworkCallbackSafe();
         cancelPendingTransientRetry();
         executor.shutdownNow();
@@ -1758,6 +2255,17 @@ public class DshWebViewActivity extends AppCompatActivity {
             pendingFileCallback = null;
         }
         if (webView != null) {
+            ViewParent parent = webView.getParent();
+            if (parent instanceof ViewGroup) {
+                ((ViewGroup) parent).removeView(webView);
+            }
+            Context wvCtx = webView.getContext();
+            if (wvCtx instanceof MutableContextWrapper) {
+                ((MutableContextWrapper) wvCtx).setBaseContext(getApplicationContext());
+            }
+            webView.stopLoading();
+            webView.setWebChromeClient(null);
+            webView.setWebViewClient(new WebViewClient());
             webView.destroy();
             webView = null;
         }

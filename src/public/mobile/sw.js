@@ -10,6 +10,7 @@ const SHELL_CORE_URLS = [
   '/_dshx/m/index.html',
   '/_dshx/m/style.css',
   '/_dshx/m/app.js',
+  '/_dshx/m/manage.js',
   '/_dshx/m/i18n.js',
   '/_dshx/m/routes.js',
   '/_dshx/m/pwa-guide.js',
@@ -81,8 +82,11 @@ self.addEventListener('fetch', (event) => {
 
   const { pathname } = url
 
-  // 上游 dsh 路径与 /_dshx/open/* 彻底透传，绝不介入也不缓存
-  if (!pathname.startsWith('/_dshx/m/') && !pathname.startsWith('/_dshx/api/')) {
+  // 上游 dsh 路径、/_dshx/open/* 及 SSE 长连接 /_dshx/api/events 彻底透传，绝不介入也不缓存
+  if (
+    (!pathname.startsWith('/_dshx/m/') && !pathname.startsWith('/_dshx/api/')) ||
+    pathname === '/_dshx/api/events'
+  ) {
     return
   }
 

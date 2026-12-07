@@ -2303,6 +2303,7 @@
         }
         script.onerror = () => {
           enDictPromise = null
+          script.remove?.()
           resolve(null)
         }
         document.head.appendChild(script)
@@ -2364,9 +2365,11 @@
         () => paintLaunchHome(),
         () => render(),
         () => { if (!versionManageDialogEl.hidden) paintVersionManager() },
-        () => renderMcp(),
-        () => renderSkillList(),
+        () => globalThis.renderMcp?.(),
+        () => globalThis.renderSkillList?.(),
         () => renderPackGrid(),
+        () => { if (currentPane === 'remote') globalThis.paintRemoteSettings?.() },
+        () => repaintSettingsHints(),
         () => environmentState.repaint?.(),
         () => globalThis.remoteAccessUi?.repaint?.(),
         () => globalThis.sessionsUi?.repaint?.(),
@@ -3174,13 +3177,168 @@
       return data
     })
 
+    // ---- 子页面重型脚本按需懒加载：首屏主页不拉取 / 解析仅在对应设置子页才用到的脚本 ----
+    const LAZY_SUBPAGE_SCRIPTS = {
+      mcpSkills: '/mcp-skills-page.js?v=20261121',
+      environments: '/environments-page.js?v=20261121b',
+      remoteAccess: '/remote-access.js?v=20261122',
+      sessions: '/sessions-page.js?v=20261125e',
+    }
+    const lazyScriptPromises = new Map()
+    function loadScriptOnce(src) {
+      if (!src) return Promise.reject(new Error('missing script src'))
+      const existing = lazyScriptPromises.get(src)
+      if (existing) return existing
+      if (typeof document === 'undefined' || !document.head) {
+        return Promise.reject(new Error(`document unavailable for ${src}`))
+      }
+      const promise = new Promise((resolve, reject) => {
+        const script = document.createElement('script')
+        script.src = src
+        script.async = true
+        script.onload = () => resolve(src)
+        script.onerror = () => {
+          lazyScriptPromises.delete(src)
+          script.remove?.()
+          reject(new Error(`Failed to load script: ${src}`))
+        }
+        document.head.appendChild(script)
+      })
+      lazyScriptPromises.set(src, promise)
+      return promise
+    }
+    globalThis.loadScriptOnce = loadScriptOnce
+
+    function waitForDeferredScripts() {
+      if (typeof document === 'undefined' || document.readyState !== 'loading') return Promise.resolve()
+      return new Promise((resolve) => {
+        document.addEventListener('DOMContentLoaded', () => resolve(), { once: true })
+      })
+    }
+
+    function ensureSubpageScript(key) {
+      const src = LAZY_SUBPAGE_SCRIPTS[key]
+      if (!src) return Promise.resolve()
+      if (typeof document !== 'undefined' && document.readyState === 'loading') {
+        return waitForDeferredScripts().then(() => loadScriptOnce(src))
+      }
+      return loadScriptOnce(src)
+    }
+
+    const lazyPaneScriptKeys = {
+      mcp: 'mcpSkills',
+      skills: 'mcpSkills',
+      environments: 'environments',
+      sessions: 'sessions',
+    }
+    let pendingEnvironmentToolTab = null
+    function syncEnvironmentPluginActionBar(tab = 'plugins', env = null, pluginSubTab = 'installed') {
+      const tabActions = document.getElementById('environmentTabActions')
+      if (!tabActions) return
+      const pluginActions = document.getElementById('environmentPluginActions')
+      const pluginCommonActions = document.getElementById('environmentPluginCommonActions')
+      const marketActions = document.getElementById('environmentMarketActions')
+      const isMarketSubTab = tab === 'plugins' && (pluginSubTab === 'curated' || pluginSubTab === 'market')
+      if (pluginCommonActions) pluginCommonActions.hidden = !env || tab !== 'plugins'
+      if (pluginActions) pluginActions.hidden = !env || tab !== 'plugins' || pluginSubTab !== 'installed'
+      if (marketActions) marketActions.hidden = !env || !isMarketSubTab
+      tabActions.hidden = !env || tab === 'config'
+    }
+    function lazySyncEnvironmentToolTab(tab = 'plugins', env = null, pluginSubTab = 'installed') {
+      const nextTab = env && (tab === 'mcp' || tab === 'skills') ? tab : 'plugins'
+      syncEnvironmentPluginActionBar(tab, env, pluginSubTab)
+      if (nextTab === 'plugins') {
+        pendingEnvironmentToolTab = null
+        return
+      }
+      const req = { tab, env, pluginSubTab }
+      pendingEnvironmentToolTab = req
+      void ensureSubpageScript('mcpSkills').then(() => {
+        if (pendingEnvironmentToolTab !== req) return
+        pendingEnvironmentToolTab = null
+        if (typeof globalThis.syncEnvironmentToolTab === 'function' && globalThis.syncEnvironmentToolTab !== lazySyncEnvironmentToolTab) {
+          globalThis.syncEnvironmentToolTab(req.tab, req.env, req.pluginSubTab)
+        }
+      }).catch((error) => {
+        if (pendingEnvironmentToolTab === req) pendingEnvironmentToolTab = null
+        console.error('[lazy] failed to load mcp-skills-page.js:', error)
+      })
+    }
+    globalThis.syncEnvironmentToolTab = lazySyncEnvironmentToolTab
+
+    const lazyOpenEnvironmentDetail = async (target, entry = null) => {
+      await Promise.all([ensureSubpageScript('mcpSkills'), ensureSubpageScript('environments')])
+      if (typeof globalThis.openEnvironmentDetail === 'function' && globalThis.openEnvironmentDetail !== lazyOpenEnvironmentDetail) {
+        return globalThis.openEnvironmentDetail(target, entry)
+      }
+    }
+    globalThis.openEnvironmentDetail = lazyOpenEnvironmentDetail
+
+    const lazyOpenSessionsForConnection = async (connectionId = '') => {
+      await ensureSubpageScript('sessions')
+      if (typeof globalThis.openSessionsForConnection === 'function' && globalThis.openSessionsForConnection !== lazyOpenSessionsForConnection) {
+        return globalThis.openSessionsForConnection(connectionId)
+      }
+    }
+    globalThis.openSessionsForConnection = lazyOpenSessionsForConnection
+
+    const lazyOpenEnvironmentsForConnection = async (connectionId = '') => {
+      await ensureSubpageScript('environments')
+      if (typeof globalThis.openEnvironmentsForConnection === 'function' && globalThis.openEnvironmentsForConnection !== lazyOpenEnvironmentsForConnection) {
+        return globalThis.openEnvironmentsForConnection(connectionId)
+      }
+    }
+    globalThis.openEnvironmentsForConnection = lazyOpenEnvironmentsForConnection
+
+    let pendingLaunchEditorEntry = undefined
+    const lazyOnLaunchEditorOpen = (entry) => {
+      pendingLaunchEditorEntry = entry
+      void ensureSubpageScript('environments').then(() => {
+        const target = pendingLaunchEditorEntry
+        pendingLaunchEditorEntry = undefined
+        if (typeof launchDialogEl !== 'undefined' && launchDialogEl && launchDialogEl.hidden) return
+        if (typeof globalThis.onLaunchEditorOpen === 'function' && globalThis.onLaunchEditorOpen !== lazyOnLaunchEditorOpen) {
+          globalThis.onLaunchEditorOpen(target)
+        }
+      }).catch((error) => {
+        console.error('[lazy] failed to load environments-page.js:', error)
+      })
+    }
+    globalThis.onLaunchEditorOpen = lazyOnLaunchEditorOpen
+
+    function loadLazyPane(name) {
+      if (name === 'sessions' && globalThis.sessionsUi?.load) {
+        return globalThis.sessionsUi.load()
+      }
+      const scriptKey = lazyPaneScriptKeys[name]
+      if (!scriptKey) return undefined
+      const startedPane = currentPane
+      const beforeLoader = paneLoaders[name]
+      return ensureSubpageScript(scriptKey).then(() => {
+        if (startedPane === name && currentPane !== name) return undefined
+        if ((name === 'mcp' || name === 'skills')
+          && typeof globalThis.syncEnvironmentToolTab === 'function'
+          && globalThis.syncEnvironmentToolTab !== lazySyncEnvironmentToolTab) {
+          globalThis.syncEnvironmentToolTab('plugins', null)
+        }
+        if (name === 'sessions') return globalThis.sessionsUi?.load?.()
+        if (paneLoaders[name] && paneLoaders[name] !== beforeLoader) {
+          return paneLoaders[name]()
+        }
+        return undefined
+      }).catch((error) => {
+        console.error(`[lazy] failed to load pane ${name}:`, error)
+      })
+    }
+    globalThis.loadLazyPane = loadLazyPane
+
     // ---- 面板切换：左侧导航和右上角齿轮走同一条路（顶栏那排 tab 已经并进设置页）----
     const mainViewEl = document.querySelector('main')
     const navItems = [...document.querySelectorAll('.nav-item[data-pane]')]
     const panes = [...document.querySelectorAll('.pane')]
     const gearEl = document.getElementById('settingsEntry')
     // 进面板时按需加载：和以前 tab 的行为一致，不做无谓请求；切进日志面板时一次性刷出挂起期间攒下的日志
-    const paneLoaders = { plugins: loadPlugins, settings: loadSettings, log: () => logView.flush(), remote: () => globalThis.paintRemoteSettings?.(), sessions: () => globalThis.sessionsUi?.load() }
+    const paneLoaders = { plugins: loadPlugins, settings: loadSettings, log: () => logView.flush(), remote: () => globalThis.paintRemoteSettings?.(), sessions: () => globalThis.loadLazyPane?.('sessions'), mcp: () => globalThis.loadLazyPane?.('mcp'), skills: () => globalThis.loadLazyPane?.('skills'), environments: () => globalThis.loadLazyPane?.('environments') }
     let currentPane = 'control'
     let currentSettingsCategory = 'general'
     const settingsCategories = {
@@ -3195,6 +3353,21 @@
     const remoteMobilePanelEl = document.getElementById('remoteMobilePanel')
     const remoteDeviceAddEl = document.getElementById('remoteDeviceAdd')
     let currentRemoteTab = 'devices'
+    function syncRemoteAccessView(paneName = currentPane, remoteTab = currentRemoteTab) {
+      if (globalThis.remoteAccessUi?.onViewChange) {
+        globalThis.remoteAccessUi.onViewChange(paneName, remoteTab)
+        return
+      }
+      if (paneName === 'remote' && remoteTab === 'mobile') {
+        void ensureSubpageScript('remoteAccess').then(() => {
+          globalThis.flushPendingRemoteAccessStatus?.()
+          globalThis.remoteAccessUi?.onViewChange?.(currentPane, currentRemoteTab)
+        }).catch((error) => {
+          console.error('[lazy] failed to load remote-access.js:', error)
+        })
+      }
+    }
+    globalThis.syncRemoteAccessView = syncRemoteAccessView
     function setRemoteTab(tab) {
       const next = tab === 'mobile' ? 'mobile' : 'devices'
       currentRemoteTab = next
@@ -3208,7 +3381,7 @@
       if (remoteDevicesPanelEl) remoteDevicesPanelEl.hidden = next !== 'devices'
       if (remoteMobilePanelEl) remoteMobilePanelEl.hidden = next !== 'mobile'
       if (remoteDeviceAddEl) remoteDeviceAddEl.hidden = next !== 'devices'
-      globalThis.remoteAccessUi?.onViewChange?.(currentPane, currentRemoteTab)
+      syncRemoteAccessView(currentPane, currentRemoteTab)
     }
     remoteTabsEl?.addEventListener('click', (event) => {
       const btn = event.target.closest?.('[data-remote-tab]')
@@ -3354,7 +3527,7 @@
         pane.classList.add('active')
         paneLoaders[name]?.()
       }
-      globalThis.remoteAccessUi?.onViewChange?.(name, currentRemoteTab)
+      globalThis.syncRemoteAccessView?.(name)
       // 主页的毛玻璃需要直接采样整页背景；给祖先做透明度动画会隔断采样，直到动画取消才恢复。
       // 来回切换都只动画启动项内容，卡片与父面板保持原位，设置页仍沿用原来的滑动。
       const enterTarget = name === 'control' ? pane.querySelector('.launch-presets') : pane
@@ -5169,6 +5342,14 @@
     let needsPostDeferStateSync = false
     const pendingPrepareUpdates = []
     let pendingRemoteAccessStatus = null
+    function flushPendingRemoteAccessStatus() {
+      if (pendingRemoteAccessStatus && globalThis.remoteAccessUi?.applyStatus) {
+        const queuedStatus = pendingRemoteAccessStatus
+        pendingRemoteAccessStatus = null
+        globalThis.remoteAccessUi.applyStatus(queuedStatus)
+      }
+    }
+    globalThis.flushPendingRemoteAccessStatus = flushPendingRemoteAccessStatus
     const deferPrepareStub = (payload) => { pendingPrepareUpdates.push(payload) }
     if (typeof globalThis.versionTargetIsWsl !== 'function') globalThis.versionTargetIsWsl = () => false
     if (typeof globalThis.paintLaunchEnvTrigger !== 'function') globalThis.paintLaunchEnvTrigger = () => {}
@@ -5228,11 +5409,7 @@
             const queued = pendingPrepareUpdates.splice(0)
             for (const item of queued) globalThis.handlePrepareUpdate(item)
           }
-          if (pendingRemoteAccessStatus && globalThis.remoteAccessUi?.applyStatus) {
-            const queuedStatus = pendingRemoteAccessStatus
-            pendingRemoteAccessStatus = null
-            globalThis.remoteAccessUi.applyStatus(queuedStatus)
-          }
+          flushPendingRemoteAccessStatus()
           if (needsPostDeferStateSync) {
             needsPostDeferStateSync = false
             if (latestState) {
@@ -5316,7 +5493,7 @@
         try {
           const payload = JSON.parse(event.data)
           if (globalThis.remoteAccessUi?.applyStatus) globalThis.remoteAccessUi.applyStatus(payload)
-          else if (!deferredScriptsReady) pendingRemoteAccessStatus = payload
+          else pendingRemoteAccessStatus = payload
         } catch {
           // ignore
         }
@@ -6392,6 +6569,7 @@
     let argsSaveTimer = null
     let settingsLoaded = false
     let settingsLoadPromise = null
+    let lastSettingsSnapshot = null
     let savedTheme = document.documentElement.dataset.theme
     let savedThemePreset = document.documentElement.dataset.themePreset || 'ocean'
     let savedFontPreset = document.documentElement.dataset.fontPreset || 'system'
@@ -6609,10 +6787,42 @@
       syncUiSelects()
     }
 
+    function repaintSettingsHints() {
+      const data = lastSettingsSnapshot
+      if (!data) return
+      if (portHint && 'port' in data) {
+        const live = Number(data.listenPort)
+        portHint.textContent = live && live !== Number(data.port)
+          ? t('当前 {live}；重启后尝试切换到 {port}。', { live, port: data.port })
+          : t('重启启动器后生效。')
+      }
+      if ('downloadSource' in data) sourceHint.textContent = describeSource(sourceEl.value)
+      if ('dataDir' in data) dataDirHint.textContent = t('仅用于新安装的版本，已有版本不迁移。', { home: data.dshHome || '~/.dsh' })
+      if ('systemPath' in data) showSystemPathSettings(data)
+      if ('nodeRuntime' in data && !pendingSettings.has('nodeRuntime') && !pendingSettings.has('systemNodePath')
+        && document.activeElement !== systemNodePathEl) {
+        showNodeRuntimeSettings(data)
+      }
+      if ('openMode' in data) {
+        openModeHint.textContent = openModeEl.value === 'internal' && data.openModeInternal === false
+          ? t('已选「DSH-X 内部标签页」；这个管理页开在浏览器里，所以这里会用浏览器标签页，在 DSH-X 桌面端里才按所选打开。')
+          : openModeEl.value === 'window' && data.openModeWindow === false
+          ? t('已选「独立桌面窗口」；这个管理页开在浏览器里，所以这里会用浏览器标签页，在 DSH-X 桌面端里才按所选打开。')
+          : describeOpenMode(openModeEl.value)
+      }
+      if (('proxyMode' in data || 'proxyUrl' in data) && !proxyTestEl.dataset.ran) {
+        proxyHintEl.textContent = describeProxy(data)
+      }
+      if (webBindHintEl) webBindHintEl.textContent = t('本机仍用 127.0.0.1 访问；其他设备用复制的局域网链接。换网络后需重启实例。')
+      showSystemPrefs(data)
+      showBrowserPrefs(data)
+    }
+
     function loadSettings() {
       if (settingsLoadPromise) return settingsLoadPromise
       if (settingSaveRunning || (settingsLoaded && (pendingSettings.size || argsSaveTimer))) return Promise.resolve()
       settingsLoadPromise = getJson('/api/settings').then((data) => {
+        lastSettingsSnapshot = data
         if (!settingSaveRunning) fillSettings(data)
         settingsLoaded = true
         if (pendingSettings.size) flushSettings()
@@ -6657,6 +6867,9 @@
       settingsHint.textContent = ''
       try {
         const data = await post('/api/settings', patch)
+        if (typeof lastSettingsSnapshot !== 'undefined' && lastSettingsSnapshot && data && typeof data === 'object') {
+          lastSettingsSnapshot = { ...lastSettingsSnapshot, ...data }
+        }
         if ('systemPath' in patch) {
           // 更新点击只保护界面意图；后续请求失败时仍要回到最近一次成功保存的值。
           savedSystemPath = data.systemPath === true
@@ -6810,6 +7023,7 @@
     }
 
     function queueSetting(key, value) {
+      if (key === 'lang' && value === 'en' && !currentEnDict()) void ensureEnDict()
       pendingSettings.set(key, value)
       if (settingsLoaded) flushSettings()
       else loadSettings()
@@ -7410,7 +7624,20 @@
     // 环境页（environments-page.js）和这里共用的状态：
     // 导入完要跳到环境页并打开新环境（pendingOpen 由环境页取数据后消费，reload 由环境页挂上）；
     // defaults 是服务端给的默认值（导出版本号的占位）
-    const environmentState = { pendingOpen: '', defaults: {}, reload: null }
+    const lazyEnvironmentReload = async () => {
+      const launchCfgDialog = document.getElementById('envLaunchConfigDialog')
+      const needLoad = currentPane === 'environments'
+        || Boolean(environmentState.pendingOpen)
+        || Boolean(launchCfgDialog && !launchCfgDialog.hidden)
+        || Boolean(launchPluginsDialogEl && !launchPluginsDialogEl.hidden)
+      if (!needLoad) return undefined
+      await ensureSubpageScript('environments')
+      if (typeof environmentState.reload === 'function' && environmentState.reload !== lazyEnvironmentReload) {
+        return environmentState.reload()
+      }
+      return undefined
+    }
+    const environmentState = { pendingOpen: '', defaults: {}, reload: lazyEnvironmentReload }
     // 和服务端 ENVIRONMENT.AUTO_VERSION 同义：跟着版本类型里的最新已装版本走
     const AUTO_VERSION = 'auto'
     let exportingEnvironment = null
@@ -8618,18 +8845,14 @@
     if (lang === 'en' && !currentEnDict()) void ensureEnDict()
     loadSettings()
   </script>
-  <!-- 延后脚本：依赖主内联脚本的全局（t / post / paneLoaders …），使用 defer 保持严格顺序并在 DOMContentLoaded 前执行，不阻塞首屏解析与首次绘制 -->
+  <!-- 延后脚本：首屏主页共享逻辑保留 defer 并严格保序；重型设置子页（mcp-skills / environments / remote-access / sessions）改为进入对应页面时由 loadScriptOnce 按需加载 -->
   <script src="/diagnostics-repair.js?v=20261204" defer></script>
   <script src="/version-manager.js?v=20261204" defer></script>
   <script src="/launch-log-modal.js?v=20261204" defer></script>
   <script src="/connections-remote.js?v=20261204" defer></script>
   <script src="/guided-launch.js?v=20261204" defer></script>
   <script src="/profile-picker.js?v=20261204" defer></script>
-  <script src="/mcp-skills-page.js?v=20261121" defer></script>
   <script src="/env-launch-config.js?v=20261121" defer></script>
-  <script src="/environments-page.js?v=20261121b" defer></script>
-  <script src="/remote-access.js?v=20261122" defer></script>
-  <script src="/sessions-page.js?v=20261125e" defer></script>
   <script src="/idle.js" defer></script>
   <script src="/mascot.js" defer></script>
   <script src="/water.js" defer></script>

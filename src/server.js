@@ -3571,6 +3571,7 @@ const emitStateCoalesced = createStateEmitter(async () => {
   try { host.onStateChanged?.() } catch { pushLog('桌面窗口状态刷新失败，稍后重试') }
   const snap = await snapshot()
   emit('state', snap)
+  remoteAccess?.notifyStateChanged?.()
 })
 
 async function emitState() {
@@ -3788,6 +3789,7 @@ function syncPayload() {
 function emitSync(state) {
   syncState = state
   emit('sync', state)
+  remoteAccess?.notifyStateChanged?.()
 }
 
 /**

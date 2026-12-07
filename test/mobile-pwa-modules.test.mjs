@@ -39,6 +39,7 @@ import {
   parseAppearanceJson,
   parseHostsJson,
   parsePairingText,
+  parseQuickEndpointUpdate,
   parseUrlPairing,
   probeSingleEndpoint,
   raceEndpointProbes,
@@ -55,6 +56,7 @@ import {
   isSecurePwaOrigin,
   isStandalonePwa,
 } from '../src/public/mobile/pwa-guide.js'
+import { createManageController, filterManageItems } from '../src/public/mobile/manage.js'
 
 test('mobile/i18n.js：zh/en 键集合 100% 对齐且占位符一致', () => {
   const zhKeys = Object.keys(I18N.zh).sort()
@@ -316,7 +318,7 @@ test('mobile/pwa-guide.js：场景判定、稳定 HTTPS 查找与 hash 切换链
 test('mobile/sw.js：SHELL_CORE_URLS 预缓存全部拆分出的移动端 ES 模块且已升级缓存版本', () => {
   const sw = readFileSync(new URL('../src/public/mobile/sw.js', import.meta.url), 'utf8')
   assert.match(sw, /SHELL_CACHE = 'dshx-mobile-shell-v3'/)
-  for (const url of ['/_dshx/m/app.js', '/_dshx/m/i18n.js', '/_dshx/m/routes.js', '/_dshx/m/pwa-guide.js']) {
+  for (const url of ['/_dshx/m/app.js', '/_dshx/m/manage.js', '/_dshx/m/i18n.js', '/_dshx/m/routes.js', '/_dshx/m/pwa-guide.js']) {
     assert.ok(sw.includes(`'${url}'`), `SW 必须预缓存 ${url}`)
   }
 })
@@ -757,8 +759,12 @@ test('mobile/sw.js：/_dshx/m/* 采用 Stale-While-Revalidate，/_dshx/api/* 保
   const apiData = await (await apiResp).json()
   assert.equal(apiData.live, true, '/_dshx/api/* 必须保持网络优先')
 
-  // 4. 根路径 / 与 /_dshx/open/* 绝不拦截
-  for (const passthroughUrl of ['https://box.example.com/', 'https://box.example.com/_dshx/open/0.2.1%40dev']) {
+  // 4. 根路径 /、/_dshx/open/* 与 SSE /_dshx/api/events 绝不拦截
+  for (const passthroughUrl of [
+    'https://box.example.com/',
+    'https://box.example.com/_dshx/open/0.2.1%40dev',
+    'https://box.example.com/_dshx/api/events',
+  ]) {
     let intercepted = false
     onFetch({
       request: new Request(passthroughUrl, { method: 'GET' }),
@@ -1339,6 +1345,7 @@ test('Wave 10：style.css 完整移植 6 主题 × 明暗色板、4 套字体、
 test('Wave 10：4-Tab 导航、管理 5 子视图、404 兼容回退、日志搜索与自定义弹窗完整接线且零 XSS/window.prompt', () => {
   const html = readFileSync(new URL('../src/public/mobile/index.html', import.meta.url), 'utf8')
   const appJs = readFileSync(new URL('../src/public/mobile/app.js', import.meta.url), 'utf8')
+  const manageJs = readFileSync(new URL('../src/public/mobile/manage.js', import.meta.url), 'utf8')
 
   // 1. 4-Tab 导航与管理子视图 DOM
   for (const id of [
@@ -1372,6 +1379,8 @@ test('Wave 10：4-Tab 导航、管理 5 子视图、404 兼容回退、日志搜
   // 2. 严禁 innerHTML 与 window.prompt
   assert.equal(appJs.includes('innerHTML'), false, 'app.js 严禁使用 innerHTML')
   assert.equal(appJs.includes('window.prompt'), false, 'app.js 严禁使用 window.prompt')
+  assert.equal(manageJs.includes('innerHTML'), false, 'manage.js 严禁使用 innerHTML')
+  assert.equal(manageJs.includes('window.prompt'), false, 'manage.js 严禁使用 window.prompt')
 
   // 3. 外观持久化与原生桥接透传
   for (const token of [
@@ -1389,11 +1398,16 @@ test('Wave 10：4-Tab 导航、管理 5 子视图、404 兼容回退、日志搜
     assert.ok(appJs.includes(token), `app.js 必须包含外观同步/桥接项 ${token}`)
   }
 
-  // 4. 全部 Wave 10 远端控制面 API 与 404 优雅降级
+  // 4. 全部 Wave 10 远端控制面 API 与 404 优雅降级（管理子视图已按需拆分至 manage.js）
   for (const apiPath of [
     '/_dshx/api/instances/restart',
     '/_dshx/api/launches',
     '/_dshx/api/devices/',
+    '/_dshx/api/versions',
+  ]) {
+    assert.ok(appJs.includes(apiPath), `app.js 必须接线端点 ${apiPath}`)
+  }
+  for (const apiPath of [
     '/_dshx/api/versions',
     '/_dshx/api/versions/install',
     '/_dshx/api/versions/uninstall',
@@ -1410,15 +1424,257 @@ test('Wave 10：4-Tab 导航、管理 5 子视图、404 兼容回退、日志搜
     '/_dshx/api/sync/run',
     '/_dshx/api/sync/stop',
   ]) {
-    assert.ok(appJs.includes(apiPath), `app.js 必须接线端点 ${apiPath}`)
+    assert.ok(manageJs.includes(apiPath), `manage.js 必须接线端点 ${apiPath}`)
   }
 
   assert.ok(appJs.includes("value: '__launcher__'"))
   assert.ok(appJs.includes('filterLogLines('))
-  assert.ok(appJs.includes('state.manage.legacyUnsupported = true'))
-  assert.ok(appJs.includes("t('manageUpgradeHint')"))
+  assert.ok(manageJs.includes('state.manage.legacyUnsupported = true'))
+  assert.ok(manageJs.includes("t('manageUpgradeHint')"))
   assert.equal(
     translate('zh', 'manageUpgradeHint'),
     '电脑端 DSH-X 版本较旧，升级后即可在手机管理版本、插件、MCP、技能与云同步'
   )
+})
+
+test('Wave 11：routes.js parseQuickEndpointUpdate 精准提取裸地址、完整扫码链接与多链路端点', () => {
+  // 1. 裸临时隧道地址
+  assert.deepEqual(parseQuickEndpointUpdate('  https://fresh-cat.trycloudflare.com/  '), {
+    origin: 'https://fresh-cat.trycloudflare.com',
+    type: 'tunnel',
+    endpoints: { lan: '', tunnel: 'https://fresh-cat.trycloudflare.com', custom: '' },
+    hostId: '',
+    hostName: '',
+  })
+
+  // 2. 裸局域网地址
+  assert.deepEqual(parseQuickEndpointUpdate('http://192.168.1.42:3790/_dshx/m/'), {
+    origin: 'http://192.168.1.42:3790',
+    type: 'lan',
+    endpoints: { lan: 'http://192.168.1.42:3790', tunnel: '', custom: '' },
+    hostId: '',
+    hostName: '',
+  })
+
+  // 3. Tailscale 自定义地址
+  assert.deepEqual(parseQuickEndpointUpdate('https://studio.tail99.ts.net'), {
+    origin: 'https://studio.tail99.ts.net',
+    type: 'custom',
+    endpoints: { lan: '', tunnel: '', custom: 'https://studio.tail99.ts.net' },
+    hostId: '',
+    hostName: '',
+  })
+
+  // 4. 完整 /_dshx/m/#pair=... 扫码链接（剥离一次性码，保留 origin 与附带 lan 地址）
+  const fromCompactQr = parseQuickEndpointUpdate(
+    'https://new-box.trycloudflare.com/_dshx/m/#pair=ONE_TIME_999&lan=http%3A%2F%2F192.168.1.25%3A3790'
+  )
+  assert.deepEqual(fromCompactQr, {
+    origin: 'https://new-box.trycloudflare.com',
+    type: 'tunnel',
+    endpoints: {
+      lan: 'http://192.168.1.25:3790',
+      tunnel: 'https://new-box.trycloudflare.com',
+      custom: '',
+    },
+    hostId: '',
+    hostName: '',
+  })
+
+  // 5. Base64URL 载荷扫码链接与带中文句号的聊天粘贴文本
+  const b64 = Buffer.from(
+    JSON.stringify({
+      code: 'C1',
+      hostId: 'host-xyz',
+      hostName: 'Work PC',
+      endpoints: { lan: 'http://10.0.0.9:3790' },
+    }),
+    'utf8'
+  ).toString('base64url')
+  const fromB64 = parseQuickEndpointUpdate(`https://work.example.com/_dshx/m/#pair=${b64}`)
+  assert.equal(fromB64.origin, 'https://work.example.com')
+  assert.equal(fromB64.hostId, 'host-xyz')
+  assert.equal(fromB64.hostName, 'Work PC')
+  assert.equal(fromB64.endpoints.lan, 'http://10.0.0.9:3790')
+  assert.equal(fromB64.endpoints.tunnel, 'https://work.example.com')
+
+  const fromChat = parseQuickEndpointUpdate('电脑新地址：https://chat-paste.trycloudflare.com。')
+  assert.equal(fromChat?.origin, 'https://chat-paste.trycloudflare.com')
+
+  // 6. 非法或危险协议全部拒绝
+  for (const bad of ['', '   ', 'not a url', 'ftp://example.com', 'javascript:alert(1)', null, undefined]) {
+    assert.equal(parseQuickEndpointUpdate(bad), null)
+  }
+})
+
+test('Wave 11：manage.js 独立导出 createManageController / filterManageItems 并支持 404 降级与实时筛选', async () => {
+  assert.equal(typeof createManageController, 'function')
+  assert.equal(typeof filterManageItems, 'function')
+
+  const samplePlugins = [
+    { name: 'dsh-x-desktop-notify', displayName: 'Desktop Notify', description: 'Send alerts on finish', enabled: true },
+    { name: 'git-lens', displayName: 'Git Lens', description: 'Inspect commits and blame', enabled: false },
+    { name: 'memory-pack', displayName: 'Memory Sync', description: 'Persistent notes', enabled: true },
+  ]
+  assert.equal(filterManageItems(samplePlugins, '').length, 3)
+  assert.deepEqual(filterManageItems(samplePlugins, 'NOTIFY').map((p) => p.name), ['dsh-x-desktop-notify'])
+  assert.deepEqual(filterManageItems(samplePlugins, 'blame').map((p) => p.name), ['git-lens'])
+  assert.deepEqual(filterManageItems(samplePlugins, 'nonexistent'), [])
+
+  // 运行时校验 createManageController：404 兼容降级 + 插件搜索输入框渲染
+  const makeNode = (tag, attrs = {}, children = []) => {
+    const listeners = new Map()
+    const node = {
+      tag,
+      className: attrs.class || '',
+      id: attrs.id || '',
+      value: attrs.value ?? '',
+      textContent: attrs.text ?? '',
+      hidden: false,
+      children: [],
+      attrs: { ...attrs },
+      addEventListener(type, fn) { listeners.set(type, fn) },
+      dispatch(type) { listeners.get(type)?.() },
+      appendChild(c) { this.children.push(c) },
+      replaceChildren(...nodes) { this.children = nodes.filter(Boolean) },
+    }
+    for (const c of children) if (c) node.children.push(c)
+    return node
+  }
+  const findById = (node, id) => {
+    if (!node || typeof node !== 'object') return null
+    if (node.id === id) return node
+    for (const c of node.children || []) {
+      const hit = findById(c, id)
+      if (hit) return hit
+    }
+    return null
+  }
+  const collectText = (node) => {
+    if (!node || typeof node !== 'object') return ''
+    return [node.textContent || '', ...(node.children || []).map(collectText)].filter(Boolean).join(' ')
+  }
+
+  const manageContent = makeNode('div', { id: 'manageContent' })
+  const state = {
+    authenticated: true,
+    sessionGen: 1,
+    manage: {
+      subTab: 'versions',
+      profile: 'web',
+      profiles: ['web'],
+      filter: '',
+      legacyUnsupported: false,
+      loading: false,
+      error: '',
+      versions: null,
+      versionsChecking: false,
+      versionsBusy: false,
+      plugins: null,
+      pluginsUpdating: false,
+      mcp: null,
+      mcpProbes: {},
+      mcpProbingAll: false,
+      mcpProbingNames: new Set(),
+      skills: null,
+      sync: null,
+      syncBusy: false,
+    },
+  }
+
+  let mode = 'legacy404'
+  const ctrl = createManageController({
+    state,
+    el: {
+      manageProfileBar: makeNode('div'),
+      manageProfileSelect: makeNode('select'),
+      manageContent,
+    },
+    t: (k, v) => translate('zh', k, v),
+    apiFetch: async (path) => {
+      if (mode === 'legacy404') {
+        const err = new Error('Not found')
+        err.status = 404
+        throw err
+      }
+      if (path.startsWith('/_dshx/api/plugins')) {
+        return { ok: true, profile: 'web', profiles: ['web'], plugins: samplePlugins }
+      }
+      return { ok: true }
+    },
+    isGenuineDshxUnauthorized: () => false,
+    askConfirm: async () => true,
+    showToast: () => {},
+    createEl: makeNode,
+    createSvgIcon: () => makeNode('svg'),
+    formatRelativeDuration: () => '刚刚',
+    compareSemver: () => 0,
+    loadInstances: async () => {},
+  })
+
+  await ctrl.loadVersions()
+  assert.equal(state.manage.legacyUnsupported, true)
+  assert.ok(collectText(manageContent).includes(translate('zh', 'manageUpgradeHint')))
+
+  mode = 'plugins'
+  state.manage.subTab = 'plugins'
+  state.manage.legacyUnsupported = false
+  await ctrl.loadPlugins()
+  const filterInput = findById(manageContent, 'manageFilterInput')
+  assert.ok(filterInput, 'plugins 视图必须渲染 #manageFilterInput')
+  assert.ok(collectText(manageContent).includes('Desktop Notify'))
+  assert.ok(collectText(manageContent).includes('Git Lens'))
+
+  filterInput.value = 'blame'
+  filterInput.dispatch('input')
+  assert.equal(state.manage.filter, 'blame')
+  assert.equal(collectText(manageContent).includes('Desktop Notify'), false)
+  assert.ok(collectText(manageContent).includes('Git Lens'))
+})
+
+test('Wave 11：app.js 懒加载 manage.js、SSE 实时推送、下拉刷新、启动项编辑与免重扫更新地址完整落位', () => {
+  const html = readFileSync(new URL('../src/public/mobile/index.html', import.meta.url), 'utf8')
+  const css = readFileSync(new URL('../src/public/mobile/style.css', import.meta.url), 'utf8')
+  const appJs = readFileSync(new URL('../src/public/mobile/app.js', import.meta.url), 'utf8')
+
+  // 1. 管理 Tab 懒加载（首屏 app.js 不再内联 plugins/mcp/skills/sync 逻辑）
+  assert.ok(appJs.includes("import('./manage.js')"))
+  assert.ok(appJs.includes('manageModulePromise'))
+  assert.ok(appJs.includes('mod.createManageController('))
+  assert.equal(appJs.includes('/_dshx/api/plugins/toggle'), false, '插件管理逻辑应拆分出 app.js')
+  assert.equal(appJs.includes('/_dshx/api/sync/run'), false, '云同步管理逻辑应拆分出 app.js')
+
+  // 2. 浏览器/PWA 实时 SSE 推送与 30s 降频轮询 + 旧服务端 404 防刷屏退回
+  assert.ok(appJs.includes("new EventSource('/_dshx/api/events')"))
+  assert.ok(appJs.includes('INSTANCES_POLL_SSE_MS = 30000'))
+  assert.ok(appJs.includes('SSE_STATE_DEBOUNCE_MS = 150'))
+  assert.ok(appJs.includes('state.sseConnected ? INSTANCES_POLL_SSE_MS : INSTANCES_POLL_MS'))
+  assert.ok(appJs.includes('manageController.loadSync({ silent: true })'))
+  assert.ok(appJs.includes('state.sseDisabled = true'))
+  assert.ok(appJs.includes('if (document.hidden) {\n      closeMobileSse()') || appJs.includes('if (document.hidden) {\r\n      closeMobileSse()'))
+
+  // 3. 被动下拉刷新
+  assert.ok(html.includes('id="ptrIndicator"'))
+  assert.ok(html.includes('id="ptrText"'))
+  assert.ok(css.includes('.ptr-indicator'))
+  assert.ok(appJs.includes('function bindPullToRefresh()'))
+  assert.ok(appJs.includes('{ passive: true }'))
+  assert.ok(appJs.includes("t('ptrPull')"))
+  assert.ok(appJs.includes("t('ptrRelease')"))
+  assert.ok(appJs.includes("t('ptrRefreshing')"))
+
+  // 4. 启动项编辑
+  assert.ok(appJs.includes('state.editingLaunchId'))
+  assert.ok(appJs.includes("t('editLaunch')"))
+  assert.ok(appJs.includes('openLaunchDialog(launch)'))
+  assert.ok(appJs.includes("t('launchEditDialogTitle')"))
+  assert.ok(appJs.includes("t('launchUpdated')"))
+
+  // 5. 免重扫粘贴更新主机地址
+  assert.ok(html.includes('id="updateAddressBtn"'))
+  assert.ok(appJs.includes('async function promptUpdateHostEndpoint'))
+  assert.ok(appJs.includes('parseQuickEndpointUpdate('))
+  assert.ok(appJs.includes("t('updateAddress')"))
+  assert.ok(appJs.includes("t('updateAddressHostMismatch'"))
+  assert.ok(css.includes('.manage-filter-input'))
 })

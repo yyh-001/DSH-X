@@ -125,6 +125,17 @@
     </div>
 
     <main class="app-main">
+      <!-- 下拉刷新指示条 -->
+      <div id="ptrIndicator" class="ptr-indicator" data-state="idle" aria-live="polite">
+        <span class="ptr-pill">
+          <svg class="icon icon-sm ptr-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 5v14" />
+            <path d="m19 12-7 7-7-7" />
+          </svg>
+          <span id="ptrText" class="ptr-text" data-i18n="ptrPull">下拉刷新</span>
+        </span>
+      </div>
+
       <!-- Tab 1: 实例 -->
       <section id="panel-instances" class="tab-panel" role="tabpanel" aria-labelledby="tab-instances">
         <!-- 多运行中实例时展示横向快速切换胶囊条 -->
@@ -395,12 +406,21 @@
         <div class="section">
           <div class="section-head">
             <h2 class="section-title" data-i18n="routesSection">连接链路</h2>
-            <button type="button" id="probeRoutesBtn" class="btn btn-sm btn-ghost">
-              <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M22 12h-4l-3 9L9 3l-3 9H2" />
-              </svg>
-              <span data-i18n="probeRoutes">测速</span>
-            </button>
+            <div class="section-head-actions">
+              <button type="button" id="updateAddressBtn" class="btn btn-sm btn-ghost">
+                <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+                  <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+                </svg>
+                <span data-i18n="updateAddress">更新地址</span>
+              </button>
+              <button type="button" id="probeRoutesBtn" class="btn btn-sm btn-ghost">
+                <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M22 12h-4l-3 9L9 3l-3 9H2" />
+                </svg>
+                <span data-i18n="probeRoutes">测速</span>
+              </button>
+            </div>
           </div>
           <div class="card list-card">
             <div id="endpointsList"></div>

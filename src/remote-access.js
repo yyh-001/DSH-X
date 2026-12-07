@@ -58,6 +58,11 @@ const DEFAULT_LOGS_LIMIT = 150
 const MAX_LOGS_LIMIT = 500
 const STATIC_COMPRESS_CACHE_MAX = 64
 const STATIC_COMPRESS_MAX_CACHE_BYTES = 2 * 1024 * 1024
+const MAX_MOBILE_SSE_CLIENTS = 32
+const MOBILE_SSE_HEARTBEAT_MS = 25_000
+const STATE_NOTIFY_DEBOUNCE_MS = 200
+const MAX_NOTICE_WAIT_SECONDS = 25
+const MAX_NOTICE_WAITERS = 64
 
 const STATIC_MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -624,6 +629,142 @@ export function createRemoteAccessController({
   const noticeBootId = randomBytes(6).toString('hex')
   let noticeSeq = 0
   const noticeQueue = []
+  /** 已认证移动端实时 SSE 连接池：`{ res, deviceId, timer }`，上限 32 条防资源耗尽。 */
+  const mobileSseClients = new Set()
+  /** 通知长轮询等待者集合：`{ req, res, deviceId, since, limit, timer, settled }`。 */
+  const noticeWaiters = new Set()
+  let stateNotifyTimer = null
+
+  function clearStateNotifyTimer() {
+    if (stateNotifyTimer) {
+      clearTimeout(stateNotifyTimer)
+      stateNotifyTimer = null
+    }
+  }
+
+  function removeSseClient(client) {
+    if (!client) return
+    if (client.timer) {
+      clearInterval(client.timer)
+      client.timer = null
+    }
+    mobileSseClients.delete(client)
+  }
+
+  function closeSseClient(client, { destroy = false } = {}) {
+    if (!client) return
+    removeSseClient(client)
+    const { res } = client
+    if (!res) return
+    try {
+      if (destroy) {
+        if (!res.writableEnded && !res.destroyed) res.end()
+        if (!res.destroyed) res.destroy()
+      } else if (!res.writableEnded && !res.destroyed) {
+        res.end()
+      }
+    } catch { /* 忽略已关闭连接 */ }
+  }
+
+  function closeDeviceSseClients(deviceId) {
+    if (!deviceId || mobileSseClients.size === 0) return
+    for (const client of [...mobileSseClients]) {
+      if (client.deviceId === deviceId) {
+        closeSseClient(client, { destroy: true })
+      }
+    }
+  }
+
+  function closeAllSseClients() {
+    if (mobileSseClients.size === 0) return
+    for (const client of [...mobileSseClients]) {
+      closeSseClient(client, { destroy: true })
+    }
+  }
+
+  function broadcastSse(eventName, payload) {
+    if (mobileSseClients.size === 0) return
+    const frame = `event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`
+    for (const client of [...mobileSseClients]) {
+      const { res } = client
+      if (!res || res.destroyed || res.writableEnded) {
+        removeSseClient(client)
+        continue
+      }
+      try {
+        res.write(frame)
+      } catch {
+        closeSseClient(client, { destroy: true })
+      }
+    }
+  }
+
+  function notifyStateChanged() {
+    if (mobileSseClients.size === 0) return
+    if (stateNotifyTimer) return
+    stateNotifyTimer = setTimeout(() => {
+      stateNotifyTimer = null
+      broadcastSse('state', { ts: now(), seq: noticeSeq })
+    }, STATE_NOTIFY_DEBOUNCE_MS)
+    stateNotifyTimer.unref?.()
+  }
+
+  function settleNoticeWaiter(waiter, { unauthorized = false, includeNew = false, closeConn = false } = {}) {
+    if (!waiter || waiter.settled) return
+    waiter.settled = true
+    if (waiter.timer) {
+      clearTimeout(waiter.timer)
+      waiter.timer = null
+    }
+    noticeWaiters.delete(waiter)
+    const { req, res, since, limit } = waiter
+    if (!res || res.headersSent || res.writableEnded || res.destroyed) return
+    try {
+      if (unauthorized) {
+        sendJson(res, 401, { ok: false, error: 'unauthorized' }, { connection: 'close' }, req)
+        return
+      }
+      const notices = includeNew
+        ? noticeQueue.filter((item) => item.seq > since).slice(-limit)
+        : []
+      sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          boot: noticeBootId,
+          seq: noticeSeq,
+          reset: false,
+          notices,
+        },
+        closeConn ? { connection: 'close' } : {},
+        req,
+      )
+    } catch { /* 忽略已关闭连接 */ }
+  }
+
+  function wakeNoticeWaiters() {
+    if (noticeWaiters.size === 0) return
+    for (const waiter of [...noticeWaiters]) {
+      settleNoticeWaiter(waiter, { includeNew: true })
+    }
+  }
+
+  function abortDeviceNoticeWaiters(deviceId, { unauthorized = true } = {}) {
+    if (!deviceId || noticeWaiters.size === 0) return
+    for (const waiter of [...noticeWaiters]) {
+      if (waiter.deviceId === deviceId) {
+        settleNoticeWaiter(waiter, { unauthorized, closeConn: true })
+      }
+    }
+  }
+
+  function closeAllNoticeWaiters({ unauthorized = false } = {}) {
+    if (noticeWaiters.size === 0) return
+    for (const waiter of [...noticeWaiters]) {
+      settleNoticeWaiter(waiter, { unauthorized, closeConn: true })
+    }
+  }
 
   function classifyNoticeKind(title, explicitKind) {
     if (explicitKind === 'approval' || explicitKind === 'error' || explicitKind === 'done') {
@@ -654,6 +795,12 @@ export function createRemoteAccessController({
     while (noticeQueue.length > MAX_NOTICES) {
       noticeQueue.shift()
     }
+    broadcastSse('notice', {
+      boot: noticeBootId,
+      seq: entry.seq,
+      notice: { ...entry },
+    })
+    wakeNoticeWaiters()
     return { ...entry }
   }
 
@@ -669,10 +816,15 @@ export function createRemoteAccessController({
     now,
     onDeviceRemoved: (deviceId) => {
       wsTickets.revokeDevice(deviceId)
+      closeDeviceSseClients(deviceId)
+      abortDeviceNoticeWaiters(deviceId, { unauthorized: true })
       for (const gw of activeGateways()) gw.disconnectDevice(deviceId)
     },
     onClearAll: () => {
       wsTickets.clearAll()
+      clearStateNotifyTimer()
+      closeAllSseClients()
+      closeAllNoticeWaiters({ unauthorized: true })
       for (const gw of activeGateways()) gw.disconnectAll()
     },
   })
@@ -1693,12 +1845,83 @@ export function createRemoteAccessController({
       return true
     }
 
+    if (pathname === '/_dshx/api/events') {
+      if (req.method !== 'GET') {
+        replyJson(405, { ok: false, error: 'method_not_allowed' })
+        return true
+      }
+      if (req.destroyed || res.destroyed || res.writableEnded) {
+        return true
+      }
+      while (mobileSseClients.size >= MAX_MOBILE_SSE_CLIENTS) {
+        const oldest = mobileSseClients.values().next().value
+        if (!oldest) break
+        closeSseClient(oldest)
+      }
+      res.writeHead(200, {
+        'content-type': 'text/event-stream; charset=utf-8',
+        'cache-control': 'no-cache, no-transform',
+        connection: 'keep-alive',
+        'x-accel-buffering': 'no',
+      })
+      const meta = resolveHostMeta()
+      const readyFrame = `event: ready\ndata: ${JSON.stringify({
+        ok: true,
+        hostId: meta.hostId,
+        boot: noticeBootId,
+        seq: noticeSeq,
+      })}\n\n`
+      const client = {
+        res,
+        deviceId: auth.deviceId,
+        timer: null,
+      }
+      try {
+        res.write(readyFrame)
+      } catch {
+        closeSseClient(client, { destroy: true })
+        return true
+      }
+      if (res.destroyed || res.writableEnded) {
+        return true
+      }
+      const timer = setInterval(() => {
+        if (res.destroyed || res.writableEnded) {
+          removeSseClient(client)
+          return
+        }
+        try {
+          res.write(': ping\n\n')
+        } catch {
+          closeSseClient(client, { destroy: true })
+        }
+      }, MOBILE_SSE_HEARTBEAT_MS)
+      timer.unref?.()
+      client.timer = timer
+      mobileSseClients.add(client)
+
+      const cleanup = () => {
+        removeSseClient(client)
+      }
+      res.once('close', cleanup)
+      res.once('error', cleanup)
+      req.once('aborted', cleanup)
+      req.once('close', () => {
+        if (req.aborted || res.destroyed || res.writableEnded) cleanup()
+      })
+      return true
+    }
+
     if (pathname === '/_dshx/api/notices' && req.method === 'GET') {
       const init = url.searchParams.get('init') === '1'
       const clientBoot = String(url.searchParams.get('boot') || '').trim()
       const since = Math.max(0, Number(url.searchParams.get('since') || 0) || 0)
       const rawLimit = Number(url.searchParams.get('limit') || 30)
       const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(50, Math.round(rawLimit))) : 30
+      const rawWait = Number(url.searchParams.get('wait') || 0) || 0
+      const waitSec = Number.isFinite(rawWait)
+        ? Math.min(MAX_NOTICE_WAIT_SECONDS, Math.max(0, Math.floor(rawWait)))
+        : 0
       if (init) {
         replyJson(200, {
           ok: true,
@@ -1713,6 +1936,46 @@ export function createRemoteAccessController({
       const items = reset
         ? noticeQueue.slice(-limit)
         : noticeQueue.filter((item) => item.seq > since).slice(-limit)
+      if (waitSec > 0 && !reset && items.length === 0) {
+        if (req.destroyed || res.destroyed || res.writableEnded) {
+          return true
+        }
+        while (noticeWaiters.size >= MAX_NOTICE_WAITERS) {
+          const oldest = noticeWaiters.values().next().value
+          if (!oldest) break
+          settleNoticeWaiter(oldest, { includeNew: false })
+        }
+        const waiter = {
+          req,
+          res,
+          deviceId: auth.deviceId,
+          since,
+          limit,
+          timer: null,
+          settled: false,
+        }
+        const cancelOnDisconnect = () => {
+          if (waiter.settled) return
+          waiter.settled = true
+          if (waiter.timer) {
+            clearTimeout(waiter.timer)
+            waiter.timer = null
+          }
+          noticeWaiters.delete(waiter)
+        }
+        waiter.timer = setTimeout(() => {
+          settleNoticeWaiter(waiter, { includeNew: false })
+        }, waitSec * 1000)
+        waiter.timer.unref?.()
+        noticeWaiters.add(waiter)
+        res.once('close', cancelOnDisconnect)
+        res.once('error', cancelOnDisconnect)
+        req.once('aborted', cancelOnDisconnect)
+        req.once('close', () => {
+          if (req.aborted || res.destroyed || res.writableEnded) cancelOnDisconnect()
+        })
+        return true
+      }
       replyJson(200, {
         ok: true,
         boot: noticeBootId,
@@ -1753,6 +2016,9 @@ export function createRemoteAccessController({
   }
 
   async function stopGateway() {
+    clearStateNotifyTimer()
+    closeAllSseClients()
+    closeAllNoticeWaiters({ unauthorized: false })
     const prevLoopback = loopbackGateway
     const prevLan = lanGateway
     loopbackGateway = null
@@ -2149,6 +2415,9 @@ export function createRemoteAccessController({
 
   async function stop() {
     return enqueue(async () => {
+      clearStateNotifyTimer()
+      closeAllSseClients()
+      closeAllNoticeWaiters({ unauthorized: false })
       await tunnelManager.stop()
       await stopGateway()
       staticCompressCache.clear()
@@ -2172,8 +2441,10 @@ export function createRemoteAccessController({
     probeEdge,
     clearInstanceCookies,
     pushNotice,
+    notifyStateChanged,
     // 仅供离线集成测试检查内部状态
     _getActiveSocketCount: (deviceId) => activeGateways().reduce((sum, gw) => sum + gw.getActiveSocketCount(deviceId), 0),
+    _getRealtimeCounts: () => ({ sse: mobileSseClients.size, noticeWaiters: noticeWaiters.size }),
     _hasTunnelToken: hasTunnelToken,
   }
 }

@@ -173,7 +173,7 @@ test('pack-common.mjs：SKIP_PUBLIC 排除 background-character.png，打包产�
   }
 })
 
-test('index.html：末尾 11 个功能脚本全部启用 defer 且保持原有顺序，延后钩子可在 DOMContentLoaded 前安全运行', () => {
+test('index.html：首屏 7 个共享功能脚本启用 defer 并保持原有顺序，4 个重型子页脚本改为按需懒加载且延后钩子安全运行', () => {
   const html = readText('src/public/index.html')
   const expectedDeferred = [
     'diagnostics-repair.js',
@@ -182,15 +182,17 @@ test('index.html：末尾 11 个功能脚本全部启用 defer 且保持原有�
     'connections-remote.js',
     'guided-launch.js',
     'profile-picker.js',
-    'mcp-skills-page.js',
     'env-launch-config.js',
+  ]
+  const expectedLazy = [
+    'mcp-skills-page.js',
     'environments-page.js',
     'remote-access.js',
     'sessions-page.js',
   ]
 
   const inlineEnd = html.lastIndexOf('</script>', html.indexOf('diagnostics-repair.js'))
-  assert.ok(inlineEnd > 0, '主内联脚本应排在 11 个外链功能脚本之前')
+  assert.ok(inlineEnd > 0, '主内联脚本应排在延后外链功能脚本之前')
   const tail = html.slice(inlineEnd)
 
   let lastPos = -1
@@ -203,7 +205,21 @@ test('index.html：末尾 11 个功能脚本全部启用 defer 且保持原有�
     lastPos = m.index
   }
   const idlePos = tail.indexOf('src="/idle.js"')
-  assert.ok(idlePos > lastPos, '11 个延后功能脚本应仍排在 idle.js 等背景脚本之前')
+  assert.ok(idlePos > lastPos, '7 个延后共享功能脚本应仍排在 idle.js 等背景脚本之前')
+
+  for (const file of expectedLazy) {
+    const escaped = file.replaceAll('.', '\\.')
+    assert.doesNotMatch(
+      html,
+      new RegExp(`<script\\b[^>]*\\bsrc="/${escaped}(?:\\?[^"]*)?"`, 'i'),
+      `/${file} 不应作为静态 <script> 在首屏主页加载，应走按需懒加载`,
+    )
+    assert.match(
+      html,
+      new RegExp(`['"]/${escaped}(?:\\?[^'"]*)?['"]`),
+      `LAZY_SUBPAGE_SCRIPTS 应声明 /${file}`,
+    )
+  }
 
   // 模拟 DOMContentLoaded 前（readyState === 'loading'）提前收到 SSE 与 state，验证占位与回放机制
   const h = createHiddenStateHarness({ readyState: 'loading', hidden: false })
@@ -228,6 +244,248 @@ test('index.html：末尾 11 个功能脚本全部启用 defer 且保持原有�
   assert.deepEqual(replayedRemote, [{ enabled: true }], 'DOMContentLoaded 后应回放提前到达的 remoteAccess 事件')
   assert.equal(h.applied.length, 2, 'DOMContentLoaded 后应使用完整加载后的模块补同步一次最新 state')
   assert.equal(h.applied[1].seq, 1)
+
+  // DOMContentLoaded 之后在 remote-access.js 尚未懒加载前到达的 remoteAccess SSE 事件也要缓存并在脚本加载后回放
+  h.context.remoteAccessUi = null
+  h.source.emit('remoteAccess', { enabled: true, tunnel: 'connected' })
+  h.context.remoteAccessUi = { applyStatus: (payload) => replayedRemote.push(structuredClone(payload)) }
+  h.context.flushPendingRemoteAccessStatus()
+  assert.deepEqual(replayedRemote[1], { enabled: true, tunnel: 'connected' }, '懒加载完成时应回放期间收到的 remoteAccess 状态')
+})
+
+function createLazyLoaderHarness({ readyState = 'complete' } = {}) {
+  const html = readText('src/public/index.html')
+  const lazyBlock = sliceBetween(
+    html,
+    '    // ---- 子页面重型脚本按需懒加载：',
+    '    // ---- 面板切换：',
+  )
+  const paneLoadersLine = html.match(/^\s*const paneLoaders = .+$/m)?.[0]
+  assert.ok(paneLoadersLine, 'index.html 应声明 paneLoaders')
+  const syncRemoteBlock = sliceBetween(
+    html,
+    '    function syncRemoteAccessView(',
+    '    function setRemoteTab(',
+  )
+  const envReloadBlock = sliceBetween(
+    html,
+    '    const lazyEnvironmentReload = async () => {',
+    '    // 和服务端 ENVIRONMENT.AUTO_VERSION 同义',
+  )
+
+  const injected = []
+  const removed = []
+  const docListeners = new Map()
+  const domById = new Map([
+    ['environmentTabActions', { hidden: true }],
+    ['environmentPluginActions', { hidden: true }],
+    ['environmentPluginCommonActions', { hidden: true }],
+    ['environmentMarketActions', { hidden: true }],
+    ['envLaunchConfigDialog', { hidden: true }],
+  ])
+
+  const document = {
+    readyState,
+    head: {
+      appendChild(el) {
+        injected.push(el)
+      },
+    },
+    createElement(tag) {
+      const el = {
+        tag,
+        src: '',
+        async: false,
+        onload: null,
+        onerror: null,
+        remove() { removed.push(el) },
+      }
+      return el
+    },
+    getElementById(id) {
+      return domById.get(id) || null
+    },
+    addEventListener(type, fn) {
+      if (!docListeners.has(type)) docListeners.set(type, [])
+      docListeners.get(type).push(fn)
+    },
+    emit(type) {
+      for (const fn of docListeners.get(type) || []) fn({ type })
+    },
+  }
+
+  let flushRemoteCalls = 0
+  const context = vm.createContext({
+    document,
+    console: { error() {} },
+    loadPlugins() {},
+    loadSettings() {},
+    logView: { flush() {} },
+    currentPane: 'control',
+    currentRemoteTab: 'devices',
+    launchDialogEl: { hidden: true },
+    launchPluginsDialogEl: { hidden: true },
+    flushPendingRemoteAccessStatus() { flushRemoteCalls += 1 },
+  })
+  context.globalThis = context
+
+  vm.runInContext(
+    [
+      lazyBlock,
+      paneLoadersLine,
+      syncRemoteBlock,
+      envReloadBlock,
+      'globalThis.__lazy = { LAZY_SUBPAGE_SCRIPTS, loadScriptOnce, ensureSubpageScript, loadLazyPane, paneLoaders, syncRemoteAccessView, environmentState, setCurrentPane: (p) => { currentPane = p }, setCurrentRemoteTab: (t) => { currentRemoteTab = t }, getFlushRemoteCalls: () => flushRemoteCalls };',
+    ].join('\n'),
+    context,
+  )
+
+  return { context, document, injected, removed, domById, getFlushRemoteCalls: () => flushRemoteCalls }
+}
+
+test('loadScriptOnce：并发单飞去重、加载后缓存复用，失败自动清理节点与缓存以支持重试', async () => {
+  const h = createLazyLoaderHarness()
+  const { loadScriptOnce } = h.context.__lazy
+
+  // 1. 并发请求同一脚本仅注入一次 <script async>
+  const p1 = loadScriptOnce('/sessions-page.js?v=test')
+  const p2 = loadScriptOnce('/sessions-page.js?v=test')
+  assert.equal(p1, p2)
+  assert.equal(h.injected.length, 1)
+  assert.equal(h.injected[0].async, true)
+  assert.equal(h.injected[0].src, '/sessions-page.js?v=test')
+
+  h.injected[0].onload()
+  assert.equal(await p1, '/sessions-page.js?v=test')
+
+  // 2. 加载成功后再次调用直接复用已解析 Promise，不重复注入
+  assert.equal(await loadScriptOnce('/sessions-page.js?v=test'), '/sessions-page.js?v=test')
+  assert.equal(h.injected.length, 1)
+
+  // 3. 加载失败后移除失败节点、清理缓存并支持下次重试成功
+  const failP = loadScriptOnce('/remote-access.js?v=test')
+  assert.equal(h.injected.length, 2)
+  h.injected[1].onerror()
+  await assert.rejects(failP, /Failed to load script/)
+  assert.equal(h.removed.length, 1)
+  assert.equal(h.removed[0], h.injected[1])
+
+  const retryP = loadScriptOnce('/remote-access.js?v=test')
+  assert.equal(h.injected.length, 3)
+  h.injected[2].onload()
+  assert.equal(await retryP, '/remote-access.js?v=test')
+})
+
+test('按需子页懒加载：sessions / mcp / skills / environments / remote-access 均在激活时单飞加载并正确回放与转发', async () => {
+  const h = createLazyLoaderHarness()
+  const { paneLoaders, syncRemoteAccessView, environmentState, setCurrentPane, setCurrentRemoteTab } = h.context.__lazy
+
+  // 1. sessions 面板首次打开按需加载，后续调用同步直达 sessionsUi.load
+  let sessLoads = 0
+  setCurrentPane('sessions')
+  const sessP = paneLoaders.sessions()
+  assert.equal(h.injected.length, 1)
+  assert.match(h.injected[0].src, /^\/sessions-page\.js\?/)
+  h.context.sessionsUi = { load: () => { sessLoads += 1; return 'sync-loaded' } }
+  h.injected[0].onload()
+  await sessP
+  assert.equal(sessLoads, 1)
+  assert.equal(paneLoaders.sessions(), 'sync-loaded', '加载后再次进入 sessions 应同步调用 load')
+  assert.equal(h.injected.length, 1)
+
+  // 2. remote 面板默认在 devices 页签时不加载 remote-access.js；切到 mobile 页签才按需加载并回放状态
+  setCurrentPane('remote')
+  setCurrentRemoteTab('devices')
+  syncRemoteAccessView('remote', 'devices')
+  assert.equal(h.injected.length, 1, '切进远程设备页签不应提前加载 remote-access.js')
+
+  const viewEvents = []
+  setCurrentRemoteTab('mobile')
+  syncRemoteAccessView('remote', 'mobile')
+  await Promise.resolve()
+  assert.equal(h.injected.length, 2)
+  assert.match(h.injected[1].src, /^\/remote-access\.js\?/)
+  h.context.remoteAccessUi = { onViewChange: (pane, tab) => viewEvents.push([pane, tab]) }
+  h.injected[1].onload()
+  await new Promise((r) => setImmediate(r))
+  assert.equal(h.getFlushRemoteCalls(), 1, 'remote-access.js 加载完成后应回放挂起的 SSE 状态')
+  assert.deepEqual(viewEvents, [['remote', 'mobile']])
+
+  // 3. 实例详情在 plugins 页签时 syncEnvironmentToolTab 同步切换动作栏且不加载 mcp-skills-page.js；切 mcp 才按需加载，若加载前切走则丢弃陈旧请求
+  const tabActions = h.domById.get('environmentTabActions')
+  const pluginActions = h.domById.get('environmentPluginActions')
+  const marketActions = h.domById.get('environmentMarketActions')
+  h.context.syncEnvironmentToolTab('plugins', { id: 'env-1' }, 'market')
+  assert.equal(h.injected.length, 2, '停留在插件页签不应加载 mcp-skills-page.js')
+  assert.equal(tabActions.hidden, false)
+  assert.equal(pluginActions.hidden, true)
+  assert.equal(marketActions.hidden, false)
+
+  const toolSyncCalls = []
+  h.context.syncEnvironmentToolTab('mcp', { id: 'env-1' }, 'installed')
+  await Promise.resolve()
+  assert.equal(h.injected.length, 3)
+  assert.match(h.injected[2].src, /^\/mcp-skills-page\.js\?/)
+  // 加载完成前用户切回 plugins：应取消之前的陈旧 mcp 请求
+  h.context.syncEnvironmentToolTab('plugins', { id: 'env-1' }, 'installed')
+  let mcpLoads = 0
+  let skillLoads = 0
+  h.context.syncEnvironmentToolTab = (tab, env, sub) => toolSyncCalls.push({ tab, envId: env?.id || '', sub })
+  paneLoaders.mcp = () => { mcpLoads += 1 }
+  paneLoaders.skills = () => { skillLoads += 1 }
+  h.injected[2].onload()
+  await new Promise((r) => setImmediate(r))
+  assert.deepEqual(toolSyncCalls, [], '加载完成前已切回 plugins 时不应误回放陈旧的 mcp 页签切换')
+
+  // 切进 mcp / skills 主面板直接使用已注册的真实 loader，不重复注入脚本
+  paneLoaders.mcp()
+  paneLoaders.skills()
+  assert.equal(mcpLoads, 1)
+  assert.equal(skillLoads, 1)
+  assert.equal(h.injected.length, 3)
+
+  // 4. environments-page.js：首页无弹窗时 environmentState.reload 不触发加载；打开编辑弹窗后 reload 按需加载并转发
+  setCurrentPane('control')
+  await environmentState.reload()
+  assert.equal(h.injected.length, 3, '首页无相关弹窗时关闭版本管理触发的 reload 不应拉取 environments-page.js')
+
+  let envReloads = 0
+  h.domById.get('envLaunchConfigDialog').hidden = false
+  const envReloadP = environmentState.reload()
+  assert.equal(h.injected.length, 4)
+  assert.match(h.injected[3].src, /^\/environments-page\.js\?/)
+  environmentState.reload = async () => { envReloads += 1 }
+  h.injected[3].onload()
+  await envReloadP
+  assert.equal(envReloads, 1)
+})
+
+test('按需子页懒加载：DOMContentLoaded 前触发点击会等待 defer 共享脚本就绪后再注入子页脚本，跨页入口代理正确转发', async () => {
+  const h = createLazyLoaderHarness({ readyState: 'loading' })
+  const forwarded = []
+  const openP = h.context.openSessionsForConnection('conn-ssh-1')
+  await Promise.resolve()
+  assert.equal(h.injected.length, 0, 'readyState === loading 时应等待 DOMContentLoaded 保证 defer 共享脚本先执行')
+
+  h.document.readyState = 'interactive'
+  h.document.emit('DOMContentLoaded')
+  await new Promise((r) => setImmediate(r))
+  assert.equal(h.injected.length, 1)
+  assert.match(h.injected[0].src, /^\/sessions-page\.js\?/)
+  h.context.openSessionsForConnection = async (id) => { forwarded.push(id); return `opened:${id}` }
+  h.injected[0].onload()
+  assert.equal(await openP, 'opened:conn-ssh-1')
+  assert.deepEqual(forwarded, ['conn-ssh-1'])
+})
+
+test('i18n-en.js 按需条件加载：中文首屏由服务端剥离且切英文时前端预拉词典并重绘动态设置提示', () => {
+  const html = readText('src/public/index.html')
+  const server = readText('src/server.js')
+  assert.match(server, /if\s*\(LANG === 'zh'\)\s*\{[\s\S]*?i18n-en\\\.js/, 'server.js 应在中文首屏剥离静态 i18n-en.js 标签')
+  assert.match(html, /function ensureEnDict\(\)/, 'index.html 应提供 ensureEnDict() 按需加载英文词典')
+  assert.match(html, /function queueSetting\(key, value\)\s*\{[\s\S]*?ensureEnDict\(\)/, '切语言为 en 入队保存时应主动预拉英文词典')
+  assert.match(html, /function repaintSettingsHints\(\)/, '切换语言后应重绘设置页动态提示行')
+  assert.match(html, /paintRemoteSettings\?\.\(\)/, '切换语言后若在远程页应同步重绘远程设备列表')
 })
 
 test('index.html：document.hidden 或 internal-dsh-active 期间合并 SSE state，恢复可见时立即单次 flush', () => {

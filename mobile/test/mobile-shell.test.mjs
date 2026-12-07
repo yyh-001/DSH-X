@@ -6,10 +6,17 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
 
-import { syncWeb, transformIndexHtml, verifyBundledEsmImports } from '../scripts/sync-web.mjs'
+import {
+  MOBILE_WEB_ASSETS,
+  extractRelativeEsmSpecifiers,
+  syncWeb,
+  transformIndexHtml,
+  verifyBundledEsmImports,
+} from '../scripts/sync-web.mjs'
 import {
   ANDROID_RES_OVERLAYS,
   applyAndroidResOverlays,
+  applyAppLauncherIcons,
   computeVersionCode,
   patchAppBuildGradle,
   patchManifest,
@@ -39,7 +46,18 @@ test('transformIndexHtml: 将 /_dshx/m/ 重写为相对路径并在 app.js 前�
   assert.equal(twice, once)
 })
 
-test('syncWeb: 完整复制手机端控制台拆分 ESM 模块与原生桥接脚本，并拦截缺失模块引用', () => {
+test('syncWeb: 完整复制手机端控制台拆分 ESM 模块（含 manage.js）与原生桥接脚本，并拦截静态与动态缺失导入', () => {
+  assert.ok(MOBILE_WEB_ASSETS.includes('manage.js'), 'MOBILE_WEB_ASSETS 必须包含 manage.js')
+  assert.deepEqual(
+    extractRelativeEsmSpecifiers([
+      "import { a } from './i18n.js'",
+      "export { b } from './routes.js'",
+      "const mod = await import('./manage.js')",
+      "const lazy = await import(`./extra.js?v=1`)",
+    ].join('\n')).sort(),
+    ['./extra.js?v=1', './i18n.js', './manage.js', './routes.js'],
+  )
+
   const tempOut = mkdtempSync(join(tmpdir(), 'dshx-mobile-www-'))
   try {
     syncWeb({ outDir: tempOut })
@@ -50,6 +68,7 @@ test('syncWeb: 完整复制手机端控制台拆分 ESM 模块与原生桥接脚
       'i18n.js',
       'routes.js',
       'pwa-guide.js',
+      'manage.js',
       'manifest.json',
       'icon.png',
       'native-bridge.js',
@@ -64,7 +83,7 @@ test('syncWeb: 完整复制手机端控制台拆分 ESM 模块与原生桥接脚
     rmSync(tempOut, { recursive: true, force: true })
   }
 
-  // 构造缺失相对 ESM 依赖的源码目录，syncWeb 必须抛出明确错误阻止生成残缺包
+  // 构造缺失静态相对 ESM 依赖的源码目录，syncWeb 必须抛出明确错误阻止生成残缺包
   const tempSrc = mkdtempSync(join(tmpdir(), 'dshx-mobile-src-broken-'))
   const tempBrokenOut = mkdtempSync(join(tmpdir(), 'dshx-mobile-www-broken-'))
   try {
@@ -75,11 +94,33 @@ test('syncWeb: 完整复制手机端控制台拆分 ESM 模块与原生桥接脚
     assert.throws(
       () => syncWeb({ srcMobileDir: tempSrc, outDir: tempBrokenOut }),
       /missing-module\.js/,
-      '缺失被 ESM 引用的本地模块时 syncWeb 必须失败',
+      '缺失被静态 ESM 引用的本地模块时 syncWeb 必须失败',
     )
   } finally {
     rmSync(tempSrc, { recursive: true, force: true })
     rmSync(tempBrokenOut, { recursive: true, force: true })
+  }
+
+  // 构造缺失动态 import('./...') 依赖的源码目录，verifyBundledEsmImports / syncWeb 必须同样拦截
+  const tempDynSrc = mkdtempSync(join(tmpdir(), 'dshx-mobile-src-dyn-broken-'))
+  const tempDynOut = mkdtempSync(join(tmpdir(), 'dshx-mobile-www-dyn-broken-'))
+  try {
+    writeFileSync(join(tempDynSrc, 'index.html'), '<script type="module" src="/_dshx/m/app.js"></script>', 'utf8')
+    writeFileSync(join(tempDynSrc, 'style.css'), 'body{}', 'utf8')
+    writeFileSync(join(tempDynSrc, 'manifest.json'), '{}', 'utf8')
+    writeFileSync(
+      join(tempDynSrc, 'app.js'),
+      "export async function openManage() { return import('./missing-lazy-manage.js') }\n",
+      'utf8',
+    )
+    assert.throws(
+      () => syncWeb({ srcMobileDir: tempDynSrc, outDir: tempDynOut }),
+      /missing-lazy-manage\.js/,
+      '缺失动态 import() 目标时 syncWeb 必须失败',
+    )
+  } finally {
+    rmSync(tempDynSrc, { recursive: true, force: true })
+    rmSync(tempDynOut, { recursive: true, force: true })
   }
 })
 
@@ -1004,4 +1045,125 @@ test('Android 6 套主题配色对齐桌面端 theme.css、控制台条主题透
   assert.ok(pluginJava.includes('DshWebViewActivity.EXTRA_BG_COLOR'))
   assert.ok(pluginJava.includes('DshWebViewActivity.EXTRA_BAR_COLOR'))
   assert.ok(pluginJava.includes('DshWebViewActivity.EXTRA_ACCENT_COLOR'))
+})
+
+test('Wave 11 Android 原生优化：Keep-Alive 连接池复用、wait=25 长轮询、Warm WebView 池、控制台条快捷切实例与图标瘦身', () => {
+  const javaDir = join(MOBILE_DIR, 'native', 'android', 'java', 'com', 'dshx', 'mobile')
+  const noticeJava = readFileSync(join(javaDir, 'NoticeSyncService.java'), 'utf8')
+  const webViewJava = readFileSync(join(javaDir, 'DshWebViewActivity.java'), 'utf8')
+  const pluginJava = readFileSync(join(javaDir, 'DshxNativePlugin.java'), 'utf8')
+  const prepareJs = readFileSync(join(MOBILE_DIR, 'scripts', 'prepare-android.mjs'), 'utf8')
+
+  // 1. NoticeSyncService: 长轮询 wait=25 + 自适应超时 + 旧服防空转守卫 + Keep-Alive 不在 finally 中 disconnect
+  assert.ok(noticeJava.includes('wait=25'), 'NoticeSyncService 稳态轮询必须携带 wait=25')
+  assert.ok(noticeJava.includes('LONG_POLL_WAIT_SECONDS = 25'))
+  assert.ok(noticeJava.includes('LONG_POLL_READ_TIMEOUT_MS = 32_000'))
+  assert.ok(noticeJava.includes('SHORT_POLL_READ_TIMEOUT_MS = 5_000'))
+  assert.ok(noticeJava.includes('LAN_CONNECT_TIMEOUT_MS = 2_500'))
+  assert.ok(noticeJava.includes('REMOTE_CONNECT_TIMEOUT_MS = 4_000'))
+  assert.ok(noticeJava.includes('isPrivateLanOrigin('), 'NoticeSyncService 必须区分局域网与远端连接超时')
+  assert.ok(noticeJava.includes('LONG_POLL_HONORED_THRESHOLD_MS = 5_000L'))
+  assert.ok(noticeJava.includes('FAST_REPOLL_DELAY_SECONDS = 1L'))
+  assert.ok(noticeJava.includes('shouldFastRepoll('), 'NoticeSyncService 必须具备旧版服务端防空转守卫')
+  assert.ok(noticeJava.includes('SystemClock.elapsedRealtime()'), '长轮询耗时必须使用单调时钟测量')
+  assert.ok(noticeJava.includes('drainResponseQuietly('), '非 200 响应必须排空并关闭流以复用 Keep-Alive')
+  const noticeFetchBlock = noticeJava.slice(noticeJava.indexOf('private JSONObject fetchJson('))
+  assert.equal(
+    /finally\s*\{[\s\S]*?conn\.disconnect\s*\(\)/.test(noticeFetchBlock),
+    false,
+    'NoticeSyncService.fetchJson 不得在 finally 中无条件调用 conn.disconnect()',
+  )
+  assert.ok(
+    /catch\s*\([^)]*\)\s*\{[\s\S]*?conn\.disconnect\s*\(\)/.test(noticeFetchBlock),
+    'NoticeSyncService.fetchJson 仅应在 catch 异常路径中调用 conn.disconnect()',
+  )
+
+  // 2. DshWebViewActivity: Keep-Alive 复用（performSessionBootstrap & fetchJsonKeepAlive 无 finally disconnect）
+  assert.ok(webViewJava.includes('drainResponseQuietly('))
+  const bootstrapBlock = webViewJava.slice(
+    webViewJava.indexOf('private static void performSessionBootstrap('),
+    webViewJava.indexOf('private static String buildOpenUrl('),
+  )
+  assert.equal(
+    /finally\s*\{[\s\S]*?conn\.disconnect\s*\(\)/.test(bootstrapBlock),
+    false,
+    'performSessionBootstrap 不得在 finally 中无条件调用 conn.disconnect()',
+  )
+  assert.ok(
+    /catch\s*\([^)]*\)\s*\{[\s\S]*?conn\.disconnect\s*\(\)/.test(bootstrapBlock),
+    'performSessionBootstrap 仅应在 catch 异常路径中调用 conn.disconnect()',
+  )
+
+  // 3. Warm WebView 单槽预热池：MutableContextWrapper 零 Activity 泄漏 + DshxNativePlugin 600ms 错峰触发
+  assert.ok(webViewJava.includes('private static WebView WARM_WEBVIEW;'))
+  assert.ok(webViewJava.includes('static void prewarmWebView('))
+  assert.ok(webViewJava.includes('new MutableContextWrapper(appContext)'))
+  assert.ok(webViewJava.includes('private WebView acquireWebView()'))
+  assert.ok(webViewJava.includes('((MutableContextWrapper) ctx).setBaseContext(this)'))
+  assert.ok(
+    webViewJava.includes('((MutableContextWrapper) wvCtx).setBaseContext(getApplicationContext())'),
+    'onDestroy 必须将 MutableContextWrapper 重置回 ApplicationContext 防止 Activity 泄漏',
+  )
+  assert.ok(webViewJava.includes('webView = acquireWebView();'))
+  assert.ok(pluginJava.includes('WEBVIEW_PREWARM_DELAY_MS = 600L'))
+  assert.ok(pluginJava.includes('new Handler(Looper.getMainLooper())'))
+  assert.ok(pluginJava.includes('mainHandler.postDelayed('))
+  assert.ok(pluginJava.includes('DshWebViewActivity.prewarmWebView(appCtx)'))
+  assert.ok(pluginJava.includes('cancelWebViewPrewarm()'), 'handleOnDestroy 必须取消未执行的预热回调')
+
+  // 4. 42dp 控制台条内置快捷实例切换器
+  assert.ok(webViewJava.includes('headerTitleWrap.setOnClickListener(v -> openInstanceSwitcher())'))
+  assert.ok(webViewJava.includes('ICON_CHEVRON_DOWN'))
+  assert.ok(webViewJava.includes('private void openInstanceSwitcher()'))
+  assert.ok(webViewJava.includes('/_dshx/api/instances'))
+  assert.ok(webViewJava.includes('new AlertDialog.Builder(this)'))
+  assert.ok(webViewJava.includes('badge.setText("当前")'))
+  assert.ok(webViewJava.includes('.setNeutralButton("返回控制台"'))
+  assert.ok(webViewJava.includes('private void switchToInstanceInPlace(String nextKey, String nextTitle)'))
+  assert.ok(webViewJava.includes('dismissInstanceSwitcherDialog()'), 'onDestroy 必须关闭实例切换弹窗防止 WindowLeaked')
+
+  // 5. prepare-android.mjs 不再复制 5 档无用 ic_launcher_foreground.png，并自动清理残留文件
+  assert.equal(
+    prepareJs.includes("copyFileSync(APP_ICON_SRC, join(mipDir, 'ic_launcher_foreground.png'))"),
+    false,
+    'prepare-android.mjs 不应再复制无用的 ic_launcher_foreground.png',
+  )
+  assert.equal(
+    prepareJs.includes("copyFileSync(iconSrc, join(mipDir, 'ic_launcher_foreground.png'))"),
+    false,
+    'applyAppLauncherIcons 不应复制无用的 ic_launcher_foreground.png',
+  )
+
+  const tempRes = mkdtempSync(join(tmpdir(), 'dshx-android-icons-'))
+  try {
+    const densities = ['mdpi', 'hdpi', 'xhdpi', 'xxhdpi', 'xxxhdpi']
+    for (const d of densities) {
+      const mip = join(tempRes, `mipmap-${d}`)
+      mkdirSync(mip, { recursive: true })
+      writeFileSync(join(mip, 'ic_launcher_foreground.png'), 'stale-foreground')
+    }
+    mkdirSync(join(tempRes, 'mipmap-anydpi-v26'), { recursive: true })
+    writeFileSync(join(tempRes, 'mipmap-anydpi-v26', 'ic_launcher.xml'), '<adaptive-icon/>')
+    writeFileSync(join(tempRes, 'mipmap-anydpi-v26', 'ic_launcher_round.xml'), '<adaptive-icon/>')
+    mkdirSync(join(tempRes, 'drawable-v24'), { recursive: true })
+    writeFileSync(join(tempRes, 'drawable-v24', 'ic_launcher_foreground.xml'), '<vector/>')
+
+    applyAppLauncherIcons(tempRes)
+
+    for (const d of densities) {
+      const mip = join(tempRes, `mipmap-${d}`)
+      assert.equal(existsSync(join(mip, 'ic_launcher.png')), true, `应保留 mipmap-${d}/ic_launcher.png`)
+      assert.equal(existsSync(join(mip, 'ic_launcher_round.png')), true, `应保留 mipmap-${d}/ic_launcher_round.png`)
+      assert.equal(
+        existsSync(join(mip, 'ic_launcher_foreground.png')),
+        false,
+        `应删除无用的 mipmap-${d}/ic_launcher_foreground.png`,
+      )
+    }
+    assert.equal(existsSync(join(tempRes, 'mipmap-anydpi-v26', 'ic_launcher.xml')), false)
+    assert.equal(existsSync(join(tempRes, 'mipmap-anydpi-v26', 'ic_launcher_round.xml')), false)
+    assert.equal(existsSync(join(tempRes, 'drawable-v24', 'ic_launcher_foreground.xml')), false)
+  } finally {
+    rmSync(tempRes, { recursive: true, force: true })
+  }
 })

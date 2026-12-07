@@ -963,6 +963,29 @@ test('桌面管理页 /api/remote-access/* 路由端到端：默认关闭、CSRF
   assert.equal(launcherLogs.key, '__launcher__')
   assert.ok(Array.isArray(launcherLogs.lines) && launcherLogs.lines.length > 0)
 
+  // 4c. 真实 server.js emitState() 联动移动端 SSE：触发桌面端状态变化时手机端应收到 state 事件
+  const serverSse = await openSseStream(cfgData.gateway.port, {
+    headers: { authorization: `Bearer ${mobilePaired.token}` },
+  })
+  try {
+    const serverReady = await serverSse.waitForEvent((ev) => ev.event === 'ready')
+    assert.equal(serverReady.data.ok, true)
+    const beforeStateIdx = serverSse.events.length
+    const triggerRes = await fetch(`${base}/api/settings`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: base },
+      body: JSON.stringify({ themePreset: 'ocean' }),
+    })
+    assert.equal(triggerRes.status, 200)
+    const statePush = await serverSse.waitForEvent((ev) => ev.event === 'state', {
+      fromIndex: beforeStateIdx,
+      timeoutMs: 1500,
+    })
+    assert.equal(typeof statePush.data.ts, 'number')
+  } finally {
+    serverSse.close()
+  }
+
   // 5. 桌面端查询、重命名、单设备吊销与全量吊销
   const listRes = await (await fetch(`${base}/api/remote-access/devices`)).json()
   assert.equal(listRes.devices.length, 1)
@@ -1849,6 +1872,342 @@ test('Wave 10 远程控制面全量接口：鉴权与 CSRF 防护、外观回显
     assert.equal(JSON.parse(syncStopRes.body).stopped, true)
     assert.equal(calls.stopSync, 1)
   } finally {
+    await ctrl.stop()
+    rmSync(appDir, { recursive: true, force: true })
+  }
+})
+
+function openSseStream(port, { path = '/_dshx/api/events', headers = {} } = {}) {
+  return new Promise((resolve, reject) => {
+    const events = []
+    const waiters = []
+    let buffer = ''
+    let closed = false
+    let closeResolve = null
+    const closedPromise = new Promise((r) => { closeResolve = r })
+
+    const notifyWaiters = () => {
+      for (let i = waiters.length - 1; i >= 0; i--) {
+        const w = waiters[i]
+        const idx = events.findIndex((ev, pos) => pos >= w.fromIndex && w.predicate(ev))
+        if (idx !== -1) {
+          waiters.splice(i, 1)
+          clearTimeout(w.timer)
+          w.resolve(events[idx])
+        }
+      }
+    }
+
+    const req = http.request({
+      host: '127.0.0.1',
+      port,
+      method: 'GET',
+      path,
+      headers: {
+        accept: 'text/event-stream',
+        'accept-encoding': 'br, gzip',
+        ...headers,
+      },
+    }, (res) => {
+      res.setEncoding('utf8')
+      res.on('data', (chunk) => {
+        buffer += chunk
+        let sepIdx
+        while ((sepIdx = buffer.indexOf('\n\n')) !== -1) {
+          const block = buffer.slice(0, sepIdx)
+          buffer = buffer.slice(sepIdx + 2)
+          if (!block.trim() || block.startsWith(':')) continue
+          let event = 'message'
+          const dataLines = []
+          for (const line of block.split('\n')) {
+            if (line.startsWith('event:')) event = line.slice(6).trim()
+            else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim())
+          }
+          const rawData = dataLines.join('\n')
+          let data = rawData
+          try { data = JSON.parse(rawData) } catch { /* 保留原始文本 */ }
+          events.push({ event, data })
+          notifyWaiters()
+        }
+      })
+      const markClosed = () => {
+        if (closed) return
+        closed = true
+        for (const w of waiters.splice(0)) {
+          clearTimeout(w.timer)
+          w.reject(new Error('SSE stream closed before expected event'))
+        }
+        closeResolve(true)
+      }
+      res.once('end', markClosed)
+      res.once('close', markClosed)
+      res.once('error', markClosed)
+
+      resolve({
+        status: res.statusCode,
+        headers: res.headers,
+        events,
+        closedPromise,
+        waitForEvent(predicate, { timeoutMs = 2000, fromIndex = 0 } = {}) {
+          const existing = events.slice(fromIndex).find(predicate)
+          if (existing) return Promise.resolve(existing)
+          if (closed) return Promise.reject(new Error('SSE stream already closed'))
+          return new Promise((resEv, rejEv) => {
+            const entry = {
+              predicate,
+              fromIndex,
+              resolve: resEv,
+              reject: rejEv,
+              timer: setTimeout(() => {
+                const pos = waiters.indexOf(entry)
+                if (pos !== -1) waiters.splice(pos, 1)
+                rejEv(new Error(`Timed out waiting for SSE event (${timeoutMs}ms)`))
+              }, timeoutMs),
+            }
+            waiters.push(entry)
+          })
+        },
+        close() {
+          req.destroy()
+          res.destroy()
+        },
+      })
+    })
+    req.on('error', (err) => {
+      if (!closed) reject(err)
+    })
+    req.end()
+  })
+}
+
+test('Wave 11 实时推送：SSE (/_dshx/api/events) 鉴权/不压缩/状态防抖/通知直推/吊销即断 + 通知长轮询 (?wait=N) 与停服清理', async () => {
+  const appDir = mkdtempSync(join(tmpdir(), 'dshx-remote-w11-'))
+  let settingsState = { remoteAccess: safeRemoteAccess({ enabled: true, bindLan: false }) }
+  const ctrl = createRemoteAccessController({
+    appDir,
+    publicDir: PUBLIC_DIR,
+    getSettings: () => settingsState,
+    updateSettings: async (next) => { settingsState = { ...settingsState, remoteAccess: next } },
+    getHostInfo: () => ({ hostId: 'host_wave11_test', hostName: 'Wave11-Host', version: '0.9.9-w11' }),
+    pickLanAddressFn: () => '',
+  })
+
+  const openStreams = []
+  try {
+    const started = await ctrl.start()
+    assert.equal(started.gateway.running, true)
+    const gwPort = started.gateway.port
+
+    // 1. 未鉴权请求 /_dshx/api/events 必须返回 401
+    const unauthEvents = await rawHttpRequest(gwPort, {
+      path: '/_dshx/api/events',
+      headers: { accept: 'text/event-stream', connection: 'close' },
+    })
+    assert.equal(unauthEvents.status, 401)
+    assert.equal(JSON.parse(unauthEvents.body).error, 'unauthorized')
+
+    // 配对两台设备：Device A（验证吊销即断）与 Device B（验证隔离且持续在线）
+    const pairDevice = async (name) => {
+      const pairing = ctrl.createPairing()
+      const res = await rawHttpRequest(gwPort, {
+        method: 'POST',
+        path: '/_dshx/api/pair/complete',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ code: pairing.code, deviceName: name, platform: 'android' }),
+      })
+      assert.equal(res.status, 200)
+      const data = JSON.parse(res.body)
+      const cookie = extractCookiePair(res.headers['set-cookie'], 'dsh-x-device')
+      return { deviceId: data.device.deviceId, token: data.token, cookie }
+    }
+
+    const devA = await pairDevice('Phone A')
+    const devB = await pairDevice('Phone B')
+
+    // 非 GET 请求 /_dshx/api/events 返回 405
+    const postEvents = await rawHttpRequest(gwPort, {
+      method: 'POST',
+      path: '/_dshx/api/events',
+      headers: { authorization: `Bearer ${devA.token}`, connection: 'close' },
+    })
+    assert.equal(postEvents.status, 405)
+
+    // 2. 建立两条 SSE 流：校验响应头、绝不压缩、立即下发 ready
+    const sseA = await openSseStream(gwPort, { headers: { cookie: devA.cookie } })
+    openStreams.push(sseA)
+    const sseB = await openSseStream(gwPort, { headers: { authorization: `Bearer ${devB.token}` } })
+    openStreams.push(sseB)
+
+    assert.equal(sseA.status, 200)
+    assert.equal(sseA.headers['content-type'], 'text/event-stream; charset=utf-8')
+    assert.equal(sseA.headers['cache-control'], 'no-cache, no-transform')
+    assert.equal(sseA.headers['x-accel-buffering'], 'no')
+    assert.equal(sseA.headers['content-encoding'], undefined, 'SSE 响应绝不能被压缩')
+
+    const readyA = await sseA.waitForEvent((ev) => ev.event === 'ready')
+    assert.equal(readyA.data.ok, true)
+    assert.equal(readyA.data.hostId, 'host_wave11_test')
+    assert.ok(readyA.data.boot)
+    assert.equal(readyA.data.seq, 0)
+    const readyB = await sseB.waitForEvent((ev) => ev.event === 'ready')
+    assert.equal(readyB.data.boot, readyA.data.boot)
+    assert.equal(ctrl._getRealtimeCounts().sse, 2)
+
+    // 3. notifyStateChanged() 200ms 防抖合并突发调用并推送 state 事件
+    const stateStartIdx = sseA.events.length
+    ctrl.notifyStateChanged()
+    ctrl.notifyStateChanged()
+    ctrl.notifyStateChanged()
+    const stateEvA = await sseA.waitForEvent((ev) => ev.event === 'state', { fromIndex: stateStartIdx, timeoutMs: 1200 })
+    assert.equal(typeof stateEvA.data.ts, 'number')
+    assert.equal(stateEvA.data.seq, 0)
+    await new Promise((r) => setTimeout(r, 260))
+    const stateCountA = sseA.events.filter((ev) => ev.event === 'state').length
+    assert.equal(stateCountA, 1, '200ms 内的多次 notifyStateChanged 应防抖合并为一次 state 广播')
+
+    // 4. pushNotice() 立即向所有在线 SSE 客户端推送 notice 事件
+    const noticeIdxA = sseA.events.length
+    const pushed1 = ctrl.pushNotice({
+      title: '等你确认',
+      body: '是否允许执行 git push',
+      instanceKey: '0.2.2@web',
+      instanceName: 'DSH A',
+    })
+    const noticeEvA = await sseA.waitForEvent((ev) => ev.event === 'notice', { fromIndex: noticeIdxA, timeoutMs: 600 })
+    assert.equal(noticeEvA.data.boot, readyA.data.boot)
+    assert.equal(noticeEvA.data.seq, pushed1.seq)
+    assert.equal(noticeEvA.data.notice.title, '等你确认')
+    assert.equal(noticeEvA.data.notice.kind, 'approval')
+
+    // 5. 长轮询既有即时分支校验：?init=1&wait=25 / ?boot=stale&wait=25 / 已有未读时 ?since=0&wait=25 均应立即返回
+    const tInit = Date.now()
+    const initWaitRes = await rawHttpRequest(gwPort, {
+      path: '/_dshx/api/notices?init=1&wait=25',
+      headers: { authorization: `Bearer ${devB.token}` },
+    })
+    assert.equal(initWaitRes.status, 200)
+    assert.ok(Date.now() - tInit < 400, 'init=1 即使带 wait=25 也必须立即返回')
+    const initWaitData = JSON.parse(initWaitRes.body)
+    assert.deepEqual(initWaitData.notices, [])
+    assert.equal(initWaitData.seq, pushed1.seq)
+
+    const tUnread = Date.now()
+    const unreadWaitRes = await rawHttpRequest(gwPort, {
+      path: `/_dshx/api/notices?boot=${encodeURIComponent(readyA.data.boot)}&since=0&wait=25`,
+      headers: { authorization: `Bearer ${devB.token}` },
+    })
+    assert.equal(unreadWaitRes.status, 200)
+    assert.ok(Date.now() - tUnread < 400, '已有未读通知时即使带 wait=25 也必须立即返回')
+    assert.equal(JSON.parse(unreadWaitRes.body).notices.length, 1)
+
+    const tReset = Date.now()
+    const resetWaitRes = await rawHttpRequest(gwPort, {
+      path: '/_dshx/api/notices?boot=stale_boot&since=999&wait=25',
+      headers: { authorization: `Bearer ${devB.token}` },
+    })
+    assert.equal(resetWaitRes.status, 200)
+    assert.ok(Date.now() - tReset < 400, 'boot 重置时即使带 wait=25 也必须立即返回')
+    assert.equal(JSON.parse(resetWaitRes.body).reset, true)
+
+    // 6. 长轮询即时唤醒：since=currentSeq&wait=5 在 pushNotice() 触发后 < 500ms 立即返回新通知
+    const wakeStart = Date.now()
+    const wakePromise = rawHttpRequest(gwPort, {
+      path: `/_dshx/api/notices?boot=${encodeURIComponent(readyA.data.boot)}&since=${pushed1.seq}&wait=5`,
+      headers: { authorization: `Bearer ${devB.token}` },
+    })
+    await new Promise((r) => setTimeout(r, 60))
+    assert.equal(ctrl._getRealtimeCounts().noticeWaiters, 1)
+    const pushed2 = ctrl.pushNotice({
+      title: '任务完成',
+      body: '构建与测试全部通过',
+      instanceKey: '0.2.2@web',
+    })
+    const wakeRes = await wakePromise
+    const wakeElapsed = Date.now() - wakeStart
+    assert.equal(wakeRes.status, 200)
+    assert.ok(wakeElapsed < 500, `长轮询应在 pushNotice 后迅速唤醒（< 500ms），实际 ${wakeElapsed}ms`)
+    const wakeData = JSON.parse(wakeRes.body)
+    assert.equal(wakeData.ok, true)
+    assert.equal(wakeData.reset, false)
+    assert.equal(wakeData.seq, pushed2.seq)
+    assert.equal(wakeData.notices.length, 1)
+    assert.equal(wakeData.notices[0].seq, pushed2.seq)
+    assert.equal(wakeData.notices[0].title, '任务完成')
+    assert.equal(ctrl._getRealtimeCounts().noticeWaiters, 0)
+
+    // 7. 长轮询超时返回空数组：wait=1 在无新通知时干净返回 200 notices: []
+    const timeoutStart = Date.now()
+    const timeoutRes = await rawHttpRequest(gwPort, {
+      path: `/_dshx/api/notices?boot=${encodeURIComponent(readyA.data.boot)}&since=${pushed2.seq}&wait=1`,
+      headers: { authorization: `Bearer ${devB.token}` },
+    })
+    const timeoutElapsed = Date.now() - timeoutStart
+    assert.equal(timeoutRes.status, 200)
+    assert.ok(timeoutElapsed >= 850 && timeoutElapsed < 2500, `wait=1 应在约 1s 后超时返回，实际 ${timeoutElapsed}ms`)
+    const timeoutData = JSON.parse(timeoutRes.body)
+    assert.equal(timeoutData.ok, true)
+    assert.equal(timeoutData.reset, false)
+    assert.deepEqual(timeoutData.notices, [])
+    assert.equal(ctrl._getRealtimeCounts().noticeWaiters, 0)
+
+    // 8. 吊销设备 A 时：设备 A 的 SSE 流立刻断开、设备 A 正在等待的 long-poll 立刻返回 401，且不影响设备 B
+    const revokePollStart = Date.now()
+    const revokePollPromise = rawHttpRequest(gwPort, {
+      path: `/_dshx/api/notices?boot=${encodeURIComponent(readyA.data.boot)}&since=${pushed2.seq}&wait=5`,
+      headers: { authorization: `Bearer ${devA.token}` },
+    })
+    await new Promise((r) => setTimeout(r, 60))
+    assert.equal(ctrl._getRealtimeCounts().noticeWaiters, 1)
+
+    ctrl.revokeDevice(devA.deviceId)
+
+    const [sseAClosed, revokePollRes] = await Promise.all([
+      Promise.race([
+        sseA.closedPromise,
+        new Promise((resolve) => setTimeout(() => resolve(false), 1000)),
+      ]),
+      revokePollPromise,
+    ])
+    const revokeElapsed = Date.now() - revokePollStart
+    assert.equal(sseAClosed, true, '吊销设备 A 后其 SSE 连接应立即关闭')
+    assert.equal(revokePollRes.status, 401, '吊销设备 A 后其挂起的长轮询应立即返回 401')
+    assert.equal(JSON.parse(revokePollRes.body).error, 'unauthorized')
+    assert.ok(revokeElapsed < 600, `吊销唤醒长轮询应即时完成，实际 ${revokeElapsed}ms`)
+    assert.equal(ctrl._getRealtimeCounts().sse, 1, '设备 B 的 SSE 仍应保持活跃')
+    assert.equal(ctrl._getRealtimeCounts().noticeWaiters, 0)
+
+    // 设备 B 仍能收到后续通知
+    const idxB = sseB.events.length
+    const pushed3 = ctrl.pushNotice({ title: '设备 B 专属验证', body: 'ok' })
+    const noticeEvB = await sseB.waitForEvent((ev) => ev.event === 'notice' && ev.data.seq === pushed3.seq, {
+      fromIndex: idxB,
+      timeoutMs: 600,
+    })
+    assert.equal(noticeEvB.data.notice.title, '设备 B 专属验证')
+
+    // 9. ctrl.stop() 在存在活跃 SSE 与挂起长轮询时绝不卡死并彻底释放计数
+    const stopPollPromise = rawHttpRequest(gwPort, {
+      path: `/_dshx/api/notices?boot=${encodeURIComponent(readyA.data.boot)}&since=${pushed3.seq}&wait=25`,
+      headers: { authorization: `Bearer ${devB.token}` },
+    }).catch(() => null)
+    await new Promise((r) => setTimeout(r, 60))
+    assert.equal(ctrl._getRealtimeCounts().sse, 1)
+    assert.equal(ctrl._getRealtimeCounts().noticeWaiters, 1)
+
+    const stopStart = Date.now()
+    await ctrl.stop()
+    const stopElapsed = Date.now() - stopStart
+    assert.ok(stopElapsed < 1000, `存在活跃 SSE 与长轮询时 stop() 不应挂起，实际 ${stopElapsed}ms`)
+    assert.deepEqual(ctrl._getRealtimeCounts(), { sse: 0, noticeWaiters: 0 })
+    const stopPollRes = await Promise.race([
+      stopPollPromise,
+      new Promise((resolve) => setTimeout(() => resolve('timeout'), 1000)),
+    ])
+    assert.notEqual(stopPollRes, 'timeout', 'stop() 后挂起的长轮询请求应立即收尾')
+  } finally {
+    for (const s of openStreams) {
+      try { s.close() } catch { /* ignore */ }
+    }
     await ctrl.stop()
     rmSync(appDir, { recursive: true, force: true })
   }

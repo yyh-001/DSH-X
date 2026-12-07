@@ -207,6 +207,57 @@ export function parsePairingText(rawText) {
   }
 }
 
+/**
+ * 免重扫快速更新主机地址解析：
+ * 支持直接粘贴裸地址（如 `https://abc.trycloudflare.com` / `http://192.168.1.20:3790`）
+ * 或完整扫码链接（如 `https://abc.trycloudflare.com/_dshx/m/#pair=...&lan=...`），
+ * 仅提取干净的 http(s) origin、端点分类与附带的多链路端点。
+ */
+export function parseQuickEndpointUpdate(rawText) {
+  const input = String(rawText || '').trim()
+  if (!input) return null
+
+  let candidateUrl = input
+  if (!/^https?:\/\//i.test(candidateUrl)) {
+    const match = candidateUrl.match(/https?:\/\/[^\s"'<>()]+/i)
+    if (!match) return null
+    candidateUrl = match[0].replace(/[.,;!?。，；！？\]]+$/, '')
+  } else {
+    candidateUrl = candidateUrl.replace(/[.,;!?。，；！？\]]+$/, '')
+  }
+
+  const origin = normalizeOrigin(candidateUrl)
+  if (!origin) return null
+
+  const endpoints = { lan: '', tunnel: '', custom: '' }
+  let hostId = ''
+  let hostName = ''
+
+  const parsedPair = parsePairingText(candidateUrl)
+  if (parsedPair) {
+    hostId = parsedPair.hostId || ''
+    hostName = parsedPair.hostName || ''
+    if (parsedPair.endpoints?.lan) endpoints.lan = parsedPair.endpoints.lan
+    if (parsedPair.endpoints?.tunnel) endpoints.tunnel = parsedPair.endpoints.tunnel
+    if (parsedPair.endpoints?.custom) endpoints.custom = parsedPair.endpoints.custom
+    if (parsedPair.serverUrl) {
+      const serverType = classifyEndpointType(parsedPair.serverUrl, endpoints)
+      if (!endpoints[serverType]) endpoints[serverType] = parsedPair.serverUrl
+    }
+  }
+
+  const type = classifyEndpointType(origin, endpoints)
+  endpoints[type] = origin
+
+  return {
+    origin,
+    type,
+    endpoints,
+    hostId,
+    hostName,
+  }
+}
+
 export function parseUrlPairing(
   locOrHref = typeof window !== 'undefined' ? window.location : null,
   historyApi = typeof window !== 'undefined' ? window.history : null
@@ -522,6 +573,7 @@ export function sanitizeSnapshotLaunch(launch) {
     profile,
     runningKey: String(launch.runningKey || ''),
     target: sanitizeSnapshotTarget(launch.target),
+    ...(launch.autoLaunch !== undefined ? { autoLaunch: Boolean(launch.autoLaunch) } : {}),
   }
 }
 

@@ -245,6 +245,30 @@ export function applyAndroidResOverlays(resDir, overlayResDir = join(OVERLAY_AND
   }
 }
 
+/**
+ * 用 DSH-X 图标替换 Capacitor 默认图标，并移除 adaptive xml 与 5 档无用 ic_launcher_foreground.png（瘦身 ~720 KB）。
+ */
+export function applyAppLauncherIcons(resDir, iconSrc = APP_ICON_SRC) {
+  if (!existsSync(iconSrc)) {
+    return
+  }
+  for (const density of ['mdpi', 'hdpi', 'xhdpi', 'xxhdpi', 'xxxhdpi']) {
+    const mipDir = join(resDir, `mipmap-${density}`)
+    if (existsSync(mipDir)) {
+      copyFileSync(iconSrc, join(mipDir, 'ic_launcher.png'))
+      copyFileSync(iconSrc, join(mipDir, 'ic_launcher_round.png'))
+      rmSync(join(mipDir, 'ic_launcher_foreground.png'), { force: true })
+    }
+  }
+  for (const stale of [
+    join(resDir, 'mipmap-anydpi-v26', 'ic_launcher.xml'),
+    join(resDir, 'mipmap-anydpi-v26', 'ic_launcher_round.xml'),
+    join(resDir, 'drawable-v24', 'ic_launcher_foreground.xml'),
+  ]) {
+    rmSync(stale, { force: true })
+  }
+}
+
 export function prepareAndroid() {
   syncWeb()
 
@@ -280,24 +304,8 @@ export function prepareAndroid() {
   applyAndroidResOverlays(resDir)
   rmSync(join(resDir, 'drawable-nodpi', 'dshx_bubble.png'), { force: true })
 
-  // 用 DSH-X 图标替换 Capacitor 默认图标，并移除 adaptive xml 避免显示默认机器人图标
-  if (existsSync(APP_ICON_SRC)) {
-    for (const density of ['mdpi', 'hdpi', 'xhdpi', 'xxhdpi', 'xxxhdpi']) {
-      const mipDir = join(resDir, `mipmap-${density}`)
-      if (existsSync(mipDir)) {
-        copyFileSync(APP_ICON_SRC, join(mipDir, 'ic_launcher.png'))
-        copyFileSync(APP_ICON_SRC, join(mipDir, 'ic_launcher_round.png'))
-        copyFileSync(APP_ICON_SRC, join(mipDir, 'ic_launcher_foreground.png'))
-      }
-    }
-    for (const stale of [
-      join(resDir, 'mipmap-anydpi-v26', 'ic_launcher.xml'),
-      join(resDir, 'mipmap-anydpi-v26', 'ic_launcher_round.xml'),
-      join(resDir, 'drawable-v24', 'ic_launcher_foreground.xml'),
-    ]) {
-      rmSync(stale, { force: true })
-    }
-  }
+  // 用 DSH-X 图标替换 Capacitor 默认图标，并移除 adaptive xml 与无用 ic_launcher_foreground.png
+  applyAppLauncherIcons(resDir)
 
   // 修补 AndroidManifest.xml 与 app/build.gradle
   const manifestPath = join(ANDROID_DIR, 'app', 'src', 'main', 'AndroidManifest.xml')

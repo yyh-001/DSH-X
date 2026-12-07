@@ -24,6 +24,7 @@ import {
   parseAppearanceJson,
   parseHostsJson,
   parsePairingText,
+  parseQuickEndpointUpdate,
   parseUrlPairing,
   probeSingleEndpoint as probeRouteEndpoint,
   raceEndpointProbes,
@@ -61,6 +62,8 @@ const STORAGE = {
 }
 
 const INSTANCES_POLL_MS = 6000
+const INSTANCES_POLL_SSE_MS = 30000
+const SSE_STATE_DEBOUNCE_MS = 150
 const LOGS_POLL_MS = 2500
 const POLL_BACKOFF_STEPS_MS = [3000, 6000, 12000, 20000]
 const LAN_UPGRADE_POLL_MS = 45000
@@ -378,6 +381,7 @@ const state = {
   pendingStopKeys: new Set(),
   pendingRestartKeys: new Set(),
   pendingDeleteLaunchIds: new Set(),
+  editingLaunchId: '',
   selectedLogKey: lsGet(STORAGE.lastLogKey, ''),
   logLines: [],
   logSearch: '',
@@ -388,6 +392,7 @@ const state = {
     subTab: 'versions',
     profile: '',
     profiles: [],
+    filter: '',
     legacyUnsupported: false,
     loading: false,
     error: '',
@@ -432,6 +437,11 @@ const state = {
   logsTimer: null,
   lanUpgradeTimer: null,
   pollingActive: false,
+  sseSource: null,
+  sseConnected: false,
+  sseDisabled: false,
+  sseDebounceTimer: null,
+  sseFailCount: 0,
   instancesInFlight: false,
   logsInFlight: false,
   consecutivePollFailures: 0,
@@ -472,6 +482,8 @@ const el = {
   pwaBannerTitle: document.getElementById('pwaBannerTitle'),
   pwaBannerSub: document.getElementById('pwaBannerSub'),
   pwaBannerActions: document.getElementById('pwaBannerActions'),
+  ptrIndicator: document.getElementById('ptrIndicator'),
+  ptrText: document.getElementById('ptrText'),
 
   quickSwitchStrip: document.getElementById('quickSwitchStrip'),
   runningCount: document.getElementById('runningCount'),
@@ -497,6 +509,7 @@ const el = {
   logOutput: document.getElementById('logOutput'),
 
   probeRoutesBtn: document.getElementById('probeRoutesBtn'),
+  updateAddressBtn: document.getElementById('updateAddressBtn'),
   syncDesktopThemeBtn: document.getElementById('syncDesktopThemeBtn'),
   themePresetGrid: document.getElementById('themePresetGrid'),
   endpointsList: document.getElementById('endpointsList'),
@@ -748,13 +761,14 @@ function closeConfirm(result) {
 
 let inputDialogResolver = null
 
-function askTextInput({ title, body = '', value = '', placeholder = '', okText, maxLength = 64, requiredMsg = '' }) {
+function askTextInput({ title, body = '', value = '', placeholder = '', okText, maxLength = 64, requiredMsg = '', mono = false }) {
   el.inputDialogTitle.textContent = title
   el.inputDialogBody.textContent = body
   el.inputDialogBody.hidden = !body
   el.inputDialogField.value = String(value || '')
   el.inputDialogField.placeholder = placeholder
   el.inputDialogField.maxLength = maxLength
+  el.inputDialogField.classList.toggle('mono', Boolean(mono))
   el.inputDialogError.hidden = true
   el.inputDialogError.textContent = ''
   el.inputDialogCancelBtn.textContent = t('cancel')
@@ -782,6 +796,7 @@ function closeInputDialog(result) {
 function resetManageState() {
   state.manage.profile = ''
   state.manage.profiles = []
+  state.manage.filter = ''
   state.manage.legacyUnsupported = false
   state.manage.loading = false
   state.manage.error = ''
@@ -892,6 +907,7 @@ function nextSessionGen() {
   state.logsInFlight = false
   state.consecutivePollFailures = 0
   state.failoverPromise = null
+  closeMobileSse({ resetDisabled: true })
   resetManageState()
   invalidateRenderSignatures()
   return state.sessionGen
@@ -1219,6 +1235,7 @@ function handleSessionUnauthorized({ originToPrefill = '', hostId = '' } = {}) {
   state.activeInstanceKey = ''
   state.instancesLoaded = false
   state.instancesError = ''
+  closeMobileSse()
   stopPolling()
   if (!wasVisible && !el.pairView.hidden) return
   showPairView({ modal: false, errorMessage: t('sessionExpired') })
@@ -1453,6 +1470,14 @@ function showUnreachableBanner(host = getCurrentHostRecord()) {
     createEl('button', {
       type: 'button',
       class: 'btn btn-sm btn-ghost',
+      text: t('updateAddress'),
+      onClick: () => {
+        void promptUpdateHostEndpoint(host)
+      },
+    }),
+    createEl('button', {
+      type: 'button',
+      class: 'btn btn-sm btn-ghost',
       text: t('rescanUpdate'),
       onClick: () => {
         showPairView({ modal: true })
@@ -1500,6 +1525,153 @@ function showRouteBanner({ warn, title, sub, targetUrl, actionLabel }) {
     })
   )
   el.routeBanner.hidden = false
+}
+
+async function promptUpdateHostEndpoint(targetHost = null) {
+  const host = targetHost || getCurrentHostRecord()
+  if (!host) return
+
+  const rawInput = await askTextInput({
+    title: t('updateAddressTitle'),
+    body: t('updateAddressHint'),
+    value: '',
+    placeholder: t('updateAddressPlaceholder'),
+    okText: t('updateAddressSubmit'),
+    maxLength: 1024,
+    requiredMsg: t('invalidUrl'),
+    mono: true,
+  })
+  if (rawInput === null) return
+
+  const parsed = parseQuickEndpointUpdate(rawInput)
+  if (!parsed || !parsed.origin) {
+    showToast(t('invalidUrl'), { error: true })
+    return
+  }
+
+  const curOrigin = getActiveOrigin()
+  const isCurrentHost = isNativeApp()
+    ? (Boolean(state.activeHostId && host.hostId === state.activeHostId) || Boolean(curOrigin && hostContainsOrigin(host, curOrigin)))
+    : (Boolean(curOrigin && hostContainsOrigin(host, curOrigin)) || Boolean(state.activeHostId && host.hostId === state.activeHostId))
+
+  showToast(t('updateAddressProbing'), { duration: 1500 })
+  const probeRes = await probeSingleEndpoint({
+    url: parsed.origin,
+    type: parsed.type,
+    isCurrent: Boolean(curOrigin && parsed.origin === curOrigin),
+  })
+
+  if (probeRes.status === 'mixed-content') {
+    const confirmed = await askConfirm({
+      title: t('updateAddressMixedConfirmTitle'),
+      body: t('updateAddressMixedConfirmBody', { url: parsed.origin }),
+      okText: t('openDirect'),
+      danger: false,
+    })
+    if (!confirmed) return
+    const nextEndpoints = {
+      lan: parsed.endpoints.lan || host.endpoints?.lan || '',
+      tunnel: parsed.endpoints.tunnel || host.endpoints?.tunnel || '',
+      custom: parsed.endpoints.custom || host.endpoints?.custom || '',
+    }
+    nextEndpoints[parsed.type] = parsed.origin
+    upsertSavedHost(state.hosts, {
+      hostId: host.hostId,
+      hostName: parsed.hostName || host.hostName || t('defaultHostName'),
+      endpoints: nextEndpoints,
+      overwriteCustom: parsed.type === 'custom' || Boolean(parsed.endpoints.custom),
+      origin: parsed.origin,
+    })
+    saveHosts(state.hosts)
+    showToast(t('updateAddressSuccess'))
+    if (isCurrentHost && !isNativeApp() && parsed.origin !== curOrigin) {
+      closeMobileSse()
+      navigateToEndpoint(parsed.origin)
+    } else {
+      invalidateRenderSignatures()
+      renderAll()
+    }
+    return
+  }
+
+  if (probeRes.status !== 'ok') {
+    showToast(t('updateAddressProbeFailed', { url: parsed.origin }), { error: true, duration: 3600 })
+    return
+  }
+
+  const expectedHostId = host.hostId && !/^https?:\/\//i.test(host.hostId) ? String(host.hostId).trim() : ''
+  const probedHostId = String(probeRes.data?.hostId || '').trim()
+  if (expectedHostId && probedHostId && probedHostId !== expectedHostId) {
+    showToast(
+      t('updateAddressHostMismatch', { host: probeRes.data?.hostName || probedHostId }),
+      { error: true, duration: 4000 }
+    )
+    return
+  }
+
+  const discoveredTunnel = normalizeOrigin(probeRes.data?.tunnel?.publicUrl || '')
+  const nextEndpoints = {
+    lan: parsed.endpoints.lan || host.endpoints?.lan || '',
+    tunnel: parsed.endpoints.tunnel || discoveredTunnel || host.endpoints?.tunnel || '',
+    custom: parsed.endpoints.custom || host.endpoints?.custom || '',
+  }
+  nextEndpoints[parsed.type] = parsed.origin
+
+  const prevHostId = host.hostId
+  const mergedHost = upsertSavedHost(state.hosts, {
+    hostId: probedHostId || host.hostId,
+    hostName: probeRes.data?.hostName || parsed.hostName || host.hostName || t('defaultHostName'),
+    endpoints: nextEndpoints,
+    overwriteCustom: parsed.type === 'custom' || Boolean(parsed.endpoints.custom),
+    origin: parsed.origin,
+  })
+  saveHosts(state.hosts)
+
+  if (isNativeApp()) {
+    if (isCurrentHost) {
+      reconcileActiveHostId(prevHostId, mergedHost)
+      state.activeOrigin = parsed.origin
+      state.health = probeRes.data
+      state.consecutivePollFailures = 0
+      state.bannerDismissedUrl = ''
+      clearUnreachableBanner()
+      state.probeResults = [{ ...probeRes, isCurrent: true }]
+      invalidateRenderSignatures()
+      renderAll()
+      void syncNativeNotifications()
+      prewarmNativeSession({ origin: parsed.origin, token: state.activeToken })
+      showToast(t('updateAddressSuccess'))
+      void connectNativeHostLive(mergedHost, state.sessionGen)
+    } else {
+      invalidateRenderSignatures()
+      renderHostSelect()
+      renderSavedHostsList()
+      renderPairSavedHosts()
+      showToast(t('updateAddressSuccess'))
+    }
+    return
+  }
+
+  showToast(t('updateAddressSuccess'))
+  if (isCurrentHost) {
+    if (parsed.origin !== curOrigin) {
+      closeMobileSse()
+      navigateToEndpoint(parsed.origin)
+      return
+    }
+    state.health = probeRes.data
+    state.consecutivePollFailures = 0
+    clearUnreachableBanner()
+    state.probeResults = [{ ...probeRes, isCurrent: true }]
+    invalidateRenderSignatures()
+    renderAll()
+    void refreshCurrentTab({ manual: true })
+  } else {
+    invalidateRenderSignatures()
+    renderHostSelect()
+    renderSavedHostsList()
+    renderPairSavedHosts()
+  }
 }
 
 // ===== 业务数据加载 =====
@@ -1699,7 +1871,8 @@ async function maybeProbeLanUpgrade() {
 function scheduleInstancesPoll() {
   if (!state.pollingActive) return
   if (state.instancesTimer) clearTimeout(state.instancesTimer)
-  const delay = getPollDelayMs(INSTANCES_POLL_MS)
+  const baseMs = state.sseConnected ? INSTANCES_POLL_SSE_MS : INSTANCES_POLL_MS
+  const delay = getPollDelayMs(baseMs)
   state.instancesTimer = setTimeout(async () => {
     state.instancesTimer = null
     if (!state.pollingActive) return
@@ -1772,6 +1945,108 @@ function stopPolling() {
   state.instancesTimer = null
   state.logsTimer = null
   state.lanUpgradeTimer = null
+  closeMobileSse()
+}
+
+// ===== 浏览器/PWA 实时 SSE 推送（原生 App 走 NoticeSyncService 长轮询，不重复开 SSE） =====
+
+function closeMobileSse({ resetDisabled = false } = {}) {
+  if (state.sseDebounceTimer) {
+    clearTimeout(state.sseDebounceTimer)
+    state.sseDebounceTimer = null
+  }
+  if (state.sseSource) {
+    try {
+      state.sseSource.close()
+    } catch {
+      // 忽略关闭异常
+    }
+    state.sseSource = null
+  }
+  const wasConnected = state.sseConnected
+  state.sseConnected = false
+  if (resetDisabled) {
+    state.sseDisabled = false
+    state.sseFailCount = 0
+  }
+  if (wasConnected && state.pollingActive) {
+    scheduleInstancesPoll()
+  }
+}
+
+function scheduleSseStateRefresh() {
+  if (state.sseDebounceTimer) {
+    clearTimeout(state.sseDebounceTimer)
+  }
+  state.sseDebounceTimer = setTimeout(() => {
+    state.sseDebounceTimer = null
+    if (!state.authenticated || document.hidden) return
+    void loadInstances({ silent: true })
+    if (state.activeTab === 'manage' && state.manage.subTab === 'sync' && manageController) {
+      void manageController.loadSync({ silent: true })
+    }
+  }, SSE_STATE_DEBOUNCE_MS)
+}
+
+function connectMobileSse() {
+  if (isNativeApp() || typeof EventSource !== 'function') return
+  if (!state.authenticated || document.hidden || state.sseDisabled) return
+  if (state.sseSource && state.sseSource.readyState !== EventSource.CLOSED) return
+
+  const myGen = state.sessionGen
+  let es
+  try {
+    es = new EventSource('/_dshx/api/events')
+  } catch {
+    state.sseDisabled = true
+    return
+  }
+
+  state.sseSource = es
+  let openedOnce = false
+
+  const markConnected = () => {
+    if (myGen !== state.sessionGen || state.sseSource !== es) {
+      es.close()
+      return
+    }
+    openedOnce = true
+    state.sseFailCount = 0
+    if (!state.sseConnected) {
+      state.sseConnected = true
+      if (state.pollingActive) scheduleInstancesPoll()
+    }
+  }
+
+  es.addEventListener('open', markConnected)
+  es.addEventListener('ready', markConnected)
+  es.addEventListener('state', () => {
+    if (myGen !== state.sessionGen || state.sseSource !== es || !state.authenticated || document.hidden) return
+    scheduleSseStateRefresh()
+  })
+  es.addEventListener('error', () => {
+    if (myGen !== state.sessionGen || state.sseSource !== es) {
+      es.close()
+      return
+    }
+    const closedByProtocol = es.readyState === EventSource.CLOSED
+    state.sseFailCount += 1
+    state.sseConnected = false
+    if (state.pollingActive) scheduleInstancesPoll()
+
+    // 旧版服务端返回 404 或非 SSE 响应时会立刻 CLOSED 且从未建链：关闭并退回 6s 轮询，避免刷屏重试
+    if (!openedOnce) {
+      if (closedByProtocol || state.sseFailCount >= 2) {
+        state.sseDisabled = true
+      }
+      closeMobileSse()
+      return
+    }
+
+    if (closedByProtocol || state.sseFailCount >= 2) {
+      closeMobileSse()
+    }
+  })
 }
 
 function scheduleNetworkHeal({ online = true } = {}) {
@@ -1797,6 +2072,7 @@ function scheduleNetworkHeal({ online = true } = {}) {
         void refreshCurrentTab({ manual: false })
       }
     } else {
+      connectMobileSse()
       void probeHostRoutes({ allowAutoSwitch: true })
       void refreshCurrentTab({ manual: false })
     }
@@ -1918,37 +2194,40 @@ async function deleteLaunch(launch) {
   }
 }
 
-function populateLaunchDialogOptions(versionsData) {
+function populateLaunchDialogOptions(versionsData, preferredVersion = '') {
   const installed = Array.isArray(versionsData?.installed) ? versionsData.installed : []
   const versionList = []
   const seenVer = new Set()
-  for (const item of installed) {
-    const v = typeof item === 'string' ? item : String(item?.version || '').trim()
-    if (v && !seenVer.has(v)) {
+  const addVer = (raw) => {
+    const v = String(raw || '').trim()
+    if (v && v !== 'auto' && !seenVer.has(v)) {
       seenVer.add(v)
       versionList.push(v)
     }
+  }
+  for (const item of installed) {
+    addVer(typeof item === 'string' ? item : item?.version)
   }
   for (const inst of state.instances) {
-    const v = String(inst?.version || '').trim()
-    if (v && !seenVer.has(v)) {
-      seenVer.add(v)
-      versionList.push(v)
-    }
+    addVer(inst?.version)
   }
+  const desired = String(preferredVersion || '').trim()
+  addVer(desired)
+
   const currentVer = String(versionsData?.current || '').trim()
+  const targetSelected = desired || currentVer || 'auto'
   const opts = [
     createEl('option', {
       value: 'auto',
       text: currentVer ? `${t('launchVersionAuto')} (${currentVer})` : t('launchVersionAuto'),
-      selected: !currentVer,
+      selected: targetSelected === 'auto',
     }),
   ]
   for (const ver of versionList) {
     opts.push(createEl('option', {
       value: ver,
       text: ver,
-      selected: Boolean(currentVer && ver === currentVer),
+      selected: targetSelected === ver,
     }))
   }
   el.launchVersionSelect.replaceChildren(...opts)
@@ -1966,15 +2245,22 @@ function populateLaunchDialogOptions(versionsData) {
   }
 }
 
-async function openLaunchDialog() {
-  el.launchNameInput.value = ''
-  el.launchProfileInput.value = state.manage.profile || state.manage.versions?.activeProfile || 'web'
-  el.launchAutoToggle.checked = false
+async function openLaunchDialog(launch = null) {
+  const isEdit = Boolean(launch && launch.id)
+  state.editingLaunchId = isEdit ? String(launch.id) : ''
+  const preferredVersion = isEdit ? String(launch.version || 'auto').trim() || 'auto' : ''
+
+  el.launchDialogTitle.textContent = isEdit ? t('launchEditDialogTitle') : t('launchDialogTitle')
+  el.launchNameInput.value = isEdit ? String(launch.name || '') : ''
+  el.launchProfileInput.value = isEdit
+    ? String(launch.profile || 'web')
+    : (state.manage.profile || state.manage.versions?.activeProfile || 'web')
+  el.launchAutoToggle.checked = isEdit ? Boolean(launch.autoLaunch) : false
   el.launchDialogError.hidden = true
   el.launchDialogError.textContent = ''
   el.launchDialogSubmitBtn.disabled = false
-  el.launchDialogSubmitBtn.textContent = t('launchCreateSubmit')
-  populateLaunchDialogOptions(state.manage.versions)
+  el.launchDialogSubmitBtn.textContent = isEdit ? t('save') : t('launchCreateSubmit')
+  populateLaunchDialogOptions(state.manage.versions, preferredVersion)
   el.launchDialog.hidden = false
   setTimeout(() => el.launchNameInput.focus(), 20)
 
@@ -1984,7 +2270,8 @@ async function openLaunchDialog() {
       state.manage.versions = data
       syncManageProfiles(data.profiles, data.activeProfile)
       if (!el.launchDialog.hidden) {
-        populateLaunchDialogOptions(data)
+        const keepVer = el.launchVersionSelect.value || preferredVersion
+        populateLaunchDialogOptions(data, keepVer)
       }
     } catch (err) {
       if (Number(err?.status) === 404) {
@@ -1995,11 +2282,14 @@ async function openLaunchDialog() {
 }
 
 function closeLaunchDialog() {
+  state.editingLaunchId = ''
   el.launchDialog.hidden = true
 }
 
 async function handleLaunchDialogSubmit(event) {
   event.preventDefault()
+  const editingId = String(state.editingLaunchId || '').trim()
+  const isEdit = Boolean(editingId)
   const name = el.launchNameInput.value.trim()
   const version = el.launchVersionSelect.value || 'auto'
   const profile = el.launchProfileInput.value.trim() || 'web'
@@ -2013,14 +2303,14 @@ async function handleLaunchDialogSubmit(event) {
 
   el.launchDialogError.hidden = true
   el.launchDialogSubmitBtn.disabled = true
-  el.launchDialogSubmitBtn.textContent = t('launchCreating')
+  el.launchDialogSubmitBtn.textContent = isEdit ? t('launchSaving') : t('launchCreating')
   try {
     await apiFetch('/_dshx/api/launches', {
       method: 'POST',
-      body: { name, version, profile, autoLaunch },
+      body: { ...(isEdit ? { id: editingId } : {}), name, version, profile, autoLaunch },
     })
     closeLaunchDialog()
-    showToast(t('launchCreated'))
+    showToast(isEdit ? t('launchUpdated') : t('launchCreated'))
     await loadInstances({ silent: true, force: true })
   } catch (err) {
     if (isGenuineDshxUnauthorized(err)) {
@@ -2032,7 +2322,7 @@ async function handleLaunchDialogSubmit(event) {
     el.launchDialogError.hidden = false
   } finally {
     el.launchDialogSubmitBtn.disabled = false
-    el.launchDialogSubmitBtn.textContent = t('launchCreateSubmit')
+    el.launchDialogSubmitBtn.textContent = isEdit ? t('save') : t('launchCreateSubmit')
   }
 }
 
@@ -2110,6 +2400,7 @@ async function revokeDevice(dev) {
       state.activeInstanceKey = ''
       state.instancesLoaded = false
       state.instancesError = ''
+      closeMobileSse()
       stopPolling()
       showPairView({ modal: false })
       return
@@ -2152,6 +2443,7 @@ async function unpairSelf() {
   state.activeInstanceKey = ''
   state.instancesLoaded = false
   state.instancesError = ''
+  closeMobileSse()
   stopPolling()
   showPairView({ modal: false })
 }
@@ -2606,6 +2898,7 @@ function computeInstancesRenderSignature(stoppedLaunches) {
       launch.name,
       launch.version,
       launch.profile,
+      Boolean(launch.autoLaunch),
       launch.runningKey,
       formatTargetInfo(launch.target).label,
     ]),
@@ -2788,6 +3081,7 @@ function renderInstancesTab() {
       const idKey = launch.id || `${launch.version}@${launch.profile}`
       const isStarting = state.pendingStartIds.has(idKey)
       const isDeleting = Boolean(launch.id && state.pendingDeleteLaunchIds.has(launch.id))
+      const canEdit = Boolean(launch.id)
       const canDelete = Boolean(launch.id && launch.id !== 'default')
       const target = formatTargetInfo(launch.target)
       const fallbackName = [launch.version, launch.profile].filter(Boolean).join(' · ')
@@ -2800,6 +3094,18 @@ function renderInstancesTab() {
           subParts.length ? createEl('div', { class: 'row-sub', text: subParts.join(' · ') }) : null,
         ]),
         createEl('div', { class: 'row-actions' }, [
+          canEdit
+            ? createEl('button', {
+                type: 'button',
+                class: 'btn btn-ghost btn-icon-only',
+                title: t('editLaunch'),
+                'aria-label': t('editLaunch'),
+                disabled: isStarting || isDeleting,
+                onClick: () => void openLaunchDialog(launch),
+              }, [
+                createSvgIcon(['M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z']),
+              ])
+            : null,
           canDelete
             ? createEl('button', {
                 type: 'button',
@@ -3062,6 +3368,12 @@ function renderSavedHostsList() {
         createEl('div', { class: 'row-sub', text: target || host.hostId }),
       ]),
       createEl('div', { class: 'row-actions' }, [
+        createEl('button', {
+          type: 'button',
+          class: 'btn btn-sm btn-ghost',
+          text: t('updateAddress'),
+          onClick: () => void promptUpdateHostEndpoint(host),
+        }),
         !isCurrent && target
           ? createEl('button', {
               type: 'button',
@@ -3133,6 +3445,7 @@ function renderPairSavedHosts() {
 }
 
 async function switchToSavedHost(host) {
+  closeMobileSse({ resetDisabled: true })
   if (isNativeApp()) {
     await activateNativeHost(host, { isBoot: false })
     return
@@ -3638,7 +3951,10 @@ function renderFooterNote() {
   el.appFooterNote.textContent = parts.join(' · ')
 }
 
-// ===== 管理 Tab（版本 / 插件 / MCP / 技能 / 云同步 + 旧服务端 404 优雅降级） =====
+// ===== 管理 Tab 懒加载（按需 import(./manage.js)，首屏零解析开销） =====
+
+let manageModulePromise = null
+let manageController = null
 
 function syncManageProfiles(profiles, activeProfile) {
   const list = Array.isArray(profiles) ? profiles.map((p) => String(p || '').trim()).filter(Boolean) : []
@@ -3651,882 +3967,89 @@ function syncManageProfiles(profiles, activeProfile) {
   } else if (!state.manage.profile && state.manage.profiles.length) {
     state.manage.profile = state.manage.profiles[0]
   }
-  renderManageProfileBar()
+  manageController?.renderProfileBar()
 }
 
-function renderManageProfileBar() {
-  if (!el.manageProfileBar || !el.manageProfileSelect) return
-  const needsProfile = ['plugins', 'mcp', 'skills'].includes(state.manage.subTab)
-  if (!needsProfile || state.manage.legacyUnsupported || !state.manage.profiles.length) {
-    el.manageProfileBar.hidden = true
-    return
+async function ensureManageController() {
+  if (manageController) return manageController
+  if (!manageModulePromise) {
+    if (el.manageContent && !el.manageContent.childElementCount) {
+      el.manageContent.replaceChildren(
+        createEl('div', { class: 'skeleton-card' }),
+        createEl('div', { class: 'skeleton-card' })
+      )
+    }
+    manageModulePromise = import('./manage.js')
+      .then((mod) => {
+        manageController = mod.createManageController({
+          state,
+          el,
+          t,
+          apiFetch,
+          isGenuineDshxUnauthorized,
+          askConfirm,
+          showToast,
+          createEl,
+          createSvgIcon,
+          formatRelativeDuration,
+          compareSemver,
+          loadInstances,
+          syncManageProfiles,
+        })
+        return manageController
+      })
+      .catch((err) => {
+        manageModulePromise = null
+        if (el.manageContent) {
+          el.manageContent.replaceChildren(
+            createEl('div', { class: 'empty-state' }, [
+              createEl('p', { class: 'empty-title', text: t('loadFailedTitle') }),
+              createEl('p', { class: 'empty-desc', text: t('manageModuleLoadFailed') }),
+              createEl('button', {
+                type: 'button',
+                class: 'btn btn-sm btn-primary',
+                text: t('retry'),
+                onClick: () => void loadManageActiveView({ silent: false, force: true }),
+              }),
+            ])
+          )
+        }
+        throw err
+      })
   }
-  el.manageProfileBar.hidden = false
-  const opts = state.manage.profiles.map((p) =>
-    createEl('option', {
-      value: p,
-      text: p,
-      selected: p === state.manage.profile,
-    })
-  )
-  el.manageProfileSelect.replaceChildren(...opts)
+  return manageModulePromise
 }
 
-function manageProfileQuery() {
-  return state.manage.profile ? `?profile=${encodeURIComponent(state.manage.profile)}` : ''
-}
-
-function handleManageError(err, { silent = false } = {}) {
-  if (isGenuineDshxUnauthorized(err)) return
-  if (Number(err?.status) === 404) {
-    state.manage.legacyUnsupported = true
-    state.manage.error = ''
-    renderManageTab()
-    return
-  }
-  state.manage.error = err?.message || 'Network error'
-  renderManageTab()
-  if (!silent) {
-    showToast(t('actionFailed', { msg: state.manage.error }), { error: true })
-  }
-}
-
-async function loadManageVersions({ check = false, silent = false } = {}) {
-  if (!state.authenticated) return
-  const gen = state.sessionGen
-  state.manage.error = ''
-  if (check) state.manage.versionsChecking = true
-  else if (!state.manage.versions && !silent) state.manage.loading = true
-  renderManageTab()
-  try {
-    const path = check ? '/_dshx/api/versions?check=1' : '/_dshx/api/versions'
-    const data = await apiFetch(path, { timeoutMs: check ? 15000 : 10000 })
-    if (gen !== state.sessionGen) return
-    state.manage.legacyUnsupported = false
-    state.manage.versions = data
-    syncManageProfiles(data.profiles, data.activeProfile)
-    if (check) showToast(t('versionsCheckedToast'))
-  } catch (err) {
-    if (gen !== state.sessionGen) return
-    handleManageError(err, { silent })
-  } finally {
-    if (gen === state.sessionGen) {
-      state.manage.loading = false
-      state.manage.versionsChecking = false
-      renderManageTab()
-    }
-  }
-}
-
-async function installManageVersion(version) {
-  if (!version || state.manage.versionsBusy) return
-  state.manage.versionsBusy = true
-  renderManageTab()
-  try {
-    await apiFetch('/_dshx/api/versions/install', {
-      method: 'POST',
-      body: { version },
-      timeoutMs: 60000,
-    })
-    showToast(t('versionsInstalledToast', { ver: version }))
-    await Promise.all([
-      loadManageVersions({ silent: true }),
-      loadInstances({ silent: true, force: true }),
-    ])
-  } catch (err) {
-    if (!isGenuineDshxUnauthorized(err)) {
-      const msg = Number(err?.status) === 404 ? t('legacyServerUnsupported') : t('actionFailed', { msg: err.message || 'Error' })
-      showToast(msg, { error: true })
-    }
-  } finally {
-    state.manage.versionsBusy = false
-    renderManageTab()
-  }
-}
-
-async function uninstallManageVersion(version) {
-  if (!version || state.manage.versionsBusy) return
-  const ok = await askConfirm({
-    title: t('versionsUninstallTitle'),
-    body: t('versionsUninstallBody', { ver: version }),
-    okText: t('versionsUninstall'),
-    danger: true,
-  })
-  if (!ok) return
-  state.manage.versionsBusy = true
-  renderManageTab()
-  try {
-    await apiFetch('/_dshx/api/versions/uninstall', {
-      method: 'POST',
-      body: { version },
-      timeoutMs: 30000,
-    })
-    showToast(t('versionsUninstalledToast', { ver: version }))
-    await loadManageVersions({ silent: true })
-  } catch (err) {
-    if (!isGenuineDshxUnauthorized(err)) {
-      const msg = Number(err?.status) === 404 ? t('legacyServerUnsupported') : t('actionFailed', { msg: err.message || 'Error' })
-      showToast(msg, { error: true })
-    }
-  } finally {
-    state.manage.versionsBusy = false
-    renderManageTab()
-  }
-}
-
-async function loadManagePlugins({ silent = false } = {}) {
-  if (!state.authenticated) return
-  const gen = state.sessionGen
-  state.manage.error = ''
-  if (!state.manage.plugins && !silent) state.manage.loading = true
-  renderManageTab()
-  try {
-    const data = await apiFetch(`/_dshx/api/plugins${manageProfileQuery()}`)
-    if (gen !== state.sessionGen) return
-    state.manage.legacyUnsupported = false
-    state.manage.plugins = data
-    syncManageProfiles(data.profiles, data.profile)
-  } catch (err) {
-    if (gen !== state.sessionGen) return
-    handleManageError(err, { silent })
-  } finally {
-    if (gen === state.sessionGen) {
-      state.manage.loading = false
-      renderManageTab()
-    }
-  }
-}
-
-async function toggleManagePlugin(plugin, enabled, checkboxEl) {
-  try {
-    const data = await apiFetch('/_dshx/api/plugins/toggle', {
-      method: 'POST',
-      body: { name: plugin.name, enabled: Boolean(enabled), profile: state.manage.profile || undefined },
-    })
-    if (Array.isArray(data.plugins)) {
-      state.manage.plugins = { ...(state.manage.plugins || {}), ...data }
-      renderManageTab()
-    } else {
-      await loadManagePlugins({ silent: true })
-    }
-    showToast(t('pluginsToggledToast'))
-  } catch (err) {
-    if (checkboxEl) checkboxEl.checked = !enabled
-    if (!isGenuineDshxUnauthorized(err)) {
-      showToast(t('actionFailed', { msg: err.message || 'Error' }), { error: true })
-    }
-  }
-}
-
-async function updateManagePlugins({ name = '', all = false } = {}) {
-  if (state.manage.pluginsUpdating) return
-  state.manage.pluginsUpdating = true
-  renderManageTab()
-  try {
-    const body = { profile: state.manage.profile || undefined }
-    if (all) body.all = true
-    else if (name) body.name = name
-    const data = await apiFetch('/_dshx/api/plugins/update', {
-      method: 'POST',
-      body,
-      timeoutMs: 45000,
-    })
-    if (Array.isArray(data.plugins)) {
-      state.manage.plugins = { ...(state.manage.plugins || {}), ...data }
-    } else {
-      await loadManagePlugins({ silent: true })
-    }
-    showToast(t('pluginsUpdatedToast'))
-  } catch (err) {
-    if (!isGenuineDshxUnauthorized(err)) {
-      showToast(t('actionFailed', { msg: err.message || 'Error' }), { error: true })
-    }
-  } finally {
-    state.manage.pluginsUpdating = false
-    renderManageTab()
-  }
-}
-
-async function loadManageMcp({ silent = false } = {}) {
-  if (!state.authenticated) return
-  const gen = state.sessionGen
-  state.manage.error = ''
-  if (!state.manage.mcp && !silent) state.manage.loading = true
-  renderManageTab()
-  try {
-    const data = await apiFetch(`/_dshx/api/mcp${manageProfileQuery()}`)
-    if (gen !== state.sessionGen) return
-    state.manage.legacyUnsupported = false
-    state.manage.mcp = data
-    syncManageProfiles(data.profiles, data.profile)
-  } catch (err) {
-    if (gen !== state.sessionGen) return
-    handleManageError(err, { silent })
-  } finally {
-    if (gen === state.sessionGen) {
-      state.manage.loading = false
-      renderManageTab()
-    }
-  }
-}
-
-async function toggleManageMcp(srv, enabled, checkboxEl) {
-  try {
-    const data = await apiFetch('/_dshx/api/mcp/toggle', {
-      method: 'POST',
-      body: {
-        serverName: srv.serverName,
-        id: srv.id || undefined,
-        enabled: Boolean(enabled),
-        profile: state.manage.profile || undefined,
-      },
-    })
-    if (Array.isArray(data.servers)) {
-      state.manage.mcp = { ...(state.manage.mcp || {}), ...data }
-      renderManageTab()
-    } else {
-      await loadManageMcp({ silent: true })
-    }
-    showToast(t('mcpToggledToast'))
-  } catch (err) {
-    if (checkboxEl) checkboxEl.checked = !enabled
-    if (!isGenuineDshxUnauthorized(err)) {
-      showToast(t('actionFailed', { msg: err.message || 'Error' }), { error: true })
-    }
-  }
-}
-
-async function probeManageMcp(serverNames = null) {
-  const isAll = !Array.isArray(serverNames) || !serverNames.length
-  if (isAll) {
-    if (state.manage.mcpProbingAll) return
-    state.manage.mcpProbingAll = true
-  } else {
-    for (const n of serverNames) state.manage.mcpProbingNames.add(n)
-  }
-  renderManageTab()
-  try {
-    const body = { profile: state.manage.profile || undefined }
-    if (!isAll) body.serverNames = serverNames
-    const data = await apiFetch('/_dshx/api/mcp/probe', {
-      method: 'POST',
-      body,
-      timeoutMs: 25000,
-    })
-    const results = Array.isArray(data.results) ? data.results : []
-    for (const r of results) {
-      if (r && r.serverName) state.manage.mcpProbes[r.serverName] = r
-    }
-    showToast(t('mcpProbeDone'))
-  } catch (err) {
-    if (!isGenuineDshxUnauthorized(err)) {
-      showToast(t('actionFailed', { msg: err.message || 'Error' }), { error: true })
-    }
-  } finally {
-    if (isAll) {
-      state.manage.mcpProbingAll = false
-    } else {
-      for (const n of serverNames) state.manage.mcpProbingNames.delete(n)
-    }
-    renderManageTab()
-  }
-}
-
-async function loadManageSkills({ silent = false } = {}) {
-  if (!state.authenticated) return
-  const gen = state.sessionGen
-  state.manage.error = ''
-  if (!state.manage.skills && !silent) state.manage.loading = true
-  renderManageTab()
-  try {
-    const data = await apiFetch(`/_dshx/api/skills${manageProfileQuery()}`)
-    if (gen !== state.sessionGen) return
-    state.manage.legacyUnsupported = false
-    state.manage.skills = data
-    syncManageProfiles(data.profiles, data.profile)
-  } catch (err) {
-    if (gen !== state.sessionGen) return
-    handleManageError(err, { silent })
-  } finally {
-    if (gen === state.sessionGen) {
-      state.manage.loading = false
-      renderManageTab()
-    }
-  }
-}
-
-async function toggleManageSkill(skill, enabled, checkboxEl) {
-  try {
-    const data = await apiFetch('/_dshx/api/skills/toggle', {
-      method: 'POST',
-      body: {
-        root: skill.root,
-        path: skill.path,
-        enabled: Boolean(enabled),
-        profile: state.manage.profile || undefined,
-      },
-    })
-    if (Array.isArray(data.skills)) {
-      state.manage.skills = { ...(state.manage.skills || {}), ...data }
-      renderManageTab()
-    } else {
-      await loadManageSkills({ silent: true })
-    }
-    showToast(t('skillsToggledToast'))
-  } catch (err) {
-    if (checkboxEl) checkboxEl.checked = !enabled
-    if (!isGenuineDshxUnauthorized(err)) {
-      showToast(t('actionFailed', { msg: err.message || 'Error' }), { error: true })
-    }
-  }
-}
-
-async function setManageLocalSkills(enabled, checkboxEl) {
-  try {
-    const data = await apiFetch('/_dshx/api/skills/local', {
-      method: 'POST',
-      body: { enabled: Boolean(enabled), profile: state.manage.profile || undefined },
-    })
-    state.manage.skills = { ...(state.manage.skills || {}), ...data, localSkills: Boolean(data.localSkills ?? enabled) }
-    renderManageTab()
-    showToast(t('skillsToggledToast'))
-  } catch (err) {
-    if (checkboxEl) checkboxEl.checked = !enabled
-    if (!isGenuineDshxUnauthorized(err)) {
-      showToast(t('actionFailed', { msg: err.message || 'Error' }), { error: true })
-    }
-  }
-}
-
-async function loadManageSync({ silent = false } = {}) {
-  if (!state.authenticated) return
-  const gen = state.sessionGen
-  state.manage.error = ''
-  if (!state.manage.sync && !silent) state.manage.loading = true
-  renderManageTab()
-  try {
-    const data = await apiFetch('/_dshx/api/sync')
-    if (gen !== state.sessionGen) return
-    state.manage.legacyUnsupported = false
-    state.manage.sync = data
-  } catch (err) {
-    if (gen !== state.sessionGen) return
-    handleManageError(err, { silent })
-  } finally {
-    if (gen === state.sessionGen) {
-      state.manage.loading = false
-      renderManageTab()
-    }
-  }
-}
-
-async function runManageSync(mode) {
-  if (state.manage.syncBusy) return
-  state.manage.syncBusy = true
-  renderManageTab()
-  try {
-    const data = await apiFetch('/_dshx/api/sync/run', {
-      method: 'POST',
-      body: { mode },
-      timeoutMs: 60000,
-    })
-    state.manage.sync = { ...(state.manage.sync || {}), ...data }
-    showToast(mode === 'up' ? t('syncUploadedToast') : t('syncDownloadedToast'))
-  } catch (err) {
-    if (!isGenuineDshxUnauthorized(err)) {
-      showToast(t('actionFailed', { msg: err.message || 'Error' }), { error: true })
-    }
-  } finally {
-    state.manage.syncBusy = false
-    renderManageTab()
-  }
-}
-
-async function stopManageSync() {
-  if (state.manage.syncBusy) return
-  state.manage.syncBusy = true
-  renderManageTab()
-  try {
-    const data = await apiFetch('/_dshx/api/sync/stop', { method: 'POST', body: {} })
-    state.manage.sync = { ...(state.manage.sync || {}), ...data }
-    showToast(t('syncStoppedToast'))
-  } catch (err) {
-    if (!isGenuineDshxUnauthorized(err)) {
-      showToast(t('actionFailed', { msg: err.message || 'Error' }), { error: true })
-    }
-  } finally {
-    state.manage.syncBusy = false
-    renderManageTab()
-  }
+function renderManageTab() {
+  manageController?.renderTab()
 }
 
 async function loadManageActiveView({ silent = false, force = false } = {}) {
   if (!state.authenticated) return
-  if (state.manage.legacyUnsupported && !force) {
-    renderManageTab()
-    return
+  try {
+    const ctrl = await ensureManageController()
+    if (!state.authenticated) return
+    await ctrl.loadActiveView({ silent, force })
+  } catch {
+    // 加载失败重试态已由 ensureManageController 渲染
   }
-  const sub = state.manage.subTab
-  if (sub === 'versions') return loadManageVersions({ silent })
-  if (sub === 'plugins') return loadManagePlugins({ silent })
-  if (sub === 'mcp') return loadManageMcp({ silent })
-  if (sub === 'skills') return loadManageSkills({ silent })
-  if (sub === 'sync') return loadManageSync({ silent })
 }
 
 function switchManageSubTab(subTab) {
   if (!['versions', 'plugins', 'mcp', 'skills', 'sync'].includes(subTab)) return
   state.manage.subTab = subTab
   state.manage.error = ''
+  state.manage.filter = ''
   document.querySelectorAll('[data-manage-tab]').forEach((btn) => {
     btn.setAttribute('aria-selected', String(btn.dataset.manageTab === subTab))
   })
-  renderManageProfileBar()
-  renderManageTab()
-  void loadManageActiveView({ silent: false })
-}
-
-function formatSyncStateSummary(rawState) {
-  if (!rawState) return ''
-  if (typeof rawState === 'string') return rawState
-  if (typeof rawState === 'object') {
-    const parts = []
-    if (rawState.phase || rawState.status) parts.push(String(rawState.phase || rawState.status))
-    if (rawState.mode) parts.push(String(rawState.mode))
-    if (rawState.label) parts.push(String(rawState.label))
-    if (rawState.message) parts.push(String(rawState.message))
-    if (rawState.error) parts.push(String(rawState.error))
-    if (rawState.at || rawState.updatedAt) {
-      const rel = formatRelativeDuration(rawState.at || rawState.updatedAt)
-      if (rel) parts.push(rel)
-    }
-    return parts.join(' · ')
-  }
-  return ''
-}
-
-function renderManageVersionsView() {
-  const data = state.manage.versions
-  const installedRaw = Array.isArray(data?.installed) ? data.installed : []
-  const installed = installedRaw
-    .map((item) => {
-      if (typeof item === 'string') return { version: item, current: item === data?.current, running: false }
-      if (item && typeof item === 'object' && item.version) {
-        return {
-          version: String(item.version),
-          current: Boolean(item.current || (data?.current && item.version === data.current)),
-          running: Boolean(item.running),
-        }
-      }
-      return null
-    })
-    .filter(Boolean)
-
-  const current = String(data?.current || '')
-  const latest = String(data?.latest || '')
-  const hasNewLatest = Boolean(
-    latest &&
-    !installed.some((v) => v.version === latest) &&
-    (!current || compareSemver(latest, current) > 0)
-  )
-
-  const bannerActions = [
-    createEl('button', {
-      type: 'button',
-      class: 'btn btn-sm btn-ghost',
-      disabled: state.manage.versionsChecking || state.manage.versionsBusy,
-      text: state.manage.versionsChecking ? t('versionsChecking') : t('versionsCheckBtn'),
-      onClick: () => void loadManageVersions({ check: true }),
-    }),
-  ]
-  if (hasNewLatest) {
-    bannerActions.unshift(
-      createEl('button', {
-        type: 'button',
-        class: 'btn btn-sm btn-primary',
-        disabled: state.manage.versionsBusy,
-        text: state.manage.versionsBusy ? t('versionsInstalling') : `${t('versionsInstallLatest')} (${latest})`,
-        onClick: () => void installManageVersion(latest),
-      })
-    )
-  }
-
-  const bannerCard = createEl('div', { class: 'card manage-banner-card' }, [
-    createEl('div', { class: 'manage-kv-grid' }, [
-      createEl('div', { class: 'manage-kv' }, [
-        createEl('span', { class: 'manage-kv-label', text: t('versionsCurrentLabel') }),
-        createEl('span', { class: 'manage-kv-val', text: current || '—' }),
-      ]),
-      createEl('div', { class: 'manage-kv' }, [
-        createEl('span', { class: 'manage-kv-label', text: t('versionsLatestLabel') }),
-        createEl('span', { class: 'manage-kv-val', text: latest || '—' }),
-      ]),
-    ]),
-    createEl('div', { class: 'manage-actions-row' }, [
-      ...bannerActions,
-      data?.channel ? createEl('span', { class: 'badge', text: String(data.channel) }) : null,
-    ]),
-  ])
-
-  const listNode = installed.length
-    ? createEl('div', { class: 'card list-card' }, installed.map((item) =>
-        createEl('div', { class: 'list-row' }, [
-          createEl('div', { class: 'row-info' }, [
-            createEl('div', { class: 'row-title' }, [
-              createEl('span', { class: 'mono', text: item.version }),
-              item.current ? createEl('span', { class: 'badge status-active', text: t('versionsBadgeCurrent') }) : null,
-              item.running ? createEl('span', { class: 'badge status-running', text: t('versionsBadgeRunning') }) : null,
-            ]),
-          ]),
-          createEl('div', { class: 'row-actions' }, [
-            createEl('button', {
-              type: 'button',
-              class: 'btn btn-sm btn-danger',
-              disabled: item.running || state.manage.versionsBusy,
-              text: t('versionsUninstall'),
-              onClick: () => void uninstallManageVersion(item.version),
-            }),
-          ]),
-        ])
-      ))
-    : createEl('div', { class: 'empty-state' }, [
-        createEl('p', { class: 'empty-desc', text: t('versionsEmpty') }),
-      ])
-
-  return [
-    bannerCard,
-    createEl('div', { class: 'section' }, [
-      createEl('div', { class: 'section-head' }, [
-        createEl('h2', { class: 'section-title' }, [
-          createEl('span', { text: t('versionsInstalledTitle') }),
-          createEl('span', { class: 'count-pill', text: String(installed.length) }),
-        ]),
-      ]),
-      listNode,
-    ]),
-  ]
-}
-
-function renderManagePluginsView() {
-  const plugins = Array.isArray(state.manage.plugins?.plugins) ? state.manage.plugins.plugins : []
-  const hasUpdates = plugins.some((p) => p && p.latest && p.latest !== p.version)
-
-  const head = createEl('div', { class: 'section-head' }, [
-    createEl('h2', { class: 'section-title' }, [
-      createEl('span', { text: t('pluginsCountTitle') }),
-      createEl('span', { class: 'count-pill', text: String(plugins.length) }),
-    ]),
-    plugins.length
-      ? createEl('button', {
-          type: 'button',
-          class: `btn btn-sm ${hasUpdates ? 'btn-primary' : 'btn-ghost'}`,
-          disabled: state.manage.pluginsUpdating,
-          text: state.manage.pluginsUpdating ? t('pluginsUpdating') : t('pluginsUpdateAll'),
-          onClick: () => void updateManagePlugins({ all: true }),
-        })
-      : null,
-  ])
-
-  const body = plugins.length
-    ? createEl('div', { class: 'card list-card' }, plugins.map((plugin) => {
-        const canUpdate = Boolean(plugin.latest && plugin.latest !== plugin.version)
-        const checkbox = createEl('input', {
-          type: 'checkbox',
-          checked: Boolean(plugin.enabled),
-        })
-        checkbox.addEventListener('change', () => {
-          void toggleManagePlugin(plugin, checkbox.checked, checkbox)
-        })
-        return createEl('div', { class: 'list-row' }, [
-          createEl('div', { class: 'row-info' }, [
-            createEl('div', { class: 'row-title' }, [
-              createEl('span', { text: plugin.displayName || plugin.name }),
-              plugin.version ? createEl('span', { class: 'badge mono', text: plugin.version }) : null,
-              plugin.official ? createEl('span', { class: 'badge status-active', text: t('pluginsBadgeOfficial') }) : null,
-              canUpdate ? createEl('span', { class: 'badge status-running mono', text: `→ ${plugin.latest}` }) : null,
-              plugin.incompatible ? createEl('span', { class: 'badge status-danger', text: t('pluginsBadgeIncompatible') }) : null,
-            ]),
-            plugin.description || (plugin.displayName && plugin.name !== plugin.displayName)
-              ? createEl('div', { class: 'row-sub', text: plugin.description || plugin.name })
-              : null,
-          ]),
-          createEl('div', { class: 'row-actions' }, [
-            canUpdate
-              ? createEl('button', {
-                  type: 'button',
-                  class: 'btn btn-sm btn-ghost',
-                  disabled: state.manage.pluginsUpdating,
-                  text: t('pluginsUpdateOne'),
-                  onClick: () => void updateManagePlugins({ name: plugin.name }),
-                })
-              : null,
-            createEl('label', { class: 'switch' }, [
-              checkbox,
-              createEl('span', { class: 'switch-track' }),
-            ]),
-          ]),
-        ])
-      }))
-    : createEl('div', { class: 'empty-state' }, [
-        createEl('p', { class: 'empty-desc', text: t('pluginsEmpty') }),
-      ])
-
-  return [createEl('div', { class: 'section' }, [head, body])]
-}
-
-function renderManageMcpView() {
-  const servers = Array.isArray(state.manage.mcp?.servers) ? state.manage.mcp.servers : []
-  const head = createEl('div', { class: 'section-head' }, [
-    createEl('h2', { class: 'section-title' }, [
-      createEl('span', { text: t('mcpCountTitle') }),
-      createEl('span', { class: 'count-pill', text: String(servers.length) }),
-    ]),
-    servers.length
-      ? createEl('button', {
-          type: 'button',
-          class: 'btn btn-sm btn-ghost',
-          disabled: state.manage.mcpProbingAll,
-          text: state.manage.mcpProbingAll ? t('mcpProbing') : t('mcpProbeAll'),
-          onClick: () => void probeManageMcp(null),
-        })
-      : null,
-  ])
-
-  const body = servers.length
-    ? createEl('div', { class: 'card list-card' }, servers.map((srv) => {
-        const probe = state.manage.mcpProbes[srv.serverName]
-        const probing = state.manage.mcpProbingAll || state.manage.mcpProbingNames.has(srv.serverName)
-        const checkbox = createEl('input', {
-          type: 'checkbox',
-          checked: Boolean(srv.enabled),
-        })
-        checkbox.addEventListener('change', () => {
-          void toggleManageMcp(srv, checkbox.checked, checkbox)
-        })
-        let probeBadge = null
-        if (probe) {
-          if (probe.ok) {
-            const label = Number.isFinite(Number(probe.latencyMs)) ? `${probe.latencyMs}ms` : t('mcpProbeOk')
-            probeBadge = createEl('span', { class: 'badge status-running mono', text: label })
-          } else {
-            probeBadge = createEl('span', { class: 'badge status-danger', text: probe.stage || t('mcpProbeFailed') })
-          }
-        }
-        const endpointText = srv.url || srv.command || srv.description || ''
-        return createEl('div', { class: 'list-row' }, [
-          createEl('div', { class: 'row-info' }, [
-            createEl('div', { class: 'row-title' }, [
-              createEl('span', { text: srv.serverName }),
-              srv.transport ? createEl('span', { class: 'badge mono', text: String(srv.transport).toLowerCase() }) : null,
-              probeBadge,
-            ]),
-            endpointText ? createEl('div', { class: 'row-sub mono', text: endpointText }) : null,
-            probe && !probe.ok && probe.error
-              ? createEl('div', { class: 'row-sub', text: String(probe.error) })
-              : null,
-          ]),
-          createEl('div', { class: 'row-actions' }, [
-            createEl('button', {
-              type: 'button',
-              class: 'btn btn-sm btn-ghost',
-              disabled: probing,
-              text: probing ? t('mcpProbing') : t('mcpProbeOne'),
-              onClick: () => void probeManageMcp([srv.serverName]),
-            }),
-            createEl('label', { class: 'switch' }, [
-              checkbox,
-              createEl('span', { class: 'switch-track' }),
-            ]),
-          ]),
-        ])
-      }))
-    : createEl('div', { class: 'empty-state' }, [
-        createEl('p', { class: 'empty-desc', text: t('mcpEmpty') }),
-      ])
-
-  return [createEl('div', { class: 'section' }, [head, body])]
-}
-
-function renderManageSkillsView() {
-  const data = state.manage.skills || {}
-  const skills = Array.isArray(data.skills) ? data.skills : []
-  const localCheckbox = createEl('input', {
-    type: 'checkbox',
-    checked: Boolean(data.localSkills),
-  })
-  localCheckbox.addEventListener('change', () => {
-    void setManageLocalSkills(localCheckbox.checked, localCheckbox)
-  })
-
-  const localCard = createEl('div', { class: 'card list-card' }, [
-    createEl('div', { class: 'list-row' }, [
-      createEl('div', { class: 'row-info' }, [
-        createEl('div', { class: 'row-title', text: t('skillsLocalTitle') }),
-        createEl('div', { class: 'row-sub', text: t('skillsLocalDesc') }),
-      ]),
-      createEl('label', { class: 'switch' }, [
-        localCheckbox,
-        createEl('span', { class: 'switch-track' }),
-      ]),
-    ]),
-  ])
-
-  const listNode = skills.length
-    ? createEl('div', { class: 'card list-card' }, skills.map((skill) => {
-        const checkbox = createEl('input', {
-          type: 'checkbox',
-          checked: Boolean(skill.enabled),
-        })
-        checkbox.addEventListener('change', () => {
-          void toggleManageSkill(skill, checkbox.checked, checkbox)
-        })
-        return createEl('div', { class: 'list-row' }, [
-          createEl('div', { class: 'row-info' }, [
-            createEl('div', { class: 'row-title' }, [
-              createEl('span', { text: skill.name || skill.path }),
-              skill.root ? createEl('span', { class: 'badge', text: String(skill.root) }) : null,
-            ]),
-            skill.description || skill.path
-              ? createEl('div', { class: 'row-sub', text: skill.description || skill.path })
-              : null,
-          ]),
-          createEl('label', { class: 'switch' }, [
-            checkbox,
-            createEl('span', { class: 'switch-track' }),
-          ]),
-        ])
-      }))
-    : createEl('div', { class: 'empty-state' }, [
-        createEl('p', { class: 'empty-desc', text: t('skillsEmpty') }),
-      ])
-
-  return [
-    localCard,
-    createEl('div', { class: 'section' }, [
-      createEl('div', { class: 'section-head' }, [
-        createEl('h2', { class: 'section-title' }, [
-          createEl('span', { text: t('skillsCountTitle') }),
-          createEl('span', { class: 'count-pill', text: String(skills.length) }),
-        ]),
-      ]),
-      listNode,
-    ]),
-  ]
-}
-
-function renderManageSyncView() {
-  const sync = state.manage.sync || {}
-  const configured = Boolean(sync.configured)
-  const running = Boolean(sync.running)
-  const storeLabel = sync.store ? String(sync.store).toUpperCase() : t('syncTitle')
-  const stateSummary = formatSyncStateSummary(sync.state)
-  const missingList = Array.isArray(sync.missing) ? sync.missing.filter(Boolean) : []
-
-  const metaLines = []
-  metaLines.push(createEl('div', { class: 'mono', text: sync.remoteUrl || t('syncNoRemote') }))
-  if (!configured && missingList.length) {
-    metaLines.push(createEl('div', { text: t('syncMissingPrefix', { items: missingList.join(', ') }) }))
-  }
-  if (stateSummary) {
-    metaLines.push(createEl('div', { text: stateSummary }))
-  }
-
-  const actions = [
-    createEl('button', {
-      type: 'button',
-      class: 'btn btn-sm btn-primary',
-      disabled: !configured || running || state.manage.syncBusy,
-      text: t('syncUploadBtn'),
-      onClick: () => void runManageSync('up'),
-    }),
-    createEl('button', {
-      type: 'button',
-      class: 'btn btn-sm btn-ghost',
-      disabled: !configured || running || state.manage.syncBusy,
-      text: t('syncDownloadBtn'),
-      onClick: () => void runManageSync('down'),
-    }),
-  ]
-  if (running) {
-    actions.push(
-      createEl('button', {
-        type: 'button',
-        class: 'btn btn-sm btn-danger',
-        disabled: state.manage.syncBusy,
-        text: t('syncStopBtn'),
-        onClick: () => void stopManageSync(),
-      })
-    )
-  }
-
-  return [
-    createEl('div', { class: 'card manage-sync-card' }, [
-      createEl('div', { class: 'manage-sync-head' }, [
-        createEl('span', { class: 'manage-sync-title', text: storeLabel }),
-        createEl('div', { class: 'row-actions' }, [
-          createEl('span', {
-            class: `badge ${configured ? 'status-running' : 'status-starting'}`,
-            text: configured ? t('syncConfigured') : t('syncNotConfigured'),
-          }),
-          createEl('span', {
-            class: `badge ${running ? 'status-active' : ''}`,
-            text: running ? t('syncRunning') : t('syncIdle'),
-          }),
-        ]),
-      ]),
-      createEl('div', { class: 'manage-sync-meta' }, metaLines),
-      createEl('div', { class: 'manage-sync-actions' }, actions),
-    ]),
-  ]
-}
-
-function renderManageTab() {
-  if (!el.manageContent) return
-  renderManageProfileBar()
-
-  if (state.manage.legacyUnsupported) {
-    el.manageContent.replaceChildren(
-      createEl('div', { class: 'empty-state' }, [
-        createEl('p', { class: 'empty-title', text: t('manageUpgradeTitle') }),
-        createEl('p', { class: 'empty-desc', text: t('manageUpgradeHint') }),
-      ])
-    )
+  if (manageController) {
+    manageController.switchSubTab(subTab)
     return
   }
-
-  if (state.manage.loading) {
-    el.manageContent.replaceChildren(
-      createEl('div', { class: 'skeleton-card' }),
-      createEl('div', { class: 'skeleton-card' })
-    )
-    return
-  }
-
-  if (state.manage.error) {
-    el.manageContent.replaceChildren(
-      createEl('div', { class: 'empty-state' }, [
-        createEl('p', { class: 'empty-title', text: t('loadFailedTitle') }),
-        createEl('p', { class: 'empty-desc', text: state.manage.error }),
-        createEl('button', {
-          type: 'button',
-          class: 'btn btn-sm btn-primary',
-          text: t('retry'),
-          onClick: () => void loadManageActiveView({ silent: false, force: true }),
-        }),
-      ])
-    )
-    return
-  }
-
-  const sub = state.manage.subTab
-  let nodes = []
-  if (sub === 'versions') nodes = renderManageVersionsView()
-  else if (sub === 'plugins') nodes = renderManagePluginsView()
-  else if (sub === 'mcp') nodes = renderManageMcpView()
-  else if (sub === 'skills') nodes = renderManageSkillsView()
-  else if (sub === 'sync') nodes = renderManageSyncView()
-
-  el.manageContent.replaceChildren(...nodes)
+  void ensureManageController()
+    .then((ctrl) => ctrl.switchSubTab(subTab))
+    .catch(() => {})
 }
 
 function renderAll() {
@@ -4614,6 +4137,7 @@ async function enterAuthenticatedConsole({ keepPairModal = false } = {}) {
   if (!keepPairModal) el.pairView.hidden = true
   renderAll()
   startPolling()
+  connectMobileSse()
   void probeHostRoutes({ allowAutoSwitch: !keepPairModal })
   void ensureNativeNotificationDefaults()
   await loadInstances()
@@ -5307,6 +4831,7 @@ async function bootstrap() {
       state.probing = false
       renderAll()
       startPolling()
+      connectMobileSse()
       void probeHostRoutes({ allowAutoSwitch: true })
       return
     }
@@ -5324,6 +4849,7 @@ async function bootstrap() {
     state.probing = false
     renderAll()
     startPolling()
+    connectMobileSse()
     void probeHostRoutes({ allowAutoSwitch: true })
     return
   }
@@ -5490,7 +5016,8 @@ function bindEvents() {
     showToast(ok ? t('logsCopied') : t('logsCopyFailed'), { error: !ok })
   })
 
-  // 设置页：测速选路 & 自定义地址 & 自动切路
+  // 设置页：测速选路 & 快速更新地址 & 自定义地址 & 自动切路
+  el.updateAddressBtn?.addEventListener('click', () => void promptUpdateHostEndpoint(getCurrentHostRecord()))
   el.probeRoutesBtn.addEventListener('click', () => probeHostRoutes({ allowAutoSwitch: false, manual: true }))
 
   el.customEndpointForm.addEventListener('submit', (e) => {
@@ -5759,17 +5286,23 @@ function bindEvents() {
 
   window.addEventListener('offline', () => {
     state.lastNetworkOnline = false
+    closeMobileSse()
     if (state.networkHealTimer) {
       clearTimeout(state.networkHealTimer)
       state.networkHealTimer = null
     }
   })
 
-  // 页面从后台切回前台时立即刷新状态与路由延迟
+  // 页面从后台切回前台时立即刷新状态与路由延迟；切入后台时主动断开 SSE 释放资源
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && state.authenticated) {
+    if (document.hidden) {
+      closeMobileSse()
+      return
+    }
+    if (state.authenticated) {
       state.consecutivePollFailures = 0
       resetPollingSchedule()
+      connectMobileSse()
       refreshCurrentTab({ manual: false })
       if (isNativeApp()) {
         prewarmNativeSession({ origin: state.activeOrigin, token: state.activeToken })
@@ -5777,6 +5310,105 @@ function bindEvents() {
       }
     }
   })
+
+  bindPullToRefresh()
+}
+
+// ===== 轻量被动下拉刷新（仅顶部滚动位且非弹窗/日志滚动区内触发） =====
+
+function bindPullToRefresh() {
+  if (!el.consoleShell || !el.ptrIndicator) return
+  const PULL_START_PX = 12
+  const PULL_TRIGGER_PX = 44
+  const PULL_MAX_PX = 68
+  const ptr = {
+    active: false,
+    ready: false,
+    refreshing: false,
+    startX: 0,
+    startY: 0,
+  }
+
+  const getScrollTop = () => window.scrollY || document.documentElement.scrollTop || 0
+
+  const isDialogOpen = () => Boolean(
+    (el.confirmDialog && !el.confirmDialog.hidden) ||
+    (el.inputDialog && !el.inputDialog.hidden) ||
+    (el.launchDialog && !el.launchDialog.hidden) ||
+    (el.pwaGuideDialog && !el.pwaGuideDialog.hidden)
+  )
+
+  const resetIndicator = () => {
+    el.ptrIndicator.classList.remove('is-dragging')
+    el.ptrIndicator.dataset.state = 'idle'
+    el.ptrIndicator.style.height = ''
+    if (el.ptrText) el.ptrText.textContent = t('ptrPull')
+  }
+
+  el.consoleShell.addEventListener('touchstart', (e) => {
+    if (ptr.refreshing || !state.authenticated || state.pairModalOpen || isDialogOpen()) return
+    if (!e.touches || e.touches.length !== 1) return
+    if (getScrollTop() > 0) return
+    const target = e.target
+    if (target && typeof target.closest === 'function') {
+      if (target.closest('.dialog-backdrop, .pair-view, #logOutput, pre, .quick-switch-strip, input, textarea, select')) {
+        return
+      }
+    }
+    ptr.active = true
+    ptr.ready = false
+    ptr.startX = e.touches[0].clientX
+    ptr.startY = e.touches[0].clientY
+  }, { passive: true })
+
+  el.consoleShell.addEventListener('touchmove', (e) => {
+    if (!ptr.active || ptr.refreshing) return
+    if (!e.touches || e.touches.length !== 1 || getScrollTop() > 0) {
+      ptr.active = false
+      ptr.ready = false
+      resetIndicator()
+      return
+    }
+    const dx = e.touches[0].clientX - ptr.startX
+    const dy = e.touches[0].clientY - ptr.startY
+    if (dy <= 0 || (Math.abs(dx) > Math.abs(dy) && dy < 20)) {
+      ptr.active = false
+      ptr.ready = false
+      resetIndicator()
+      return
+    }
+    if (dy < PULL_START_PX) return
+
+    const damped = Math.min(PULL_MAX_PX, Math.round((dy - PULL_START_PX) * 0.52))
+    ptr.ready = damped >= PULL_TRIGGER_PX
+    el.ptrIndicator.classList.add('is-dragging')
+    el.ptrIndicator.dataset.state = ptr.ready ? 'ready' : 'pull'
+    el.ptrIndicator.style.height = `${Math.max(24, damped)}px`
+    if (el.ptrText) el.ptrText.textContent = ptr.ready ? t('ptrRelease') : t('ptrPull')
+  }, { passive: true })
+
+  const finishPull = (shouldTrigger) => {
+    if (!ptr.active) return
+    const trigger = Boolean(shouldTrigger && ptr.ready && !ptr.refreshing && state.authenticated)
+    ptr.active = false
+    ptr.ready = false
+    el.ptrIndicator.classList.remove('is-dragging')
+    if (trigger) {
+      ptr.refreshing = true
+      el.ptrIndicator.dataset.state = 'refreshing'
+      el.ptrIndicator.style.height = '40px'
+      if (el.ptrText) el.ptrText.textContent = t('ptrRefreshing')
+      Promise.resolve(refreshCurrentTab({ manual: true })).finally(() => {
+        ptr.refreshing = false
+        resetIndicator()
+      })
+    } else {
+      resetIndicator()
+    }
+  }
+
+  el.consoleShell.addEventListener('touchend', () => finishPull(true), { passive: true })
+  el.consoleShell.addEventListener('touchcancel', () => finishPull(false), { passive: true })
 }
 
 bindEvents()

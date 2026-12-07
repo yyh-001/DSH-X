@@ -12,6 +12,8 @@ import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.PowerManager;
 import android.provider.Settings;
 import androidx.activity.result.ActivityResult;
@@ -57,8 +59,11 @@ public class DshxNativePlugin extends Plugin {
     private static final int MAX_SNAPSHOT_JSON_BYTES = 256 * 1024;
     private static final int MAX_APPEARANCE_JSON_CHARS = 2048;
     private static final int MAX_STATE_ID_CHARS = 256;
+    private static final long WEBVIEW_PREWARM_DELAY_MS = 600L;
     private final ExecutorService updateExecutor = Executors.newSingleThreadExecutor();
     private final ExecutorService prewarmExecutor = Executors.newSingleThreadExecutor();
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private Runnable pendingWebViewPrewarm;
     private final Object launchTargetLock = new Object();
     private final Object networkStateLock = new Object();
     private ConnectivityManager connectivityManager;
@@ -79,6 +84,34 @@ public class DshxNativePlugin extends Plugin {
         if (activity != null) {
             captureLaunchTarget(activity.getIntent());
         }
+        // 延迟 600ms 惰性预热单槽 WebView，避免与首页冷启动争抢主线程与内存。
+        scheduleWebViewPrewarm(WEBVIEW_PREWARM_DELAY_MS);
+    }
+
+    private synchronized void scheduleWebViewPrewarm(long delayMs) {
+        Context ctx = getContext();
+        if (ctx == null) {
+            return;
+        }
+        final Context appCtx = ctx.getApplicationContext();
+        if (appCtx == null) {
+            return;
+        }
+        cancelWebViewPrewarm();
+        pendingWebViewPrewarm = () -> {
+            synchronized (DshxNativePlugin.this) {
+                pendingWebViewPrewarm = null;
+            }
+            DshWebViewActivity.prewarmWebView(appCtx);
+        };
+        mainHandler.postDelayed(pendingWebViewPrewarm, Math.max(0L, delayMs));
+    }
+
+    private synchronized void cancelWebViewPrewarm() {
+        if (pendingWebViewPrewarm != null) {
+            mainHandler.removeCallbacks(pendingWebViewPrewarm);
+            pendingWebViewPrewarm = null;
+        }
     }
 
     @Override
@@ -89,6 +122,7 @@ public class DshxNativePlugin extends Plugin {
 
     @Override
     protected void handleOnDestroy() {
+        cancelWebViewPrewarm();
         unregisterNetworkCallbackSafe();
         updateExecutor.shutdownNow();
         prewarmExecutor.shutdownNow();
@@ -322,6 +356,7 @@ public class DshxNativePlugin extends Plugin {
             return;
         }
         Context appContext = ctx.getApplicationContext();
+        scheduleWebViewPrewarm(WEBVIEW_PREWARM_DELAY_MS);
         try {
             prewarmExecutor.execute(() -> {
                 if (DshWebViewActivity.isSessionFreshlyWarm(origin, token)) {
@@ -827,6 +862,7 @@ public class DshxNativePlugin extends Plugin {
 
     @ActivityCallback
     private void handleWebViewClosed(PluginCall call, ActivityResult result) {
+        scheduleWebViewPrewarm(WEBVIEW_PREWARM_DELAY_MS);
         if (call == null) {
             return;
         }

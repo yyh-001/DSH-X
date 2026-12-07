@@ -19,6 +19,7 @@ import android.net.NetworkCapabilities;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.IBinder;
+import android.os.SystemClock;
 import androidx.annotation.Nullable;
 import androidx.core.app.NotificationCompat;
 import androidx.core.content.ContextCompat;
@@ -26,9 +27,11 @@ import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
@@ -60,10 +63,31 @@ public class NoticeSyncService extends Service {
     static final long MAX_BACKOFF_SECONDS = 120L;
     private static final long INITIAL_POLL_DELAY_SECONDS = 1L;
     private static final int MAX_BACKOFF_SHIFT = 4;
+    static final int LONG_POLL_WAIT_SECONDS = 25;
+    static final int LONG_POLL_LIMIT = 20;
+    private static final String LONG_POLL_QUERY_SUFFIX = "&limit=20&wait=25";
+    static final long LONG_POLL_HONORED_THRESHOLD_MS = 5_000L;
+    static final long FAST_REPOLL_DELAY_SECONDS = 1L;
+    private static final int LAN_CONNECT_TIMEOUT_MS = 2_500;
+    private static final int REMOTE_CONNECT_TIMEOUT_MS = 4_000;
+    private static final int SHORT_POLL_READ_TIMEOUT_MS = 5_000;
+    private static final int LONG_POLL_READ_TIMEOUT_MS = 32_000;
+    private static final int MAX_DRAIN_BYTES = 64 * 1024;
     private static final AtomicInteger NEXT_NOTIFY_ID = new AtomicInteger(2000);
+
+    private static final class PollResult {
+        final boolean ok;
+        final boolean fastRepoll;
+
+        PollResult(boolean ok, boolean fastRepoll) {
+            this.ok = ok;
+            this.fastRepoll = fastRepoll;
+        }
+    }
 
     private ScheduledExecutorService scheduler;
     private ScheduledFuture<?> pendingPoll;
+    private volatile HttpURLConnection activePollConn;
     private int consecutiveFailures = 0;
     private long pollGeneration = 0L;
     private boolean pollingActive = false;
@@ -387,10 +411,49 @@ public class NoticeSyncService extends Service {
             pendingPoll.cancel(true);
             pendingPoll = null;
         }
+        abortActivePollAsync();
         if (scheduler != null) {
             scheduler.shutdownNow();
             scheduler = null;
         }
+    }
+
+    private void abortActivePollAsync() {
+        final HttpURLConnection inflight = activePollConn;
+        activePollConn = null;
+        if (inflight == null) {
+            return;
+        }
+        Thread abortThread = new Thread(() -> {
+            try {
+                inflight.disconnect();
+            } catch (Exception ignored) {
+            }
+        }, "dshx-notice-abort");
+        abortThread.setDaemon(true);
+        abortThread.start();
+    }
+
+    /**
+     * 长轮询向后兼容守卫：
+     * - 稳态长轮询（wait=25）收到新通知或耗时 >= 5s（服务端支持 wait），1s 后立即续连实现准实时推送；
+     * - 旧版电脑端忽略 wait 并在 < 5s 内返回空列表时，回退 8s 间隔避免空转耗电；
+     * - 首次 init=1 握手拿到有效 boot 或服务端重启切换 boot 后，1s 后快速切入稳态长轮询。
+     */
+    static boolean shouldFastRepoll(
+        boolean isLongPoll,
+        int noticeCount,
+        long elapsedMs,
+        String prevBoot,
+        String nextBoot
+    ) {
+        if (!isLongPoll) {
+            return nextBoot != null && !nextBoot.isEmpty();
+        }
+        if (noticeCount > 0 || elapsedMs >= LONG_POLL_HONORED_THRESHOLD_MS) {
+            return true;
+        }
+        return nextBoot != null && !nextBoot.isEmpty() && !nextBoot.equals(prevBoot);
     }
 
     private void pollOnceSafe(final long gen) {
@@ -399,61 +462,70 @@ public class NoticeSyncService extends Service {
             stopSelf();
             return;
         }
-        boolean ok = false;
+        PollResult result;
         try {
-            ok = pollOnce();
+            result = pollOnce();
         } catch (Exception ignored) {
-            ok = false;
+            result = new PollResult(false, false);
         }
         synchronized (this) {
             // pollGeneration 变化说明期间发生过前台/连网重置，丢弃旧轮次的失败计数以免把刚清零的退避又抬回去。
             if (!pollingActive || gen != pollGeneration || scheduler == null || scheduler.isShutdown()) {
                 return;
             }
-            if (ok) {
+            long nextDelay;
+            if (result.ok) {
                 consecutiveFailures = 0;
+                nextDelay = result.fastRepoll
+                    ? FAST_REPOLL_DELAY_SECONDS
+                    : computeNextPollDelaySeconds(0);
             } else {
                 consecutiveFailures = Math.min(consecutiveFailures + 1, MAX_BACKOFF_SHIFT + 1);
+                nextDelay = computeNextPollDelaySeconds(consecutiveFailures);
             }
-            long nextDelay = computeNextPollDelaySeconds(consecutiveFailures);
             scheduleNextPollLocked(nextDelay, gen);
         }
     }
 
-    private boolean pollOnce() {
+    private PollResult pollOnce() {
         SharedPreferences prefs = prefs(this);
         if (!prefs.getBoolean(KEY_ENABLED, false)) {
-            return true;
+            return new PollResult(true, false);
         }
         String hostId = prefs.getString(KEY_HOST_ID, "");
         if (hostId.isEmpty()) {
-            return false;
+            return new PollResult(false, false);
         }
         String token = tokenStore.getToken(hostId);
         if (token.isEmpty()) {
-            return false;
+            return new PollResult(false, false);
         }
         List<String> origins = readOrigins(prefs);
         if (origins.isEmpty()) {
-            return false;
+            return new PollResult(false, false);
         }
         String hostName = prefs.getString(KEY_HOST_NAME, "");
 
         String boot = prefs.getString(KEY_CURSOR_BOOT, "");
         long since = prefs.getLong(KEY_CURSOR_SEQ, 0L);
-        String query = boot.isEmpty()
-            ? "/_dshx/api/notices?init=1"
-            : ("/_dshx/api/notices?boot=" + boot + "&since=" + since);
+        boolean isLongPoll = !boot.isEmpty();
+        String query = isLongPoll
+            ? ("/_dshx/api/notices?boot=" + encodeQueryValue(boot) + "&since=" + since + LONG_POLL_QUERY_SUFFIX)
+            : "/_dshx/api/notices?init=1";
+        int readTimeoutMs = isLongPoll ? LONG_POLL_READ_TIMEOUT_MS : SHORT_POLL_READ_TIMEOUT_MS;
 
         for (String origin : origins) {
-            JSONObject resp = fetchJson(origin + query, token);
+            long startedAt = SystemClock.elapsedRealtime();
+            JSONObject resp = fetchJson(origin + query, token, readTimeoutMs);
+            long elapsedMs = Math.max(0L, SystemClock.elapsedRealtime() - startedAt);
             if (resp == null || !resp.optBoolean("ok", false)) {
                 continue;
             }
             String nextBoot = resp.optString("boot", "");
             long nextSeq = resp.optLong("seq", since);
             JSONArray notices = resp.optJSONArray("notices");
-            if (notices != null && !boot.isEmpty()) {
+            int noticeCount = notices != null ? notices.length() : 0;
+            if (notices != null && isLongPoll) {
                 for (int i = 0; i < notices.length(); i++) {
                     JSONObject item = notices.optJSONObject(i);
                     if (item != null) {
@@ -467,9 +539,10 @@ public class NoticeSyncService extends Service {
                     .putLong(KEY_CURSOR_SEQ, nextSeq)
                     .apply();
             }
-            return true;
+            boolean fastRepoll = shouldFastRepoll(isLongPoll, noticeCount, elapsedMs, boot, nextBoot);
+            return new PollResult(true, fastRepoll);
         }
-        return false;
+        return new PollResult(false, false);
     }
 
     public static void ensureChannels(Context context) {
@@ -629,16 +702,96 @@ public class NoticeSyncService extends Service {
         nm.notify(notifyId, builder.build());
     }
 
-    private static JSONObject fetchJson(String urlStr, String token) {
+    static boolean isPrivateLanOrigin(String urlStr) {
+        if (urlStr == null || urlStr.trim().isEmpty()) {
+            return false;
+        }
+        try {
+            String host = new URL(urlStr.trim()).getHost();
+            if (host == null || host.isEmpty()) {
+                return false;
+            }
+            host = host.toLowerCase(Locale.ROOT);
+            if (host.startsWith("[") && host.endsWith("]")) {
+                host = host.substring(1, host.length() - 1);
+            }
+            if ("localhost".equals(host) || "::1".equals(host) || "0:0:0:0:0:0:0:1".equals(host)) {
+                return true;
+            }
+            if (host.startsWith("127.") || host.startsWith("10.") || host.startsWith("192.168.")) {
+                return true;
+            }
+            if (host.startsWith("172.")) {
+                int dot = host.indexOf('.', 4);
+                if (dot > 4) {
+                    int second = Integer.parseInt(host.substring(4, dot));
+                    if (second >= 16 && second <= 31) {
+                        return true;
+                    }
+                }
+            }
+            return host.endsWith(".local") || host.endsWith(".lan");
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private static String encodeQueryValue(String value) {
+        if (value == null || value.isEmpty()) {
+            return "";
+        }
+        try {
+            return URLEncoder.encode(value, StandardCharsets.UTF_8.name());
+        } catch (Exception ignored) {
+            return value;
+        }
+    }
+
+    private static void drainResponseQuietly(HttpURLConnection conn, int status) {
+        if (conn == null) {
+            return;
+        }
+        InputStream stream = null;
+        try {
+            stream = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
+        } catch (Exception ignored) {
+            stream = conn.getErrorStream();
+        }
+        if (stream == null) {
+            return;
+        }
+        try (InputStream in = stream) {
+            byte[] buf = new byte[1024];
+            int drained = 0;
+            int read;
+            while ((read = in.read(buf)) != -1) {
+                drained += read;
+                if (drained >= MAX_DRAIN_BYTES) {
+                    conn.disconnect();
+                    return;
+                }
+            }
+        } catch (Exception ignored) {
+            conn.disconnect();
+        }
+    }
+
+    private JSONObject fetchJson(String urlStr, String token, int readTimeoutMs) {
         HttpURLConnection conn = null;
         try {
             conn = (HttpURLConnection) new URL(urlStr).openConnection();
+            activePollConn = conn;
             conn.setRequestMethod("GET");
-            conn.setConnectTimeout(4_000);
-            conn.setReadTimeout(4_000);
+            int connectTimeoutMs = isPrivateLanOrigin(urlStr)
+                ? LAN_CONNECT_TIMEOUT_MS
+                : REMOTE_CONNECT_TIMEOUT_MS;
+            conn.setConnectTimeout(connectTimeoutMs);
+            conn.setReadTimeout(Math.max(1_000, readTimeoutMs));
             conn.setRequestProperty("Authorization", "Bearer " + token);
             conn.setRequestProperty("Accept", "application/json");
-            if (conn.getResponseCode() != 200) {
+            int status = conn.getResponseCode();
+            if (status != HttpURLConnection.HTTP_OK) {
+                drainResponseQuietly(conn, status);
                 return null;
             }
             try (InputStream in = conn.getInputStream(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
@@ -650,10 +803,13 @@ public class NoticeSyncService extends Service {
                 return new JSONObject(new String(out.toByteArray(), StandardCharsets.UTF_8));
             }
         } catch (Exception ignored) {
-            return null;
-        } finally {
             if (conn != null) {
                 conn.disconnect();
+            }
+            return null;
+        } finally {
+            if (conn != null && activePollConn == conn) {
+                activePollConn = null;
             }
         }
     }
