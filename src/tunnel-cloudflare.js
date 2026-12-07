@@ -447,10 +447,32 @@ const BENIGN_LOG_PATTERNS = [
   /settings:\s*map\[/i,
 ]
 
+const TRANSIENT_PROXY_UNREACHABLE_RE = /unable to reach the origin service|connection refused|connectex/i
+const TRANSIENT_PROXY_HTTP_ABORT_RE = /failed to proxy http:\s*(?:incoming request ended abruptly:\s*)?(?:context canceled|unexpected eof)\b/i
+const TRANSIENT_PROXY_ORIGIN_FIELD_RE = /(?:\bingressRule=|"ingressRule"\s*:|\boriginService=|"originService"\s*:)/i
+const TRANSIENT_PROXY_ORIGIN_ABORT_RE = /(?:"?error"?\s*[:=]\s*"(?:incoming request ended abruptly:\s*)?(?:context canceled|unexpected eof)"|incoming request ended abruptly)/i
+
+/**
+ * 判断一行 cloudflared 日志是否属于单次 HTTP/WS 回源代理请求中断或 EOF 噪音
+ * （如移动端切换页面、SSE 断开或上游实例停止/重启导致的 context canceled / unexpected EOF）。
+ * 绝不匹配隧道边缘建连失败、IPv6 TLS 握手 EOF 或回源不可达（Unable to reach / connection refused）。
+ */
+export function isTransientProxyAbortLog(line) {
+  const text = String(line ?? '').trim()
+  if (!text) return false
+  if (TRANSIENT_PROXY_UNREACHABLE_RE.test(text)) return false
+  if (TRANSIENT_PROXY_HTTP_ABORT_RE.test(text)) return true
+  if (TRANSIENT_PROXY_ORIGIN_FIELD_RE.test(text) && TRANSIENT_PROXY_ORIGIN_ABORT_RE.test(text)) {
+    return true
+  }
+  return false
+}
+
 /** 判断一行 cloudflared 日志是否属于可忽略的常见提示/噪音。 */
 export function isBenignCloudflareLog(line) {
   const text = String(line ?? '').trim()
   if (!text) return true
+  if (isTransientProxyAbortLog(text)) return true
   if (BENIGN_LOG_PATTERNS.some((pattern) => pattern.test(text))) return true
   // 正常的 INF 级别日志且不含错误关键词也属于无害输出
   if (/\bINF\b/.test(text) && !/\b(ERR|FTL|failed|error|unauthorized|invalid)\b/i.test(text)) return true
@@ -1213,6 +1235,14 @@ export class CloudflareTunnelManager {
     const line = String(rawLine ?? '').trim()
     if (!line) return
 
+    // 先检查回源端口不一致（确保端口错配诊断始终优先于代理噪音过滤）；
+    // 对正常的单次 HTTP/WS 代理请求中断/EOF 噪音直接静默丢弃，不刷屏日志也不覆盖 lastError。
+    const targetPort = Number(this._activeConfig?.targetPort)
+    const mismatchedOriginPort = parseOriginPortMismatch(line, targetPort)
+    if (mismatchedOriginPort === null && isTransientProxyAbortLog(line)) {
+      return
+    }
+
     const benign = isBenignCloudflareLog(line)
     this._appendLog(benign ? 'info' : 'warn', line)
 
@@ -1247,8 +1277,6 @@ export class CloudflareTunnelManager {
     }
 
     // 3. 回源端口与当前远程网关端口不一致诊断（常见于 Zero Trust Token 模式后台回源端口配置偏差）
-    const targetPort = Number(this._activeConfig?.targetPort)
-    const mismatchedOriginPort = parseOriginPortMismatch(line, targetPort)
     if (mismatchedOriginPort !== null) {
       const diagnostic = `Cloudflare 隧道回源端口（${mismatchedOriginPort}）与当前远程网关端口（${targetPort}）不一致：请将远程网关端口改为 ${mismatchedOriginPort}，或在 Cloudflare 后台将回源地址改为 http://127.0.0.1:${targetPort}`
       const mismatchKey = `${mismatchedOriginPort}->${targetPort}`

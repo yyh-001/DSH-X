@@ -12,6 +12,7 @@ import {
   buildUpstreamHeaders,
   filterUpstreamCookies,
   injectReturnPillHtml,
+  isExpectedDisconnectError,
   isLoopbackAddress,
   processUpstreamSetCookies,
   startRemoteGateway,
@@ -953,6 +954,213 @@ test('上游 Keep-Alive 池复用陈旧连接断连时：GET 透明重试恢复�
     await new Promise((resolve) => {
       upstream.close(() => resolve())
       upstream.closeAllConnections()
+    })
+  }
+})
+
+test('正常断连静默处理：客户端中止在途 HTTP、上游 WS/HTTP 流 ECONNRESET 不触发 onError，真实 ECONNREFUSED 仍告警并 502', async () => {
+  // 单元测试 isExpectedDisconnectError 分类边界
+  assert.equal(isExpectedDisconnectError(Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' })), true)
+  assert.equal(isExpectedDisconnectError(Object.assign(new Error('write EPIPE'), { code: 'EPIPE' })), true)
+  assert.equal(isExpectedDisconnectError(Object.assign(new Error('aborted'), { code: 'ECONNABORTED' })), true)
+  assert.equal(isExpectedDisconnectError(Object.assign(new Error('Premature close'), { code: 'ERR_STREAM_PREMATURE_CLOSE' })), true)
+  assert.equal(isExpectedDisconnectError(new Error('socket hang up')), true)
+  assert.equal(isExpectedDisconnectError(new Error('read ECONNRESET')), true)
+  assert.equal(isExpectedDisconnectError(new Error('write EPIPE')), true)
+  assert.equal(isExpectedDisconnectError(new Error('aborted')), true)
+  assert.equal(isExpectedDisconnectError(Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:1'), { code: 'ECONNREFUSED' })), false)
+  assert.equal(isExpectedDisconnectError(new Error('unexpected internal error')), false)
+  assert.equal(isExpectedDisconnectError(null), false)
+
+  // 找一个确定未监听的本地端口，用于验证真实 ECONNREFUSED 告警与 502
+  const deadPort = await new Promise((resolve, reject) => {
+    const probe = net.createServer()
+    probe.once('error', reject)
+    probe.listen(0, '127.0.0.1', () => {
+      const p = probe.address().port
+      probe.close(() => resolve(p))
+    })
+  })
+
+  let resolveSlowArrived
+  let resolveSlowClosed
+  const slowArrived = new Promise((r) => { resolveSlowArrived = r })
+  const slowClosed = new Promise((r) => { resolveSlowClosed = r })
+  let resetSseStream = null
+  let resetCompressedStream = null
+  let resetWsSocket = null
+  const upstreamSockets = new Set()
+
+  const upstream = http.createServer((req, res) => {
+    if (req.url === '/slow') {
+      resolveSlowArrived()
+      req.once('close', () => resolveSlowClosed())
+      // 故意不回复，等待客户端主动中止
+      return
+    }
+    if (req.url === '/sse-reset') {
+      res.writeHead(200, {
+        'content-type': 'text/event-stream',
+        'cache-control': 'no-cache',
+      })
+      res.write('data: hello\n\n')
+      resetSseStream = () => res.socket.resetAndDestroy()
+      return
+    }
+    if (req.url === '/compress-reset') {
+      res.writeHead(200, {
+        'content-type': 'text/plain; charset=utf-8',
+      })
+      // 超过 1024 B 立即切入流式压缩，随后模拟上游中途 RST
+      res.write('A'.repeat(2048))
+      resetCompressedStream = () => res.socket.resetAndDestroy()
+      return
+    }
+    res.writeHead(200).end('ok')
+  })
+  upstream.on('upgrade', (_req, socket) => {
+    socket.on('error', () => {})
+    upstreamSockets.add(socket)
+    socket.once('close', () => upstreamSockets.delete(socket))
+    socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n')
+    socket.on('data', (chunk) => {
+      socket.write(`echo:${chunk.toString('utf8')}`)
+    })
+    resetWsSocket = () => socket.resetAndDestroy()
+  })
+  await new Promise((resolve) => upstream.listen(0, '127.0.0.1', resolve))
+  const upPort = upstream.address().port
+
+  const errors = []
+  const instances = new Map([
+    ['live', { key: 'live', port: upPort }],
+    ['dead', { key: 'dead', port: deadPort }],
+  ])
+  const gw = await startRemoteGateway({
+    host: '127.0.0.1',
+    port: 0,
+    authenticateRequest: () => ({ deviceId: 'dev_disconnect', source: 'bearer' }),
+    resolveInstance: (key) => instances.get(key) || null,
+    listRunningInstances: () => [...instances.values()],
+    onError: (msg) => errors.push(msg),
+  })
+
+  try {
+    // a) 客户端在收到响应前主动中止在途代理 HTTP 请求：不触发 socket hang up 告警
+    const abortedReq = http.request({
+      host: '127.0.0.1',
+      port: gw.port,
+      method: 'GET',
+      path: '/slow',
+      agent: false,
+      headers: {
+        host: `127.0.0.1:${gw.port}`,
+        cookie: `${INSTANCE_COOKIE_NAME}=live`,
+      },
+    })
+    abortedReq.on('error', () => {})
+    abortedReq.end()
+    await slowArrived
+    abortedReq.destroy()
+    await slowClosed
+    await new Promise((r) => setTimeout(r, 60))
+    assert.deepEqual(errors, [], '客户端中止在途 HTTP 请求时不得触发 onError（避免 socket hang up 刷屏）')
+
+    // b) 已建立的代理 WebSocket 上游突发 ECONNRESET：不触发 onError
+    const wsLive = await openWs(gw.port, {
+      path: '/api/remote.mux',
+      headers: { Cookie: `${INSTANCE_COOKIE_NAME}=live` },
+    })
+    assert.equal(wsLive.status, 101)
+    wsLive.socket.on('error', () => {})
+    wsLive.socket.write('ping')
+    assert.equal(await readNextChunk(wsLive.socket), 'echo:ping')
+    const wsClosed = waitSocketClose(wsLive.socket)
+    resetWsSocket()
+    assert.equal(await wsClosed, true, '上游 WS reset 后客户端连接应及时关闭')
+    await new Promise((r) => setTimeout(r, 60))
+    assert.deepEqual(errors, [], '已建立的代理 WebSocket 遇到上游 ECONNRESET 时不得触发 onError')
+
+    // c1) 上游在发送响应头之后中途 ECONNRESET（SSE 透传流）：不触发 onError
+    await new Promise((resolve, reject) => {
+      const req = http.request({
+        host: '127.0.0.1',
+        port: gw.port,
+        method: 'GET',
+        path: '/sse-reset',
+        agent: false,
+        headers: {
+          host: `127.0.0.1:${gw.port}`,
+          cookie: `${INSTANCE_COOKIE_NAME}=live`,
+        },
+      }, (res) => {
+        assert.equal(res.statusCode, 200)
+        res.once('data', (chunk) => {
+          assert.match(chunk.toString('utf8'), /data: hello/)
+          resetSseStream()
+        })
+        res.on('error', () => resolve())
+        res.once('close', () => resolve())
+      })
+      req.on('error', () => resolve())
+      req.setTimeout(2000, () => reject(new Error('SSE reset test timeout')))
+      req.end()
+    })
+    await new Promise((r) => setTimeout(r, 60))
+    assert.deepEqual(errors, [], '上游在发送响应头后中途 ECONNRESET（SSE 透传）不得触发 onError')
+
+    // c2) 上游在发送响应头之后中途 ECONNRESET（流式压缩流）：不触发 onError
+    await new Promise((resolve, reject) => {
+      const req = http.request({
+        host: '127.0.0.1',
+        port: gw.port,
+        method: 'GET',
+        path: '/compress-reset',
+        agent: false,
+        headers: {
+          host: `127.0.0.1:${gw.port}`,
+          cookie: `${INSTANCE_COOKIE_NAME}=live`,
+          'accept-encoding': 'gzip',
+        },
+      }, (res) => {
+        assert.equal(res.statusCode, 200)
+        assert.equal(res.headers['content-encoding'], 'gzip')
+        // 触发数据读取并立即模拟上游 RST
+        res.resume()
+        setImmediate(() => resetCompressedStream?.())
+        res.on('error', () => resolve())
+        res.once('close', () => resolve())
+      })
+      req.on('error', () => resolve())
+      req.setTimeout(2000, () => reject(new Error('compressed stream reset test timeout')))
+      req.end()
+    })
+    await new Promise((r) => setTimeout(r, 60))
+    assert.deepEqual(errors, [], '上游在发送响应头后中途 ECONNRESET（流式压缩）不得触发 onError')
+
+    // 对比验证：真实 ECONNREFUSED（WS 升级与 HTTP 建连失败）仍必须触发 onError 并返回 502
+    const wsDead = await openWs(gw.port, {
+      path: '/api/remote.mux',
+      headers: { Cookie: `${INSTANCE_COOKIE_NAME}=dead` },
+    })
+    assert.equal(wsDead.status, 502)
+    wsDead.socket.destroy()
+    assert.equal(errors.length, 1, 'WS 升级遇到真实 ECONNREFUSED 必须触发 onError')
+    assert.match(errors[0], /ECONNREFUSED/i)
+
+    const httpDead = await httpCall(gw.port, {
+      path: '/api/ping',
+      headers: { cookie: `${INSTANCE_COOKIE_NAME}=dead` },
+    })
+    assert.equal(httpDead.status, 502)
+    assert.equal(errors.length, 2, 'HTTP 代理遇到真实 ECONNREFUSED 必须触发 onError')
+    assert.match(errors[1], /ECONNREFUSED/i)
+  } finally {
+    await gw.close()
+    await new Promise((resolve) => {
+      upstream.close(() => resolve())
+      upstream.closeAllConnections()
+      for (const s of upstreamSockets) s.destroy()
     })
   }
 })

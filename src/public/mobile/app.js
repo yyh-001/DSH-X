@@ -162,9 +162,13 @@ function detectDeviceProfile() {
   else if (/FxiOS|Firefox/i.test(ua)) browser = 'Firefox'
   else if (/Safari/i.test(ua)) browser = 'Safari'
 
+  const nativeMode = isNativeApp()
+  const nativePlatform = String(getNativeBridge()?.platform || platform || 'android').toLowerCase()
   return {
     platform,
-    defaultName: `${osLabel} ${browser}`.trim(),
+    defaultName: nativeMode
+      ? (nativePlatform === 'ios' ? 'DSH-X iOS' : 'DSH-X Android')
+      : `${osLabel} ${browser}`.trim(),
   }
 }
 
@@ -174,6 +178,14 @@ function getNativeBridge() {
 
 function isNativeApp() {
   return Boolean(getNativeBridge())
+}
+
+function detectDefaultDeviceName() {
+  if (isNativeApp()) {
+    const nativePlatform = String(getNativeBridge()?.platform || deviceProfile.platform || 'android').toLowerCase()
+    return nativePlatform === 'ios' ? 'DSH-X iOS' : 'DSH-X Android'
+  }
+  return deviceProfile.defaultName
 }
 
 function syncNativeAppState(patch) {
@@ -565,6 +577,7 @@ const el = {
   pairForm: document.getElementById('pairForm'),
   pairCodeInput: document.getElementById('pairCodeInput'),
   pairDeviceNameInput: document.getElementById('pairDeviceNameInput'),
+  pairServerUrlLabel: document.querySelector('label[for="pairServerUrlInput"]'),
   pairServerUrlInput: document.getElementById('pairServerUrlInput'),
   pairServerHint: document.getElementById('pairServerHint'),
   pairError: document.getElementById('pairError'),
@@ -725,9 +738,7 @@ function applyLanguage(lang, { skipRender = false } = {}) {
   })
   el.pairLangBtn.textContent = state.lang === 'zh' ? 'EN' : '中文'
   el.pairCodeInput.placeholder = t('pairCodePlaceholder')
-  el.pairServerUrlInput.placeholder = t('serverUrlPlaceholder', {
-    origin: getActiveOrigin() || 'http://192.168.1.10:3790',
-  })
+  updatePairServerFieldWording()
   if (el.logSearchInput) el.logSearchInput.placeholder = t('logSearchPlaceholder')
   if (el.logScrollBottomBtn) {
     const label = t('scrollToBottom')
@@ -2422,7 +2433,7 @@ async function startLaunch(launch) {
 }
 
 async function stopInstance(inst) {
-  const displayName = `${inst.version || ''} · ${inst.profile || ''}`.replace(/^\s*·\s*|\s*·\s*$/g, '') || inst.key
+  const displayName = formatRunningInstanceLabel(inst)
   const ok = await askConfirm({
     title: t('stopConfirmTitle'),
     body: t('stopConfirmBody', { name: displayName }),
@@ -2451,7 +2462,7 @@ async function stopInstance(inst) {
 
 async function restartInstance(inst) {
   if (!inst?.key || state.pendingRestartKeys.has(inst.key)) return
-  const displayName = `${inst.version || ''} · ${inst.profile || ''}`.replace(/^\s*·\s*|\s*·\s*$/g, '') || inst.key
+  const displayName = formatRunningInstanceLabel(inst)
   const ok = await askConfirm({
     title: t('restartConfirmTitle'),
     body: t('restartConfirmBody', { name: displayName }),
@@ -2782,6 +2793,21 @@ async function unpairSelf() {
 
 // ===== 配对视图与提交 =====
 
+function updatePairServerFieldWording() {
+  const nativeMode = isNativeApp()
+  const labelEl = el.pairServerUrlLabel || document.querySelector('label[for="pairServerUrlInput"]')
+  if (labelEl) {
+    labelEl.textContent = t(nativeMode ? 'serverUrlLabelNative' : 'serverUrlLabel')
+  }
+  if (el.pairServerUrlInput) {
+    el.pairServerUrlInput.placeholder = nativeMode
+      ? t('serverUrlPlaceholderNative')
+      : t('serverUrlPlaceholder', {
+          origin: getActiveOrigin() || 'http://192.168.1.10:3790',
+        })
+  }
+}
+
 function updatePairServerHint() {
   const val = el.pairServerUrlInput.value.trim()
   const targetOrigin = normalizeOrigin(val)
@@ -2841,7 +2867,7 @@ function showPairView({ modal = false, pairPayload = null, errorMessage = '', au
   }
 
   if (!el.pairDeviceNameInput.value.trim()) {
-    el.pairDeviceNameInput.value = deviceProfile.defaultName
+    el.pairDeviceNameInput.value = detectDefaultDeviceName()
   }
 
   if (errorMessage) {
@@ -2859,6 +2885,7 @@ function showPairView({ modal = false, pairPayload = null, errorMessage = '', au
   const shouldExpandManual = !nativeMode || (!autoSubmit && (hasAutoPayload || Boolean(errorMessage) || Boolean(el.pairCodeInput.value.trim())))
   setPairManualExpanded(shouldExpandManual)
 
+  updatePairServerFieldWording()
   updatePairServerHint()
   renderPairSavedHosts()
   renderPwaGuideUI()
@@ -2909,7 +2936,7 @@ async function submitPairNow() {
   if (parsedPaste && !state.pendingUrlPair) {
     state.pendingUrlPair = parsedPaste
   }
-  const deviceName = el.pairDeviceNameInput.value.trim() || deviceProfile.defaultName
+  const deviceName = el.pairDeviceNameInput.value.trim() || detectDefaultDeviceName()
   const rawServer = el.pairServerUrlInput.value.trim()
 
   if (!code) {
@@ -3157,10 +3184,51 @@ function renderConnectionChip() {
   el.connRtt.textContent = ''
 }
 
+function formatRunningInstanceTitle(inst) {
+  const name = String(inst?.name || '').trim()
+  if (name) return name
+  const version = String(inst?.version || '').trim()
+  const profile = String(inst?.profile || '').trim()
+  if (version && profile) return `${version} · ${profile}`
+  return String(inst?.key || '').trim() || 'DSH'
+}
+
+function formatRunningInstanceLabel(inst) {
+  const name = String(inst?.name || '').trim()
+  const profile = String(inst?.profile || '').trim()
+  const version = String(inst?.version || '').trim()
+  if (name && profile && name !== profile) return `${name} · ${profile}`
+  if (name) return name
+  if (version && profile) return `${version} · ${profile}`
+  return String(inst?.key || '').trim() || 'DSH'
+}
+
+function formatRunningInstanceSubParts(inst, targetLabel, statusText) {
+  const rawName = String(inst?.name || '').trim()
+  const subParts = []
+  if (rawName) {
+    for (const part of [inst?.version, inst?.profile]) {
+      const clean = String(part || '').trim()
+      if (clean && clean !== rawName && !subParts.includes(clean)) {
+        subParts.push(clean)
+      }
+    }
+  }
+  if (targetLabel) subParts.push(targetLabel)
+  if (statusText) subParts.push(statusText)
+  return subParts
+}
+
 async function openNativeDshInstance(instanceKey, instanceTitle = '') {
   const native = getNativeBridge()
   const origin = getActiveOrigin()
   if (!native || !origin || !instanceKey) return
+  const resolvedTitle =
+    String(instanceTitle || '').trim() ||
+    (() => {
+      const matched = state.instances.find((item) => item.key === instanceKey)
+      return matched ? formatRunningInstanceLabel(matched) : ''
+    })()
   try {
     const host = getCurrentHostRecord()
     const dark = document.documentElement.dataset.colorScheme === 'dark'
@@ -3171,7 +3239,7 @@ async function openNativeDshInstance(instanceKey, instanceTitle = '') {
       token: state.activeToken,
       hostId: host?.hostId || '',
       hostName: host?.hostName || '',
-      instanceTitle,
+      instanceTitle: resolvedTitle,
       darkTheme: dark,
       themePreset: state.themePreset,
       bgColor: colors.bg,
@@ -3184,9 +3252,10 @@ async function openNativeDshInstance(instanceKey, instanceTitle = '') {
   }
 }
 
-function openDshInstance(inst, displayTitle) {
+function openDshInstance(inst, displayTitle = '') {
   if (isNativeApp()) {
-    void openNativeDshInstance(inst.key, displayTitle)
+    const resolvedTitle = (inst ? formatRunningInstanceLabel(inst) : '') || String(displayTitle || '').trim()
+    void openNativeDshInstance(inst.key, resolvedTitle)
     return
   }
   window.location.href = `/_dshx/open/${encodeURIComponent(inst.key)}`
@@ -3279,9 +3348,7 @@ function renderInstancesTab() {
       const chips = state.instances.map((inst) => {
         const isActive = Boolean(inst.active || (state.activeInstanceKey && inst.key === state.activeInstanceKey))
         const isReady = inst.ready !== false
-        const chipLabel = inst.profile || inst.name || inst.key || 'DSH'
-        const displayTitle =
-          inst.version && inst.profile ? `${inst.version} · ${inst.profile}` : (inst.name || inst.key || 'DSH')
+        const instanceLabel = formatRunningInstanceLabel(inst)
         const href = `/_dshx/open/${encodeURIComponent(inst.key)}`
         return createEl('a', {
           class: `quick-chip${isActive ? ' is-active' : ''}`,
@@ -3289,12 +3356,12 @@ function renderInstancesTab() {
           onClick: isNativeApp()
             ? (e) => {
                 e.preventDefault()
-                void openNativeDshInstance(inst.key, displayTitle)
+                void openNativeDshInstance(inst.key, instanceLabel)
               }
             : undefined,
         }, [
           createEl('span', { class: `quick-chip-dot${isReady ? '' : ' starting'}` }),
-          createEl('span', { text: chipLabel }),
+          createEl('span', { text: instanceLabel }),
         ])
       })
       el.quickSwitchStrip.replaceChildren(...chips)
@@ -3321,20 +3388,16 @@ function renderInstancesTab() {
       const isRestarting = state.pendingRestartKeys.has(inst.key)
       const busy = isStopping || isRestarting
       const target = formatTargetInfo(inst.target)
-      const titleText =
-        inst.version && inst.profile ? `${inst.version} · ${inst.profile}` : (inst.name || inst.key || 'DSH')
+      const titleText = formatRunningInstanceTitle(inst)
+      const instanceLabel = formatRunningInstanceLabel(inst)
       const uptime = formatRelativeDuration(inst.startedAt)
-      const subParts = [target.label]
-      if (!isReady) {
-        subParts.push(t('statusStarting'))
-      } else if (uptime) {
-        subParts.push(`${t('uptimePrefix')} ${uptime}`)
-      }
+      const statusText = !isReady ? t('statusStarting') : (uptime ? `${t('uptimePrefix')} ${uptime}` : '')
+      const subParts = formatRunningInstanceSubParts(inst, target.label, statusText)
       const openHref = `/_dshx/open/${encodeURIComponent(inst.key)}`
 
       return createEl('article', {
         class: `card instance-card clickable${isActive ? ' is-active' : ''}`,
-        onClick: () => openDshInstance(inst, titleText),
+        onClick: () => openDshInstance(inst, instanceLabel),
       }, [
         createEl('div', { class: 'instance-main' }, [
           createEl('span', { class: `status-dot${isReady ? '' : ' starting'}` }),
@@ -3406,7 +3469,7 @@ function renderInstancesTab() {
               e.stopPropagation()
               if (isNativeApp()) {
                 e.preventDefault()
-                void openNativeDshInstance(inst.key, titleText)
+                void openNativeDshInstance(inst.key, instanceLabel)
               }
             },
           }),
@@ -3514,7 +3577,7 @@ function renderInstancesTab() {
 function renderLogInstanceSelect() {
   el.logInstanceSelect.disabled = false
   const opts = state.instances.map((inst) => {
-    const label = inst.version && inst.profile ? `${inst.version} · ${inst.profile}` : inst.key
+    const label = formatRunningInstanceLabel(inst)
     return createEl('option', {
       value: inst.key,
       text: label,
@@ -4250,13 +4313,17 @@ async function checkAppUpdate({ silent = false } = {}) {
     renderAppUpdateUI()
     return null
   } catch (err) {
+    if (silent) {
+      state.appUpdate.status = 'idle'
+      state.appUpdate.error = ''
+      renderAppUpdateUI()
+      return null
+    }
     const msg = err?.message || 'Network error'
     state.appUpdate.status = 'error'
     state.appUpdate.error = t('appUpdateCheckFailed', { msg })
     renderAppUpdateUI()
-    if (!silent) {
-      showToast(state.appUpdate.error, { error: true })
-    }
+    showToast(state.appUpdate.error, { error: true })
     return null
   }
 }

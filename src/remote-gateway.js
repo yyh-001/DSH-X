@@ -601,6 +601,24 @@ function rejectUpgrade(socket, status, reason) {
   }
 }
 
+const EXPECTED_DISCONNECT_CODES = new Set([
+  'ECONNRESET',
+  'EPIPE',
+  'ECONNABORTED',
+  'ERR_STREAM_PREMATURE_CLOSE',
+])
+const EXPECTED_DISCONNECT_MSG_RE = /^(?:socket hang up|read ECONNRESET|write EPIPE|aborted)$/i
+
+/**
+ * 判断错误是否属于对端重置、客户端取消或流提前关闭等正常断连
+ * （如移动端锁屏/切页或上游 dsh 实例停机重启），避免作为网关异常刷屏告警。
+ */
+export function isExpectedDisconnectError(err) {
+  if (!err) return false
+  if (typeof err.code === 'string' && EXPECTED_DISCONNECT_CODES.has(err.code)) return true
+  return EXPECTED_DISCONNECT_MSG_RE.test(String(err.message || '').trim())
+}
+
 /** 为 `/_dshx/api/health` 附加跨域探测头，支持 PWA 从局域网/公网多入口并发测速。 */
 function applyHealthCorsHeaders(res) {
   res.setHeader('access-control-allow-origin', '*')
@@ -1009,6 +1027,8 @@ export function startRemoteGateway(options = {}) {
       }
     }
 
+    if (res.destroyed || res.writableEnded || req.aborted || req.socket?.destroyed) return
+
     const canAutoRetry = (req.method === 'GET' || req.method === 'HEAD') && Boolean(launchToken)
     const wantPillCheck = injectReturnPill !== false && mayReturnHtmlDocument(req, pathname)
     // 在为胶囊注入改写上游 Accept-Encoding: identity 前保留客户端原始协商头
@@ -1036,9 +1056,31 @@ export function startRemoteGateway(options = {}) {
       delete headers['keep-alive']
 
       let responseReceived = false
+      let clientAborted = false
       let upstreamReq = null
+      const isClientGone = () => (
+        clientAborted
+        || res.destroyed
+        || req.aborted
+        || Boolean(req.socket?.destroyed)
+        || (req.destroyed && !req.complete)
+      )
       const onResClose = () => {
-        if (!res.writableEnded) upstreamReq?.destroy()
+        if (!res.writableEnded) {
+          clientAborted = true
+          upstreamReq?.destroy()
+        }
+      }
+      const cleanupResOnUpstreamError = () => {
+        if (res.destroyed || res.writableEnded) return
+        if (res.headersSent || clientAborted) res.destroy()
+        else res.writeHead(HTTP_BAD_GATEWAY).end()
+      }
+      const handleUpstreamResError = (error) => {
+        if (!isClientGone() && !isExpectedDisconnectError(error)) {
+          onError(error.message)
+        }
+        cleanupResOnUpstreamError()
       }
 
       upstreamReq = http.request({
@@ -1053,18 +1095,22 @@ export function startRemoteGateway(options = {}) {
         // 上游返回 401 且手头有 launchToken（例如 dsh 刚重启换了签名密钥）：重跑一次桥接并透明重试 GET/HEAD
         if (upstreamRes.statusCode === HTTP_UNAUTHORIZED && attempt === 0 && canAutoRetry) {
           res.off('close', onResClose)
+          upstreamRes.on('error', () => {})
           upstreamRes.resume()
           bridgeUpstreamAuth(auth.deviceId, instanceKey, instance, { force: true })
             .then(() => {
-              if (!res.writableEnded && !res.destroyed) sendUpstream(1)
+              if (!res.writableEnded && !res.destroyed && !isClientGone()) sendUpstream(1)
             })
             .catch((error) => {
+              if (isClientGone()) return
               onError(`dsh 401 自动重桥接失败: ${error.message}`)
-              if (!res.headersSent) res.writeHead(HTTP_BAD_GATEWAY).end()
-              else res.destroy()
+              cleanupResOnUpstreamError()
             })
           return
         }
+        // 统一监听上游响应流错误（覆盖胶囊注入、缓冲/流式压缩、分块探测及 SSE/透传分支）
+        upstreamRes.on('error', handleUpstreamResError)
+
         // 非 GET/HEAD 无法安全重放请求体，但仍清掉可能已过期的上游 Cookie，让下一次请求自动重新桥接
         if (upstreamRes.statusCode === HTTP_UNAUTHORIZED && launchToken) {
           upstreamCookies.delete(cacheKey)
@@ -1104,10 +1150,25 @@ export function startRemoteGateway(options = {}) {
           && contentType.startsWith('text/html')
           && !isAlreadyEncoded
 
+        const pipePassthrough = () => {
+          upstreamRes.once('close', () => {
+            if (!upstreamRes.readableEnded && !res.writableEnded && !res.destroyed) {
+              res.destroy()
+            }
+          })
+          res.writeHead(upstreamRes.statusCode, upstreamRes.statusMessage, outHeaders)
+          upstreamRes.pipe(res)
+        }
+
         /** 启动流式压缩并将已缓冲片段与剩余上游流无缝对接到客户端响应。 */
         const startStreamingCompress = (bufferedChunks, extraChunk = null) => {
           const compressor = createCompressor(negotiatedEncoding)
           if (!compressor) {
+            upstreamRes.once('close', () => {
+              if (!upstreamRes.readableEnded && !res.writableEnded && !res.destroyed) {
+                res.destroy()
+              }
+            })
             res.writeHead(upstreamRes.statusCode, upstreamRes.statusMessage, outHeaders)
             for (const prev of bufferedChunks) res.write(prev)
             bufferedChunks.length = 0
@@ -1125,10 +1186,11 @@ export function startRemoteGateway(options = {}) {
           outHeaders.vary = appendVaryHeader(outHeaders.vary)
 
           compressor.on('error', (error) => {
-            onError(error.message)
+            if (!isClientGone() && !isExpectedDisconnectError(error)) {
+              onError(error.message)
+            }
             upstreamRes.destroy()
-            if (!res.headersSent) res.writeHead(HTTP_BAD_GATEWAY).end()
-            else res.destroy()
+            cleanupResOnUpstreamError()
           })
           upstreamRes.once('error', () => {
             compressor.destroy()
@@ -1136,7 +1198,7 @@ export function startRemoteGateway(options = {}) {
           upstreamRes.once('close', () => {
             if (!upstreamRes.readableEnded) {
               compressor.destroy()
-              if (!res.writableEnded) res.destroy()
+              if (!res.writableEnded && !res.destroyed) res.destroy()
             }
           })
           res.once('close', () => {
@@ -1174,6 +1236,11 @@ export function startRemoteGateway(options = {}) {
                 startStreamingCompress(chunks, chunk)
               } else {
                 if (canTransformBody) outHeaders.vary = appendVaryHeader(outHeaders.vary)
+                upstreamRes.once('close', () => {
+                  if (!upstreamRes.readableEnded && !res.writableEnded && !res.destroyed) {
+                    res.destroy()
+                  }
+                })
                 res.writeHead(upstreamRes.statusCode, upstreamRes.statusMessage, outHeaders)
                 for (const prev of chunks) res.write(prev)
                 chunks.length = 0
@@ -1208,9 +1275,10 @@ export function startRemoteGateway(options = {}) {
                     res.end(compressed)
                   })
                   .catch((error) => {
-                    onError(error.message)
-                    if (!res.headersSent) res.writeHead(HTTP_BAD_GATEWAY).end()
-                    else res.destroy()
+                    if (!isClientGone() && !isExpectedDisconnectError(error)) {
+                      onError(error.message)
+                    }
+                    cleanupResOnUpstreamError()
                   })
                 return
               }
@@ -1223,15 +1291,9 @@ export function startRemoteGateway(options = {}) {
 
           upstreamRes.on('data', onData)
           upstreamRes.on('end', onEnd)
-          upstreamRes.on('error', (error) => {
-            onError(error.message)
-            if (!res.headersSent) res.writeHead(HTTP_BAD_GATEWAY).end()
-            else res.destroy()
-          })
           upstreamRes.once('close', () => {
             if (!ended && !handedOff) {
-              if (!res.headersSent) res.writeHead(HTTP_BAD_GATEWAY).end()
-              else if (!res.writableEnded) res.destroy()
+              cleanupResOnUpstreamError()
             }
           })
           return
@@ -1240,8 +1302,7 @@ export function startRemoteGateway(options = {}) {
         // 分支 2：非胶囊注入响应；SSE（text/event-stream）、二进制、已压缩、HEAD/204/304 一律零缓冲直通
         const compressible = canTransformBody && isCompressibleContentType(contentType)
         if (!compressible) {
-          res.writeHead(upstreamRes.statusCode, upstreamRes.statusMessage, outHeaders)
-          upstreamRes.pipe(res)
+          pipePassthrough()
           return
         }
 
@@ -1249,26 +1310,19 @@ export function startRemoteGateway(options = {}) {
 
         // 已知体积 < 1024 B：跳过压缩直接流式透传
         if (declaredLength !== null && declaredLength < COMPRESS_MIN_BYTES) {
-          res.writeHead(upstreamRes.statusCode, upstreamRes.statusMessage, outHeaders)
-          upstreamRes.pipe(res)
+          pipePassthrough()
           return
         }
 
         // 客户端不支持 br/gzip：标注 Vary 后直接零缓冲透传
         if (negotiatedEncoding === 'identity') {
           outHeaders.vary = appendVaryHeader(outHeaders.vary)
-          res.writeHead(upstreamRes.statusCode, upstreamRes.statusMessage, outHeaders)
-          upstreamRes.pipe(res)
+          pipePassthrough()
           return
         }
 
         // 已知体积超过 1 MiB：直接流式压缩，避免大文件占内存
         if (declaredLength !== null && declaredLength > MAX_BUFFERED_COMPRESS_BYTES) {
-          upstreamRes.on('error', (error) => {
-            onError(error.message)
-            if (!res.headersSent) res.writeHead(HTTP_BAD_GATEWAY).end()
-            else res.destroy()
-          })
           startStreamingCompress([])
           return
         }
@@ -1321,23 +1375,18 @@ export function startRemoteGateway(options = {}) {
                 res.end(compressed)
               })
               .catch((error) => {
-                onError(error.message)
-                if (!res.headersSent) res.writeHead(HTTP_BAD_GATEWAY).end()
-                else res.destroy()
+                if (!isClientGone() && !isExpectedDisconnectError(error)) {
+                  onError(error.message)
+                }
+                cleanupResOnUpstreamError()
               })
           }
 
           upstreamRes.on('data', onData)
           upstreamRes.on('end', onEnd)
-          upstreamRes.on('error', (error) => {
-            onError(error.message)
-            if (!res.headersSent) res.writeHead(HTTP_BAD_GATEWAY).end()
-            else res.destroy()
-          })
           upstreamRes.once('close', () => {
             if (!ended && !handedOff) {
-              if (!res.headersSent) res.writeHead(HTTP_BAD_GATEWAY).end()
-              else if (!res.writableEnded) res.destroy()
+              cleanupResOnUpstreamError()
             }
           })
           return
@@ -1375,21 +1424,16 @@ export function startRemoteGateway(options = {}) {
 
         upstreamRes.on('data', onProbeData)
         upstreamRes.on('end', onProbeEnd)
-        upstreamRes.on('error', (error) => {
-          onError(error.message)
-          if (!res.headersSent) res.writeHead(HTTP_BAD_GATEWAY).end()
-          else res.destroy()
-        })
         upstreamRes.once('close', () => {
           if (!ended && !handedOff) {
-            if (!res.headersSent) res.writeHead(HTTP_BAD_GATEWAY).end()
-            else if (!res.writableEnded) res.destroy()
+            cleanupResOnUpstreamError()
           }
         })
       })
 
       upstreamReq.on('error', (error) => {
         res.off('close', onResClose)
+        if (isClientGone()) return
         // 回环 Keep-Alive 池复用陈旧空闲连接偶发断连时，对幂等 GET/HEAD 透明重建一次连接
         if (
           !responseReceived
@@ -1402,9 +1446,12 @@ export function startRemoteGateway(options = {}) {
           sendUpstream(1)
           return
         }
+        if (responseReceived && isExpectedDisconnectError(error)) {
+          cleanupResOnUpstreamError()
+          return
+        }
         onError(error.message)
-        if (res.headersSent) res.destroy()
-        else res.writeHead(HTTP_BAD_GATEWAY).end()
+        cleanupResOnUpstreamError()
       })
 
       res.on('close', onResClose)
@@ -1711,12 +1758,13 @@ export function startRemoteGateway(options = {}) {
     if (typeof socket.setKeepAlive === 'function') socket.setKeepAlive(true, WS_KEEPALIVE_INITIAL_DELAY_MS)
 
     let upstreamConnected = false
+    let clientClosed = false
     const upstream = net.connect(upstreamPort, upstreamHost, () => {
       upstreamConnected = true
       upstream.setTimeout(0)
       upstream.setNoDelay(true)
       upstream.setKeepAlive(true, WS_KEEPALIVE_INITIAL_DELAY_MS)
-      if (socket.destroyed || (deviceRevokeGeneration.get(auth.deviceId) || 0) !== startDeviceGen) {
+      if (clientClosed || socket.destroyed || (deviceRevokeGeneration.get(auth.deviceId) || 0) !== startDeviceGen) {
         upstream.destroy()
         socket.destroy()
         return
@@ -1746,12 +1794,24 @@ export function startRemoteGateway(options = {}) {
 
     trackDedicatedSocket(upstream, auth.deviceId)
     upstream.on('error', (error) => {
-      onError(error.message)
-      if (!upstreamConnected) rejectUpgrade(socket, HTTP_BAD_GATEWAY, 'Bad Gateway')
-      else socket.destroy()
+      if (!upstreamConnected) {
+        onError(error.message)
+        rejectUpgrade(socket, HTTP_BAD_GATEWAY, 'Bad Gateway')
+        return
+      }
+      if (!clientClosed && !socket.destroyed && !isExpectedDisconnectError(error)) {
+        onError(error.message)
+      }
+      socket.destroy()
     })
-    socket.on('error', () => upstream.destroy())
-    socket.once('close', () => upstream.destroy())
+    socket.on('error', () => {
+      clientClosed = true
+      upstream.destroy()
+    })
+    socket.once('close', () => {
+      clientClosed = true
+      upstream.destroy()
+    })
     upstream.once('close', () => socket.destroy())
   }
 

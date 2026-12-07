@@ -2139,3 +2139,209 @@ test('Wave 14：createManageController 置顶实例下拉、友好标签、初�
   sandboxBtns.find((b) => b.textContent === '创建启动项')?.click()
   assert.deepEqual(dialogCalls.at(-1), { profile: 'sandbox', name: 'sandbox' })
 })
+
+test('MuMu 真机 UI 打磨：运行中实例统一友好命名、静默检查更新不污染错误态、原生配对文案与默认设备名', async () => {
+  const appJs = readFileSync(new URL('../src/public/mobile/app.js', import.meta.url), 'utf8')
+
+  // 1. i18n 原生与浏览器配对文案校验（中英键对齐由顶部 i18n 单测全量保障）
+  assert.equal(translate('zh', 'serverUrlLabel'), '服务器地址（可选）')
+  assert.equal(translate('en', 'serverUrlLabel'), 'Server URL (optional)')
+  assert.equal(translate('zh', 'serverUrlLabelNative'), '服务器地址')
+  assert.equal(translate('en', 'serverUrlLabelNative'), 'Server URL')
+  assert.equal(
+    translate('zh', 'serverUrlPlaceholder', { origin: 'http://192.168.1.10:3790' }),
+    '留空使用当前地址：http://192.168.1.10:3790'
+  )
+  assert.equal(
+    translate('en', 'serverUrlPlaceholder', { origin: 'http://192.168.1.10:3790' }),
+    'Default: http://192.168.1.10:3790'
+  )
+  assert.equal(
+    translate('zh', 'serverUrlPlaceholderNative'),
+    '例如：http://192.168.1.10:3334 或 https://your.domain'
+  )
+  assert.equal(
+    translate('en', 'serverUrlPlaceholderNative'),
+    'e.g. http://192.168.1.10:3334 or https://your.domain'
+  )
+
+  // 2. 运行中实例友好命名纯函数行为校验（卡片标题/副标题、Console Bar、快切条、日志下拉完全一致）
+  const instanceHelpersCode = appJs.slice(
+    appJs.indexOf('function formatRunningInstanceTitle'),
+    appJs.indexOf('async function openNativeDshInstance')
+  )
+  const instSandbox = {}
+  vm.runInNewContext(instanceHelpersCode, instSandbox)
+
+  const namedInst = { key: '0.2.3-alpha.3@web', name: 'DSH-X', version: '0.2.3-alpha.3', profile: 'web' }
+  assert.equal(instSandbox.formatRunningInstanceTitle(namedInst), 'DSH-X')
+  assert.deepEqual(
+    Array.from(instSandbox.formatRunningInstanceSubParts(namedInst, '本机', '已运行 7 分钟')),
+    ['0.2.3-alpha.3', 'web', '本机', '已运行 7 分钟']
+  )
+  assert.equal(instSandbox.formatRunningInstanceLabel(namedInst), 'DSH-X · web')
+
+  const sameNameProfile = { key: '0.2.3@web', name: 'web', version: '0.2.3', profile: 'web' }
+  assert.equal(instSandbox.formatRunningInstanceTitle(sameNameProfile), 'web')
+  assert.deepEqual(
+    Array.from(instSandbox.formatRunningInstanceSubParts(sameNameProfile, '本机', '已运行 2 分钟')),
+    ['0.2.3', '本机', '已运行 2 分钟']
+  )
+  assert.equal(instSandbox.formatRunningInstanceLabel(sameNameProfile), 'web')
+
+  const unnamedInst = { key: '0.2.3-alpha.3@web', name: '   ', version: '0.2.3-alpha.3', profile: 'web' }
+  assert.equal(instSandbox.formatRunningInstanceTitle(unnamedInst), '0.2.3-alpha.3 · web')
+  assert.deepEqual(
+    Array.from(instSandbox.formatRunningInstanceSubParts(unnamedInst, '本机', '已运行 7 分钟')),
+    ['本机', '已运行 7 分钟']
+  )
+  assert.equal(instSandbox.formatRunningInstanceLabel(unnamedInst), '0.2.3-alpha.3 · web')
+
+  const keyOnlyInst = { key: 'custom-key', name: '', version: '', profile: '' }
+  assert.equal(instSandbox.formatRunningInstanceTitle(keyOnlyInst), 'custom-key')
+  assert.equal(instSandbox.formatRunningInstanceLabel(keyOnlyInst), 'custom-key')
+  assert.equal(instSandbox.formatRunningInstanceTitle({}), 'DSH')
+  assert.equal(instSandbox.formatRunningInstanceLabel({}), 'DSH')
+
+  // 校验全部调用点接线：卡片、快切条、WebView Console Bar、日志下拉
+  const instancesTabBlock = appJs.slice(
+    appJs.indexOf('function renderInstancesTab()'),
+    appJs.indexOf('function renderLogInstanceSelect()')
+  )
+  assert.ok(instancesTabBlock.includes('formatRunningInstanceTitle(inst)'))
+  assert.ok(instancesTabBlock.includes('formatRunningInstanceSubParts(inst, target.label, statusText)'))
+  assert.ok(instancesTabBlock.includes('formatRunningInstanceLabel(inst)'))
+  const openDshBlock = appJs.slice(
+    appJs.indexOf('async function openNativeDshInstance'),
+    appJs.indexOf('function renderInstancesLoading')
+  )
+  assert.ok(openDshBlock.includes('formatRunningInstanceLabel('))
+  const logSelectBlock = appJs.slice(
+    appJs.indexOf('function renderLogInstanceSelect()'),
+    appJs.indexOf('function getDisplayedLogLines()')
+  )
+  assert.ok(logSelectBlock.includes('formatRunningInstanceLabel(inst)'))
+
+  // 3. 原生 App 手动配对表单文案与默认设备名（区分 Native APK vs 浏览器/PWA）
+  const deviceDetectCode = appJs.slice(
+    appJs.indexOf('function detectDeviceProfile()'),
+    appJs.indexOf('function syncNativeAppState')
+  )
+  const pairWordingCode = appJs.slice(
+    appJs.indexOf('function updatePairServerFieldWording()'),
+    appJs.indexOf('function updatePairServerHint()')
+  )
+
+  const runPairWording = ({ isNative, lang, origin = 'https://box.example.com' }) => {
+    const labelEl = { textContent: '' }
+    const inputEl = { placeholder: '' }
+    const sandbox = {
+      navigator: {
+        userAgent: 'Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36',
+        maxTouchPoints: 5,
+      },
+      window: {
+        DSHXNative: isNative ? { isNative: true, platform: 'android' } : undefined,
+      },
+      document: {
+        querySelector: (sel) => (sel === 'label[for="pairServerUrlInput"]' ? labelEl : null),
+      },
+      el: { pairServerUrlLabel: labelEl, pairServerUrlInput: inputEl },
+      t: (k, v) => translate(lang, k, v),
+      getActiveOrigin: () => (isNative ? '' : origin),
+    }
+    vm.runInNewContext(`${deviceDetectCode}\nconst deviceProfile = detectDeviceProfile()\n${pairWordingCode}`, sandbox)
+    sandbox.updatePairServerFieldWording()
+    return {
+      defaultDeviceName: sandbox.detectDefaultDeviceName(),
+      labelText: labelEl.textContent,
+      placeholder: inputEl.placeholder,
+    }
+  }
+
+  const nativeZh = runPairWording({ isNative: true, lang: 'zh' })
+  assert.equal(nativeZh.defaultDeviceName, 'DSH-X Android')
+  assert.equal(nativeZh.labelText, '服务器地址')
+  assert.equal(nativeZh.placeholder, '例如：http://192.168.1.10:3334 或 https://your.domain')
+
+  const nativeEn = runPairWording({ isNative: true, lang: 'en' })
+  assert.equal(nativeEn.defaultDeviceName, 'DSH-X Android')
+  assert.equal(nativeEn.labelText, 'Server URL')
+  assert.equal(nativeEn.placeholder, 'e.g. http://192.168.1.10:3334 or https://your.domain')
+
+  const pwaZh = runPairWording({ isNative: false, lang: 'zh', origin: 'http://192.168.1.10:3790' })
+  assert.equal(pwaZh.defaultDeviceName, 'Android Chrome')
+  assert.equal(pwaZh.labelText, '服务器地址（可选）')
+  assert.equal(pwaZh.placeholder, '留空使用当前地址：http://192.168.1.10:3790')
+
+  const pwaEn = runPairWording({ isNative: false, lang: 'en', origin: 'https://dsh.example.com' })
+  assert.equal(pwaEn.defaultDeviceName, 'Android Chrome')
+  assert.equal(pwaEn.labelText, 'Server URL (optional)')
+  assert.equal(pwaEn.placeholder, 'Default: https://dsh.example.com')
+
+  const applyLangBlock = appJs.slice(appJs.indexOf('function applyLanguage('), appJs.indexOf('// ===== 辅助 UI'))
+  assert.ok(applyLangBlock.includes('updatePairServerFieldWording()'))
+  const showPairBlock = appJs.slice(appJs.indexOf('function showPairView('), appJs.indexOf('function hidePairView('))
+  assert.ok(showPairBlock.includes('detectDefaultDeviceName()'))
+  assert.ok(showPairBlock.includes('updatePairServerFieldWording()'))
+
+  // 4. 静默后台检查更新失败（如 GitHub API 匿名限流 HTTP 403）不得写入 state.appUpdate.error 或弹 Toast；手动触发才展示
+  const updateCode = appJs.slice(
+    appJs.indexOf('function renderAppUpdateUI()'),
+    appJs.indexOf('async function startAppUpdateDownload()')
+  )
+  const toasts = []
+  const updateSandbox = {
+    APP_RELEASES_API: 'https://api.github.com/repos/example/dsh-x/releases',
+    state: {
+      authenticated: true,
+      pairModalOpen: false,
+      appVersion: '0.2.1-rc.7',
+      appUpdate: {
+        status: 'idle',
+        latestVersion: '',
+        downloadUrl: '',
+        expectedSha256: '',
+        releaseUrl: '',
+        size: 0,
+        percent: -1,
+        dismissedVersion: '',
+        error: '',
+      },
+    },
+    el: {
+      nativeUpdateRow: { hidden: false },
+      nativeUpdateDesc: { textContent: '' },
+      nativeUpdateBtn: { textContent: '', className: '', disabled: false },
+      appUpdateBanner: { hidden: true },
+      appUpdateBannerTitle: { textContent: '' },
+      appUpdateBannerSub: { textContent: '' },
+      appUpdateBannerActions: { replaceChildren() {} },
+    },
+    isNativeApp: () => true,
+    getNativeBridge: () => ({
+      getAppInfo: async () => ({ versionName: '0.2.1-rc.7' }),
+      fetchJson: async () => ({ status: 403, data: { message: 'API rate limit exceeded' } }),
+    }),
+    compareSemver: () => 0,
+    formatFileSize: () => '',
+    createEl: () => ({}),
+    t: (k, v) => translate('zh', k, v),
+    showToast: (msg, opts) => toasts.push({ msg, opts }),
+  }
+  vm.runInNewContext(updateCode, updateSandbox)
+
+  await updateSandbox.checkAppUpdate({ silent: true })
+  assert.equal(updateSandbox.state.appUpdate.error, '', '静默检查失败不得写入 state.appUpdate.error')
+  assert.equal(updateSandbox.state.appUpdate.status, 'idle', '静默检查失败应回落到 idle')
+  assert.equal(updateSandbox.el.nativeUpdateDesc.textContent, '当前版本 0.2.1-rc.7')
+  assert.equal(toasts.length, 0, '静默检查失败不得弹出 Toast')
+
+  await updateSandbox.checkAppUpdate({ silent: false })
+  assert.equal(updateSandbox.state.appUpdate.status, 'error')
+  assert.equal(updateSandbox.state.appUpdate.error, '检查更新失败：HTTP 403')
+  assert.equal(updateSandbox.el.nativeUpdateDesc.textContent, '检查更新失败：HTTP 403')
+  assert.equal(toasts.length, 1)
+  assert.equal(toasts[0].msg, '检查更新失败：HTTP 403')
+  assert.equal(toasts[0].opts.error, true)
+})

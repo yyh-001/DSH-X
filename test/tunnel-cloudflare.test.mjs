@@ -17,6 +17,7 @@ import {
   isCloudflareEdgeIP,
   isIpv6TlsEofLine,
   isProxyFakeIP,
+  isTransientProxyAbortLog,
   parseFailedEdgeIP,
   parseOriginPortMismatch,
   parseQuickTunnelUrl,
@@ -760,6 +761,121 @@ test('CloudflareTunnelManager: 回源端口不一致不误报 127.0.0.1 污染�
   assert.equal(manager.getStatus().lastError, st.lastError)
 
   await manager.stop()
+})
+
+test('isTransientProxyAbortLog & CloudflareTunnelManager: 静默过滤单次代理中断/EOF 噪音且保留 IPv6 回落与回源端口诊断', async (t) => {
+  const transientLines = [
+    '2026-12-07T14:21:23Z ERR failed to serve incoming request error="failed to proxy HTTP: context canceled"',
+    '2026-12-07T14:21:23Z ERR  error="Incoming request ended abruptly: context canceled" connIndex=2 event=1 ingressRule=0 originService=http://127.0.0.1:3334',
+    '2026-12-07T14:21:41Z ERR  error="unexpected EOF" connIndex=2 event=1 ingressRule=0 originService=http://127.0.0.1:3334',
+    '2026-12-07T14:21:41Z ERR failed to serve incoming request error="failed to proxy HTTP: unexpected EOF"',
+  ]
+  const ipv6EdgeEofLine = '2026-12-07T14:22:00Z ERR dial tcp [2606:4700::1]:7844: unexpected EOF'
+  const originMismatchLine = '2026-12-07T13:59:31Z ERR  error="Unable to reach the origin service. The service may be down or it may not be responding to traffic from cloudflared: dial tcp 127.0.0.1:3334: connectex: No connection could be made because the target machine actively refused it." connIndex=2 event=1 ingressRule=0 originService=http://127.0.0.1:3334'
+  const originProxyRefusedLine = '2026-12-07T13:59:31Z ERR failed to serve incoming request error="failed to proxy HTTP: Unable to reach the origin service. dial tcp 127.0.0.1:3334: connection refused"'
+
+  for (const line of transientLines) {
+    assert.equal(isTransientProxyAbortLog(line), true, `应识别为单次代理中断噪音：${line}`)
+    assert.equal(isBenignCloudflareLog(line), true, `应判定为无害日志以避免覆盖 lastError：${line}`)
+  }
+
+  // 真实隧道/回源故障绝不能被误判为瞬态代理中断噪音
+  assert.equal(isTransientProxyAbortLog(ipv6EdgeEofLine), false)
+  assert.equal(isBenignCloudflareLog(ipv6EdgeEofLine), false)
+  assert.equal(isTransientProxyAbortLog(originMismatchLine), false)
+  assert.equal(isBenignCloudflareLog(originMismatchLine), false)
+  assert.equal(isTransientProxyAbortLog(originProxyRefusedLine), false)
+  assert.equal(isBenignCloudflareLog(originProxyRefusedLine), false)
+  assert.equal(isTransientProxyAbortLog('2026-12-07T14:21:41Z ERR  error="dial tcp 127.0.0.1:3334: connect: connection refused" ingressRule=0 originService=http://127.0.0.1:3334'), false)
+  assert.equal(isTransientProxyAbortLog('2026-12-07T14:21:41Z ERR  error="context canceled" connIndex=0'), false)
+  assert.equal(isBenignCloudflareLog('2026-12-07T14:21:41Z ERR  error="context canceled" connIndex=0'), true)
+
+  // 运行期验证：4 条真实代理中断噪音不进入 onLog / getLogs、不写 lastError、不污染 edgeProbe.polluted
+  const dir = makeTempDir(t)
+  const spawns = []
+  const logs = []
+  const manager = new CloudflareTunnelManager({
+    appDir: dir,
+    onLog: (entry) => logs.push(entry),
+    ensureBinaryFn: async () => '/fake/bin/cloudflared',
+    probeFn: async () => ({
+      v4RttMs: 90,
+      v6RttMs: 88,
+      polluted: [],
+      chosen: 'auto',
+      fakeIPDetected: false,
+    }),
+    spawnFn: (bin, args, opts) => {
+      const child = createFakeChild({ pid: 9200 + spawns.length })
+      spawns.push({ bin, args, opts, child })
+      return child
+    },
+  })
+
+  await manager.start({
+    mode: 'token',
+    token: 'tok-transient-noise',
+    publicUrl: 'https://noise.example.com',
+    targetPort: 3334,
+    edgeIPVersion: 'auto',
+  })
+
+  spawns[0].child.stderr.write('2026-12-07T14:21:00Z INF Registered tunnel connection connIndex=0 location=hkg05\n')
+  await waitFor(() => manager.getStatus().state === 'running')
+
+  const logsBeforeNoise = logs.length
+  for (const line of transientLines) {
+    spawns[0].child.stderr.write(`${line}\n`)
+  }
+  // 追加一条正常注册日志作为栅栏，确认前面 4 条均已处理完毕
+  spawns[0].child.stderr.write('2026-12-07T14:21:42Z INF Registered tunnel connection connIndex=1 location=sin02\n')
+  await waitFor(() => manager.getStatus().locations.includes('sin02'))
+
+  const addedDuringNoise = logs.slice(logsBeforeNoise)
+  assert.equal(addedDuringNoise.length, 1, '4 条单次代理中断/EOF 噪音均不应进入 onLog')
+  assert.match(addedDuringNoise[0].text, /Registered tunnel connection/)
+  assert.equal(
+    manager.getLogs(200).some((entry) => /failed to proxy HTTP|Incoming request ended abruptly|unexpected EOF/.test(entry.text)),
+    false,
+    'getLogs() 中不得残留单次代理中断/EOF 噪音',
+  )
+  assert.equal(manager.getStatus().lastError, '')
+  assert.deepEqual(manager.getStatus().edgeProbe?.polluted || [], [])
+  assert.equal(spawns.length, 1, '代理侧 unexpected EOF 不应误触发 IPv4 回落')
+
+  // 真实 IPv6 边缘 TLS EOF 仍正常触发 IPv4 回落
+  spawns[0].child.stderr.write(`${ipv6EdgeEofLine}\n`)
+  await waitFor(() => spawns.length === 2)
+  assert.deepEqual(spawns[1].args, ['tunnel', '--edge-ip-version', '4', 'run', '--protocol', 'http2'])
+  await manager.stop()
+
+  // 真实回源端口不一致（targetPort=3335 vs originService=3334）仍正常生成中文诊断
+  const mismatchLogs = []
+  const mismatchSpawns = []
+  const mismatchMgr = new CloudflareTunnelManager({
+    appDir: dir,
+    onLog: (entry) => mismatchLogs.push(entry),
+    ensureBinaryFn: async () => '/fake/bin/cloudflared',
+    spawnFn: (bin, args, opts) => {
+      const child = createFakeChild({ pid: 9300 + mismatchSpawns.length })
+      mismatchSpawns.push({ bin, args, opts, child })
+      return child
+    },
+  })
+  await mismatchMgr.start({
+    mode: 'token',
+    token: 'tok-mismatch-still-works',
+    publicUrl: 'https://mismatch.example.com',
+    targetPort: 3335,
+    edgeIPVersion: '4',
+  })
+  mismatchSpawns[0].child.stderr.write('2026-12-07T14:22:10Z INF Registered tunnel connection connIndex=0 location=hkg05\n')
+  await waitFor(() => mismatchMgr.getStatus().state === 'running')
+  mismatchSpawns[0].child.stderr.write(`${originMismatchLine}\n`)
+  await waitFor(() => mismatchMgr.getStatus().lastError.includes('3334') && mismatchMgr.getStatus().lastError.includes('3335'))
+  assert.match(mismatchMgr.getStatus().lastError, /回源端口（3334）与当前远程网关端口（3335）不一致/)
+  assert.ok(mismatchLogs.some((entry) => entry.level === 'warn' && entry.text.includes('回源端口（3334）与当前远程网关端口（3335）不一致')))
+  await mismatchMgr.stop()
 })
 
 /* ------------------------------------------------ Worker 模板离线验证 */
