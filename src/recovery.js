@@ -21,13 +21,19 @@ const BACKUP_NAME_RE = /^cordis\.patch\.yml\.bak-\d+(?:-\d+)?$/
 /** 侧车文件记着被摘掉的 bundle 列表，还原时放回去。 */
 const sidecarOf = (backupPath) => `${backupPath}.json`
 
+/** 0 字节空锁的宽限期（ms）：正常 open('wx') 到 write(pid) 是微秒级，超过此时间仍为空字节即为崩溃/强杀残留。 */
+export const STALE_EMPTY_LOCK_MS = 10_000
+
+const CREDENTIALS_LOCK_NAME = '.credentials.yaml.lock'
+
 /**
  * profile 写独占：目录里一个存 PID 的 `lock` 文件（`wx` 独占创建；已存在则读 PID 探活，
  * 僵死就清掉重试）。与官方 desktop 的锁同名同语义——将来 dsh 自己也用这个名字时天然互斥。
  * @param operation 同步或异步操作，返回它的结果。
  * @param probe 属主探活（默认 process.kill(pid,0)）；用例注入它就无需真造一个死进程。
+ * @param options 可选 `{ now, emptyGraceMs }`，便于测试超龄 0 字节空锁分支。
  */
-export async function withProfileLock(profileDir, operation, probe) {
+export async function withProfileLock(profileDir, operation, probe, options) {
   mkdirSync(profileDir, { recursive: true, mode: 0o700 })
   const lockPath = join(profileDir, 'lock')
   let descriptor
@@ -38,8 +44,8 @@ export async function withProfileLock(profileDir, operation, probe) {
     } catch (error) {
       if (error?.code !== 'EEXIST') throw error
       if (attempt >= 1) throw new Error('配置锁被占用，稍后再试')
-      if (lockIsActive(lockPath, probe)) throw new Error('另一个配置操作正在进行，稍后再试')
-      unlinkSync(lockPath) // 僵死锁（属主进程已不在）：清掉再来一次
+      if (lockIsActive(lockPath, probe, options)) throw new Error('另一个配置操作正在进行，稍后再试')
+      unlinkSync(lockPath) // 僵死锁（属主进程已不在，或超龄 0 字节空锁）：清掉再来一次
     }
   }
   try {
@@ -55,21 +61,137 @@ export async function withProfileLock(profileDir, operation, probe) {
 }
 
 /** 锁属主还活着吗；`probe` 可注入，便于用例确定性地走「僵死锁」分支。 */
-export function lockIsActive(lockPath, probe = (owner) => process.kill(owner, 0)) {
+export function lockIsActive(lockPath, probe = (owner) => process.kill(owner, 0), options = {}) {
   let owner
+  let info
+  let raw
   try {
-    const info = lstatSync(lockPath)
+    info = lstatSync(lockPath)
     if (info.isSymbolicLink() || !info.isFile()) throw new Error('配置锁不是普通文件')
-    owner = Number.parseInt(readFileSync(lockPath, 'utf8').trim(), 10)
+    raw = readFileSync(lockPath, 'utf8')
   } catch {
     return true // 读不动就当作有人在用，宁可不做也别踩
   }
+  if (info.size === 0 && raw.length === 0) {
+    const now = options?.now ?? Date.now()
+    const emptyGraceMs = options?.emptyGraceMs ?? STALE_EMPTY_LOCK_MS
+    // 刚建出来还没写完 PID 的空锁不能碰；超过宽限期仍是 0 字节则视为进程强杀/崩溃残留。
+    return !(Number.isFinite(info.mtimeMs) && (now - info.mtimeMs) >= emptyGraceMs)
+  }
+  owner = Number.parseInt(raw.trim(), 10)
   if (!Number.isSafeInteger(owner) || owner <= 0) return true
   try {
     probe(owner)
     return true
   } catch (error) {
     return error?.code !== 'ESRCH'
+  }
+}
+
+/**
+ * 检查官方 `@deepseek-ai/dsh-atomic-write` 生成的写锁文件（如 `.credentials.yaml.lock`）。
+ * 正常写锁内容为 `<pid>\n`；若进程在 `open('wx')` 与 `write(pid)` 之间被硬杀（Windows `taskkill /F` 等），
+ * 会留下 0 字节空锁，官方 `holderExited()` 拒接不完整记录，导致同 `$DSH_HOME` 下所有实例启动 2 秒超时失败。
+ */
+export function inspectWriterLock(lockPath, options = {}) {
+  const now = options?.now ?? Date.now()
+  const emptyGraceMs = options?.emptyGraceMs ?? STALE_EMPTY_LOCK_MS
+  const probe = options?.probe ?? ((pid) => process.kill(pid, 0))
+  const selfPid = options?.selfPid ?? process.pid
+  let info
+  try {
+    info = lstatSync(lockPath)
+  } catch (error) {
+    if (error?.code === 'ENOENT') return { exists: false, state: 'missing', lockPath }
+    return { exists: true, state: 'unreadable', lockPath }
+  }
+  if (info.isSymbolicLink() || !info.isFile()) {
+    return { exists: true, state: 'unsafe', lockPath }
+  }
+  const ageMs = Number.isFinite(info.mtimeMs) ? Math.max(0, now - info.mtimeMs) : 0
+  let raw
+  try {
+    raw = readFileSync(lockPath, 'utf8')
+  } catch {
+    return { exists: true, state: 'unreadable', size: info.size, ageMs, mtimeMs: info.mtimeMs, lockPath }
+  }
+  if (info.size === 0 && raw.length === 0) {
+    return {
+      exists: true,
+      state: ageMs >= emptyGraceMs ? 'stale-empty' : 'active-empty',
+      size: 0,
+      ageMs,
+      mtimeMs: info.mtimeMs,
+      lockPath,
+    }
+  }
+  if (/^\d+\r?\n?$/.test(raw)) {
+    const pid = Number.parseInt(raw.trim(), 10)
+    if (Number.isSafeInteger(pid) && pid > 0 && pid <= 2147483647) {
+      if (pid === selfPid) {
+        return { exists: true, state: 'active', pid, size: info.size, ageMs, mtimeMs: info.mtimeMs, lockPath }
+      }
+      try {
+        probe(pid)
+        return { exists: true, state: 'active', pid, size: info.size, ageMs, mtimeMs: info.mtimeMs, lockPath }
+      } catch (error) {
+        if (error?.code === 'ESRCH') {
+          return { exists: true, state: 'stale-dead-pid', pid, size: info.size, ageMs, mtimeMs: info.mtimeMs, lockPath }
+        }
+        return { exists: true, state: 'active', pid, size: info.size, ageMs, mtimeMs: info.mtimeMs, lockPath }
+      }
+    }
+  }
+  return { exists: true, state: 'unknown', size: info.size, ageMs, mtimeMs: info.mtimeMs, lockPath }
+}
+
+/** 识别官方 dsh 启动日志中的 `.credentials.yaml.lock` 写锁超时报错。 */
+export function isCredentialsLockTimeout(text) {
+  const value = String(text ?? '')
+  return (
+    /(?:FILE_LOCK_TIMEOUT|timed out waiting for the writer lock)[\s\S]*\.credentials\.yaml\.lock/i.test(value)
+    || /\.credentials\.yaml\.lock[\s\S]*(?:FILE_LOCK_TIMEOUT|timed out waiting for the writer lock)/i.test(value)
+  )
+}
+
+/**
+ * 清理 `$DSH_HOME/.credentials.yaml.lock` 残留僵死锁。
+ * 默认仅清理超龄 0 字节空锁（官方不会自动接管）；失败后重试可传 `includeDeadPid: true` 一并清理死 PID 锁。
+ * 删前二次复核 `lstat`（仍为普通文件且 mtime/size 未变化），避免误删并发新写出的活锁。
+ */
+export function recoverStaleCredentialsLock(homeDir, options = {}) {
+  if (!homeDir) return { recovered: false, state: 'missing', lockPath: '' }
+  const lockPath = join(homeDir, CREDENTIALS_LOCK_NAME)
+  const status = inspectWriterLock(lockPath, options)
+  const canRecover = status.state === 'stale-empty'
+    || (options?.includeDeadPid === true && status.state === 'stale-dead-pid')
+  if (!canRecover) return { recovered: false, ...status }
+  try {
+    const again = lstatSync(lockPath)
+    if (again.isSymbolicLink() || !again.isFile()) return { recovered: false, state: 'unsafe', lockPath }
+    if (again.mtimeMs !== status.mtimeMs || again.size !== status.size) {
+      return { recovered: false, state: 'changed', lockPath }
+    }
+    if (status.state === 'stale-empty' && again.size !== 0) {
+      return { recovered: false, state: 'changed', lockPath }
+    }
+    if (status.state === 'stale-dead-pid') {
+      const recheck = inspectWriterLock(lockPath, options)
+      if (recheck.state !== 'stale-dead-pid' || recheck.pid !== status.pid) {
+        return { recovered: false, state: 'changed', lockPath }
+      }
+    }
+    unlinkSync(lockPath)
+    return {
+      recovered: true,
+      state: status.state,
+      lockPath,
+      ageMs: status.ageMs,
+      pid: status.pid ?? null,
+    }
+  } catch (error) {
+    if (error?.code === 'ENOENT') return { recovered: false, state: 'missing', lockPath }
+    return { recovered: false, state: 'error', lockPath, error: error instanceof Error ? error.message : String(error) }
   }
 }
 

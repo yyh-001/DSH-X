@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -180,6 +180,72 @@ test('dsh 起不来时，接口的报错和状态里都带着它退出前的输�
     assert.equal(missingBody.failure.profile, 'web')
     assert.equal(missingBody.failure.message, '8.8.8 未安装')
     assert.deepEqual(missingBody.failure.tail, [])
+  } finally {
+    manager.kill()
+  }
+})
+
+test('启动前自动清理残留的 0 字节 .credentials.yaml.lock，让 dsh 顺利启动', async () => {
+  const box = mkdtempSync(join(tmpdir(), 'dsh-cred-recover-'))
+  const data = join(box, 'data')
+  const bin = join(data, 'versions', '9.9.9', 'node_modules', '@deepseek-ai', 'dsh', 'lib')
+  mkdirSync(bin, { recursive: true })
+  const home = join(box, 'home')
+  const dshHome = join(home, '.dsh')
+  mkdirSync(dshHome, { recursive: true })
+  const lockPath = join(dshHome, '.credentials.yaml.lock')
+  writeFileSync(lockPath, '')
+  const oldTime = new Date(Date.now() - 30_000)
+  utimesSync(lockPath, oldTime, oldTime)
+
+  // 假的 dsh：若 .credentials.yaml.lock 还在就模拟 connection 超时退出，否则启动成功
+  writeFileSync(join(bin, 'bin.js'), [
+    "import { existsSync } from 'node:fs'",
+    "import { join } from 'node:path'",
+    "import { createServer } from 'node:http'",
+    "if (process.argv.includes('plugin')) process.exit(0)",
+    "const lock = join(process.env.DSH_HOME || join(process.env.HOME || process.env.USERPROFILE || '', '.dsh'), '.credentials.yaml.lock')",
+    "if (existsSync(lock)) {",
+    "  console.error('Error: atomic-write: timed out waiting for the writer lock at ' + lock)",
+    "  process.exit(1)",
+    "}",
+    "const srv = createServer((req, res) => { res.setHeader('content-type', 'text/html; charset=utf-8'); res.end('<!doctype html><html><body>ok</body></html>') })",
+    "srv.listen(0, '127.0.0.1', () => {",
+    "  const { port } = srv.address()",
+    "  console.log('dsh web: http://127.0.0.1:' + port + '/?token=test-ok')",
+    "})",
+  ].join('\n'))
+
+  for (const dir of [join(box, 'appdata', 'DSH'), join(home, 'Library', 'Application Support', 'DSH'), join(home, '.config', 'DSH')]) {
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'settings.json'), JSON.stringify({ dataDir: data, dshHome, seedMarket: false, autoDisablePlugins: false }))
+  }
+
+  const port = await freePort()
+  const base = `http://127.0.0.1:${port}`
+  const manager = spawn(process.execPath, [join(ROOT, 'src', 'server.js')], {
+    cwd: ROOT,
+    env: { ...process.env, PORT: String(port), APPDATA: join(box, 'appdata'), HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: join(home, '.config'), DSH_HOME: dshHome },
+    stdio: 'ignore',
+  })
+  try {
+    let up = false
+    for (let i = 0; i < 100 && !up; i += 1) {
+      up = await fetch(`${base}/api/ping`).then((res) => res.ok, () => false)
+      if (!up) await new Promise((resolve) => setTimeout(resolve, 100))
+    }
+    assert.ok(up, '管理页应该起得来')
+
+    const res = await fetch(`${base}/api/start`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ version: '9.9.9' }),
+    })
+    assert.equal(res.status, 200, '清理残留空锁后应启动成功')
+    const body = await res.json()
+    assert.match(body.url, /^http:\/\/127\.0\.0\.1:\d+\//)
+    assert.equal(existsSync(lockPath), false, '残留 0 字节凭据锁应已被移除')
+    await fetch(`${base}/api/stop`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }).catch(() => {})
   } finally {
     manager.kill()
   }

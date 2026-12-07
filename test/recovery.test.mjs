@@ -1,10 +1,23 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, utimesSync, writeFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import { latestRecovery, listPatchBackups, lockIsActive, nextBackupPath, restoreProfileBackup, sanitizeProfile, withProfileLock } from '../src/recovery.js'
+import {
+  STALE_EMPTY_LOCK_MS,
+  inspectWriterLock,
+  isCredentialsLockTimeout,
+  latestRecovery,
+  listPatchBackups,
+  lockIsActive,
+  nextBackupPath,
+  recoverStaleCredentialsLock,
+  restoreProfileBackup,
+  sanitizeProfile,
+  withProfileLock,
+} from '../src/recovery.js'
 
 /** 一份最小 profile：清单（bundles）+ 可选的补丁层。 */
 function makeProfile({ bundles, patch } = {}) {
@@ -218,4 +231,118 @@ test('备份列表：同一毫秒撞名的 -1 序号按时间排在原备份之�
   assert.deepEqual(listPatchBackups(dir).map((item) => item.name), [
     'cordis.patch.yml.bak-2000-1', 'cordis.patch.yml.bak-2000', 'cordis.patch.yml.bak-1000',
   ])
+})
+
+test('profile 锁：刚创建的 0 字节空锁不误清，超过宽限期的 0 字节空锁按僵死锁清理；非空乱码锁仍保守拒绝', async () => {
+  const dir = makeProfile({})
+  const lockPath = join(dir, 'lock')
+  writeFileSync(lockPath, '')
+  const now = Date.now()
+  assert.equal(lockIsActive(lockPath, undefined, { now }), true, '刚创建的 0 字节锁可能还在写 PID，不能清理')
+  await assert.rejects(() => withProfileLock(dir, () => 'never', undefined, { now }), /另一个配置操作正在进行，稍后再试/)
+  assert.equal(existsSync(lockPath), true)
+
+  // 超过 STALE_EMPTY_LOCK_MS 的 0 字节空锁视为崩溃残留，可安全接管
+  const agedNow = now + STALE_EMPTY_LOCK_MS + 1000
+  assert.equal(lockIsActive(lockPath, undefined, { now: agedNow }), false)
+  assert.equal(await withProfileLock(dir, () => 'recovered', undefined, { now: agedNow }), 'recovered')
+  assert.equal(existsSync(lockPath), false)
+
+  // 非空损坏内容不自动删除，避免误伤未知文件
+  writeFileSync(lockPath, 'not-a-pid')
+  assert.equal(lockIsActive(lockPath, undefined, { now: agedNow }), true)
+  await assert.rejects(() => withProfileLock(dir, () => 'never', undefined, { now: agedNow }), /另一个配置操作正在进行，稍后再试/)
+})
+
+test('凭据写锁检查与清理：区分超龄 0 字节空锁、刚创建空锁、活 PID、死 PID 与异常文件', () => {
+  const home = mkdtempSync(join(tmpdir(), 'dsh-cred-lock-'))
+  const lockPath = join(home, '.credentials.yaml.lock')
+  const gone = () => { const error = new Error('gone'); error.code = 'ESRCH'; throw error }
+  const alive = () => {}
+
+  assert.equal(inspectWriterLock(lockPath).state, 'missing')
+  assert.equal(recoverStaleCredentialsLock(home).recovered, false)
+
+  // 刚创建的 0 字节锁：不清理
+  writeFileSync(lockPath, '')
+  const freshNow = Date.now()
+  assert.equal(inspectWriterLock(lockPath, { now: freshNow }).state, 'active-empty')
+  assert.equal(recoverStaleCredentialsLock(home, { now: freshNow }).recovered, false)
+  assert.equal(existsSync(lockPath), true)
+
+  // 超龄 0 字节空锁：自动清理
+  const oldTime = new Date(freshNow - STALE_EMPTY_LOCK_MS - 5000)
+  utimesSync(lockPath, oldTime, oldTime)
+  const stale = inspectWriterLock(lockPath, { now: freshNow })
+  assert.equal(stale.state, 'stale-empty')
+  const cleaned = recoverStaleCredentialsLock(home, { now: freshNow })
+  assert.equal(cleaned.recovered, true)
+  assert.equal(cleaned.state, 'stale-empty')
+  assert.equal(existsSync(lockPath), false)
+
+  // 活 PID 锁：绝不清理
+  writeFileSync(lockPath, '42424\n')
+  assert.equal(inspectWriterLock(lockPath, { probe: alive, selfPid: 1 }).state, 'active')
+  assert.equal(recoverStaleCredentialsLock(home, { probe: alive, selfPid: 1, includeDeadPid: true }).recovered, false)
+  assert.equal(existsSync(lockPath), true)
+
+  // 死 PID 锁：启动前默认留给官方自动接管，失败兜底（includeDeadPid: true）时可清理
+  assert.equal(inspectWriterLock(lockPath, { probe: gone, selfPid: 1 }).state, 'stale-dead-pid')
+  assert.equal(recoverStaleCredentialsLock(home, { probe: gone, selfPid: 1 }).recovered, false)
+  assert.equal(existsSync(lockPath), true)
+  const deadCleaned = recoverStaleCredentialsLock(home, { probe: gone, selfPid: 1, includeDeadPid: true })
+  assert.equal(deadCleaned.recovered, true)
+  assert.equal(deadCleaned.state, 'stale-dead-pid')
+  assert.equal(deadCleaned.pid, 42424)
+  assert.equal(existsSync(lockPath), false)
+
+  // 非空未知内容 / 非普通文件（目录）：绝不清理
+  writeFileSync(lockPath, 'corrupt-content\n')
+  assert.equal(inspectWriterLock(lockPath).state, 'unknown')
+  assert.equal(recoverStaleCredentialsLock(home, { includeDeadPid: true }).recovered, false)
+
+  const dirHome = mkdtempSync(join(tmpdir(), 'dsh-cred-dir-'))
+  mkdirSync(join(dirHome, '.credentials.yaml.lock'))
+  assert.equal(inspectWriterLock(join(dirHome, '.credentials.yaml.lock')).state, 'unsafe')
+  assert.equal(recoverStaleCredentialsLock(dirHome, { includeDeadPid: true }).recovered, false)
+})
+
+test('凭据写锁超时识别：匹配 0.2.2 原始报错与 0.2.3 FileLockError', () => {
+  assert.equal(
+    isCredentialsLockTimeout('Error: atomic-write: timed out waiting for the writer lock at C:\\Users\\Admin\\.dsh\\.credentials.yaml.lock'),
+    true,
+  )
+  assert.equal(
+    isCredentialsLockTimeout('FileLockError [FILE_LOCK_TIMEOUT]: /home/u/.dsh/.credentials.yaml.lock'),
+    true,
+  )
+  assert.equal(isCredentialsLockTimeout('atomic-write: timed out waiting for the writer lock at /tmp/other.json.lock'), false)
+  assert.equal(isCredentialsLockTimeout('EADDRINUSE 127.0.0.1:3780'), false)
+})
+
+test('selfcheck 能检出残留的 0 字节 .credentials.yaml.lock 并给出告警', () => {
+  const box = mkdtempSync(join(tmpdir(), 'dsh-selfcheck-credlock-'))
+  const home = join(box, '.dsh')
+  const appDir = join(box, 'app')
+  mkdirSync(home, { recursive: true })
+  mkdirSync(appDir, { recursive: true })
+  writeFileSync(join(appDir, 'settings.json'), JSON.stringify({ port: 1, dshHome: home }))
+  writeFileSync(join(home, '.credentials.yaml'), 'version: 1\n')
+  const lockPath = join(home, '.credentials.yaml.lock')
+  writeFileSync(lockPath, '')
+  const oldTime = new Date(Date.now() - STALE_EMPTY_LOCK_MS - 5000)
+  utimesSync(lockPath, oldTime, oldTime)
+  const script = new URL('../skills/dsh-x-selfcheck/scripts/selfcheck.mjs', import.meta.url)
+  const run = spawnSync(process.execPath, [
+    script.pathname.replace(/^\/([A-Za-z]:)/, '$1'),
+    '--json',
+  ], {
+    encoding: 'utf8',
+    env: { ...process.env, DSH_APP_DIR: appDir, DSH_HOME: home, HOME: box, USERPROFILE: box },
+  })
+  const report = JSON.parse(run.stdout)
+  const item = (report.checks || []).find((entry) => entry.id === 'credentials-lock')
+  assert.ok(item, '自检报告应包含 credentials-lock 项')
+  assert.equal(item.status, 'warn')
+  assert.match(item.title, /0 字节凭据写锁/)
 })

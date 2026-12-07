@@ -13,7 +13,7 @@
  *    实例状态、页面自检结果、插件开关这些只有管理页在跑时才查得到，脚本会明确说「没查」。
  *  - 网络默认不测（可能很慢）；只有 --net 才走管理页 /api/proxy/test（POST，本机脚本不带 Origin）。
  */
-import { accessSync, constants as FS, readFileSync, readdirSync, realpathSync, statfsSync, statSync } from 'node:fs'
+import { accessSync, constants as FS, lstatSync, readFileSync, readdirSync, realpathSync, statfsSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -1050,17 +1050,38 @@ function readPatchDisables(patchPath) {
   return disables
 }
 
-function lockOwnerActive(lockPath) {
+const STALE_EMPTY_LOCK_MS = 10_000
+
+function inspectLockFile(lockPath) {
+  let info
+  try {
+    info = lstatSync(lockPath)
+  } catch (error) {
+    if (error?.code === 'ENOENT') return { exists: false, state: 'missing' }
+    return { exists: true, state: 'unreadable' }
+  }
+  if (info.isSymbolicLink() || !info.isFile()) return { exists: true, state: 'unsafe' }
+  const ageMs = Number.isFinite(info.mtimeMs) ? Math.max(0, Date.now() - info.mtimeMs) : 0
   const text = readText(lockPath)
-  if (text === null) return true
+  if (text === null) return { exists: true, state: 'unreadable', size: info.size, ageMs }
+  if (info.size === 0 && text.length === 0) {
+    return { exists: true, state: ageMs >= STALE_EMPTY_LOCK_MS ? 'stale-empty' : 'active-empty', size: 0, ageMs }
+  }
   const pid = Number.parseInt(text.trim(), 10)
-  if (!Number.isInteger(pid) || pid <= 0) return true
+  if (!Number.isInteger(pid) || pid <= 0) return { exists: true, state: 'unknown', size: info.size, ageMs }
   try {
     process.kill(pid, 0)
-    return true
+    return { exists: true, state: 'active', pid, size: info.size, ageMs }
   } catch (error) {
-    return error?.code !== 'ESRCH'
+    return error?.code === 'ESRCH'
+      ? { exists: true, state: 'stale-dead-pid', pid, size: info.size, ageMs }
+      : { exists: true, state: 'active', pid, size: info.size, ageMs }
   }
+}
+
+function lockOwnerActive(lockPath) {
+  const status = inspectLockFile(lockPath)
+  return status.state !== 'stale-empty' && status.state !== 'stale-dead-pid' && status.state !== 'missing'
 }
 
 function listPatchBackups(profileDir) {
@@ -1089,6 +1110,48 @@ function checkHome(report, ctx) {
   const credentialPath = join(home, '.credentials.yaml')
   if (isFile(credentialPath)) {
     report.add('home', 'credentials', 'info', '检测到 .credentials.yaml', '文件存在（内容不会被读取或打印）', '')
+  }
+
+  const credentialLockPath = join(home, '.credentials.yaml.lock')
+  const credLock = inspectLockFile(credentialLockPath)
+  if (credLock.exists) {
+    if (credLock.state === 'stale-empty') {
+      report.add(
+        'home',
+        'credentials-lock',
+        'warn',
+        '发现残留的 0 字节凭据写锁（.credentials.yaml.lock）',
+        `${credentialLockPath} · 0 字节，已存在约 ${Math.round(credLock.ageMs / 1000)} 秒`,
+        '官方 dsh-atomic-write 不会自动接管 0 字节空锁，会导致该 DSH_HOME 下所有实例启动 2 秒后因 connection 插件超时失败；确认无其他 dsh 进程后移走/删掉该 .lock 文件，或由新版 DSH-X 启动时自动清理',
+      )
+    } else if (credLock.state === 'stale-dead-pid') {
+      report.add(
+        'home',
+        'credentials-lock',
+        'warn',
+        '发现残留的凭据写锁（属主进程已退出）',
+        `${credentialLockPath} · pid ${credLock.pid} 已不存在`,
+        '通常下次 dsh 启动会自动接管；若仍报 FILE_LOCK_TIMEOUT，可确认无其他 dsh 进程后移走该 .lock 文件',
+      )
+    } else if (credLock.state === 'active' || credLock.state === 'active-empty') {
+      report.add(
+        'home',
+        'credentials-lock',
+        'info',
+        '凭据写锁正被占用',
+        `${credentialLockPath}${credLock.pid ? ` · pid ${credLock.pid} 还活着` : ' · 刚创建'}`,
+        '正常：有 dsh 实例正在读写凭据，稍等即可释放',
+      )
+    } else {
+      report.add(
+        'home',
+        'credentials-lock',
+        'warn',
+        '检测到异常的 .credentials.yaml.lock',
+        `${credentialLockPath} · 状态 ${credLock.state}`,
+        '确认无其他 dsh 实例运行后，先备份再移走该 .lock 文件并重试启动',
+      )
+    }
   }
 
   // 额外登记的 DSH_HOME
@@ -1148,11 +1211,13 @@ function checkHome(report, ctx) {
 
   const lockPath = join(profileDir, 'lock')
   if (isFile(lockPath)) {
-    const pid = Number.parseInt(String(readText(lockPath) || '').trim(), 10)
-    if (lockOwnerActive(lockPath)) {
-      report.add('home', 'profile-lock', 'info', 'profile 正被占用', `${lockPath} · pid ${Number.isInteger(pid) ? pid : '?'} 还活着`, '正常：管理页正在装插件/改配置，或某个操作没结束。等它结束再操作这个 profile')
+    const profileLock = inspectLockFile(lockPath)
+    if (profileLock.state === 'stale-empty') {
+      report.add('home', 'profile-lock', 'warn', '发现残留的 0 字节 profile 锁', `${lockPath} · 0 字节，已存在约 ${Math.round(profileLock.ageMs / 1000)} 秒`, '进程异常中断留下的空锁；下次管理页改这个 profile 时会自动清理，也可直接删掉重试')
+    } else if (lockOwnerActive(lockPath)) {
+      report.add('home', 'profile-lock', 'info', 'profile 正被占用', `${lockPath} · pid ${Number.isInteger(profileLock.pid) ? profileLock.pid : '?'} 还活着`, '正常：管理页正在装插件/改配置，或某个操作没结束。等它结束再操作这个 profile')
     } else {
-      report.add('home', 'profile-lock', 'warn', '发现残留的 profile 锁', `${lockPath} · pid ${Number.isInteger(pid) ? pid : '?'} 已不存在`, `下次管理页改这个 profile 时会自动清理；如果提示「profile 锁被占用，稍后再试」而进程早没了，删掉这个 lock 文件再试`)
+      report.add('home', 'profile-lock', 'warn', '发现残留的 profile 锁', `${lockPath} · pid ${Number.isInteger(profileLock.pid) ? profileLock.pid : '?'} 已不存在`, `下次管理页改这个 profile 时会自动清理；如果提示「profile 锁被占用，稍后再试」而进程早没了，删掉这个 lock 文件再试`)
     }
   }
 
@@ -1718,6 +1783,7 @@ const LOG_PATTERNS = [
   { key: 'recovery', label: '执行过安全启动/还原', severity: 'info', test: (line) => /\[恢复\]/.test(line) },
   { key: 'port-busy', label: '端口被占用', severity: 'info', test: (line) => /EADDRINUSE|已被占用/.test(line) },
   { key: 'exit-code', label: '子进程非零退出', severity: 'info', test: (line) => { const m = /已退出 code=(-?\d+)/.exec(line); return Boolean(m) && Number(m[1]) !== 0 } },
+  { key: 'credentials-lock', label: '凭据写锁超时', severity: 'warn', test: (line) => /FILE_LOCK_TIMEOUT|timed out waiting for the writer lock/i.test(line) },
   { key: 'deps-repair', label: '依赖修复 / store 不匹配', severity: 'info', test: (line) => /ERR_PNPM_UNEXPECTED_STORE|修复依赖|repair/i.test(line) },
 ]
 

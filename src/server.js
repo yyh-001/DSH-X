@@ -43,7 +43,15 @@ import {
   setPluginEnabled,
 } from './plugins.js'
 import { listMcpServers, probeMcpServer, removeMcpServer, saveMcpServer, setMcpEnabled } from './mcp.js'
-import { latestRecovery, listPatchBackups, restoreProfileBackup, sanitizeProfile, withProfileLock } from './recovery.js'
+import {
+  isCredentialsLockTimeout,
+  latestRecovery,
+  listPatchBackups,
+  recoverStaleCredentialsLock,
+  restoreProfileBackup,
+  sanitizeProfile,
+  withProfileLock,
+} from './recovery.js'
 import { createMarketStatsReader, marketRepository } from './pack-market.js'
 import { createPluginMarketClient } from './plugin-market.js'
 import { createMcpMarketClient, createSkillMarketClient } from './tool-markets.js'
@@ -5258,7 +5266,16 @@ async function startWithRepair(version, profile = PROFILE_NAME) {
   }
   const autoDisabled = new Set()
   let depsRepaired = false
+  let credLockRecovered = false
   let lastError
+  // 启动前先扫一眼 `$DSH_HOME/.credentials.yaml.lock`：上游 dsh-atomic-write 对 0 字节空锁不会自动接管，
+  // 若之前某次强杀/异常退出留下超龄空锁，提前清掉以免 connection 插件卡满 2 秒启动失败。
+  try {
+    const cleaned = recoverStaleCredentialsLock(homeDir())
+    if (cleaned.recovered) {
+      pushLog(`[恢复] 启动前清理了残留的 0 字节凭据锁（${Math.round(cleaned.ageMs / 1000)} 秒前遗留）：${cleaned.lockPath}`)
+    }
+  } catch { /* 清理失败不拦正常启动 */ }
   // 每次启动都补齐 profile 的 .npmrc：插件市场的安装也会走这个文件，
   // 早于任何一次 add 就有这行，市场里点安装才不会撞上 peer 求交那个坑。
   // 只对当前 profile 做——起别的 profile 不动它的文件，人家可能就是故意留空的
@@ -5277,6 +5294,20 @@ async function startWithRepair(version, profile = PROFILE_NAME) {
       if (error?.code === 'STARTUP_CANCELLED') throw error
       lastError = error
       pushLog(`启动失败：${error instanceof Error ? error.message : error}`)
+      const failText = `${error?.failure?.message || error?.message || ''}\n${(error?.failure?.tail || []).join('\n')}`
+      if (!credLockRecovered && isCredentialsLockTimeout(failText)) {
+        // dsh 已等满 2 秒仍超时：若此时仍是 0 字节空锁（>= 2.5s）或死 PID 锁，安全清理后重试一次。
+        const recovered = recoverStaleCredentialsLock(homeDir(), { emptyGraceMs: 2_500, includeDeadPid: true })
+        if (recovered.recovered) {
+          credLockRecovered = true
+          const desc = recovered.state === 'stale-empty'
+            ? '0 字节空锁'
+            : `失效进程锁（PID ${recovered.pid}）`
+          pushLog(`[恢复] 检测到凭据写锁超时，已清理残留的${desc}（${recovered.lockPath}），重试启动…`)
+          continue
+        }
+        pushLog(`[诊断] 凭据写锁超时（${recovered.lockPath}，状态：${recovered.state}）；若确认无其他 dsh 实例在运行，可移走该 .lock 文件后重试`)
+      }
       if (autoDisabled.size < MAX_AUTO_DISABLE && await autoDisableFailedPlugins(error, autoDisabled, profile)) {
         continue
       }

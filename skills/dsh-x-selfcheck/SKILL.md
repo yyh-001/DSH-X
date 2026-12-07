@@ -69,12 +69,12 @@ node <skill目录>/scripts/selfcheck.mjs
 - **环境**：平台/Node 版本、`%APPDATA%\DSH`（macOS 为 `~/Library/Application Support/DSH`）里的 settings.json 是否合法、安装目录有没有自带 `node/` 运行时。Node < 22.18 会提示。
 - **管理页**：端口上有没有 DSH-X 管理页（靠 `/api/ping` 的 `{app:'dsh-x'}` 辨认）、是否在安装/操作中、有没有自更新、**钉住的实例端口是否互相冲突**。端口被别的程序占了会直接报冲突者。
 - **版本与数据**：dataDir 可读可写、剩余磁盘、`versions/<版本>` 是否完整（managed 版本要有 `node_modules/@deepseek-ai/dsh/lib/bin.js`）、`config.json` 记录的版本与磁盘差异。系统全局装的 dsh 不算 managed，属正常。
-- **DSH_HOME / profile**：`~/.dsh`（或设置的 dshHome）可写性、`profiles/` 列表、所选 profile 的 `package.json`/`node_modules`、`cordis.patch.yml` 是否仍是顶层条目列表、`disabled: true` 行数、lock 文件属主是否还活着、补丁备份。`.credentials.yaml` 只报存在。
+- **DSH_HOME / profile**：`~/.dsh`（或设置的 dshHome）可写性、`profiles/` 列表、所选 profile 的 `package.json`/`node_modules`、`cordis.patch.yml` 是否仍是顶层条目列表、`disabled: true` 行数、`profiles/<name>/lock` 与 `.credentials.yaml.lock` 属主是否还活着（含超龄 0 字节空锁识别）、补丁备份。`.credentials.yaml` 只报存在。
 - **实例**：运行中的「版本 × profile」、上次启动失败记录（`failure.tail` 是服务端脱敏后的报错尾部，脚本进报告前再截断/脱敏）、`autoFix`（启动器自动禁用过哪些插件）、页面自检 health。
 - **插件**：已装插件缺版本（`node_modules` 里没有）、被禁用、补丁层里的遗留 disable 行、autoFix、恢复档备份。
 - **技能**：frontmatter 坏掉、同名技能跨根遮蔽、本自检技能有没有注册、本地技能发现是否被关、技能根里的空目录与断链。
 - **网络与同步**：代理模式与下载源组合、云同步缺哪些项（只报缺项名，不报密钥）、`--net` 时的外网连通性。
-- **日志**：最后 3000 行按 10 类模式聚合（启动失败、插件 import 失败、插件版本不兼容、找不到模块/junction 异常、页面自检失败、自动禁用、安全启动、端口占用、子进程非零退出、依赖修复）。**只有当前有实例在跑时**，超过 3 天的旧警告才会降级为「历史事件」；没有实例在跑时旧警告照样会报。
+- **日志**：最后 3000 行按 11 类模式聚合（启动失败、插件 import 失败、插件版本不兼容、找不到模块/junction 异常、页面自检失败、自动禁用、安全启动、端口占用、子进程非零退出、凭据写锁超时、依赖修复）。**只有当前有实例在跑时**，超过 3 天的旧警告才会降级为「历史事件」；没有实例在跑时旧警告照样会报。
 
 典型对应关系：
 
