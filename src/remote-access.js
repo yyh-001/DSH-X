@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto'
+import dgram from 'node:dgram'
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { hostname as osHostname } from 'node:os'
@@ -63,6 +64,13 @@ const MOBILE_SSE_HEARTBEAT_MS = 25_000
 const STATE_NOTIFY_DEBOUNCE_MS = 200
 const MAX_NOTICE_WAIT_SECONDS = 25
 const MAX_NOTICE_WAITERS = 64
+
+export const LAN_DISCOVERY_PORT = 41982
+export const LAN_DISCOVERY_MAGIC = 'DSHX_DISCOVER_V1'
+const LAN_DISCOVERY_MAX_PACKET_BYTES = 256
+const LAN_DISCOVERY_MAX_NONCE_LEN = 32
+const LAN_DISCOVERY_RATE_WINDOW_MS = 1000
+const LAN_DISCOVERY_RATE_MAX_REPLIES = 20
 
 const STATIC_MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -477,6 +485,7 @@ function sanitizePublicSync(data) {
  * @param {() => string} [options.pickLanAddressFn]
  * @param {(opts?: object) => Promise<object>} [options.probeEdgeFn]
  * @param {object} [options.tunnelOptions] 透传给 CloudflareTunnelManager（测试注入用）
+ * @param {number | false} [options.discoveryPort] 局域网 UDP 发现端口（默认 41982；传 0 使用系统空闲端口；传 false 或负数禁用）
  * @param {() => number} [options.now]
  */
 export function createRemoteAccessController({
@@ -514,6 +523,7 @@ export function createRemoteAccessController({
   pickLanAddressFn = pickLanAddress,
   probeEdgeFn = probeCloudflareEdge,
   tunnelOptions = {},
+  discoveryPort = LAN_DISCOVERY_PORT,
   now = () => Date.now(),
 } = {}) {
   if (!appDir) throw new Error('createRemoteAccessController 需要 appDir')
@@ -590,8 +600,16 @@ export function createRemoteAccessController({
   const wsTickets = new WsTicketStore({ ttlMs: WS_TICKET_TTL_MS, now })
   const pairRateLimiter = new IpRateLimiter({ windowMs: 60_000, maxRequests: 20, now })
 
+  const discoveryEnabled = discoveryPort !== false
+    && Number.isInteger(discoveryPort)
+    && discoveryPort >= 0
+    && discoveryPort <= 65535
+
   let loopbackGateway = null
   let lanGateway = null
+  let discoverySocket = null
+  let discoveryPortBound = 0
+  let discoveryReplyTimestamps = []
   let gatewayState = {
     running: false,
     port: 0,
@@ -2015,6 +2033,179 @@ export function createRemoteAccessController({
     }
   }
 
+  function closeDiscoverySocket(sock) {
+    if (!sock) return Promise.resolve()
+    return new Promise((resolveClose) => {
+      let settled = false
+      const finish = () => {
+        if (settled) return
+        settled = true
+        sock.off('close', finish)
+        resolveClose()
+      }
+      sock.once('close', finish)
+      try {
+        sock.close(finish)
+      } catch {
+        finish()
+      }
+    })
+  }
+
+  async function stopDiscoveryResponder() {
+    const prev = discoverySocket
+    discoverySocket = null
+    discoveryPortBound = 0
+    discoveryReplyTimestamps = []
+    await closeDiscoverySocket(prev)
+  }
+
+  function allowDiscoveryReply() {
+    const ts = now()
+    const cutoff = ts - LAN_DISCOVERY_RATE_WINDOW_MS
+    while (discoveryReplyTimestamps.length > 0 && discoveryReplyTimestamps[0] <= cutoff) {
+      discoveryReplyTimestamps.shift()
+    }
+    if (discoveryReplyTimestamps.length >= LAN_DISCOVERY_RATE_MAX_REPLIES) {
+      return false
+    }
+    discoveryReplyTimestamps.push(ts)
+    return true
+  }
+
+  function handleDiscoveryMessage(socket, msg, rinfo) {
+    if (socket !== discoverySocket) return
+    if (!gatewayState.running || !gatewayState.lanUrl || !gatewayState.port) return
+    if (!rinfo || !rinfo.address || !Number.isInteger(rinfo.port) || rinfo.port <= 0 || rinfo.port > 65535) return
+    if (!Buffer.isBuffer(msg) || msg.byteLength === 0 || msg.byteLength > LAN_DISCOVERY_MAX_PACKET_BYTES) return
+
+    let parsed
+    try {
+      parsed = JSON.parse(msg.toString('utf8'))
+    } catch {
+      return
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return
+    if (parsed.magic !== LAN_DISCOVERY_MAGIC) return
+    if (parsed.type === 'reply') return
+    if (parsed.hostId !== undefined && parsed.hostId !== null && typeof parsed.hostId !== 'string') return
+
+    const meta = resolveHostMeta()
+    const requestedHostId = typeof parsed.hostId === 'string' ? parsed.hostId.trim() : ''
+    if (requestedHostId && requestedHostId !== meta.hostId) return
+
+    if (!allowDiscoveryReply()) return
+
+    const nonce = typeof parsed.nonce === 'string'
+      ? parsed.nonce.slice(0, LAN_DISCOVERY_MAX_NONCE_LEN)
+      : ''
+
+    // 仅返回公开元数据，绝不包含任何 token、设备列表或私有凭据
+    const replyPayload = Buffer.from(JSON.stringify({
+      magic: LAN_DISCOVERY_MAGIC,
+      type: 'reply',
+      nonce,
+      hostId: meta.hostId,
+      hostName: meta.hostName,
+      port: gatewayState.port,
+      lanUrl: gatewayState.lanUrl,
+      version: meta.version,
+    }), 'utf8')
+
+    try {
+      socket.send(replyPayload, rinfo.port, rinfo.address, () => {})
+    } catch {
+      /* 忽略关闭竞态 */
+    }
+  }
+
+  async function startDiscoveryResponder() {
+    await stopDiscoveryResponder()
+    if (!discoveryEnabled) return 0
+
+    let socket
+    try {
+      socket = dgram.createSocket({ type: 'udp4', reuseAddr: true })
+    } catch (err) {
+      onLog(`局域网发现服务初始化失败（UDP ${discoveryPort}）：${err?.message || err}`)
+      return 0
+    }
+
+    let loggedError = false
+    const logDiscoveryErrorOnce = (err) => {
+      if (loggedError) return
+      loggedError = true
+      const code = err?.code || ''
+      if (code === 'EADDRINUSE' || code === 'EACCES') {
+        onLog(`局域网发现端口 UDP ${discoveryPort} 不可用（${code}），已跳过局域网自动发现`)
+      } else {
+        onLog(`局域网发现服务异常（UDP ${discoveryPort}）：${err?.message || err}`)
+      }
+    }
+
+    const boundPort = await new Promise((resolveBind) => {
+      let settled = false
+      const settle = (portNum) => {
+        if (settled) return
+        settled = true
+        resolveBind(portNum)
+      }
+
+      const onBindError = (err) => {
+        socket.off('listening', onListening)
+        logDiscoveryErrorOnce(err)
+        closeDiscoverySocket(socket).finally(() => settle(0))
+      }
+
+      const onListening = () => {
+        socket.off('error', onBindError)
+        let actualPort = 0
+        try {
+          actualPort = socket.address()?.port || 0
+        } catch {
+          actualPort = 0
+        }
+        settle(actualPort)
+      }
+
+      socket.once('error', onBindError)
+      socket.once('listening', onListening)
+
+      try {
+        socket.bind(discoveryPort, '0.0.0.0')
+      } catch (err) {
+        onBindError(err)
+      }
+    })
+
+    if (!boundPort || !gatewayState.running || !gatewayState.lanUrl) {
+      if (boundPort) await closeDiscoverySocket(socket)
+      return 0
+    }
+
+    socket.unref?.()
+    socket.on('error', (err) => {
+      logDiscoveryErrorOnce(err)
+      const code = err?.code || ''
+      if (code === 'EBADF' || code === 'ENOTSOCK' || code === 'ERR_SOCKET_DGRAM_NOT_RUNNING') {
+        if (discoverySocket === socket) {
+          discoverySocket = null
+          discoveryPortBound = 0
+          discoveryReplyTimestamps = []
+        }
+        void closeDiscoverySocket(socket)
+      }
+    })
+    socket.on('message', (msg, rinfo) => {
+      handleDiscoveryMessage(socket, msg, rinfo)
+    })
+
+    discoverySocket = socket
+    discoveryPortBound = boundPort
+    onLog(`局域网发现服务已监听 UDP 0.0.0.0:${boundPort}`)
+    return boundPort
+  }
+
   async function stopGateway() {
     clearStateNotifyTimer()
     closeAllSseClients()
@@ -2024,6 +2215,7 @@ export function createRemoteAccessController({
     loopbackGateway = null
     lanGateway = null
     await Promise.allSettled([
+      stopDiscoveryResponder(),
       prevLan?.close?.(),
       prevLoopback?.close?.(),
     ])
@@ -2169,6 +2361,9 @@ export function createRemoteAccessController({
       error: lanError,
     }
     pairingCache = null
+    if (config.bindLan === true && gatewayState.lanUrl && discoveryEnabled) {
+      await startDiscoveryResponder()
+    }
     onLog(`远程访问网关已就绪：${gatewayState.localUrl}${lanUrl ? `（局域网 ${lanUrl}）` : ''}`)
     emitChange()
     return getGatewayStatusView()
@@ -2418,6 +2613,7 @@ export function createRemoteAccessController({
       clearStateNotifyTimer()
       closeAllSseClients()
       closeAllNoticeWaiters({ unauthorized: false })
+      await stopDiscoveryResponder()
       await tunnelManager.stop()
       await stopGateway()
       staticCompressCache.clear()
@@ -2445,6 +2641,7 @@ export function createRemoteAccessController({
     // 仅供离线集成测试检查内部状态
     _getActiveSocketCount: (deviceId) => activeGateways().reduce((sum, gw) => sum + gw.getActiveSocketCount(deviceId), 0),
     _getRealtimeCounts: () => ({ sse: mobileSseClients.size, noticeWaiters: noticeWaiters.size }),
+    _getDiscoveryPort: () => discoveryPortBound,
     _hasTunnelToken: hasTunnelToken,
   }
 }

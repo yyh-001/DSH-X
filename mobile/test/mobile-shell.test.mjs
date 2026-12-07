@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import test from 'node:test'
@@ -9,6 +10,8 @@ import vm from 'node:vm'
 import {
   MOBILE_WEB_ASSETS,
   extractRelativeEsmSpecifiers,
+  minifyCss,
+  minifyJs,
   syncWeb,
   transformIndexHtml,
   verifyBundledEsmImports,
@@ -1166,4 +1169,428 @@ test('Wave 11 Android 原生优化：Keep-Alive 连接池复用、wait=25 长轮
   } finally {
     rmSync(tempRes, { recursive: true, force: true })
   }
+})
+
+test('Wave 12 Android 原生能力：Keep-Alive httpRequest、前台 SSE、UDP 局域网发现、WebView 热保留与 IME/下载支持', () => {
+  const javaDir = join(MOBILE_DIR, 'native', 'android', 'java', 'com', 'dshx', 'mobile')
+  const pluginJava = readFileSync(join(javaDir, 'DshxNativePlugin.java'), 'utf8')
+  const webViewJava = readFileSync(join(javaDir, 'DshWebViewActivity.java'), 'utf8')
+  const mainJava = readFileSync(join(javaDir, 'MainActivity.java'), 'utf8')
+
+  // 1. DshxNativePlugin: 4 线程 Keep-Alive httpRequest（禁止手动 Accept-Encoding、正常路径不 disconnect）
+  assert.ok(pluginJava.includes('Executors.newFixedThreadPool(4)'), 'httpExecutor 应为有界 4 线程池')
+  assert.ok(pluginJava.includes('httpExecutor.shutdownNow()'), 'handleOnDestroy 必须关闭 httpExecutor')
+  assert.ok(pluginJava.includes('public void httpRequest(PluginCall call)'))
+  assert.ok(pluginJava.includes('MAX_HTTP_RESPONSE_BYTES = 2 * 1024 * 1024'))
+  assert.ok(pluginJava.includes('"accept-encoding".equalsIgnoreCase('), 'httpRequest 必须忽略手动 Accept-Encoding 以保留透明 gzip')
+  const httpRequestBlock = pluginJava.slice(
+    pluginJava.indexOf('public void httpRequest(PluginCall call)'),
+    pluginJava.indexOf('public void startEventStream(PluginCall call)'),
+  )
+  assert.equal(
+    /finally\s*\{[\s\S]*?conn\.disconnect\s*\(\)/.test(httpRequestBlock),
+    false,
+    'httpRequest 正常分支不得在 finally 中调用 conn.disconnect() 破坏 Keep-Alive 连接池',
+  )
+  assert.ok(
+    /catch\s*\([^)]*\)\s*\{[\s\S]*?conn\.disconnect\s*\(\)/.test(httpRequestBlock),
+    'httpRequest 仅应在 catch 异常路径调用 conn.disconnect()',
+  )
+
+  // 2. DshxNativePlugin: 原生前台 SSE（单线程 + 代次号 + 4s/40s 超时 + serverEvent）
+  assert.ok(pluginJava.includes('sseExecutor = Executors.newSingleThreadExecutor()'))
+  assert.ok(pluginJava.includes('sseExecutor.shutdownNow()'), 'handleOnDestroy 必须关闭 sseExecutor')
+  assert.ok(pluginJava.includes('sseGeneration = new AtomicLong(0L)'))
+  assert.ok(pluginJava.includes('volatile HttpURLConnection activeSseConn'))
+  assert.ok(pluginJava.includes('public void startEventStream(PluginCall call)'))
+  assert.ok(pluginJava.includes('public void stopEventStream(PluginCall call)'))
+  assert.ok(pluginJava.includes('/_dshx/api/events'))
+  assert.ok(pluginJava.includes('text/event-stream'))
+  assert.ok(pluginJava.includes('SSE_CONNECT_TIMEOUT_MS = 4_000'))
+  assert.ok(pluginJava.includes('SSE_READ_TIMEOUT_MS = 40_000'))
+  assert.ok(pluginJava.includes('notifyListeners("serverEvent"'))
+  assert.ok(pluginJava.includes("line.charAt(0) == ':'"), 'SSE 解析器必须忽略心跳注释行')
+
+  // 3. DshxNativePlugin: UDP4 局域网自动发现（41982 / DSHX_DISCOVER_V1 / 多网卡广播 / hostId 去重 / finally 关闭）
+  assert.ok(pluginJava.includes('public void discoverLanHosts(PluginCall call)'))
+  assert.ok(pluginJava.includes('LAN_DISCOVERY_PORT = 41982'))
+  assert.ok(pluginJava.includes('LAN_DISCOVERY_MAGIC = "DSHX_DISCOVER_V1"'))
+  assert.ok(pluginJava.includes('new DatagramSocket()'))
+  assert.ok(pluginJava.includes('socket.setBroadcast(true)'))
+  assert.ok(pluginJava.includes('"255.255.255.255"'))
+  assert.ok(pluginJava.includes('NetworkInterface.getNetworkInterfaces()'))
+  assert.ok(pluginJava.includes('ifaceAddr.getBroadcast()'))
+  assert.ok(pluginJava.includes('SystemClock.elapsedRealtime()'))
+  assert.ok(pluginJava.includes('socket.close()'))
+
+  // 4. DshxNativePlugin + DshWebViewActivity + MainActivity: clearRetainedWebView / 内存回收 / IME / 下载
+  assert.ok(pluginJava.includes('public void clearRetainedWebView(PluginCall call)'))
+  assert.ok(pluginJava.includes('DshWebViewActivity.clearRetainedWebView()'))
+  assert.ok(webViewJava.includes('public static void clearRetainedWebView()'))
+  assert.ok(webViewJava.includes('RETAINED_INSTANCE'))
+  assert.ok(webViewJava.includes('onTrimMemory'))
+  assert.ok(webViewJava.includes('onLowMemory'))
+  assert.ok(mainJava.includes('onTrimMemory'))
+  assert.ok(mainJava.includes('DshWebViewActivity.clearRetainedWebView()'))
+  assert.ok(webViewJava.includes('ViewCompat.setOnApplyWindowInsetsListener'))
+  assert.ok(webViewJava.includes('WindowInsetsCompat.Type.ime()'))
+  assert.ok(webViewJava.includes('setDownloadListener'))
+  assert.ok(webViewJava.includes('DownloadManager'))
+
+  // 5. patchManifest: .DshWebViewActivity 幂等注入 windowSoftInputMode="adjustResize"
+  const rawManifest = [
+    '<manifest xmlns:android="http://schemas.android.com/apk/res/android">',
+    '    <application android:label="@string/app_name">',
+    '        <provider android:name="androidx.core.content.FileProvider" />',
+    '    </application>',
+    '    <uses-permission android:name="android.permission.INTERNET" />',
+    '</manifest>',
+  ].join('\n')
+  const patched = patchManifest(rawManifest)
+  assert.ok(
+    patched.includes('android:windowSoftInputMode="adjustResize"'),
+    'patchManifest 必须为 .DshWebViewActivity 声明 adjustResize',
+  )
+  assert.equal(patchManifest(patched), patched, '含 adjustResize 的 patchManifest 必须幂等')
+})
+
+test('Wave 12 native-bridge.js 运行时：Keep-Alive httpRequest 优先与降级、SSE、UDP 发现、返回键与 clearRetainedWebView', async () => {
+  const rawBridgeSrc = readFileSync(join(MOBILE_DIR, 'web-overlay', 'native-bridge.js'), 'utf8')
+  const minBridgeSrc = minifyJs(rawBridgeSrc)
+  const plain = (value) => JSON.parse(JSON.stringify(value))
+
+  for (const [label, bridgeSrc] of [
+    ['source', rawBridgeSrc],
+    ['minified', minBridgeSrc],
+  ]) {
+    const nativeHttpCalls = []
+    const capHttpCalls = []
+    const sseCalls = []
+    const discoverCalls = []
+    const nativeListeners = new Map()
+    const appListeners = new Map()
+    let removedNative = 0
+    let removedApp = 0
+    let minimized = 0
+    let clearedRetained = 0
+
+    function bootSandbox({ nativeOverrides = {}, appOverrides = {}, capHttpImpl } = {}) {
+      const sandbox = {
+        window: {
+          Capacitor: {
+            isNativePlatform: () => true,
+            getPlatform: () => 'android',
+            Plugins: {
+              CapacitorHttp: {
+                async request(opts) {
+                  capHttpCalls.push(opts)
+                  if (typeof capHttpImpl === 'function') return capHttpImpl(opts)
+                  return { status: 200, data: JSON.stringify({ via: 'capacitor' }), headers: {} }
+                },
+              },
+              DshxNative: {
+                async consumeLaunchTarget() {
+                  return { hasTarget: false }
+                },
+                addListener(name, fn) {
+                  nativeListeners.set(name, fn)
+                  return {
+                    remove() {
+                      removedNative += 1
+                      if (nativeListeners.get(name) === fn) nativeListeners.delete(name)
+                    },
+                  }
+                },
+                async httpRequest(opts) {
+                  nativeHttpCalls.push(opts)
+                  return {
+                    status: 200,
+                    data: JSON.stringify({ via: 'native-pool' }),
+                    headers: { 'retry-after': '3' },
+                  }
+                },
+                async startEventStream(opts) {
+                  sseCalls.push(['start', opts])
+                  return { ok: true }
+                },
+                async stopEventStream() {
+                  sseCalls.push(['stop'])
+                  return { ok: true }
+                },
+                async discoverLanHosts(opts) {
+                  discoverCalls.push(opts)
+                  return {
+                    hosts: [
+                      {
+                        hostId: 'h1',
+                        hostName: 'Studio PC',
+                        lanUrl: 'http://192.168.1.50:3456',
+                        port: 3456,
+                        version: '0.2.1',
+                      },
+                      {
+                        hostId: 'bad',
+                        hostName: 'Bad',
+                        lanUrl: 'javascript:alert(1)',
+                        port: 0,
+                        version: '',
+                      },
+                    ],
+                  }
+                },
+                async clearRetainedWebView() {
+                  clearedRetained += 1
+                  return { ok: true }
+                },
+                ...nativeOverrides,
+              },
+              App: {
+                addListener(name, fn) {
+                  appListeners.set(name, fn)
+                  return {
+                    remove() {
+                      removedApp += 1
+                      if (appListeners.get(name) === fn) appListeners.delete(name)
+                    },
+                  }
+                },
+                async minimizeApp() {
+                  minimized += 1
+                },
+                ...appOverrides,
+              },
+            },
+          },
+          addEventListener() {},
+          open() {},
+        },
+        localStorage: { setItem() {}, getItem: () => null },
+        document: { getElementById: () => null },
+        Event: class MockEvent {
+          constructor(type) {
+            this.type = type
+          }
+        },
+        URL,
+        performance: { now: () => 100 },
+        setTimeout,
+        clearTimeout,
+      }
+      sandbox.globalThis = sandbox
+      vm.runInNewContext(bridgeSrc, sandbox)
+      return sandbox.window.DSHXNative
+    }
+
+    // 1. 新壳：request() 与 fetchJson() 均优先走 DshxNative.httpRequest 连接池
+    const native = bootSandbox()
+    const postRes = await native.request('http://192.168.1.50:3456', '/_dshx/api/state', {
+      method: 'POST',
+      token: 'tok-pool',
+      body: { ping: 1 },
+      timeoutMs: 6000,
+    })
+    assert.equal(nativeHttpCalls.length, 1, `${label}: request 应走 nativePlugin.httpRequest`)
+    assert.equal(capHttpCalls.length, 0, `${label}: 新壳不应回退到 CapacitorHttp`)
+    assert.equal(nativeHttpCalls[0].headers.Authorization, 'Bearer tok-pool')
+    assert.equal(nativeHttpCalls[0].headers['Content-Type'], 'application/json')
+    assert.deepEqual(plain(nativeHttpCalls[0].data), { ping: 1 })
+    assert.equal(postRes.status, 200)
+    assert.deepEqual(plain(postRes.data), { via: 'native-pool' })
+    assert.equal(postRes.retryAfterSec, 3)
+
+    const ghRes = await native.fetchJson('https://api.github.com/repos/a/b/releases/latest', 4500)
+    assert.equal(nativeHttpCalls.length, 2, `${label}: fetchJson 也应走 nativePlugin.httpRequest`)
+    assert.equal(capHttpCalls.length, 0)
+    assert.equal(ghRes.status, 200)
+    assert.deepEqual(plain(ghRes.data), { via: 'native-pool' })
+
+    // 2. SSE 事件流：start/stop/onServerEvent + 空参数拦截 + 取消订阅
+    assert.deepEqual(
+      plain(await native.startEventStream({ origin: 'http://192.168.1.50:3456', token: 'tok-sse' })),
+      { ok: true },
+    )
+    assert.deepEqual(plain(await native.startEventStream({ origin: '', token: 'tok-sse' })), { ok: false })
+    assert.deepEqual(plain(await native.stopEventStream()), { ok: true })
+    assert.deepEqual(plain(sseCalls), [
+      ['start', { origin: 'http://192.168.1.50:3456', token: 'tok-sse' }],
+      ['stop'],
+    ])
+
+    const serverEvents = []
+    const unsubSse = native.onServerEvent((ev) => serverEvents.push(ev))
+    nativeListeners.get('serverEvent')({ event: 'ready', data: '{"ok":true}', origin: 'http://192.168.1.50:3456' })
+    assert.equal(serverEvents.length, 1)
+    assert.equal(serverEvents[0].event, 'ready')
+    unsubSse()
+    await new Promise((r) => setImmediate(r))
+    assert.equal(removedNative, 1)
+
+    // 3. UDP LAN 自动发现：超时钳位 [300..2500] 且过滤非 http(s) lanUrl
+    const discovered = await native.discoverLanHosts({ hostId: ' h1 ', timeoutMs: 9999 })
+    assert.deepEqual(plain(discoverCalls[0]), { hostId: 'h1', timeoutMs: 2500 })
+    assert.deepEqual(plain(discovered), {
+      hosts: [
+        {
+          hostId: 'h1',
+          hostName: 'Studio PC',
+          lanUrl: 'http://192.168.1.50:3456',
+          port: 3456,
+          version: '0.2.1',
+        },
+      ],
+    })
+
+    // 4. 返回键桥接、minimizeApp 与 clearRetainedWebView
+    const backEvents = []
+    const unsubBack = native.onBackButton((ev) => backEvents.push(ev))
+    appListeners.get('backButton')({ canGoBack: false })
+    assert.equal(backEvents.length, 1)
+    unsubBack()
+    await new Promise((r) => setImmediate(r))
+    assert.equal(removedApp, 1)
+
+    assert.deepEqual(plain(await native.minimizeApp()), { ok: true })
+    assert.equal(minimized, 1)
+    assert.deepEqual(plain(await native.clearRetainedWebView()), { ok: true })
+    assert.equal(clearedRetained, 1)
+
+    // 5. 旧壳降级：缺少 httpRequest / SSE / UDP / clearRetainedWebView / App 插件时安全降级
+    const legacy = bootSandbox({
+      nativeOverrides: {
+        httpRequest: undefined,
+        startEventStream: undefined,
+        stopEventStream: undefined,
+        discoverLanHosts: undefined,
+        clearRetainedWebView: undefined,
+      },
+      appOverrides: {
+        addListener: undefined,
+        minimizeApp: undefined,
+      },
+    })
+    const legacyRes = await legacy.request('https://demo.example', '/_dshx/api/health')
+    assert.equal(capHttpCalls.length, 1, `${label}: 旧壳应回退到 CapacitorHttp.request`)
+    assert.deepEqual(plain(legacyRes.data), { via: 'capacitor' })
+    const legacyGh = await legacy.fetchJson('https://api.github.com/repos/a/b/releases/latest')
+    assert.equal(capHttpCalls.length, 2)
+    assert.deepEqual(plain(legacyGh.data), { via: 'capacitor' })
+    assert.deepEqual(plain(await legacy.startEventStream({ origin: 'https://x.example', token: 't' })), { ok: false })
+    assert.deepEqual(plain(await legacy.stopEventStream()), { ok: false })
+    assert.deepEqual(plain(await legacy.discoverLanHosts()), { hosts: [] })
+    assert.deepEqual(plain(await legacy.clearRetainedWebView()), { ok: false })
+    assert.deepEqual(plain(await legacy.minimizeApp()), { ok: false })
+    assert.equal(typeof legacy.onBackButton(() => {}), 'function')
+  }
+})
+
+test('Wave 12 sync-web.mjs 词法压缩器：CSS/JS 边界语法安全、体积缩减且所有 mobile/www/*.js 通过 node --check', () => {
+  // 1. minifyCss 保留字符串、url()、calc() 运算符空白、后代伪类空格与空自定义属性
+  const cssSample = `
+    /* header comment */
+    :root {
+      --empty: ;
+      --gap: 16px;
+    }
+    .card :focus {
+      width: calc(100% - 16px);
+      content: "/* keep */ a : b ;";
+      background-image: url(data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg"/>);
+      color: red;
+    }
+    .token { border: 1px/*comment*/solid #fff; }
+  `
+  const cssMin = minifyCss(cssSample)
+  assert.equal(cssMin.includes('header comment'), false)
+  assert.ok(cssMin.includes('.card :focus{'), '必须保留选择器 : 前的后代组合器空格')
+  assert.ok(cssMin.includes('calc(100% - 16px)'), '必须保留 calc() 内 - 两侧空白')
+  assert.ok(cssMin.includes('"/* keep */ a : b ;"'), '必须原样保留字符串字面量')
+  assert.ok(cssMin.includes('url(data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg"/>)'), '必须原样保留 url()')
+  assert.ok(cssMin.includes('1px solid #fff'), '注释隔开的令牌压缩后不得粘连')
+  assert.ok(cssMin.includes('--empty: ;'), '空 CSS 自定义属性值必须保留有效空白')
+  assert.equal(cssMin.includes('color:red;}'), false, '应去除 } 前冗余分号')
+  assert.ok(cssMin.length < cssSample.length)
+
+  // 2. minifyJs 覆盖字符串、嵌套模板字符串、正则与除法区分、ASI、受限换行与相邻操作符防合并
+  const jsSample = `
+    // top comment
+    import { alpha, beta } from './dep.js'
+    const urlRe = /^https?:\\/\\/(?:\\[([^\\]]+)\\]|([^/:?#]+))/i // inline comment
+    const str = "keep // not comment /* also keep */"
+    export function calc(a, b, s) {
+      const div1 = (a + b) / 2
+      const div2 = [a][0] / b / 3
+      const propObj = { return: 8 }
+      const div3 = propObj.return / 2
+      const unaryPlus = a + +b
+      const unaryMinus = a - -b
+      const ternaryDot = a ? .5 : 0
+      let count = 2
+      const gtCheck = count-- > 0
+      if (a > 0) /ok/.test(s)
+      const nested = \`head \${{
+        val: div1 / 2,
+        inner: \`sub \${/foo\\/bar/.test(s) ? 'yes' : 'no'}\`,
+      }.inner} tail\`
+      const asiA = 1
+      const asiB = 2
+      const brokenReturn = () => {
+        return
+        (123)
+      }
+      /* multi-line
+         comment */
+      return { alpha, beta, urlRe, str, div1, div2, div3, unaryPlus, unaryMinus, ternaryDot, gtCheck, nested, asi: asiA + asiB, und: brokenReturn() }
+    }
+  `
+  const jsMin = minifyJs(jsSample)
+  assert.equal(jsMin.includes('top comment'), false)
+  assert.equal(jsMin.includes('inline comment'), false)
+  assert.ok(jsMin.includes('"keep // not comment /* also keep */"'))
+  assert.ok(jsMin.includes('import {alpha,beta} from \'./dep.js\''))
+  assert.ok(jsMin.length < jsSample.length)
+
+  // 写入临时 ESM 模块并用真实 node --check + 执行验证语义完全一致
+  const tmpJsDir = mkdtempSync(join(tmpdir(), 'dshx-minify-js-'))
+  try {
+    writeFileSync(join(tmpJsDir, 'package.json'), '{"type":"module"}', 'utf8')
+    writeFileSync(join(tmpJsDir, 'dep.js'), 'export const alpha = 10\nexport const beta = 20\n', 'utf8')
+    const outJs = join(tmpJsDir, 'sample.js')
+    writeFileSync(outJs, jsMin, 'utf8')
+    execFileSync(process.execPath, ['--check', outJs], { stdio: 'pipe' })
+    const evalScript = `
+      import { calc } from ${JSON.stringify(`file:///${outJs.replace(/\\/g, '/')}`)}
+      const res = calc(4, 2, 'foo/bar')
+      if (res.div1 !== 3) throw new Error('div1 mismatch')
+      if (res.div3 !== 4) throw new Error('div3 mismatch')
+      if (res.unaryPlus !== 6) throw new Error('unaryPlus mismatch')
+      if (res.unaryMinus !== 6) throw new Error('unaryMinus mismatch')
+      if (res.ternaryDot !== 0.5) throw new Error('ternaryDot mismatch')
+      if (res.gtCheck !== true) throw new Error('gtCheck mismatch')
+      if (res.nested !== 'head sub yes tail') throw new Error('nested mismatch: ' + res.nested)
+      if (res.asi !== 3) throw new Error('asi mismatch')
+      if (res.und !== undefined) throw new Error('return ASI broken')
+    `
+    execFileSync(process.execPath, ['--input-type=module', '-e', evalScript], { stdio: 'pipe' })
+  } finally {
+    rmSync(tmpJsDir, { recursive: true, force: true })
+  }
+
+  // 3. 校验真实同步产物 mobile/www/*.js 全部通过 node --check、导入完整，且较源文件有显著压缩
+  const wwwDir = join(MOBILE_DIR, 'www')
+  const srcMobileDir = join(REPO_ROOT, 'src', 'public', 'mobile')
+  assert.doesNotThrow(() => verifyBundledEsmImports(wwwDir))
+
+  const jsFiles = readdirSync(wwwDir).filter((name) => name.endsWith('.js'))
+  assert.ok(jsFiles.length >= 6, 'mobile/www 应包含全部 6 个同步后的 JS 文件')
+  for (const name of jsFiles) {
+    execFileSync(process.execPath, ['--check', join(wwwDir, name)], { stdio: 'pipe' })
+  }
+
+  let srcTotal = 0
+  let wwwTotal = 0
+  for (const name of ['style.css', 'app.js', 'i18n.js', 'routes.js', 'pwa-guide.js', 'manage.js']) {
+    srcTotal += readFileSync(join(srcMobileDir, name), 'utf8').length
+    wwwTotal += readFileSync(join(wwwDir, name), 'utf8').length
+  }
+  assert.ok(wwwTotal < srcTotal * 0.9, `mobile/www 压缩后应至少缩减 10%（实际 ${wwwTotal}/${srcTotal}）`)
 })

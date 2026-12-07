@@ -7,6 +7,7 @@ import {
   buildHostFromFallback,
   canAutoRedirectNow,
   classifyEndpointType,
+  classifyLogLine,
   clearHostSnapshot as removeHostSnapshot,
   filterLogLines,
   getEndpointTimeouts,
@@ -70,6 +71,9 @@ const LAN_UPGRADE_POLL_MS = 45000
 const ROUTE_SWITCH_COOLDOWN_MS = 15000
 const FAILOVER_DEBOUNCE_MS = 2000
 const NETWORK_HEAL_DEBOUNCE_MS = 250
+const BACK_EXIT_WINDOW_MS = 2000
+const LAN_DISCOVER_COOLDOWN_MS = 15000
+const LOG_BOTTOM_THRESHOLD_PX = 24
 
 // ===== 本地存储与工具函数 =====
 
@@ -440,8 +444,18 @@ const state = {
   sseSource: null,
   sseConnected: false,
   sseDisabled: false,
+  sseUnsupportedOrigin: '',
   sseDebounceTimer: null,
   sseFailCount: 0,
+  nativeSseUnsub: null,
+  nativeSseActive: false,
+  nativeSseOrigin: '',
+  nativeSseAuthCheckInFlight: false,
+  lanDiscovering: false,
+  lastAutoLanDiscoverAt: 0,
+  lastBackPressAt: 0,
+  backButtonUnsub: null,
+  programmaticLogScrollUntil: 0,
   instancesInFlight: false,
   logsInFlight: false,
   consecutivePollFailures: 0,
@@ -507,7 +521,9 @@ const el = {
   logMetaKey: document.getElementById('logMetaKey'),
   logMetaLines: document.getElementById('logMetaLines'),
   logOutput: document.getElementById('logOutput'),
+  logScrollBottomBtn: document.getElementById('logScrollBottomBtn'),
 
+  discoverLanBtn: document.getElementById('discoverLanBtn'),
   probeRoutesBtn: document.getElementById('probeRoutesBtn'),
   updateAddressBtn: document.getElementById('updateAddressBtn'),
   syncDesktopThemeBtn: document.getElementById('syncDesktopThemeBtn'),
@@ -713,6 +729,11 @@ function applyLanguage(lang, { skipRender = false } = {}) {
     origin: getActiveOrigin() || 'http://192.168.1.10:3790',
   })
   if (el.logSearchInput) el.logSearchInput.placeholder = t('logSearchPlaceholder')
+  if (el.logScrollBottomBtn) {
+    const label = t('scrollToBottom')
+    el.logScrollBottomBtn.setAttribute('aria-label', label)
+    el.logScrollBottomBtn.title = label
+  }
   if (el.launchNameInput) el.launchNameInput.placeholder = t('launchNamePlaceholder')
   if (el.launchProfileInput) el.launchProfileInput.placeholder = t('launchProfilePlaceholder')
   updatePairServerHint()
@@ -955,6 +976,7 @@ async function failoverNativeOrigin({ failedOrigin = '', gen = state.sessionGen 
     const currentIsFailing = Boolean(normFailed && state.activeOrigin === normFailed)
     if (!canAutoSwitchNativeRoute({ force: currentIsFailing })) return ''
 
+    closeMobileSse()
     state.activeOrigin = bestRes.url
     state.lastRouteSwitchAt = Date.now()
     state.consecutivePollFailures = 0
@@ -978,6 +1000,7 @@ async function failoverNativeOrigin({ failedOrigin = '', gen = state.sessionGen 
     renderFooterNote()
     void syncNativeNotifications()
     prewarmNativeSession({ origin: bestRes.url, token: state.activeToken })
+    connectMobileSse()
     return bestRes.url
   }
 
@@ -1218,6 +1241,7 @@ function handleSessionUnauthorized({ originToPrefill = '', hostId = '' } = {}) {
   const prefill = normalizeOrigin(originToPrefill || state.activeOrigin)
   if (isNativeApp()) {
     const native = getNativeBridge()
+    void native?.clearRetainedWebView?.()
     if (targetHostId) {
       void native?.deleteHostToken?.(targetHostId).catch(() => {})
     }
@@ -1300,6 +1324,7 @@ function redirectToEndpoint(targetOrigin) {
     renderAll()
     void syncNativeNotifications()
     prewarmNativeSession({ origin: clean, token: state.activeToken })
+    connectMobileSse()
     showToast(t('routeSwitched', { type: linkTypeLabel(classifyEndpointType(clean, host.endpoints)) }))
     void Promise.all([
       loadInstances({ silent: true, force: true }),
@@ -1451,7 +1476,8 @@ function showUnreachableBanner(host = getCurrentHostRecord()) {
   el.routeBannerSub.textContent = ephemeral
     ? t('hostUnreachableEphemeralSub')
     : t('hostUnreachableSub')
-  el.routeBannerActions.replaceChildren(
+  const nativeDiscoverReady = isNativeApp() && typeof getNativeBridge()?.discoverLanHosts === 'function'
+  const bannerActions = [
     createEl('button', {
       type: 'button',
       class: 'btn btn-sm btn-primary',
@@ -1467,6 +1493,21 @@ function showUnreachableBanner(host = getCurrentHostRecord()) {
         void refreshCurrentTab({ manual: true })
       },
     }),
+  ]
+  if (nativeDiscoverReady) {
+    bannerActions.push(
+      createEl('button', {
+        type: 'button',
+        class: 'btn btn-sm btn-ghost',
+        disabled: state.lanDiscovering,
+        text: state.lanDiscovering ? t('discoveringLan') : t('discoverLan'),
+        onClick: () => {
+          void tryDiscoverLanHost(host, { manual: true })
+        },
+      })
+    )
+  }
+  bannerActions.push(
     createEl('button', {
       type: 'button',
       class: 'btn btn-sm btn-ghost',
@@ -1484,6 +1525,7 @@ function showUnreachableBanner(host = getCurrentHostRecord()) {
       },
     })
   )
+  el.routeBannerActions.replaceChildren(...bannerActions)
   el.routeBanner.hidden = false
 }
 
@@ -1629,6 +1671,7 @@ async function promptUpdateHostEndpoint(targetHost = null) {
 
   if (isNativeApp()) {
     if (isCurrentHost) {
+      closeMobileSse()
       reconcileActiveHostId(prevHostId, mergedHost)
       state.activeOrigin = parsed.origin
       state.health = probeRes.data
@@ -1674,6 +1717,143 @@ async function promptUpdateHostEndpoint(targetHost = null) {
   }
 }
 
+function renderDiscoverLanButtonState() {
+  const native = getNativeBridge()
+  const available = Boolean(native && typeof native.discoverLanHosts === 'function')
+  if (el.discoverLanBtn) {
+    el.discoverLanBtn.hidden = !available
+    el.discoverLanBtn.disabled = state.lanDiscovering
+    const label = el.discoverLanBtn.querySelector('[data-i18n]')
+    if (label) {
+      label.textContent = state.lanDiscovering ? t('discoveringLan') : t('discoverLan')
+    }
+  }
+  if (el.routeBanner && !el.routeBanner.hidden && el.routeBanner.dataset.kind === 'unreachable') {
+    showUnreachableBanner(getCurrentHostRecord())
+  }
+}
+
+async function tryDiscoverLanHost(host = null, { manual = false } = {}) {
+  const native = getNativeBridge()
+  if (!native || typeof native.discoverLanHosts !== 'function') return ''
+  if (state.lanDiscovering) return ''
+
+  const nowMs = Date.now()
+  if (!manual && nowMs - state.lastAutoLanDiscoverAt < LAN_DISCOVER_COOLDOWN_MS) {
+    return ''
+  }
+  if (!manual) {
+    state.lastAutoLanDiscoverAt = nowMs
+  }
+
+  const targetHost = host || getCurrentHostRecord()
+  if (!targetHost) return ''
+  const gen = state.sessionGen
+  const rawHostId = String(targetHost.hostId || '').trim()
+  const expectedHostId = rawHostId && !/^https?:\/\//i.test(rawHostId) ? rawHostId : ''
+
+  state.lanDiscovering = true
+  renderDiscoverLanButtonState()
+
+  try {
+    const res = await native.discoverLanHosts({ hostId: expectedHostId, timeoutMs: 900 })
+    if (gen !== state.sessionGen || !state.authenticated) return ''
+
+    const list = Array.isArray(res?.hosts) ? res.hosts : []
+    const valid = list
+      .map((item) => ({
+        hostId: String(item?.hostId || '').trim(),
+        hostName: String(item?.hostName || '').trim(),
+        lanUrl: normalizeOrigin(item?.lanUrl || ''),
+        port: Number(item?.port || 0),
+        version: String(item?.version || '').trim(),
+      }))
+      .filter((item) => Boolean(item.lanUrl))
+
+    let matches = []
+    if (expectedHostId) {
+      matches = valid.filter((item) => item.hostId === expectedHostId)
+    } else if (valid.length === 1) {
+      matches = [valid[0]]
+    }
+
+    let verified = null
+    let probeRes = null
+    for (const candidate of matches) {
+      const curOrigin = getActiveOrigin()
+      const probed = await probeSingleEndpoint({
+        url: candidate.lanUrl,
+        type: 'lan',
+        isCurrent: Boolean(curOrigin && candidate.lanUrl === curOrigin),
+      })
+      if (gen !== state.sessionGen || !state.authenticated) return ''
+      if (probed.status !== 'ok' || !probed.data?.ok) continue
+      const probedHostId = String(probed.data.hostId || '').trim()
+      if (expectedHostId && probedHostId && probedHostId !== expectedHostId) continue
+      verified = candidate
+      probeRes = probed
+      break
+    }
+
+    if (!verified || !probeRes) {
+      if (manual) showToast(t('lanDiscoverNotFound'), { error: true })
+      return ''
+    }
+
+    const prevHostId = targetHost.hostId
+    const probedHostId = String(probeRes.data?.hostId || '').trim()
+    const nextHostId = probedHostId || verified.hostId || targetHost.hostId
+    if (prevHostId && nextHostId && prevHostId !== nextHostId) {
+      const prevIdx = state.hosts.findIndex((h) => h.hostId === prevHostId)
+      const conflictIdx = state.hosts.findIndex((h) => h.hostId === nextHostId)
+      if (prevIdx >= 0 && conflictIdx < 0) {
+        state.hosts[prevIdx] = { ...state.hosts[prevIdx], hostId: nextHostId }
+      }
+    }
+    const discoveredTunnel = normalizeOrigin(probeRes.data?.tunnel?.publicUrl || '')
+    const mergedHost = upsertSavedHost(state.hosts, {
+      hostId: nextHostId,
+      hostName: probeRes.data?.hostName || verified.hostName || targetHost.hostName || t('defaultHostName'),
+      endpoints: {
+        lan: verified.lanUrl,
+        tunnel: discoveredTunnel || targetHost.endpoints?.tunnel || '',
+        custom: targetHost.endpoints?.custom || '',
+      },
+      origin: verified.lanUrl,
+    })
+    saveHosts(state.hosts)
+    closeMobileSse()
+    state.activeOrigin = verified.lanUrl
+    state.lastRouteSwitchAt = Date.now()
+    state.consecutivePollFailures = 0
+    state.bannerDismissedUrl = ''
+    state.health = probeRes.data
+    clearUnreachableBanner()
+    reconcileActiveHostId(prevHostId, mergedHost)
+    syncNativeAppState({
+      hostsJson: JSON.stringify(state.hosts),
+      activeHostId: mergedHost.hostId,
+    })
+    state.probeResults = [{ ...probeRes, isCurrent: true }]
+    invalidateRenderSignatures()
+    renderAll()
+    void syncNativeNotifications()
+    prewarmNativeSession({ origin: verified.lanUrl, token: state.activeToken })
+    connectMobileSse()
+    showToast(t('lanDiscoveredToast'))
+    void connectNativeHostLive(mergedHost, gen, { skipLanDiscover: true })
+    return verified.lanUrl
+  } catch {
+    if (manual && gen === state.sessionGen) {
+      showToast(t('lanDiscoverNotFound'), { error: true })
+    }
+    return ''
+  } finally {
+    state.lanDiscovering = false
+    renderDiscoverLanButtonState()
+  }
+}
+
 // ===== 业务数据加载 =====
 
 function applyInstancesResponse(data, hostIdOverride = '') {
@@ -1694,6 +1874,9 @@ function applyInstancesResponse(data, hostIdOverride = '') {
   }
   syncLogInstanceSelection()
   renderInstancesTab()
+  if (state.authenticated && !document.hidden && !state.sseConnected) {
+    connectMobileSse()
+  }
 }
 
 async function loadInstances({ silent = false, force = false } = {}) {
@@ -1948,7 +2131,7 @@ function stopPolling() {
   closeMobileSse()
 }
 
-// ===== 浏览器/PWA 实时 SSE 推送（原生 App 走 NoticeSyncService 长轮询，不重复开 SSE） =====
+// ===== 浏览器/PWA 与原生 App 前台实时 SSE 推送 =====
 
 function closeMobileSse({ resetDisabled = false } = {}) {
   if (state.sseDebounceTimer) {
@@ -1963,10 +2146,27 @@ function closeMobileSse({ resetDisabled = false } = {}) {
     }
     state.sseSource = null
   }
+  if (state.nativeSseUnsub) {
+    try {
+      state.nativeSseUnsub()
+    } catch {
+      // 忽略解绑异常
+    }
+    state.nativeSseUnsub = null
+  }
+  if (state.nativeSseActive) {
+    state.nativeSseActive = false
+    state.nativeSseOrigin = ''
+    const native = getNativeBridge()
+    if (native && typeof native.stopEventStream === 'function') {
+      void Promise.resolve(native.stopEventStream()).catch(() => {})
+    }
+  }
   const wasConnected = state.sseConnected
   state.sseConnected = false
   if (resetDisabled) {
     state.sseDisabled = false
+    state.sseUnsupportedOrigin = ''
     state.sseFailCount = 0
   }
   if (wasConnected && state.pollingActive) {
@@ -1988,12 +2188,120 @@ function scheduleSseStateRefresh() {
   }, SSE_STATE_DEBOUNCE_MS)
 }
 
+async function verifyNativeSseUnauthorized(targetOrigin, myGen) {
+  if (state.nativeSseAuthCheckInFlight || !state.authenticated || myGen !== state.sessionGen) return
+  if (!targetOrigin || targetOrigin !== getActiveOrigin()) return
+  state.nativeSseAuthCheckInFlight = true
+  try {
+    const host = getCurrentHostRecord()
+    const expectedHostId = host?.hostId && !/^https?:\/\//i.test(host.hostId) ? String(host.hostId).trim() : ''
+    if (expectedHostId) {
+      const healthRes = await probeSingleEndpoint({
+        url: targetOrigin,
+        type: classifyEndpointType(targetOrigin, host.endpoints),
+        isCurrent: true,
+      })
+      if (myGen !== state.sessionGen || targetOrigin !== getActiveOrigin()) return
+      const gotHostId = String(healthRes?.data?.hostId || '').trim()
+      if (gotHostId && gotHostId !== expectedHostId) {
+        return
+      }
+    }
+    await apiFetch('/_dshx/api/me', {
+      skipAuthHandling: true,
+      skipFailover: true,
+      timeoutMs: 4000,
+      origin: targetOrigin,
+      token: state.activeToken,
+    })
+  } catch (err) {
+    if (myGen !== state.sessionGen || targetOrigin !== getActiveOrigin()) return
+    if (isGenuineDshxUnauthorized(err)) {
+      handleSessionUnauthorized({ originToPrefill: targetOrigin, hostId: getCurrentHostId() })
+    }
+  } finally {
+    state.nativeSseAuthCheckInFlight = false
+  }
+}
+
 function connectMobileSse() {
-  if (isNativeApp() || typeof EventSource !== 'function') return
   if (!state.authenticated || document.hidden || state.sseDisabled) return
+  const myGen = state.sessionGen
+
+  if (isNativeApp()) {
+    const native = getNativeBridge()
+    if (!native || typeof native.startEventStream !== 'function' || typeof native.onServerEvent !== 'function') {
+      return
+    }
+    if (state.lastNetworkOnline === false) return
+    const streamOrigin = getActiveOrigin()
+    const token = String(state.activeToken || '')
+    if (!streamOrigin || !token) return
+    if (state.sseUnsupportedOrigin && state.sseUnsupportedOrigin === streamOrigin) return
+    if (state.nativeSseActive && state.nativeSseOrigin === streamOrigin) return
+    if (state.nativeSseActive && state.nativeSseOrigin !== streamOrigin) {
+      closeMobileSse()
+    }
+
+    state.nativeSseActive = true
+    state.nativeSseOrigin = streamOrigin
+    state.nativeSseUnsub = native.onServerEvent((evt) => {
+      if (myGen !== state.sessionGen || !state.nativeSseActive || !state.authenticated) return
+      const evtOrigin = evt?.origin ? normalizeOrigin(evt.origin) : ''
+      if (evtOrigin && (evtOrigin !== streamOrigin || evtOrigin !== getActiveOrigin())) return
+
+      const evType = String(evt?.event || '').trim().toLowerCase()
+      if (evType === 'open' || evType === 'ready') {
+        state.sseFailCount = 0
+        if (!state.sseConnected) {
+          state.sseConnected = true
+          if (state.pollingActive) scheduleInstancesPoll()
+        }
+        return
+      }
+      if (evType === 'state') {
+        if (document.hidden) return
+        scheduleSseStateRefresh()
+        return
+      }
+      if (evType === 'error') {
+        const errCode = Number(evt?.status || 0)
+        state.sseConnected = false
+        if (state.pollingActive) scheduleInstancesPoll()
+        if (errCode === 404) {
+          state.sseUnsupportedOrigin = streamOrigin
+          closeMobileSse()
+          return
+        }
+        if (errCode === 401) {
+          closeMobileSse()
+          if (streamOrigin === getActiveOrigin()) {
+            void verifyNativeSseUnauthorized(streamOrigin, myGen)
+          }
+          return
+        }
+        state.sseFailCount += 1
+        closeMobileSse()
+      }
+    })
+
+    void Promise.resolve(native.startEventStream({ origin: streamOrigin, token }))
+      .then((res) => {
+        if (res && res.ok === false && myGen === state.sessionGen && state.nativeSseOrigin === streamOrigin) {
+          closeMobileSse()
+        }
+      })
+      .catch(() => {
+        if (myGen === state.sessionGen && state.nativeSseOrigin === streamOrigin) {
+          closeMobileSse()
+        }
+      })
+    return
+  }
+
+  if (typeof EventSource !== 'function') return
   if (state.sseSource && state.sseSource.readyState !== EventSource.CLOSED) return
 
-  const myGen = state.sessionGen
   let es
   try {
     es = new EventSource('/_dshx/api/events')
@@ -2069,6 +2377,7 @@ function scheduleNetworkHeal({ online = true } = {}) {
           }
         })
       } else {
+        connectMobileSse()
         void refreshCurrentTab({ manual: false })
       }
     } else {
@@ -2377,9 +2686,13 @@ async function revokeDevice(dev) {
     showToast(t('deviceRevoked'))
     if (isSelf) {
       const revokedHostId = getCurrentHostId()
-      if (isNativeApp() && revokedHostId) {
-        await getNativeBridge().configureNotifications?.({ enabled: false }).catch(() => {})
-        await getNativeBridge().deleteHostToken(revokedHostId).catch(() => {})
+      if (isNativeApp()) {
+        const native = getNativeBridge()
+        void native?.clearRetainedWebView?.()
+        if (revokedHostId) {
+          await native.configureNotifications?.({ enabled: false }).catch(() => {})
+          await native.deleteHostToken(revokedHostId).catch(() => {})
+        }
       }
       clearCurrentHostSnapshot()
       clearMobileApiCache()
@@ -2420,9 +2733,13 @@ async function unpairSelf() {
     return
   }
   const revokedHostId = getCurrentHostId()
-  if (isNativeApp() && revokedHostId) {
-    await getNativeBridge().configureNotifications?.({ enabled: false }).catch(() => {})
-    await getNativeBridge().deleteHostToken(revokedHostId).catch(() => {})
+  if (isNativeApp()) {
+    const native = getNativeBridge()
+    void native?.clearRetainedWebView?.()
+    if (revokedHostId) {
+      await native.configureNotifications?.({ enabled: false }).catch(() => {})
+      await native.deleteHostToken(revokedHostId).catch(() => {})
+    }
   }
   clearCurrentHostSnapshot()
   clearMobileApiCache()
@@ -3154,22 +3471,41 @@ function getDisplayedLogLines() {
   return filterLogLines(state.logLines, state.logSearch)
 }
 
+function updateLogScrollBottomBtn() {
+  if (!el.logScrollBottomBtn || !el.logOutput) return
+  const gap = el.logOutput.scrollHeight - el.logOutput.scrollTop - el.logOutput.clientHeight
+  const canScroll = el.logOutput.scrollHeight > el.logOutput.clientHeight + LOG_BOTTOM_THRESHOLD_PX
+  el.logScrollBottomBtn.hidden = !canScroll || gap <= LOG_BOTTOM_THRESHOLD_PX
+}
+
+function scrollLogsToBottom({ smooth = false } = {}) {
+  if (!el.logOutput) return
+  state.programmaticLogScrollUntil = Date.now() + (smooth ? 650 : 120)
+  if (smooth && typeof el.logOutput.scrollTo === 'function') {
+    el.logOutput.scrollTo({ top: el.logOutput.scrollHeight, behavior: 'smooth' })
+  } else {
+    el.logOutput.scrollTop = el.logOutput.scrollHeight
+  }
+  if (el.logScrollBottomBtn) {
+    el.logScrollBottomBtn.hidden = true
+  }
+}
+
 function renderLogsOutput() {
   const total = state.logLines.length
   const filtered = getDisplayedLogLines()
   const hasFilter = Boolean(state.logSearch && state.logSearch.trim())
-  let content = ''
+  let emptyText = ''
   if (!state.selectedLogKey) {
-    content = t('noLogsInstance')
+    emptyText = t('noLogsInstance')
   } else if (!total) {
-    content = t('logsEmpty')
+    emptyText = t('logsEmpty')
   } else if (hasFilter && !filtered.length) {
-    content = t('logsNoMatch')
-  } else {
-    content = filtered.join('\n')
+    emptyText = t('logsNoMatch')
   }
 
-  const sig = `${state.lang}\0${state.selectedLogKey}\0${state.logSearch}\0${state.logAutoRefresh ? 1 : 0}\0${state.logAutoScroll ? 1 : 0}\0${filtered.length}/${total}\0${content}`
+  const contentSig = emptyText ? `\u0001${emptyText}` : filtered.join('\n')
+  const sig = `${state.lang}\0${state.selectedLogKey}\0${state.logSearch}\0${state.logAutoRefresh ? 1 : 0}\0${state.logAutoScroll ? 1 : 0}\0${filtered.length}/${total}\0${contentSig}`
   if (sig === state.lastLogsRenderSig) {
     return
   }
@@ -3183,9 +3519,29 @@ function renderLogsOutput() {
     ? t('linesFilteredCount', { shown: filtered.length, total })
     : t('linesCount', { n: total })
 
-  el.logOutput.textContent = content
+  if (emptyText) {
+    const muted = document.createElement('span')
+    muted.className = 'log-line is-muted'
+    muted.textContent = emptyText
+    el.logOutput.replaceChildren(muted)
+    if (el.logScrollBottomBtn) el.logScrollBottomBtn.hidden = true
+    return
+  }
+
+  const frag = document.createDocumentFragment()
+  for (const line of filtered) {
+    const span = document.createElement('span')
+    const level = classifyLogLine(line)
+    span.className = `log-line is-${level}`
+    span.textContent = line
+    frag.appendChild(span)
+  }
+  el.logOutput.replaceChildren(frag)
+
   if (state.selectedLogKey && state.logAutoScroll) {
-    el.logOutput.scrollTop = el.logOutput.scrollHeight
+    scrollLogsToBottom({ smooth: false })
+  } else {
+    updateLogScrollBottomBtn()
   }
 }
 
@@ -3201,6 +3557,7 @@ function renderEndpointsPanel() {
   el.probeRoutesBtn.disabled = state.probing
   const probeLabel = el.probeRoutesBtn.querySelector('[data-i18n]')
   if (probeLabel) probeLabel.textContent = state.probing ? t('probing') : t('probeRoutes')
+  renderDiscoverLanButtonState()
 
   // 用户正在输入自定义地址时不覆写输入框，避免后台刷新打断输入
   if (document.activeElement !== el.customEndpointInput) {
@@ -3447,6 +3804,7 @@ function renderPairSavedHosts() {
 async function switchToSavedHost(host) {
   closeMobileSse({ resetDisabled: true })
   if (isNativeApp()) {
+    void getNativeBridge()?.clearRetainedWebView?.()
     await activateNativeHost(host, { isBoot: false })
     return
   }
@@ -4089,6 +4447,14 @@ function switchTab(tab) {
   } else if (tab === 'logs') {
     syncLogInstanceSelection()
     loadLogs()
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => {
+        if (state.activeTab === 'logs') {
+          if (state.logAutoScroll) scrollLogsToBottom({ smooth: false })
+          else updateLogScrollBottomBtn()
+        }
+      })
+    }
   } else if (tab === 'settings') {
     loadDevices()
     renderDesktopAppearanceSyncBtn()
@@ -4245,7 +4611,7 @@ async function ensureNativeNotificationDefaults() {
   }
 }
 
-async function connectNativeHostLive(host, gen) {
+async function connectNativeHostLive(host, gen, { skipLanDiscover = false } = {}) {
   const myProbeGen = ++state.probeGen
   state.probeInFlightGen = gen
   state.probing = true
@@ -4381,6 +4747,7 @@ async function connectNativeHostLive(host, gen) {
     state.consecutivePollFailures = 0
     state.lastRouteSwitchAt = Date.now()
     clearUnreachableBanner()
+    closeMobileSse()
     state.activeOrigin = bestRes.url
     state.bannerDismissedUrl = ''
     if (bestRes.data?.ok) {
@@ -4402,6 +4769,7 @@ async function connectNativeHostLive(host, gen) {
     renderFooterNote()
     void syncNativeNotifications()
     prewarmNativeSession({ origin: bestRes.url, token: state.activeToken })
+    connectMobileSse()
     fetchLiveForOrigin(bestRes.url)
   }
 
@@ -4436,6 +4804,7 @@ async function connectNativeHostLive(host, gen) {
         renderConnectionChip()
         renderFooterNote()
         prewarmNativeSession({ origin: curRes.url, token: state.activeToken })
+        connectMobileSse()
       },
       onCurrentFail: (curRes) => {
         if (isStale() || myProbeGen !== state.probeGen) return
@@ -4522,6 +4891,9 @@ async function connectNativeHostLive(host, gen) {
   if (!failoverTriggered && !anyHealthy) {
     state.consecutivePollFailures += 1
     showUnreachableBanner(currentHost)
+    if (!skipLanDiscover) {
+      void tryDiscoverLanHost(currentHost, { manual: false })
+    }
   } else if (anyHealthy) {
     state.consecutivePollFailures = 0
     clearUnreachableBanner()
@@ -4615,6 +4987,7 @@ async function activateNativeHost(host, { isBoot = false } = {}) {
   state.activeToken = token || ''
 
   if (!state.activeOrigin || !state.activeToken) {
+    void native.clearRetainedWebView?.()
     clearHostSnapshot(host.hostId)
     clearMobileApiCache()
     saveActiveHostId('')
@@ -4919,6 +5292,41 @@ async function bootstrap() {
   showPairView({ modal: false })
 }
 
+function handleNativeBackPress() {
+  if (el.confirmDialog && !el.confirmDialog.hidden) {
+    closeConfirm(false)
+    return
+  }
+  if (el.inputDialog && !el.inputDialog.hidden) {
+    closeInputDialog(null)
+    return
+  }
+  if (el.launchDialog && !el.launchDialog.hidden) {
+    closeLaunchDialog()
+    return
+  }
+  if (el.pwaGuideDialog && !el.pwaGuideDialog.hidden) {
+    closePwaGuideDialog()
+    return
+  }
+  if (state.pairModalOpen && el.pairView && !el.pairView.hidden) {
+    hidePairView()
+    return
+  }
+  if (state.authenticated && state.activeTab !== 'instances') {
+    switchTab('instances')
+    return
+  }
+  const nowMs = Date.now()
+  if (state.lastBackPressAt && nowMs - state.lastBackPressAt <= BACK_EXIT_WINDOW_MS) {
+    state.lastBackPressAt = 0
+    getNativeBridge()?.minimizeApp?.()
+    return
+  }
+  state.lastBackPressAt = nowMs
+  showToast(t('backAgainToExit'), { duration: BACK_EXIT_WINDOW_MS })
+}
+
 function bindEvents() {
   // 系统暗色偏好变化时跟随更新
   window.matchMedia?.('(prefers-color-scheme: dark)').addEventListener('change', () => {
@@ -4996,18 +5404,33 @@ function bindEvents() {
     state.logAutoScroll = !state.logAutoScroll
     el.logAutoScrollBtn.setAttribute('aria-pressed', String(state.logAutoScroll))
     if (state.logAutoScroll) {
-      el.logOutput.scrollTop = el.logOutput.scrollHeight
+      scrollLogsToBottom({ smooth: false })
+    } else {
+      updateLogScrollBottomBtn()
     }
   })
 
-  // 用户手动上滑阅读历史日志时暂停自动滚底，拉回底部自动恢复
+  el.logScrollBottomBtn?.addEventListener('click', () => {
+    state.logAutoScroll = true
+    el.logAutoScrollBtn.setAttribute('aria-pressed', 'true')
+    scrollLogsToBottom({ smooth: true })
+  })
+
+  // 用户手动上滑阅读历史日志时暂停自动滚底并显示回底悬浮胶囊，滚回底部时自动隐藏
   el.logOutput.addEventListener('scroll', () => {
     const gap = el.logOutput.scrollHeight - el.logOutput.scrollTop - el.logOutput.clientHeight
-    const nearBottom = gap < 28
+    const nearBottom = gap <= LOG_BOTTOM_THRESHOLD_PX
+    if (nearBottom) {
+      state.programmaticLogScrollUntil = 0
+    }
+    if (Date.now() < state.programmaticLogScrollUntil) {
+      return
+    }
     if (!nearBottom && state.logAutoScroll) {
       state.logAutoScroll = false
       el.logAutoScrollBtn.setAttribute('aria-pressed', 'false')
     }
+    updateLogScrollBottomBtn()
   }, { passive: true })
 
   el.logCopyBtn.addEventListener('click', async () => {
@@ -5016,7 +5439,8 @@ function bindEvents() {
     showToast(ok ? t('logsCopied') : t('logsCopyFailed'), { error: !ok })
   })
 
-  // 设置页：测速选路 & 快速更新地址 & 自定义地址 & 自动切路
+  // 设置页：局域网发现 & 测速选路 & 快速更新地址 & 自定义地址 & 自动切路
+  el.discoverLanBtn?.addEventListener('click', () => void tryDiscoverLanHost(getCurrentHostRecord(), { manual: true }))
   el.updateAddressBtn?.addEventListener('click', () => void promptUpdateHostEndpoint(getCurrentHostRecord()))
   el.probeRoutesBtn.addEventListener('click', () => probeHostRoutes({ allowAutoSwitch: false, manual: true }))
 
@@ -5265,6 +5689,7 @@ function bindEvents() {
       state.lastNetworkOnline = online
       state.lastNetworkTransport = transport
       if (!online) {
+        closeMobileSse()
         if (state.networkHealTimer) {
           clearTimeout(state.networkHealTimer)
           state.networkHealTimer = null
@@ -5277,6 +5702,9 @@ function bindEvents() {
         scheduleNetworkHeal({ online: true })
       }
     })
+  }
+  if (native && typeof native.onBackButton === 'function') {
+    state.backButtonUnsub = native.onBackButton(handleNativeBackPress)
   }
 
   window.addEventListener('online', () => {

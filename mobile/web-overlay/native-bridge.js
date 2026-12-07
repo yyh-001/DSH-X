@@ -15,11 +15,18 @@
   const appPlugin = plugins.App
   const statusBarPlugin = plugins.StatusBar
 
-  async function safeNativeJsonGet(url, timeoutMs = 10000) {
-    if (!httpPlugin || typeof httpPlugin.request !== 'function') {
-      throw new Error('CapacitorHttp plugin unavailable')
+  async function executeNativeHttp(reqOpts) {
+    if (nativePlugin && typeof nativePlugin.httpRequest === 'function') {
+      return nativePlugin.httpRequest(reqOpts)
     }
-    const res = await httpPlugin.request({
+    if (httpPlugin && typeof httpPlugin.request === 'function') {
+      return httpPlugin.request(reqOpts)
+    }
+    throw new Error('CapacitorHttp plugin unavailable')
+  }
+
+  async function safeNativeJsonGet(url, timeoutMs = 10000) {
+    const res = await executeNativeHttp({
       url: String(url || ''),
       method: 'GET',
       headers: {
@@ -100,9 +107,6 @@
     path,
     { method = 'GET', body, token = '', timeoutMs = 10000, connectTimeoutMs, readTimeoutMs } = {},
   ) {
-    if (!httpPlugin || typeof httpPlugin.request !== 'function') {
-      throw new Error('CapacitorHttp plugin unavailable')
-    }
     const baseTimeout = normalizePositiveTimeout(timeoutMs, 10000)
     const defaultConnectTimeout = isPrivateLanOrigin(origin)
       ? Math.min(baseTimeout, 1800)
@@ -128,7 +132,7 @@
       headers['Content-Type'] = 'application/json'
       reqOpts.data = body
     }
-    const res = await httpPlugin.request(reqOpts)
+    const res = await executeNativeHttp(reqOpts)
     const status = Number(res?.status || 0)
     const data = parseJsonResponse(res?.data)
     const retryAfterSec = readRetryAfterSec(res?.headers, data)
@@ -356,6 +360,115 @@
         return { ok: false }
       }
       return nativePlugin.notifyNetworkOnline()
+    },
+
+    async startEventStream({ origin, token } = {}) {
+      const cleanOrigin = String(origin || '').trim()
+      const cleanToken = String(token || '').trim()
+      if (
+        !nativePlugin ||
+        typeof nativePlugin.startEventStream !== 'function' ||
+        !cleanOrigin ||
+        !cleanToken
+      ) {
+        return { ok: false }
+      }
+      try {
+        const res = await nativePlugin.startEventStream({
+          origin: cleanOrigin,
+          token: cleanToken,
+        })
+        return { ok: res?.ok !== false }
+      } catch {
+        return { ok: false }
+      }
+    },
+
+    async stopEventStream() {
+      if (!nativePlugin || typeof nativePlugin.stopEventStream !== 'function') {
+        return { ok: false }
+      }
+      try {
+        const res = await nativePlugin.stopEventStream()
+        return { ok: res?.ok !== false }
+      } catch {
+        return { ok: false }
+      }
+    },
+
+    onServerEvent(handler) {
+      if (!nativePlugin || typeof nativePlugin.addListener !== 'function' || typeof handler !== 'function') {
+        return () => {}
+      }
+      const handlePromise = nativePlugin.addListener('serverEvent', (event) => {
+        if (event) handler(event)
+      })
+      return () => {
+        Promise.resolve(handlePromise).then((h) => h?.remove?.()).catch(() => {})
+      }
+    },
+
+    async discoverLanHosts({ hostId = '', timeoutMs = 900 } = {}) {
+      if (!nativePlugin || typeof nativePlugin.discoverLanHosts !== 'function') {
+        return { hosts: [] }
+      }
+      const resolvedTimeout = Math.max(300, Math.min(2500, normalizePositiveTimeout(timeoutMs, 900)))
+      try {
+        const res = await nativePlugin.discoverLanHosts({
+          hostId: String(hostId || '').trim(),
+          timeoutMs: resolvedTimeout,
+        })
+        const rawHosts = Array.isArray(res?.hosts) ? res.hosts : []
+        const hosts = rawHosts
+          .filter((item) => item && typeof item === 'object')
+          .map((item) => ({
+            hostId: String(item.hostId || '').trim(),
+            hostName: String(item.hostName || '').trim(),
+            lanUrl: String(item.lanUrl || '').trim(),
+            port: Number(item.port) || 0,
+            version: String(item.version || '').trim(),
+          }))
+          .filter((item) => item.hostId && /^https?:\/\//i.test(item.lanUrl))
+        return { hosts }
+      } catch {
+        return { hosts: [] }
+      }
+    },
+
+    async clearRetainedWebView() {
+      if (!nativePlugin || typeof nativePlugin.clearRetainedWebView !== 'function') {
+        return { ok: false }
+      }
+      try {
+        const res = await nativePlugin.clearRetainedWebView()
+        return { ok: res?.ok !== false }
+      } catch {
+        return { ok: false }
+      }
+    },
+
+    onBackButton(handler) {
+      if (!appPlugin || typeof appPlugin.addListener !== 'function' || typeof handler !== 'function') {
+        return () => {}
+      }
+      const handlePromise = appPlugin.addListener('backButton', (event) => {
+        handler(event || {})
+      })
+      return () => {
+        Promise.resolve(handlePromise).then((h) => h?.remove?.()).catch(() => {})
+      }
+    },
+
+    async minimizeApp() {
+      if (!appPlugin || typeof appPlugin.minimizeApp !== 'function') {
+        return { ok: false }
+      }
+      try {
+        await appPlugin.minimizeApp()
+        return { ok: true }
+      } catch {
+        return { ok: false }
+      }
     },
 
     onDeepLink(handler) {

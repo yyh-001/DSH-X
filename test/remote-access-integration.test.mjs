@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
-import { EventEmitter } from 'node:events'
 import { createHash } from 'node:crypto'
+import dgram from 'node:dgram'
+import { EventEmitter } from 'node:events'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
 import net from 'node:net'
@@ -23,7 +24,12 @@ writeFileSync(join(SUITE_APP, 'settings.json'), JSON.stringify({ dataDir: SUITE_
 process.env.DSH_VERSIONS_DATA = SUITE_DATA
 process.env.DSH_AGENTS_HOME = join(SUITE_ROOT, 'agents')
 
-const { createRemoteAccessController } = await import('../src/remote-access.js')
+const {
+  LAN_DISCOVERY_MAGIC,
+  LAN_DISCOVERY_PORT,
+  createRemoteAccessController,
+} = await import('../src/remote-access.js')
+const { pickLanAddress } = await import('../src/lan-proxy.js')
 const { safeRemoteAccess } = await import('../src/settings.js')
 
 test.after(() => {
@@ -2210,5 +2216,338 @@ test('Wave 11 实时推送：SSE (/_dshx/api/events) 鉴权/不压缩/状态防�
     }
     await ctrl.stop()
     rmSync(appDir, { recursive: true, force: true })
+  }
+})
+
+async function pickBindableTestLanHost() {
+  const canBind = (host) => new Promise((resolve) => {
+    const srv = net.createServer()
+    srv.once('error', () => resolve(false))
+    srv.listen(0, host, () => {
+      srv.close(() => resolve(true))
+    })
+  })
+  if (await canBind('127.0.0.2')) return '127.0.0.2'
+  const lan = pickLanAddress()
+  if (lan && await canBind(lan)) return lan
+  return ''
+}
+
+function sendUdpDiscoveryProbe(port, payload, { host = '127.0.0.1', timeoutMs = 400 } = {}) {
+  return new Promise((resolve, reject) => {
+    const client = dgram.createSocket('udp4')
+    let settled = false
+    let timer = null
+
+    const finish = (result, err = null) => {
+      if (settled) return
+      settled = true
+      if (timer) {
+        clearTimeout(timer)
+        timer = null
+      }
+      const done = () => {
+        if (err) reject(err)
+        else resolve(result)
+      }
+      try {
+        client.close(done)
+      } catch {
+        done()
+      }
+    }
+
+    client.once('error', (err) => finish(null, err))
+    client.once('message', (msg, rinfo) => {
+      const raw = msg.toString('utf8')
+      let json = null
+      try { json = JSON.parse(raw) } catch { /* 保留原始文本 */ }
+      finish({ raw, json, rinfo })
+    })
+
+    timer = setTimeout(() => finish(null), timeoutMs)
+    const buf = Buffer.isBuffer(payload)
+      ? payload
+      : Buffer.from(typeof payload === 'string' ? payload : JSON.stringify(payload), 'utf8')
+    client.send(buf, port, host, (err) => {
+      if (err) finish(null, err)
+    })
+  })
+}
+
+test('Wave 12 局域网 UDP 自动发现：匹配/通配/失配过滤、恶意包丢弃、零密钥泄漏、限流与停服清理', async () => {
+  assert.equal(LAN_DISCOVERY_PORT, 41982)
+  assert.equal(LAN_DISCOVERY_MAGIC, 'DSHX_DISCOVER_V1')
+
+  const lanHost = await pickBindableTestLanHost()
+  assert.ok(lanHost, '测试环境应至少存在一个可绑定的辅助 IPv4 地址（127.0.0.2 或本机 LAN IP）')
+
+  const appDir = mkdtempSync(join(SUITE_ROOT, 'wave12-lan-disc-'))
+  let settingsState = {
+    remoteAccess: safeRemoteAccess({ enabled: true, gatewayPort: 0, bindLan: true }),
+  }
+  let fakeNow = Date.now()
+  const secretTunnelToken = 'eyJ3YXZlMTIiOiJTRUNSRVRfVFVOTkVMX1RPS0VOX1dBVEVIIn0='
+
+  const ctrl = createRemoteAccessController({
+    appDir,
+    publicDir: PUBLIC_DIR,
+    getSettings: () => settingsState,
+    updateSettings: async (next) => { settingsState = { ...settingsState, remoteAccess: next } },
+    getHostInfo: () => ({ hostId: 'host_wave12_lan', hostName: 'Wave12-LAN-Host', version: '0.12.0-test' }),
+    pickLanAddressFn: () => lanHost,
+    discoveryPort: 0,
+    now: () => fakeNow,
+  })
+
+  try {
+    const started = await ctrl.start()
+    assert.equal(started.gateway.running, true)
+    assert.equal(started.gateway.lanUrl, `http://${lanHost}:${started.gateway.port}`)
+    const discPort = ctrl._getDiscoveryPort()
+    assert.ok(Number.isInteger(discPort) && discPort > 0, 'bindLan=true 且存在 lanUrl 时应启动 UDP 发现端口')
+
+    // 配对真实设备并保存隧道 Token，确保发现响应绝不泄漏任何敏感信息
+    await ctrl.applyConfig({
+      tunnel: { mode: 'token', token: secretTunnelToken, publicUrl: 'https://secret-tun.example.com' },
+    })
+    const pairing = ctrl.createPairing()
+    const pairRes = await rawHttpRequest(started.gateway.port, {
+      method: 'POST',
+      path: '/_dshx/api/pair/complete',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ code: pairing.code, deviceName: 'Pixel LAN', platform: 'android' }),
+    })
+    assert.equal(pairRes.status, 200)
+    const pairData = JSON.parse(pairRes.body)
+
+    // 1. 精确匹配 hostId：返回完整公开字段、回显 nonce，且零敏感字段
+    const exactRes = await sendUdpDiscoveryProbe(discPort, {
+      magic: LAN_DISCOVERY_MAGIC,
+      hostId: 'host_wave12_lan',
+      nonce: 'nonce_exact_01',
+    })
+    assert.ok(exactRes && exactRes.json, '匹配 hostId 应收到 UDP 发现应答')
+    assert.deepEqual(Object.keys(exactRes.json).sort(), [
+      'hostId', 'hostName', 'lanUrl', 'magic', 'nonce', 'port', 'type', 'version',
+    ])
+    assert.deepEqual(exactRes.json, {
+      magic: LAN_DISCOVERY_MAGIC,
+      type: 'reply',
+      nonce: 'nonce_exact_01',
+      hostId: 'host_wave12_lan',
+      hostName: 'Wave12-LAN-Host',
+      port: started.gateway.port,
+      lanUrl: `http://${lanHost}:${started.gateway.port}`,
+      version: '0.12.0-test',
+    })
+    for (const secret of [
+      pairData.token,
+      pairData.device.deviceId,
+      secretTunnelToken,
+      'secret-tun.example.com',
+      'devices',
+      'token',
+    ]) {
+      assert.equal(exactRes.raw.includes(secret), false, `UDP 发现响应绝不能泄漏 ${secret}`)
+    }
+
+    // 2. 通配空 hostId 与省略 hostId 均应答，且超长 nonce 截断至 32 字符
+    const longNonce = 'n'.repeat(48)
+    const wildcardEmpty = await sendUdpDiscoveryProbe(discPort, {
+      magic: LAN_DISCOVERY_MAGIC,
+      hostId: '',
+      nonce: longNonce,
+    })
+    assert.ok(wildcardEmpty?.json)
+    assert.equal(wildcardEmpty.json.hostId, 'host_wave12_lan')
+    assert.equal(wildcardEmpty.json.nonce, 'n'.repeat(32))
+
+    const wildcardOmitted = await sendUdpDiscoveryProbe(discPort, {
+      magic: LAN_DISCOVERY_MAGIC,
+      nonce: 'wild_2',
+    })
+    assert.ok(wildcardOmitted?.json)
+    assert.equal(wildcardOmitted.json.hostId, 'host_wave12_lan')
+    assert.equal(wildcardOmitted.json.nonce, 'wild_2')
+
+    // 3. 失配 hostId、超 256B 载荷、非法 JSON、错误 magic 与 type=reply 回环包均必须静默丢弃
+    const ignoredPayloads = [
+      { magic: LAN_DISCOVERY_MAGIC, hostId: 'other_host_999', nonce: 'mismatch' },
+      { magic: LAN_DISCOVERY_MAGIC, hostId: '', nonce: 'oversized', pad: 'x'.repeat(260) },
+      '{invalid json payload',
+      { magic: 'WRONG_MAGIC_V1', hostId: '', nonce: 'bad_magic' },
+      { magic: LAN_DISCOVERY_MAGIC, type: 'reply', hostId: 'host_wave12_lan', nonce: 'loop' },
+    ]
+    const ignoredReplies = await Promise.all(
+      ignoredPayloads.map((p) => sendUdpDiscoveryProbe(discPort, p, { timeoutMs: 180 })),
+    )
+    for (let i = 0; i < ignoredReplies.length; i++) {
+      assert.equal(ignoredReplies[i], null, `非法/失配探测包 #${i} 不应收到应答`)
+    }
+
+    // 4. 滑动 1000ms 窗口限流（每窗口最多 20 次应答），窗口滑过后自动恢复
+    fakeNow += 2000
+    for (let i = 0; i < 20; i++) {
+      const okReply = await sendUdpDiscoveryProbe(discPort, {
+        magic: LAN_DISCOVERY_MAGIC,
+        hostId: 'host_wave12_lan',
+        nonce: `rl_${i}`,
+      }, { timeoutMs: 300 })
+      assert.ok(okReply?.json, `限流窗口内第 ${i + 1} 次请求应收到应答`)
+      assert.equal(okReply.json.nonce, `rl_${i}`)
+    }
+    const throttledReply = await sendUdpDiscoveryProbe(discPort, {
+      magic: LAN_DISCOVERY_MAGIC,
+      hostId: 'host_wave12_lan',
+      nonce: 'rl_over',
+    }, { timeoutMs: 180 })
+    assert.equal(throttledReply, null, '超过单秒 20 次限流阈值后应静默丢弃防放大')
+
+    fakeNow += 1001
+    const recoveredReply = await sendUdpDiscoveryProbe(discPort, {
+      magic: LAN_DISCOVERY_MAGIC,
+      hostId: 'host_wave12_lan',
+      nonce: 'rl_after',
+    }, { timeoutMs: 300 })
+    assert.ok(recoveredReply?.json, '滑动窗口过期后应恢复正常应答')
+    assert.equal(recoveredReply.json.nonce, 'rl_after')
+
+    // 5. 关闭 bindLan 会同步关闭 UDP 发现端口；重新开启后再 stop() 不挂起且彻底释放
+    await ctrl.applyConfig({ bindLan: false })
+    assert.equal(ctrl._getDiscoveryPort(), 0)
+    const afterDisable = await sendUdpDiscoveryProbe(discPort, {
+      magic: LAN_DISCOVERY_MAGIC,
+      hostId: 'host_wave12_lan',
+      nonce: 'after_off',
+    }, { timeoutMs: 150 })
+    assert.equal(afterDisable, null)
+
+    await ctrl.applyConfig({ bindLan: true })
+    assert.ok(ctrl._getDiscoveryPort() > 0)
+
+    const stopStart = Date.now()
+    await ctrl.stop()
+    assert.ok(Date.now() - stopStart < 1000, 'stop() 应立即关闭 UDP 发现套接字且不挂起')
+    assert.equal(ctrl._getDiscoveryPort(), 0)
+  } finally {
+    await ctrl.stop()
+    rmSync(appDir, { recursive: true, force: true })
+  }
+})
+
+test('Wave 12 局域网 UDP 发现守卫：bindLan=false / 无 lanUrl / 显式禁用时不监听，端口被占用时优雅降级不阻断网关', async () => {
+  const lanHost = await pickBindableTestLanHost()
+  assert.ok(lanHost)
+
+  // 1. bindLan: false 时绝不打开 UDP 发现端口
+  const dirNoLan = mkdtempSync(join(SUITE_ROOT, 'wave12-nolan-'))
+  let stNoLan = { remoteAccess: safeRemoteAccess({ enabled: true, gatewayPort: 0, bindLan: false }) }
+  const ctrlNoLan = createRemoteAccessController({
+    appDir: dirNoLan,
+    publicDir: PUBLIC_DIR,
+    getSettings: () => stNoLan,
+    updateSettings: async (next) => { stNoLan = { ...stNoLan, remoteAccess: next } },
+    pickLanAddressFn: () => lanHost,
+    discoveryPort: 0,
+  })
+
+  // 2. bindLan: true 但无可用 LAN IP（lanUrl 为空）时也不打开 UDP 发现端口
+  const dirEmptyLan = mkdtempSync(join(SUITE_ROOT, 'wave12-emptylan-'))
+  let stEmptyLan = { remoteAccess: safeRemoteAccess({ enabled: true, gatewayPort: 0, bindLan: true }) }
+  const ctrlEmptyLan = createRemoteAccessController({
+    appDir: dirEmptyLan,
+    publicDir: PUBLIC_DIR,
+    getSettings: () => stEmptyLan,
+    updateSettings: async (next) => { stEmptyLan = { ...stEmptyLan, remoteAccess: next } },
+    pickLanAddressFn: () => '',
+    discoveryPort: 0,
+  })
+
+  // 3. discoveryPort: false 或负数显式禁用 UDP 发现
+  const dirDisabled = mkdtempSync(join(SUITE_ROOT, 'wave12-disc-off-'))
+  let stDisabled = { remoteAccess: safeRemoteAccess({ enabled: true, gatewayPort: 0, bindLan: true }) }
+  const ctrlDisabled = createRemoteAccessController({
+    appDir: dirDisabled,
+    publicDir: PUBLIC_DIR,
+    getSettings: () => stDisabled,
+    updateSettings: async (next) => { stDisabled = { ...stDisabled, remoteAccess: next } },
+    pickLanAddressFn: () => lanHost,
+    discoveryPort: false,
+  })
+  const dirNegPort = mkdtempSync(join(SUITE_ROOT, 'wave12-disc-neg-'))
+  let stNegPort = { remoteAccess: safeRemoteAccess({ enabled: true, gatewayPort: 0, bindLan: true }) }
+  const ctrlNegPort = createRemoteAccessController({
+    appDir: dirNegPort,
+    publicDir: PUBLIC_DIR,
+    getSettings: () => stNegPort,
+    updateSettings: async (next) => { stNegPort = { ...stNegPort, remoteAccess: next } },
+    pickLanAddressFn: () => lanHost,
+    discoveryPort: -1,
+  })
+
+  // 4. UDP 发现端口冲突（EACCES / EADDRINUSE）时仅记录一次日志，绝不拖垮网关启动
+  const blocker = dgram.createSocket('udp4')
+  await new Promise((resolve, reject) => {
+    blocker.once('error', reject)
+    blocker.bind(0, '0.0.0.0', () => {
+      blocker.off('error', reject)
+      resolve()
+    })
+  })
+  const blockedPort = blocker.address().port
+  const conflictLogs = []
+  const dirConflict = mkdtempSync(join(SUITE_ROOT, 'wave12-disc-conflict-'))
+  let stConflict = { remoteAccess: safeRemoteAccess({ enabled: true, gatewayPort: 0, bindLan: true }) }
+  const ctrlConflict = createRemoteAccessController({
+    appDir: dirConflict,
+    publicDir: PUBLIC_DIR,
+    getSettings: () => stConflict,
+    updateSettings: async (next) => { stConflict = { ...stConflict, remoteAccess: next } },
+    pickLanAddressFn: () => lanHost,
+    onLog: (msg) => conflictLogs.push(msg),
+    discoveryPort: blockedPort,
+  })
+
+  try {
+    const resNoLan = await ctrlNoLan.start()
+    assert.equal(resNoLan.gateway.running, true)
+    assert.equal(resNoLan.gateway.lanUrl, '')
+    assert.equal(ctrlNoLan._getDiscoveryPort(), 0)
+
+    const resEmptyLan = await ctrlEmptyLan.start()
+    assert.equal(resEmptyLan.gateway.running, true)
+    assert.equal(resEmptyLan.gateway.lanUrl, '')
+    assert.equal(ctrlEmptyLan._getDiscoveryPort(), 0)
+
+    const resDisabled = await ctrlDisabled.start()
+    assert.equal(resDisabled.gateway.running, true)
+    assert.ok(resDisabled.gateway.lanUrl)
+    assert.equal(ctrlDisabled._getDiscoveryPort(), 0)
+
+    const resNegPort = await ctrlNegPort.start()
+    assert.equal(resNegPort.gateway.running, true)
+    assert.ok(resNegPort.gateway.lanUrl)
+    assert.equal(ctrlNegPort._getDiscoveryPort(), 0)
+
+    const resConflict = await ctrlConflict.start()
+    assert.equal(resConflict.gateway.running, true, 'UDP 发现端口冲突绝不能影响远程网关启动')
+    assert.equal(resConflict.gateway.lanUrl, `http://${lanHost}:${resConflict.gateway.port}`)
+    assert.equal(resConflict.gateway.error, '')
+    assert.equal(ctrlConflict._getDiscoveryPort(), 0)
+    const warnLines = conflictLogs.filter((line) => line.includes(`UDP ${blockedPort}`))
+    assert.equal(warnLines.length, 1, 'UDP 发现绑定失败应优雅降级并仅记录一次日志')
+  } finally {
+    await ctrlConflict.stop()
+    await ctrlNegPort.stop()
+    await ctrlDisabled.stop()
+    await ctrlEmptyLan.stop()
+    await ctrlNoLan.stop()
+    await new Promise((resolve) => {
+      try { blocker.close(() => resolve()) } catch { resolve() }
+    })
+    for (const d of [dirConflict, dirNegPort, dirDisabled, dirEmptyLan, dirNoLan]) {
+      rmSync(d, { recursive: true, force: true })
+    }
   }
 })

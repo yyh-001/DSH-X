@@ -83,6 +83,11 @@ html[data-color-scheme="light"][data-theme-preset="ocean"] {
   --input-bg: #f5f8ff;
   --log-bg: #e8effb;
   --log-fg: #15223b;
+  --log-error-fg: #be123c;
+  --log-error-bg: rgba(225, 29, 72, 0.08);
+  --log-warn-fg: #b45309;
+  --log-warn-bg: rgba(217, 119, 6, 0.09);
+  --log-success-fg: #15803d;
   --shadow-sm: 0 2px 8px rgba(21, 34, 59, 0.06), 0 1px 2px rgba(21, 34, 59, 0.04);
   --shadow-md: 0 12px 30px rgba(36, 68, 130, 0.11), 0 3px 10px rgba(36, 68, 130, 0.05);
   --overlay: rgba(21, 34, 59, 0.45);
@@ -273,6 +278,11 @@ html[data-theme="dark"][data-theme-preset="ocean"] {
   --input-bg: #141d2e;
   --log-bg: #0c121e;
   --log-fg: #e2ecfa;
+  --log-error-fg: #fda4af;
+  --log-error-bg: rgba(242, 121, 127, 0.13);
+  --log-warn-fg: #fcd34d;
+  --log-warn-bg: rgba(251, 191, 36, 0.11);
+  --log-success-fg: #4ade80;
   --shadow-sm: 0 2px 10px rgba(3, 8, 18, 0.34), inset 0 1px 0 rgba(168, 202, 255, 0.05);
   --shadow-md: 0 14px 34px rgba(2, 6, 16, 0.46), inset 0 1px 0 rgba(168, 202, 255, 0.06);
   --overlay: rgba(6, 10, 18, 0.72);
@@ -846,6 +856,7 @@ a {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 8px;
   padding: 0 4px;
 }
@@ -853,8 +864,9 @@ a {
 .section-head-actions {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 6px;
-  flex-shrink: 0;
 }
 
 /* ===== 下拉刷新指示条 ===== */
@@ -1395,6 +1407,7 @@ a {
 }
 
 .log-shell {
+  position: relative;
   border-radius: var(--radius-md);
   border: 1px solid var(--line);
   background: var(--log-bg);
@@ -1429,6 +1442,65 @@ a {
   -webkit-overflow-scrolling: touch;
   user-select: text;
   -webkit-user-select: text;
+}
+
+.log-line {
+  display: block;
+  min-height: 1.55em;
+  padding: 0 4px;
+  border-radius: 4px;
+}
+
+.log-line.is-error {
+  color: var(--log-error-fg);
+  background: var(--log-error-bg);
+}
+
+.log-line.is-warn {
+  color: var(--log-warn-fg);
+  background: var(--log-warn-bg);
+}
+
+.log-line.is-success {
+  color: var(--log-success-fg);
+}
+
+.log-line.is-info {
+  color: var(--log-fg);
+}
+
+.log-line.is-muted {
+  color: var(--muted);
+}
+
+.log-scroll-bottom-btn {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: var(--card);
+  color: var(--text);
+  box-shadow: var(--shadow-md);
+  animation: logPillIn 160ms var(--ease);
+  transition: background 140ms var(--ease), border-color 140ms var(--ease), color 140ms var(--ease), transform 120ms var(--ease);
+}
+
+.log-scroll-bottom-btn:hover {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.log-scroll-bottom-btn:active {
+  transform: scale(0.92);
 }
 
 /* ===== 管理 Tab（版本 / 插件 / MCP / 技能 / 同步） ===== */
@@ -2268,11 +2340,17 @@ html[data-theme="dark"] .theme-swatch-card[data-theme-preset="violet"]   { --sw-
   to { opacity: 1; transform: translateY(0); }
 }
 
+@keyframes logPillIn {
+  from { opacity: 0; transform: translateY(6px) scale(0.94); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .conn-dot.probing,
   .icon-btn.spinning .icon,
   .ptr-indicator[data-state="refreshing"] .ptr-icon,
   .skeleton-card,
+  .log-scroll-bottom-btn,
   .toast {
     animation: none !important;
   }

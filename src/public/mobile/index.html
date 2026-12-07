@@ -249,6 +249,19 @@
             <span id="logMetaLines">0 lines</span>
           </div>
           <pre id="logOutput" class="log-output"></pre>
+          <button
+            type="button"
+            id="logScrollBottomBtn"
+            class="log-scroll-bottom-btn"
+            hidden
+            aria-label="回到底部"
+            title="回到底部"
+          >
+            <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 5v14" />
+              <path d="m19 12-7 7-7-7" />
+            </svg>
+          </button>
         </div>
       </section>
 
@@ -407,6 +420,14 @@
           <div class="section-head">
             <h2 class="section-title" data-i18n="routesSection">连接链路</h2>
             <div class="section-head-actions">
+              <button type="button" id="discoverLanBtn" class="btn btn-sm btn-ghost" hidden>
+                <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M5 12.55a11 11 0 0 1 14.08 0" />
+                  <path d="M8.53 16.11a6 6 0 0 1 6.95 0" />
+                  <path d="M12 20h.01" />
+                </svg>
+                <span data-i18n="discoverLan">局域网发现</span>
+              </button>
               <button type="button" id="updateAddressBtn" class="btn btn-sm btn-ghost">
                 <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true">
                   <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />

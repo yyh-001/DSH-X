@@ -18,6 +18,7 @@ import {
   buildHostFromFallback,
   canAutoRedirectNow,
   classifyEndpointType,
+  classifyLogLine,
   clearHostSnapshot,
   decodeBase64UrlJson,
   filterLogLines,
@@ -1677,4 +1678,141 @@ test('Wave 11：app.js 懒加载 manage.js、SSE 实时推送、下拉刷新、�
   assert.ok(appJs.includes("t('updateAddress')"))
   assert.ok(appJs.includes("t('updateAddressHostMismatch'"))
   assert.ok(css.includes('.manage-filter-input'))
+})
+
+test('Wave 12：routes.js classifyLogLine 精准分级 error / warn / success / info', () => {
+  assert.equal(typeof classifyLogLine, 'function')
+
+  // error（含英文关键词、异常类型、错误码、中文关键词及优先级高于 warn/success）
+  for (const line of [
+    '[ERROR] Failed to connect',
+    'TypeError: Cannot read properties of undefined',
+    'Uncaught Exception in worker',
+    'FATAL: out of memory',
+    'connect ECONNREFUSED 127.0.0.1:3790',
+    'Task fail after 3 attempts',
+    '实例启动失败',
+    '网关运行异常退出',
+    '插件初始化报错',
+    '[ERROR] Timeout ready started', // error 优先级最高
+  ]) {
+    assert.equal(classifyLogLine(line), 'error', `应分类为 error: ${line}`)
+  }
+
+  // warn
+  for (const line of [
+    '[WARN] High latency on tunnel',
+    'Request timeout after 2500ms',
+    'Connection timed out, retrying…',
+    'Retry probe in 3s',
+    '警告：检测到配置过旧',
+    '请求超时，准备切换链路',
+  ]) {
+    assert.equal(classifyLogLine(line), 'warn', `应分类为 warn: ${line}`)
+  }
+
+  // success
+  for (const line of [
+    '[INFO] Server ready on port 3790',
+    'Instance started (0.3.0@web)',
+    'DSH-X listening on http://127.0.0.1:3790',
+    '云同步上传成功',
+    '实例已就绪',
+    '本地服务已启动',
+  ]) {
+    assert.equal(classifyLogLine(line), 'success', `应分类为 success: ${line}`)
+  }
+
+  // info & 边界空值
+  for (const line of [
+    '[INFO] Loading profile config',
+    'GET /_dshx/api/instances 200 4ms',
+    '',
+    '   ',
+    null,
+    undefined,
+  ]) {
+    assert.equal(classifyLogLine(line), 'info', `应分类为 info: ${String(line)}`)
+  }
+})
+
+test('Wave 12：原生前台 SSE、分层返回手势、LAN 自动发现、WebView 缓存清理与着色日志完整落位', () => {
+  const html = readFileSync(new URL('../src/public/mobile/index.html', import.meta.url), 'utf8')
+  const css = readFileSync(new URL('../src/public/mobile/style.css', import.meta.url), 'utf8')
+  const appJs = readFileSync(new URL('../src/public/mobile/app.js', import.meta.url), 'utf8')
+
+  // 1. 原生前台 SSE 集成与 404/401/瞬断降级钩子
+  assert.ok(appJs.includes('native.startEventStream({ origin: streamOrigin, token })'))
+  assert.ok(appJs.includes('native.stopEventStream()'))
+  assert.ok(appJs.includes('native.onServerEvent('))
+  assert.ok(appJs.includes('state.sseUnsupportedOrigin = streamOrigin'))
+  assert.ok(appJs.includes('async function verifyNativeSseUnauthorized'))
+  assert.equal(appJs.includes('status === 401'), false, '仍严禁使用裸 status === 401 踢出会话')
+  assert.equal(appJs.includes('innerHTML'), false, '严禁使用 innerHTML')
+  assert.equal(appJs.includes('window.prompt'), false, '严禁使用 window.prompt')
+
+  // 2. Android 分层硬件返回手势（按弹窗 -> 配对弹层 -> 非首页 Tab -> 2s 双击最小化顺序）
+  const backBlock = appJs.slice(appJs.indexOf('function handleNativeBackPress'), appJs.indexOf('function bindEvents'))
+  const orderedSteps = [
+    'closeConfirm(false)',
+    'closeInputDialog(null)',
+    'closeLaunchDialog()',
+    'closePwaGuideDialog()',
+    'hidePairView()',
+    "switchTab('instances')",
+    'minimizeApp?.()',
+    "t('backAgainToExit')",
+  ]
+  let prevIdx = -1
+  for (const step of orderedSteps) {
+    const idx = backBlock.indexOf(step)
+    assert.ok(idx > prevIdx, `handleNativeBackPress 必须按序包含 ${step}`)
+    prevIdx = idx
+  }
+  assert.ok(appJs.includes('BACK_EXIT_WINDOW_MS = 2000'))
+  assert.ok(appJs.includes("typeof native.onBackButton === 'function'"))
+  assert.ok(appJs.includes('native.onBackButton(handleNativeBackPress)'))
+  assert.equal(translate('zh', 'backAgainToExit'), '再按一次返回桌面')
+  assert.equal(translate('en', 'backAgainToExit'), 'Press back again to minimize')
+
+  // 3. clearRetainedWebView 清理钩子落位于 401 登出、吊销本机、主动退出与切换主机
+  const unauthBlock = appJs.slice(appJs.indexOf('function handleSessionUnauthorized'), appJs.indexOf('// ===== 主机与多链路并发测速选路'))
+  assert.ok(unauthBlock.includes('clearRetainedWebView?.()'))
+
+  const revokeBlock = appJs.slice(appJs.indexOf('async function revokeDevice'), appJs.indexOf('async function unpairSelf'))
+  assert.ok(revokeBlock.includes('clearRetainedWebView?.()'))
+
+  const unpairBlock = appJs.slice(appJs.indexOf('async function unpairSelf'), appJs.indexOf('// ===== 配对视图与提交'))
+  assert.ok(unpairBlock.includes('clearRetainedWebView?.()'))
+
+  const switchHostBlock = appJs.slice(appJs.indexOf('async function switchToSavedHost'), appJs.indexOf('function findStableHttpsEndpoint'))
+  assert.ok(switchHostBlock.includes('clearRetainedWebView?.()'))
+
+  // 4. LAN DHCP 自动发现 + 1-Tap 手动扫描入口
+  assert.ok(appJs.includes('LAN_DISCOVER_COOLDOWN_MS = 15000'))
+  assert.ok(appJs.includes('async function tryDiscoverLanHost'))
+  assert.ok(appJs.includes('native.discoverLanHosts({ hostId: expectedHostId, timeoutMs: 900 })'))
+  assert.ok(appJs.includes("t('lanDiscoveredToast')"))
+  assert.ok(html.includes('id="discoverLanBtn"'))
+  const connectBlock = appJs.slice(appJs.indexOf('async function connectNativeHostLive'), appJs.indexOf('async function syncNativeStateOnBoot'))
+  assert.ok(connectBlock.includes('tryDiscoverLanHost(currentHost, { manual: false })'))
+  const unreachableBlock = appJs.slice(appJs.indexOf('function showUnreachableBanner'), appJs.indexOf('function showRouteBanner'))
+  assert.ok(unreachableBlock.includes('tryDiscoverLanHost(host, { manual: true })'))
+  assert.equal(translate('zh', 'lanDiscoveredToast'), '已发现局域网地址并自动切换')
+  assert.equal(translate('en', 'lanDiscoveredToast'), 'Found host on LAN and reconnected')
+
+  // 5. 着色日志渲染与悬浮回底胶囊
+  assert.ok(html.includes('id="logScrollBottomBtn"'))
+  assert.ok(html.includes('class="log-scroll-bottom-btn"'))
+  assert.ok(css.includes('.log-line.is-error'))
+  assert.ok(css.includes('.log-line.is-warn'))
+  assert.ok(css.includes('.log-line.is-success'))
+  assert.ok(css.includes('.log-scroll-bottom-btn'))
+  const logRenderBlock = appJs.slice(appJs.indexOf('function renderLogsOutput'), appJs.indexOf('function renderEndpointsPanel'))
+  assert.ok(logRenderBlock.includes('classifyLogLine(line)'))
+  assert.ok(logRenderBlock.includes('log-line is-${level}'))
+  assert.ok(logRenderBlock.includes("document.createElement('span')"))
+  assert.ok(logRenderBlock.includes('span.textContent = line'))
+  assert.ok(appJs.includes('LOG_BOTTOM_THRESHOLD_PX = 24'))
+  assert.ok(appJs.includes("behavior: 'smooth'"))
 })

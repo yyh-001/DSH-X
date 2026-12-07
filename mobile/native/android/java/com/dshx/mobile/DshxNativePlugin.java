@@ -15,6 +15,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.os.SystemClock;
 import android.provider.Settings;
 import androidx.activity.result.ActivityResult;
 import androidx.annotation.Nullable;
@@ -30,19 +31,40 @@ import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
+import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
 import java.net.HttpURLConnection;
+import java.net.Inet4Address;
+import java.net.InetAddress;
+import java.net.InterfaceAddress;
+import java.net.NetworkInterface;
+import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.Enumeration;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicLong;
 import org.json.JSONArray;
+import org.json.JSONObject;
 
 @CapacitorPlugin(
     name = "DshxNative",
@@ -60,8 +82,25 @@ public class DshxNativePlugin extends Plugin {
     private static final int MAX_APPEARANCE_JSON_CHARS = 2048;
     private static final int MAX_STATE_ID_CHARS = 256;
     private static final long WEBVIEW_PREWARM_DELAY_MS = 600L;
+    private static final int MAX_HTTP_RESPONSE_BYTES = 2 * 1024 * 1024;
+    private static final int DEFAULT_HTTP_CONNECT_TIMEOUT_MS = 4_000;
+    private static final int DEFAULT_HTTP_READ_TIMEOUT_MS = 10_000;
+    private static final int MAX_HTTP_TIMEOUT_MS = 120_000;
+    private static final int SSE_CONNECT_TIMEOUT_MS = 4_000;
+    private static final int SSE_READ_TIMEOUT_MS = 40_000;
+    private static final int MAX_SSE_DATA_CHARS = 256 * 1024;
+    private static final int LAN_DISCOVERY_PORT = 41982;
+    private static final String LAN_DISCOVERY_MAGIC = "DSHX_DISCOVER_V1";
+    private static final int LAN_DISCOVERY_DEFAULT_TIMEOUT_MS = 900;
+    private static final int LAN_DISCOVERY_MIN_TIMEOUT_MS = 300;
+    private static final int LAN_DISCOVERY_MAX_TIMEOUT_MS = 2_500;
     private final ExecutorService updateExecutor = Executors.newSingleThreadExecutor();
     private final ExecutorService prewarmExecutor = Executors.newSingleThreadExecutor();
+    private final ExecutorService httpExecutor = Executors.newFixedThreadPool(4);
+    private final ExecutorService sseExecutor = Executors.newSingleThreadExecutor();
+    private final AtomicLong sseGeneration = new AtomicLong(0L);
+    private final Object sseConnLock = new Object();
+    private volatile HttpURLConnection activeSseConn;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private Runnable pendingWebViewPrewarm;
     private final Object launchTargetLock = new Object();
@@ -124,6 +163,9 @@ public class DshxNativePlugin extends Plugin {
     protected void handleOnDestroy() {
         cancelWebViewPrewarm();
         unregisterNetworkCallbackSafe();
+        abortActiveSseStream();
+        sseExecutor.shutdownNow();
+        httpExecutor.shutdownNow();
         updateExecutor.shutdownNow();
         prewarmExecutor.shutdownNow();
         super.handleOnDestroy();
@@ -331,6 +373,591 @@ public class DshxNativePlugin extends Plugin {
         JSObject ret = new JSObject();
         ret.put("ok", true);
         call.resolve(ret);
+    }
+
+    /** 释放常驻热保留与预热 WebView（切主机、登出或撤销设备时调用，防止旧会话串台）。 */
+    @PluginMethod
+    public void clearRetainedWebView(PluginCall call) {
+        DshWebViewActivity.clearRetainedWebView();
+        JSObject ret = new JSObject();
+        ret.put("ok", true);
+        call.resolve(ret);
+    }
+
+    /**
+     * 复用底层 HTTP/1.1 Keep-Alive 连接池的原生请求通道：
+     * - 透明交给 Android HttpURLConnection 处理 gzip，不手动覆写 Accept-Encoding；
+     * - 正常响应分支完整读取响应流后直接关闭流而不调用 conn.disconnect()，保持长连接可复用；
+     * - 仅在 catch 异常路径调用 conn.disconnect() 清理损坏连接。
+     */
+    @PluginMethod
+    public void httpRequest(PluginCall call) {
+        String url = safeTrim(call.getString("url", ""));
+        String lowerUrl = url.toLowerCase(Locale.ROOT);
+        if (url.isEmpty() || (!lowerUrl.startsWith("http://") && !lowerUrl.startsWith("https://"))) {
+            call.reject("Invalid URL scheme");
+            return;
+        }
+        String rawMethod = safeTrim(call.getString("method", "GET")).toUpperCase(Locale.ROOT);
+        String method = rawMethod.isEmpty() ? "GET" : rawMethod;
+        if (containsCrLf(method)) {
+            call.reject("Invalid HTTP method");
+            return;
+        }
+        JSObject reqHeaders = call.getObject("headers");
+        int connectTimeout = resolveTimeoutMs(
+            call,
+            "connectTimeout",
+            DEFAULT_HTTP_CONNECT_TIMEOUT_MS,
+            100,
+            MAX_HTTP_TIMEOUT_MS
+        );
+        int readTimeout = resolveTimeoutMs(
+            call,
+            "readTimeout",
+            DEFAULT_HTTP_READ_TIMEOUT_MS,
+            100,
+            MAX_HTTP_TIMEOUT_MS
+        );
+
+        String bodyText = null;
+        JSObject callData = call.getData();
+        if (callData != null && callData.has("data") && !callData.isNull("data")) {
+            Object rawBody = callData.opt("data");
+            if (rawBody instanceof String) {
+                bodyText = (String) rawBody;
+            } else if (rawBody != null && rawBody != JSONObject.NULL) {
+                bodyText = rawBody.toString();
+            }
+        }
+        final String finalBodyText = bodyText;
+
+        try {
+            httpExecutor.execute(() -> {
+                HttpURLConnection conn = null;
+                try {
+                    conn = (HttpURLConnection) new URL(url).openConnection();
+                    conn.setRequestMethod(method);
+                    conn.setConnectTimeout(connectTimeout);
+                    conn.setReadTimeout(readTimeout);
+                    conn.setUseCaches(false);
+                    conn.setInstanceFollowRedirects(true);
+
+                    boolean hasContentType = false;
+                    if (reqHeaders != null) {
+                        Iterator<String> keys = reqHeaders.keys();
+                        while (keys.hasNext()) {
+                            String key = keys.next();
+                            if (key == null) {
+                                continue;
+                            }
+                            String cleanKey = key.trim();
+                            if (cleanKey.isEmpty() || containsCrLf(cleanKey)) {
+                                continue;
+                            }
+                            // 禁止手动设置 Accept-Encoding，让 Android HttpURLConnection 自动启用透明 gzip 解压。
+                            if ("accept-encoding".equalsIgnoreCase(cleanKey)) {
+                                continue;
+                            }
+                            if (reqHeaders.isNull(key)) {
+                                continue;
+                            }
+                            Object rawVal = reqHeaders.opt(key);
+                            if (rawVal == null || rawVal == JSONObject.NULL) {
+                                continue;
+                            }
+                            String val = String.valueOf(rawVal);
+                            if (containsCrLf(val)) {
+                                continue;
+                            }
+                            if ("content-type".equalsIgnoreCase(cleanKey)) {
+                                hasContentType = true;
+                            }
+                            conn.setRequestProperty(cleanKey, val);
+                        }
+                    }
+
+                    boolean sendBody = finalBodyText != null
+                        && !"GET".equals(method)
+                        && !"HEAD".equals(method);
+                    if (sendBody) {
+                        if (!hasContentType) {
+                            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+                        }
+                        byte[] payload = finalBodyText.getBytes(StandardCharsets.UTF_8);
+                        conn.setDoOutput(true);
+                        conn.setFixedLengthStreamingMode(payload.length);
+                        try (OutputStream out = conn.getOutputStream()) {
+                            out.write(payload);
+                        }
+                    }
+
+                    int status = conn.getResponseCode();
+                    InputStream stream = status >= 200 && status < 400
+                        ? conn.getInputStream()
+                        : conn.getErrorStream();
+                    String responseText = "";
+                    if (stream != null) {
+                        try (InputStream in = stream) {
+                            responseText = readBoundedUtf8(in, MAX_HTTP_RESPONSE_BYTES);
+                        }
+                    }
+                    JSObject responseHeaders = extractLowercaseHeaders(conn);
+                    JSObject ret = new JSObject();
+                    ret.put("status", status);
+                    ret.put("data", responseText);
+                    ret.put("headers", responseHeaders);
+                    call.resolve(ret);
+                } catch (Exception ex) {
+                    if (conn != null) {
+                        try {
+                            conn.disconnect();
+                        } catch (Exception ignored) {
+                        }
+                    }
+                    call.reject(ex.getMessage() != null ? ex.getMessage() : "HTTP request failed", ex);
+                }
+            });
+        } catch (Exception ex) {
+            call.reject("HTTP executor unavailable", ex);
+        }
+    }
+
+    /** 启动原生前台 SSE 事件流（GET <origin>/_dshx/api/events），实时向前端分发 serverEvent。 */
+    @PluginMethod
+    public void startEventStream(PluginCall call) {
+        String origin = safeTrim(call.getString("origin", ""));
+        String token = safeTrim(call.getString("token", ""));
+        String lowerOrigin = origin.toLowerCase(Locale.ROOT);
+        if (origin.isEmpty() || token.isEmpty()
+            || (!lowerOrigin.startsWith("http://") && !lowerOrigin.startsWith("https://"))) {
+            call.reject("Invalid origin or missing token");
+            return;
+        }
+        String cleanOrigin = stripTrailingSlashes(origin);
+        String eventsUrl = cleanOrigin + "/_dshx/api/events";
+
+        final long gen = abortActiveSseStream();
+        JSObject ret = new JSObject();
+        ret.put("ok", true);
+        call.resolve(ret);
+
+        try {
+            sseExecutor.execute(() -> runEventStreamLoop(gen, origin, eventsUrl, token));
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** 停止当前原生前台 SSE 事件流并释放底层连接。 */
+    @PluginMethod
+    public void stopEventStream(PluginCall call) {
+        abortActiveSseStream();
+        JSObject ret = new JSObject();
+        ret.put("ok", true);
+        call.resolve(ret);
+    }
+
+    private long abortActiveSseStream() {
+        long nextGen;
+        HttpURLConnection prev;
+        synchronized (sseConnLock) {
+            nextGen = sseGeneration.incrementAndGet();
+            prev = activeSseConn;
+            activeSseConn = null;
+        }
+        if (prev != null) {
+            disconnectQuietlyOffMainThread(prev);
+        }
+        return nextGen;
+    }
+
+    private void runEventStreamLoop(long gen, String origin, String eventsUrl, String token) {
+        if (sseGeneration.get() != gen) {
+            return;
+        }
+        HttpURLConnection conn = null;
+        int status = 0;
+        try {
+            conn = (HttpURLConnection) new URL(eventsUrl).openConnection();
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(SSE_CONNECT_TIMEOUT_MS);
+            conn.setReadTimeout(SSE_READ_TIMEOUT_MS);
+            conn.setUseCaches(false);
+            conn.setDoInput(true);
+            conn.setRequestProperty("Authorization", "Bearer " + token);
+            conn.setRequestProperty("Accept", "text/event-stream");
+            conn.setRequestProperty("Cache-Control", "no-cache");
+
+            synchronized (sseConnLock) {
+                if (sseGeneration.get() != gen) {
+                    return;
+                }
+                activeSseConn = conn;
+            }
+
+            status = conn.getResponseCode();
+            if (sseGeneration.get() != gen) {
+                return;
+            }
+            if (status != HttpURLConnection.HTTP_OK) {
+                InputStream errStream = conn.getErrorStream();
+                if (errStream != null) {
+                    try (InputStream ignoredIn = errStream) {
+                        byte[] sink = new byte[1024];
+                        int drained = 0;
+                        int read;
+                        while (drained < 8192 && (read = ignoredIn.read(sink)) != -1) {
+                            drained += read;
+                        }
+                    } catch (Exception ignored) {
+                    }
+                }
+                emitServerEventError(gen, status, origin);
+                return;
+            }
+
+            JSObject openPayload = new JSObject();
+            openPayload.put("event", "open");
+            openPayload.put("origin", origin);
+            notifyListeners("serverEvent", openPayload);
+
+            try (BufferedReader reader = new BufferedReader(
+                new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8)
+            )) {
+                String currentEvent = "";
+                StringBuilder currentData = new StringBuilder();
+                boolean hasData = false;
+                String line;
+                while (sseGeneration.get() == gen && (line = reader.readLine()) != null) {
+                    if (line.isEmpty()) {
+                        if (hasData || !currentEvent.isEmpty()) {
+                            dispatchServerEventFrame(gen, origin, currentEvent, currentData.toString());
+                        }
+                        currentEvent = "";
+                        currentData.setLength(0);
+                        hasData = false;
+                        continue;
+                    }
+                    if (line.charAt(0) == ':') {
+                        continue;
+                    }
+                    int colonIdx = line.indexOf(':');
+                    String field = colonIdx >= 0 ? line.substring(0, colonIdx) : line;
+                    String value = colonIdx >= 0 ? line.substring(colonIdx + 1) : "";
+                    if (value.startsWith(" ")) {
+                        value = value.substring(1);
+                    }
+                    if ("event".equals(field)) {
+                        currentEvent = value.trim();
+                    } else if ("data".equals(field)) {
+                        if (hasData && currentData.length() < MAX_SSE_DATA_CHARS) {
+                            currentData.append('\n');
+                        }
+                        hasData = true;
+                        if (currentData.length() < MAX_SSE_DATA_CHARS) {
+                            int remain = MAX_SSE_DATA_CHARS - currentData.length();
+                            currentData.append(value.length() > remain ? value.substring(0, remain) : value);
+                        }
+                    }
+                }
+            }
+            if (sseGeneration.get() == gen) {
+                emitServerEventError(gen, status, origin);
+            }
+        } catch (Exception ex) {
+            if (sseGeneration.get() == gen) {
+                emitServerEventError(gen, status, origin);
+            }
+        } finally {
+            if (conn != null) {
+                synchronized (sseConnLock) {
+                    if (activeSseConn == conn) {
+                        activeSseConn = null;
+                    }
+                }
+                try {
+                    conn.disconnect();
+                } catch (Exception ignored) {
+                }
+            }
+        }
+    }
+
+    private void dispatchServerEventFrame(long gen, String origin, String eventName, String data) {
+        if (sseGeneration.get() != gen) {
+            return;
+        }
+        JSObject payload = new JSObject();
+        payload.put("event", eventName.isEmpty() ? "message" : eventName);
+        payload.put("data", data);
+        payload.put("origin", origin);
+        notifyListeners("serverEvent", payload);
+    }
+
+    private void emitServerEventError(long gen, int status, String origin) {
+        if (sseGeneration.get() != gen) {
+            return;
+        }
+        JSObject payload = new JSObject();
+        payload.put("event", "error");
+        payload.put("status", status);
+        payload.put("origin", origin);
+        notifyListeners("serverEvent", payload);
+    }
+
+    private static void disconnectQuietlyOffMainThread(@Nullable HttpURLConnection conn) {
+        if (conn == null) {
+            return;
+        }
+        Runnable task = () -> {
+            try {
+                conn.disconnect();
+            } catch (Exception ignored) {
+            }
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            Thread t = new Thread(task, "dshx-sse-abort");
+            t.setDaemon(true);
+            t.start();
+        } else {
+            task.run();
+        }
+    }
+
+    /** 通过 UDP4 广播探测同局域网内已开启远程访问的 DSH-X 桌面端，用于 DHCP 改 IP 自动自愈与一键发现。 */
+    @PluginMethod
+    public void discoverLanHosts(PluginCall call) {
+        final String targetHostId = safeTrim(call.getString("hostId", ""));
+        final int timeoutMs = resolveTimeoutMs(
+            call,
+            "timeoutMs",
+            LAN_DISCOVERY_DEFAULT_TIMEOUT_MS,
+            LAN_DISCOVERY_MIN_TIMEOUT_MS,
+            LAN_DISCOVERY_MAX_TIMEOUT_MS
+        );
+
+        try {
+            httpExecutor.execute(() -> {
+                JSArray hosts = new JSArray();
+                DatagramSocket socket = null;
+                try {
+                    String nonce = UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+                    JSONObject probe = new JSONObject();
+                    probe.put("magic", LAN_DISCOVERY_MAGIC);
+                    if (!targetHostId.isEmpty()) {
+                        probe.put("hostId", targetHostId);
+                    }
+                    probe.put("nonce", nonce);
+                    byte[] probeBytes = probe.toString().getBytes(StandardCharsets.UTF_8);
+
+                    socket = new DatagramSocket();
+                    socket.setBroadcast(true);
+
+                    Set<InetAddress> targets = collectBroadcastAddresses();
+                    for (InetAddress target : targets) {
+                        try {
+                            DatagramPacket outPacket = new DatagramPacket(
+                                probeBytes,
+                                probeBytes.length,
+                                target,
+                                LAN_DISCOVERY_PORT
+                            );
+                            socket.send(outPacket);
+                        } catch (IOException ignored) {
+                        }
+                    }
+
+                    long end = SystemClock.elapsedRealtime() + timeoutMs;
+                    Map<String, JSObject> foundByHostId = new LinkedHashMap<>();
+                    byte[] recvBuf = new byte[2048];
+                    while (true) {
+                        long remaining = end - SystemClock.elapsedRealtime();
+                        if (remaining <= 0L) {
+                            break;
+                        }
+                        socket.setSoTimeout((int) Math.min(remaining, LAN_DISCOVERY_MAX_TIMEOUT_MS));
+                        DatagramPacket inPacket = new DatagramPacket(recvBuf, recvBuf.length);
+                        try {
+                            socket.receive(inPacket);
+                        } catch (SocketTimeoutException timeoutEx) {
+                            break;
+                        }
+                        String raw = new String(
+                            inPacket.getData(),
+                            inPacket.getOffset(),
+                            inPacket.getLength(),
+                            StandardCharsets.UTF_8
+                        ).trim();
+                        if (raw.isEmpty()) {
+                            continue;
+                        }
+                        JSONObject reply;
+                        try {
+                            reply = new JSONObject(raw);
+                        } catch (Exception ignored) {
+                            continue;
+                        }
+                        if (!LAN_DISCOVERY_MAGIC.equals(reply.optString("magic", ""))) {
+                            continue;
+                        }
+                        if (!"reply".equals(reply.optString("type", ""))) {
+                            continue;
+                        }
+                        if (!nonce.equals(reply.optString("nonce", ""))) {
+                            continue;
+                        }
+                        String replyHostId = safeTrim(reply.optString("hostId", ""));
+                        if (replyHostId.isEmpty()) {
+                            continue;
+                        }
+                        if (!targetHostId.isEmpty() && !targetHostId.equals(replyHostId)) {
+                            continue;
+                        }
+                        String lanUrl = safeTrim(reply.optString("lanUrl", ""));
+                        String lowerLanUrl = lanUrl.toLowerCase(Locale.ROOT);
+                        if (!lowerLanUrl.startsWith("http://") && !lowerLanUrl.startsWith("https://")) {
+                            continue;
+                        }
+                        if (foundByHostId.containsKey(replyHostId)) {
+                            continue;
+                        }
+                        JSObject entry = new JSObject();
+                        entry.put("hostId", replyHostId);
+                        entry.put("hostName", safeTrim(reply.optString("hostName", "")));
+                        entry.put("lanUrl", lanUrl);
+                        entry.put("port", reply.optInt("port", 0));
+                        entry.put("version", safeTrim(reply.optString("version", "")));
+                        foundByHostId.put(replyHostId, entry);
+                        if (!targetHostId.isEmpty()) {
+                            break;
+                        }
+                    }
+
+                    for (JSObject item : foundByHostId.values()) {
+                        hosts.put(item);
+                    }
+                } catch (Exception ignored) {
+                } finally {
+                    if (socket != null) {
+                        try {
+                            socket.close();
+                        } catch (Exception ignored) {
+                        }
+                    }
+                }
+                JSObject ret = new JSObject();
+                ret.put("hosts", hosts);
+                call.resolve(ret);
+            });
+        } catch (Exception ex) {
+            JSObject ret = new JSObject();
+            ret.put("hosts", new JSArray());
+            call.resolve(ret);
+        }
+    }
+
+    private static Set<InetAddress> collectBroadcastAddresses() {
+        Set<InetAddress> targets = new LinkedHashSet<>();
+        try {
+            targets.add(InetAddress.getByName("255.255.255.255"));
+        } catch (Exception ignored) {
+        }
+        try {
+            Enumeration<NetworkInterface> ifaces = NetworkInterface.getNetworkInterfaces();
+            while (ifaces != null && ifaces.hasMoreElements()) {
+                NetworkInterface iface = ifaces.nextElement();
+                if (iface == null || !iface.isUp() || iface.isLoopback()) {
+                    continue;
+                }
+                for (InterfaceAddress ifaceAddr : iface.getInterfaceAddresses()) {
+                    if (ifaceAddr == null) {
+                        continue;
+                    }
+                    InetAddress addr = ifaceAddr.getAddress();
+                    InetAddress broadcast = ifaceAddr.getBroadcast();
+                    if (addr instanceof Inet4Address && broadcast != null) {
+                        targets.add(broadcast);
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return targets;
+    }
+
+    private static int resolveTimeoutMs(PluginCall call, String key, int fallback, int minMs, int maxMs) {
+        int val = fallback;
+        Integer intVal = call.getInt(key);
+        if (intVal != null) {
+            val = intVal;
+        } else {
+            Double dblVal = call.getDouble(key);
+            if (dblVal != null && Double.isFinite(dblVal)) {
+                val = (int) Math.round(dblVal);
+            }
+        }
+        if (val < minMs) {
+            return minMs;
+        }
+        if (val > maxMs) {
+            return maxMs;
+        }
+        return val;
+    }
+
+    private static boolean containsCrLf(String value) {
+        return value.indexOf('\r') >= 0 || value.indexOf('\n') >= 0;
+    }
+
+    private static String stripTrailingSlashes(String value) {
+        int end = value.length();
+        while (end > 0 && value.charAt(end - 1) == '/') {
+            end--;
+        }
+        return value.substring(0, end);
+    }
+
+    private static String readBoundedUtf8(InputStream in, int maxBytes) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[8 * 1024];
+        int total = 0;
+        int read;
+        while ((read = in.read(buf)) != -1) {
+            total += read;
+            if (total > maxBytes) {
+                throw new IOException("HTTP response exceeds size limit");
+            }
+            out.write(buf, 0, read);
+        }
+        return out.toString(StandardCharsets.UTF_8.name());
+    }
+
+    private static JSObject extractLowercaseHeaders(HttpURLConnection conn) {
+        JSObject headers = new JSObject();
+        Map<String, List<String>> raw = conn.getHeaderFields();
+        if (raw == null) {
+            return headers;
+        }
+        for (Map.Entry<String, List<String>> entry : raw.entrySet()) {
+            String key = entry.getKey();
+            List<String> values = entry.getValue();
+            if (key == null || key.isEmpty() || values == null || values.isEmpty()) {
+                continue;
+            }
+            StringBuilder joined = new StringBuilder();
+            for (int i = 0; i < values.size(); i++) {
+                String item = values.get(i);
+                if (item == null) {
+                    continue;
+                }
+                if (joined.length() > 0) {
+                    joined.append(", ");
+                }
+                joined.append(item);
+            }
+            headers.put(key.toLowerCase(Locale.ROOT), joined.toString());
+        }
+        return headers;
     }
 
     /** 提前在后台为目标主机预热 WebView HttpOnly 会话 Cookie，降低打开实例时的首屏等待。 */

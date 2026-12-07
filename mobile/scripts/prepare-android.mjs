@@ -109,6 +109,7 @@ export function patchManifest(rawXml) {
       '        <activity',
       '            android:name=".DshWebViewActivity"',
       '            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode|navigation|density"',
+      '            android:windowSoftInputMode="adjustResize"',
       '            android:theme="@style/AppTheme.NoActionBar"',
       '            android:exported="false" />',
       '',
@@ -118,6 +119,24 @@ export function patchManifest(rawXml) {
     xml = xml.replace(
       /(<activity\b[^>]*android:name="\.DshWebViewActivity"[^>]*android:theme=")@style\/Theme\.AppCompat\.Light\.NoActionBar(")/,
       '$1@style/AppTheme.NoActionBar$2',
+    )
+    xml = xml.replace(
+      /<activity\b[^>]*android:name=["']\.DshWebViewActivity["'][^>]*>/,
+      (tag) => {
+        if (/android:windowSoftInputMode\s*=/.test(tag)) {
+          return tag.replace(
+            /android:windowSoftInputMode\s*=\s*["'][^"']*["']/,
+            'android:windowSoftInputMode="adjustResize"',
+          )
+        }
+        if (/(\r?\n)([ \t]*)(android:theme=)/.test(tag)) {
+          return tag.replace(
+            /(\r?\n)([ \t]*)(android:theme=)/,
+            '$1$2android:windowSoftInputMode="adjustResize"$1$2$3',
+          )
+        }
+        return tag.replace(/(\s*)(\/?>)$/, ' android:windowSoftInputMode="adjustResize"$1$2')
+      },
     )
   }
 

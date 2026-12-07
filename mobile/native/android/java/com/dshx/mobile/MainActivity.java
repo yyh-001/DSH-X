@@ -1,5 +1,6 @@
 package com.dshx.mobile;
 
+import android.content.ComponentCallbacks2;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.res.Configuration;
@@ -118,6 +119,22 @@ public class MainActivity extends BridgeActivity {
         webIntent.putExtra(DshWebViewActivity.EXTRA_FROM_NOTIFICATION, true);
         webIntent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         startActivity(webIntent);
+    }
+
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
+            || level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW
+            || level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) {
+            DshWebViewActivity.clearRetainedWebView();
+        }
+    }
+
+    @Override
+    public void onLowMemory() {
+        super.onLowMemory();
+        DshWebViewActivity.clearRetainedWebView();
     }
 
     private static String safeTrim(String value) {

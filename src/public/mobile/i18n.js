@@ -377,6 +377,12 @@ export const I18N = {
     updateAddressMixedConfirmTitle: '切换到局域网地址？',
     updateAddressMixedConfirmBody: '当前为 HTTPS 页面，无法后台校验 HTTP 地址「{url}」。是否保存并直接打开？',
     updateAddressSuccess: '主机地址已更新',
+    backAgainToExit: '再按一次返回桌面',
+    discoverLan: '局域网发现',
+    discoveringLan: '扫描中…',
+    lanDiscoveredToast: '已发现局域网地址并自动切换',
+    lanDiscoverNotFound: '未在当前局域网发现该主机',
+    scrollToBottom: '回到底部',
   },
   en: {
     connecting: 'Connecting',
@@ -754,6 +760,12 @@ export const I18N = {
     updateAddressMixedConfirmTitle: 'Switch to LAN address?',
     updateAddressMixedConfirmBody: 'HTTPS pages cannot background-verify HTTP URL "{url}". Save and open it directly?',
     updateAddressSuccess: 'Host address updated',
+    backAgainToExit: 'Press back again to minimize',
+    discoverLan: 'Scan LAN',
+    discoveringLan: 'Scanning…',
+    lanDiscoveredToast: 'Found host on LAN and reconnected',
+    lanDiscoverNotFound: 'Host not found on local network',
+    scrollToBottom: 'Scroll to bottom',
   },
 }
 

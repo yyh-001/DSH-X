@@ -2,6 +2,8 @@ package com.dshx.mobile;
 
 import android.Manifest;
 import android.annotation.SuppressLint;
+import android.app.DownloadManager;
+import android.content.ComponentCallbacks2;
 import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
@@ -24,8 +26,10 @@ import android.net.Network;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -34,6 +38,7 @@ import android.view.ViewGroup;
 import android.view.ViewParent;
 import android.view.Window;
 import android.webkit.CookieManager;
+import android.webkit.URLUtil;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
@@ -48,6 +53,7 @@ import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
@@ -55,6 +61,9 @@ import androidx.annotation.Nullable;
 import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.ContextCompat;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
@@ -301,8 +310,38 @@ public class DshWebViewActivity extends AppCompatActivity {
     private static final long WARM_SESSION_TTL_MS = 10L * 60L * 1000L;
     private static final long WARM_SESSION_REFRESH_MS = 5L * 60L * 1000L;
     private static final int MAX_WARM_SESSIONS = 32;
+    private static final long RETAINED_INSTANCE_TTL_MS = 3L * 60L * 1000L;
     private static final ConcurrentHashMap<String, Long> WARM_SESSIONS = new ConcurrentHashMap<>();
+    private static final AtomicInteger RETAINED_CLEAR_GEN = new AtomicInteger(0);
     private static WebView WARM_WEBVIEW;
+    private static int WARM_WEBVIEW_GEN = 0;
+
+    private static final class RetainedInstance {
+        final WebView webView;
+        final String origin;
+        final String instanceKey;
+        final String tokenHash;
+        final long savedAtMs;
+        final int clearGen;
+
+        RetainedInstance(
+            WebView webView,
+            String origin,
+            String instanceKey,
+            String tokenHash,
+            long savedAtMs,
+            int clearGen
+        ) {
+            this.webView = webView;
+            this.origin = origin;
+            this.instanceKey = instanceKey;
+            this.tokenHash = tokenHash;
+            this.savedAtMs = savedAtMs;
+            this.clearGen = clearGen;
+        }
+    }
+
+    private static RetainedInstance RETAINED_INSTANCE;
 
     private static final class SwitcherInstanceItem {
         final String key;
@@ -437,6 +476,8 @@ public class DshWebViewActivity extends AppCompatActivity {
     private boolean loadingOverlayDismissed = false;
     private boolean awaitingBootstrapNav = false;
     private boolean currentLoadUsedWarmCache = false;
+    private boolean isPageLoadFailed = false;
+    private boolean restoredFromRetained = false;
     private int transientRetryCount = 0;
     private Runnable pendingTransientRetry;
 
@@ -490,8 +531,13 @@ public class DshWebViewActivity extends AppCompatActivity {
 
         root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setFitsSystemWindows(true);
         root.setBackgroundColor(colorBg());
+        ViewCompat.setOnApplyWindowInsetsListener(root, (v, windowInsets) -> {
+            Insets sys = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars());
+            Insets ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime());
+            v.setPadding(sys.left, sys.top, sys.right, Math.max(sys.bottom, ime.bottom));
+            return WindowInsetsCompat.CONSUMED;
+        });
 
         LinearLayout consoleBar = buildConsoleBar();
         root.addView(consoleBar, new LinearLayout.LayoutParams(
@@ -509,6 +555,10 @@ public class DshWebViewActivity extends AppCompatActivity {
         ));
 
         loadingOverlay = buildLoadingOverlay();
+        if (restoredFromRetained) {
+            loadingOverlay.setVisibility(View.GONE);
+            loadingOverlayDismissed = true;
+        }
         contentWrap.addView(loadingOverlay, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT
@@ -518,6 +568,9 @@ public class DshWebViewActivity extends AppCompatActivity {
         progressBar.setMax(100);
         progressBar.setProgressTintList(ColorStateList.valueOf(colorAccent()));
         progressBar.setProgressBackgroundTintList(ColorStateList.valueOf(Color.TRANSPARENT));
+        if (restoredFromRetained) {
+            progressBar.setVisibility(View.GONE);
+        }
         FrameLayout.LayoutParams progressParams = new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             dp(2)
@@ -539,6 +592,7 @@ public class DshWebViewActivity extends AppCompatActivity {
         ));
 
         setContentView(root);
+        ViewCompat.requestApplyInsets(root);
         configureWebView();
         registerNetworkCallbackSafe();
 
@@ -555,6 +609,15 @@ public class DshWebViewActivity extends AppCompatActivity {
 
         if (targetOrigin.isEmpty() || instanceKey.isEmpty() || bearerToken.isEmpty()) {
             showError("Missing host origin, instance key, or device token.");
+            return;
+        }
+        if (restoredFromRetained) {
+            isPageLoadFailed = false;
+            awaitingBootstrapNav = false;
+            hideLoadingOverlay(true);
+            progressBar.setVisibility(View.GONE);
+            updateHeaderTitle();
+            setHeaderStatus(STATUS_READY);
             return;
         }
         bootstrapAndOpen();
@@ -1113,10 +1176,11 @@ public class DshWebViewActivity extends AppCompatActivity {
     }
 
     /**
-     * 返回控制台：从通知冷启动直达实例时栈底没有 MainActivity（isTaskRoot 为真），
-     * 直接 finish 会退出到桌面，因此主动拉起 MainActivity 并透传当前主机上下文。
+     * 返回控制台：正常加载完成的实例会热保留在单槽 RETAINED_INSTANCE 中（切回 ApplicationContext 且清空 Activity 回调），
+     * 3 分钟内再次打开同一实例可 0ms 瞬时恢复；从通知冷启动直达实例时（isTaskRoot 为真）主动拉起 MainActivity。
      */
     private void returnToConsole() {
+        retainActiveWebView();
         if (isTaskRoot()) {
             Intent consoleIntent = new Intent(this, MainActivity.class);
             consoleIntent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
@@ -1251,14 +1315,25 @@ public class DshWebViewActivity extends AppCompatActivity {
             return;
         }
         Runnable task = () -> {
+            if (RETAINED_INSTANCE != null) {
+                if (!isRetainedExpired(RETAINED_INSTANCE)
+                    && RETAINED_INSTANCE.clearGen == RETAINED_CLEAR_GEN.get()) {
+                    return;
+                }
+                RetainedInstance stale = RETAINED_INSTANCE;
+                RETAINED_INSTANCE = null;
+                destroyWebViewSafely(stale.webView);
+            }
             if (WARM_WEBVIEW != null) {
                 return;
             }
             try {
+                int gen = RETAINED_CLEAR_GEN.get();
                 MutableContextWrapper wrapper = new MutableContextWrapper(appContext);
                 WebView wv = new WebView(wrapper);
                 applyBaseWebSettings(wv);
                 WARM_WEBVIEW = wv;
+                WARM_WEBVIEW_GEN = gen;
             } catch (Throwable ignored) {
                 // 系统 WebView 更新中或环境受限时静默忽略，打开页面时按常规路径创建即可。
             }
@@ -1270,7 +1345,167 @@ public class DshWebViewActivity extends AppCompatActivity {
         }
     }
 
+    /**
+     * 释放进程内静态保留的 RETAINED_INSTANCE 与 WARM_WEBVIEW，并将 MutableContextWrapper 重置回 ApplicationContext。
+     * 可从任意线程调用（自动切主线程执行 destroy），用于主机切换、凭证吊销或系统内存紧张时清理缓存。
+     */
+    public static void clearRetainedWebView() {
+        final int targetGen = RETAINED_CLEAR_GEN.incrementAndGet();
+        Runnable task = () -> {
+            RetainedInstance retained = RETAINED_INSTANCE;
+            if (retained != null && retained.clearGen < targetGen) {
+                RETAINED_INSTANCE = null;
+                destroyWebViewSafely(retained.webView);
+            }
+            WebView warm = WARM_WEBVIEW;
+            if (warm != null && WARM_WEBVIEW_GEN < targetGen) {
+                WARM_WEBVIEW = null;
+                if (retained == null || warm != retained.webView) {
+                    destroyWebViewSafely(warm);
+                }
+            }
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            task.run();
+        } else {
+            new Handler(Looper.getMainLooper()).post(task);
+        }
+    }
+
+    private static boolean isRetainedExpired(@Nullable RetainedInstance retained) {
+        if (retained == null || retained.webView == null) {
+            return true;
+        }
+        long age = SystemClock.elapsedRealtime() - retained.savedAtMs;
+        return age < 0L || age > RETAINED_INSTANCE_TTL_MS;
+    }
+
+    private static void destroyWebViewSafely(@Nullable WebView target) {
+        if (target == null) {
+            return;
+        }
+        try {
+            ViewParent parent = target.getParent();
+            if (parent instanceof ViewGroup) {
+                ((ViewGroup) parent).removeView(target);
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            Context ctx = target.getContext();
+            if (ctx instanceof MutableContextWrapper) {
+                Context appCtx = ctx.getApplicationContext();
+                if (appCtx != null) {
+                    ((MutableContextWrapper) ctx).setBaseContext(appCtx);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            target.stopLoading();
+            target.setWebChromeClient(null);
+            target.setWebViewClient(new WebViewClient());
+            target.setDownloadListener(null);
+            target.destroy();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private boolean canRetainActiveWebView() {
+        return webView != null
+            && webView.getContext() instanceof MutableContextWrapper
+            && !isPageLoadFailed
+            && !awaitingBootstrapNav
+            && (errorOverlay == null || errorOverlay.getVisibility() != View.VISIBLE)
+            && (loadingOverlay == null || loadingOverlay.getVisibility() != View.VISIBLE)
+            && !targetOrigin.isEmpty()
+            && !instanceKey.isEmpty()
+            && !bearerToken.isEmpty()
+            && !sha256Hex(bearerToken).isEmpty();
+    }
+
+    private void retainActiveWebView() {
+        if (!canRetainActiveWebView()) {
+            return;
+        }
+        String normOrigin = normalizeOrigin(targetOrigin);
+        String tokenHash = sha256Hex(bearerToken);
+        Context appCtx = getApplicationContext();
+        if (normOrigin.isEmpty() || tokenHash.isEmpty() || appCtx == null) {
+            return;
+        }
+        WebView candidate = webView;
+        cancelPendingTransientRetry();
+        if (pendingFileCallback != null) {
+            pendingFileCallback.onReceiveValue(null);
+            pendingFileCallback = null;
+        }
+
+        ViewParent parent = candidate.getParent();
+        if (parent instanceof ViewGroup) {
+            ((ViewGroup) parent).removeView(candidate);
+        }
+
+        candidate.setWebChromeClient(null);
+        candidate.setWebViewClient(new WebViewClient());
+        candidate.setDownloadListener(null);
+        candidate.onPause();
+        ((MutableContextWrapper) candidate.getContext()).setBaseContext(appCtx);
+
+        RetainedInstance previous = RETAINED_INSTANCE;
+        RETAINED_INSTANCE = new RetainedInstance(
+            candidate,
+            normOrigin,
+            instanceKey,
+            tokenHash,
+            SystemClock.elapsedRealtime(),
+            RETAINED_CLEAR_GEN.get()
+        );
+        if (previous != null && previous.webView != candidate) {
+            destroyWebViewSafely(previous.webView);
+        }
+        webView = null;
+    }
+
     private WebView acquireWebView() {
+        return acquireRetainedOrWarmWebView(targetOrigin, instanceKey, bearerToken);
+    }
+
+    private WebView acquireRetainedOrWarmWebView(String origin, String key, String token) {
+        restoredFromRetained = false;
+        String normOrigin = normalizeOrigin(origin);
+        String cleanKey = safeTrim(key);
+        String tokenHash = sha256Hex(token);
+
+        RetainedInstance retained = RETAINED_INSTANCE;
+        RETAINED_INSTANCE = null;
+        if (retained != null) {
+            boolean matches = !isRetainedExpired(retained)
+                && retained.clearGen == RETAINED_CLEAR_GEN.get()
+                && !normOrigin.isEmpty()
+                && !cleanKey.isEmpty()
+                && !tokenHash.isEmpty()
+                && normOrigin.equals(retained.origin)
+                && cleanKey.equals(retained.instanceKey)
+                && tokenHash.equals(retained.tokenHash)
+                && retained.webView != null;
+            if (matches) {
+                WebView wv = retained.webView;
+                Context ctx = wv.getContext();
+                if (ctx instanceof MutableContextWrapper) {
+                    ((MutableContextWrapper) ctx).setBaseContext(this);
+                }
+                ViewParent parent = wv.getParent();
+                if (parent instanceof ViewGroup) {
+                    ((ViewGroup) parent).removeView(wv);
+                }
+                wv.onResume();
+                restoredFromRetained = true;
+                return wv;
+            }
+            destroyWebViewSafely(retained.webView);
+        }
+
         WebView wv = WARM_WEBVIEW;
         WARM_WEBVIEW = null;
         if (wv != null) {
@@ -1284,7 +1519,7 @@ public class DshWebViewActivity extends AppCompatActivity {
             }
             return wv;
         }
-        return new WebView(this);
+        return new WebView(new MutableContextWrapper(this));
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -1422,7 +1657,11 @@ public class DshWebViewActivity extends AppCompatActivity {
                         if (currentLoadUsedWarmCache) {
                             currentLoadUsedWarmCache = false;
                             startBootstrapAndOpen();
+                        } else {
+                            isPageLoadFailed = true;
                         }
+                    } else if (statusCode >= 400) {
+                        isPageLoadFailed = true;
                     }
                 }
             }
@@ -1444,6 +1683,66 @@ public class DshWebViewActivity extends AppCompatActivity {
                 }
             }
         });
+
+        webView.setDownloadListener((url, userAgent, contentDisposition, mimetype, contentLength) -> {
+            String cleanUrl = safeTrim(url);
+            if (cleanUrl.isEmpty()) {
+                return;
+            }
+            Uri uri;
+            try {
+                uri = Uri.parse(cleanUrl);
+            } catch (Exception ignored) {
+                return;
+            }
+            String scheme = uri.getScheme() != null ? uri.getScheme().toLowerCase(Locale.ROOT) : "";
+            if (!"http".equals(scheme) && !"https".equals(scheme)) {
+                openExternal(uri);
+                return;
+            }
+            try {
+                DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
+                if (dm == null) {
+                    openExternal(uri);
+                    return;
+                }
+                DownloadManager.Request req = new DownloadManager.Request(uri);
+                String cookie = CookieManager.getInstance().getCookie(cleanUrl);
+                if (cookie != null && !cookie.isEmpty()) {
+                    req.addRequestHeader("Cookie", cookie);
+                }
+                if (userAgent != null && !userAgent.isEmpty()) {
+                    req.addRequestHeader("User-Agent", userAgent);
+                }
+                String filename = sanitizeDownloadFilename(
+                    URLUtil.guessFileName(cleanUrl, contentDisposition, mimetype)
+                );
+                if (mimetype != null && !mimetype.trim().isEmpty()) {
+                    req.setMimeType(mimetype.trim());
+                }
+                req.setTitle(filename);
+                req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+                req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, filename);
+                dm.enqueue(req);
+                Context toastCtx = getApplicationContext() != null ? getApplicationContext() : DshWebViewActivity.this;
+                Toast.makeText(toastCtx, "开始下载 " + filename, Toast.LENGTH_SHORT).show();
+            } catch (Exception ex) {
+                openExternal(uri);
+            }
+        });
+    }
+
+    private static String sanitizeDownloadFilename(@Nullable String raw) {
+        String name = safeTrim(raw);
+        if (name.isEmpty()) {
+            return "download";
+        }
+        name = name.replace('/', '_').replace('\\', '_');
+        while (name.contains("..")) {
+            name = name.replace("..", "_");
+        }
+        name = name.replaceAll("[\\r\\n\\t\\0]", "").trim();
+        return name.isEmpty() ? "download" : name;
     }
 
     private static boolean isTransientWebError(int errorCode) {
@@ -1798,6 +2097,7 @@ public class DshWebViewActivity extends AppCompatActivity {
     }
 
     private void startBootstrapAndOpen() {
+        isPageLoadFailed = false;
         errorOverlay.setVisibility(View.GONE);
         awaitingBootstrapNav = true;
         setHeaderStatus(STATUS_LOADING);
@@ -2084,6 +2384,7 @@ public class DshWebViewActivity extends AppCompatActivity {
     }
 
     private void showError(String message) {
+        isPageLoadFailed = true;
         awaitingBootstrapNav = false;
         setHeaderStatus(STATUS_ERROR);
         hideLoadingOverlay(true);
@@ -2092,7 +2393,10 @@ public class DshWebViewActivity extends AppCompatActivity {
         errorOverlay.setVisibility(View.VISIBLE);
     }
 
-    private void openExternal(Uri uri) {
+    private void openExternal(@Nullable Uri uri) {
+        if (uri == null) {
+            return;
+        }
         try {
             startActivity(new Intent(Intent.ACTION_VIEW, uri));
         } catch (Exception ignored) {
@@ -2242,6 +2546,22 @@ public class DshWebViewActivity extends AppCompatActivity {
     }
 
     @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
+            || level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW
+            || level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) {
+            DshWebViewActivity.clearRetainedWebView();
+        }
+    }
+
+    @Override
+    public void onLowMemory() {
+        super.onLowMemory();
+        DshWebViewActivity.clearRetainedWebView();
+    }
+
+    @Override
     protected void onDestroy() {
         dismissInstanceSwitcherDialog();
         unregisterNetworkCallbackSafe();
@@ -2266,6 +2586,7 @@ public class DshWebViewActivity extends AppCompatActivity {
             webView.stopLoading();
             webView.setWebChromeClient(null);
             webView.setWebViewClient(new WebViewClient());
+            webView.setDownloadListener(null);
             webView.destroy();
             webView = null;
         }

@@ -911,3 +911,19 @@ export function filterLogLines(lines = [], query = '') {
   if (!q) return arr
   return arr.filter((line) => String(line ?? '').toLowerCase().includes(q))
 }
+
+const LOG_LINE_ERROR_RE =
+  /(?:error|exception|fatal|econnrefused|econnreset|eaddrinuse|\b(?:err|fail|failed|failing|failure|panic|crash|crashed|traceback|unhandled)\b|失败|异常|报错|错误|崩溃)/i
+const LOG_LINE_WARN_RE =
+  /(?:timeout|timed\s*out|\b(?:warn|warning|warnings|retry|retrying|retries|deprecated)\b|警告|超时|重试)/i
+const LOG_LINE_SUCCESS_RE =
+  /(?:\b(?:ready|started|listening|succeeded|success|connected|healthy)\b|成功|已就绪|已启动|启动完成)/i
+
+export function classifyLogLine(line) {
+  const text = String(line ?? '').trim()
+  if (!text) return 'info'
+  if (LOG_LINE_ERROR_RE.test(text)) return 'error'
+  if (LOG_LINE_WARN_RE.test(text)) return 'warn'
+  if (LOG_LINE_SUCCESS_RE.test(text)) return 'success'
+  return 'info'
+}
