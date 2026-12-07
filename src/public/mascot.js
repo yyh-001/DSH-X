@@ -11,8 +11,8 @@
   const DEFAULT_STYLE = 'classic';
   const VIEWBOX = 1254;
   const CLASSIC_FILES = Object.freeze([
-    'head-v8.png', 'tuft-v8.png', 'bow-v8.png', 'ear-v8.png',
-    'head-v9.png', 'tuft-v9.png', 'bow-v9.png', 'ear-v9.png',
+    'head-v8.svg', 'tuft-v8.svg', 'bow-v8.svg', 'ear-v8.svg',
+    'head-v9.svg', 'tuft-v9.svg', 'bow-v9.svg', 'ear-v9.svg',
   ]);
 
   const STYLES = {
@@ -42,7 +42,7 @@
     whale: {
       id: 'whale',
       kind: 'portrait',
-      file: 'style-whale.png',
+      file: 'style-whale.svg',
       imageBox: { x: -330, y: -155, width: 1580, height: 1580 },
       headPivot: { x: 405, y: 1390 },
       leftEye: { x: 236, y: 910, rx: 48, ry: 84, rot: 14 },
@@ -60,7 +60,7 @@
     'sakura-cat': {
       id: 'sakura-cat',
       kind: 'portrait',
-      file: 'style-sakura-cat.png',
+      file: 'style-sakura-cat.svg',
       imageBox: { x: -230, y: -20, width: 1480, height: 1480 },
       headPivot: { x: 430, y: 1395 },
       leftEye: { x: 256, y: 908, rx: 48, ry: 84, rot: 13 },
@@ -78,7 +78,7 @@
     kitsune: {
       id: 'kitsune',
       kind: 'portrait',
-      file: 'style-kitsune.png',
+      file: 'style-kitsune.svg',
       imageBox: { x: -205, y: -30, width: 1465, height: 1465 },
       headPivot: { x: 395, y: 1385 },
       leftEye: { x: 224, y: 916, rx: 48, ry: 84, rot: 13 },
@@ -96,7 +96,7 @@
     'cyber-fish': {
       id: 'cyber-fish',
       kind: 'portrait',
-      file: 'style-cyber-fish.png',
+      file: 'style-cyber-fish.svg',
       imageBox: { x: -215, y: 18, width: 1430, height: 1430 },
       headPivot: { x: 465, y: 1403 },
       leftEye: { x: 254, y: 926, rx: 48, ry: 84, rot: 13 },
@@ -179,18 +179,18 @@
     if (style.kind === 'layered') {
       return `
         <div class="mascot-layer" data-part="ear" style="transform-origin:${pct(990)} ${pct(920)}">
-          <img class="mascot-art mascot-light-layer" src="${assetRoot}ear-v8.png" style="${boxStyle(871, 843, 413, 368)}" alt="" draggable="false"/>
-          <img class="mascot-art mascot-dark-layer" src="${assetRoot}ear-v9.png" style="${boxStyle(871, 843, 413, 368)}" alt="" draggable="false"/>
+          <img class="mascot-art mascot-light-layer" src="${assetRoot}ear-v8.svg" style="${boxStyle(871, 843, 413, 368)}" alt="" draggable="false"/>
+          <img class="mascot-art mascot-dark-layer" src="${assetRoot}ear-v9.svg" style="${boxStyle(871, 843, 413, 368)}" alt="" draggable="false"/>
         </div>
-        <img class="mascot-art mascot-light-layer" src="${assetRoot}head-v8.png" style="${boxStyle(-325, 198, 1398.6, 1225.8)}" alt="" draggable="false"/>
-        <img class="mascot-art mascot-dark-layer" src="${assetRoot}head-v9.png" style="${boxStyle(-325, 198, 1398.6, 1225.8)}" alt="" draggable="false"/>
+        <img class="mascot-art mascot-light-layer" src="${assetRoot}head-v8.svg" style="${boxStyle(-325, 198, 1398.6, 1225.8)}" alt="" draggable="false"/>
+        <img class="mascot-art mascot-dark-layer" src="${assetRoot}head-v9.svg" style="${boxStyle(-325, 198, 1398.6, 1225.8)}" alt="" draggable="false"/>
         <div class="mascot-layer" data-part="tuft" style="transform-origin:${pct(505)} ${pct(350)}">
-          <img class="mascot-art mascot-light-layer" src="${assetRoot}tuft-v8.png" style="${boxStyle(250, 70, 410, 293.894)}" alt="" draggable="false"/>
-          <img class="mascot-art mascot-dark-layer" src="${assetRoot}tuft-v9.png" style="${boxStyle(250, 70, 410, 293.894)}" alt="" draggable="false"/>
+          <img class="mascot-art mascot-light-layer" src="${assetRoot}tuft-v8.svg" style="${boxStyle(250, 70, 410, 293.894)}" alt="" draggable="false"/>
+          <img class="mascot-art mascot-dark-layer" src="${assetRoot}tuft-v9.svg" style="${boxStyle(250, 70, 410, 293.894)}" alt="" draggable="false"/>
         </div>
         <div class="mascot-layer" data-part="bow" style="transform-origin:${pct(1018)} ${pct(920)}">
-          <img class="mascot-art mascot-light-layer" src="${assetRoot}bow-v8.png" style="${boxStyle(896, 827, 230, 175)}" alt="" draggable="false"/>
-          <img class="mascot-art mascot-dark-layer" src="${assetRoot}bow-v9.png" style="${boxStyle(896, 827, 230, 175)}" alt="" draggable="false"/>
+          <img class="mascot-art mascot-light-layer" src="${assetRoot}bow-v8.svg" style="${boxStyle(896, 827, 230, 175)}" alt="" draggable="false"/>
+          <img class="mascot-art mascot-dark-layer" src="${assetRoot}bow-v9.svg" style="${boxStyle(896, 827, 230, 175)}" alt="" draggable="false"/>
         </div>`;
     }
     const box = style.imageBox;
@@ -276,18 +276,18 @@
     if (style.kind === 'layered') {
       return `
         <g>
-          <image class="mascot-light-layer" href="${assetRoot}ear-v8.png" x="871" y="843" width="413" height="368"/>
-          <image class="mascot-dark-layer" href="${assetRoot}ear-v9.png" x="871" y="843" width="413" height="368"/>
+          <image class="mascot-light-layer" href="${assetRoot}ear-v8.svg" x="871" y="843" width="413" height="368"/>
+          <image class="mascot-dark-layer" href="${assetRoot}ear-v9.svg" x="871" y="843" width="413" height="368"/>
         </g>
-        <image class="mascot-light-layer" href="${assetRoot}head-v8.png" x="-325" y="198" width="1398.6" height="1225.8"/>
-        <image class="mascot-dark-layer" href="${assetRoot}head-v9.png" x="-325" y="198" width="1398.6" height="1225.8"/>
+        <image class="mascot-light-layer" href="${assetRoot}head-v8.svg" x="-325" y="198" width="1398.6" height="1225.8"/>
+        <image class="mascot-dark-layer" href="${assetRoot}head-v9.svg" x="-325" y="198" width="1398.6" height="1225.8"/>
         <g>
-          <image class="mascot-light-layer" href="${assetRoot}tuft-v8.png" x="250" y="70" width="410" height="293.894"/>
-          <image class="mascot-dark-layer" href="${assetRoot}tuft-v9.png" x="250" y="70" width="410" height="293.894"/>
+          <image class="mascot-light-layer" href="${assetRoot}tuft-v8.svg" x="250" y="70" width="410" height="293.894"/>
+          <image class="mascot-dark-layer" href="${assetRoot}tuft-v9.svg" x="250" y="70" width="410" height="293.894"/>
         </g>
         <g>
-          <image class="mascot-light-layer" href="${assetRoot}bow-v8.png" x="896" y="827" width="230" height="175"/>
-          <image class="mascot-dark-layer" href="${assetRoot}bow-v9.png" x="896" y="827" width="230" height="175"/>
+          <image class="mascot-light-layer" href="${assetRoot}bow-v8.svg" x="896" y="827" width="230" height="175"/>
+          <image class="mascot-dark-layer" href="${assetRoot}bow-v9.svg" x="896" y="827" width="230" height="175"/>
         </g>`;
     }
     const box = style.imageBox;

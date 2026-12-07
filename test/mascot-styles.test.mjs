@@ -14,7 +14,6 @@ const packCommon = readFileSync(join(ROOT, 'scripts/pack-common.mjs'), 'utf8')
 
 const EXPECTED_STYLES = ['classic', 'whale', 'sakura-cat', 'kitsune', 'cyber-fish']
 const EXPECTED_MOODS = ['curious', 'idle', 'thinking', 'playful', 'happy', 'drowsy', 'sleeping', 'waking', 'surprised']
-const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
 
 function kebabDataKey(prop) {
   return `data-${prop.replace(/[A-Z]/g, (ch) => `-${ch.toLowerCase()}`)}`
@@ -247,7 +246,7 @@ function createMockDom({
     for (const styleId of EXPECTED_STYLES) {
       const card = makeNode('label', { class: 'mascot-card', 'data-mascot-option': styleId })
       const thumb = makeNode('span', { class: 'mascot-thumb' })
-      thumb.innerHTML = `<img class="mascot-thumb-img" src="/mascot/${styleId === 'classic' ? 'head-v8.png' : `style-${styleId}.png`}"/>`
+      thumb.innerHTML = `<img class="mascot-thumb-img" src="/mascot/${styleId === 'classic' ? 'head-v8.svg' : `style-${styleId}.svg`}"/>`
       card.append(thumb)
       grid.append(card)
     }
@@ -433,7 +432,7 @@ function createMockDom({
   }
 }
 
-test('5 套看板娘样式清单、settings 契约与磁盘 PNG 素材校验', () => {
+test('5 套看板娘样式清单、settings 契约与磁盘 SVG 素材校验', () => {
   assert.deepEqual([...MASCOT_STYLES], EXPECTED_STYLES, 'MASCOT_STYLES 应严格包含 5 套样式')
 
   const h = createMockDom({ reduced: true })
@@ -455,8 +454,10 @@ test('5 套看板娘样式清单、settings 契约与磁盘 PNG 素材校验', (
       const stat = statSync(fullPath)
       assert.ok(stat.size > 1024, `素材文件体积异常过小: ${file} (${stat.size}B)`)
       assert.ok(stat.size < 2 * 1024 * 1024, `素材文件体积过大（应合理优化）: ${file} (${stat.size}B)`)
-      const head = readFileSync(fullPath).subarray(0, 8)
-      assert.equal(head.equals(PNG_MAGIC), true, `素材文件不是有效 PNG: ${file}`)
+      const svgText = readFileSync(fullPath, 'utf8')
+      assert.match(svgText, /^\s*<svg\b[^>]*xmlns="http:\/\/www\.w3\.org\/2000\/svg"/, `素材文件不是有效 SVG: ${file}`)
+      assert.match(svgText, /\bviewBox="/, `SVG 素材缺少 viewBox: ${file}`)
+      assert.equal(/data:image\//i.test(svgText), false, `SVG 素材不得内嵌栅格 base64: ${file}`)
     }
   }
 })
@@ -694,8 +695,8 @@ test('优雅按样式降级：Krea 样式丢图回退 classic；仅 classic 自�
   assert.equal(h.api.getStyle(), 'cyber-fish')
   assert.equal(h.api.getRenderedStyle(), 'cyber-fish')
 
-  const cyberProbe = h.images.find((im) => im.src.endsWith('/mascot/style-cyber-fish.png'))
-  assert.ok(cyberProbe, '应探测 style-cyber-fish.png')
+  const cyberProbe = h.images.find((im) => im.src.endsWith('/mascot/style-cyber-fish.svg'))
+  assert.ok(cyberProbe, '应探测 style-cyber-fish.svg')
   h.resetRootWriteCount()
   cyberProbe.onerror()
 
@@ -706,7 +707,7 @@ test('优雅按样式降级：Krea 样式丢图回退 classic；仅 classic 自�
   assert.notEqual(h.backdrop.style.display, 'block', '不应过早退回静态插画')
   assert.equal(h.rootWriteCount, 0, '降级回退绝不能写入 documentElement')
 
-  const classicProbe = h.images.find((im) => im.src.endsWith('/mascot/head-v8.png'))
+  const classicProbe = h.images.find((im) => im.src.endsWith('/mascot/head-v8.svg'))
   assert.ok(classicProbe, '回退到 classic 后应探测 classic 分层图')
   classicProbe.onerror()
 
@@ -726,7 +727,7 @@ test('预览页、打包排除名单与既有无障碍/减少动态契约兼容'
 
   const skipBlock = packCommon.match(/const\s+SKIP_PUBLIC\s*=\s*new\s+Set\(\[([\s\S]*?)\]\)/)?.[1] || ''
   for (const styleId of EXPECTED_STYLES.filter((id) => id !== 'classic')) {
-    assert.equal(skipBlock.includes(`style-${styleId}.png`), false, `SKIP_PUBLIC 不得排除 style-${styleId}.png`)
+    assert.equal(skipBlock.includes(`style-${styleId}.svg`), false, `SKIP_PUBLIC 不得排除 style-${styleId}.svg`)
   }
 
   assert.match(mascotJs, /data-i18n-aria-label="互动看板娘"/)
@@ -764,9 +765,9 @@ test('外观页 #mascotStyleGrid 缩略图原地增强为零动画静态胶囊�
 
     if (styleId === 'classic') {
       assert.ok(html.includes('mascot-light-layer') && html.includes('mascot-dark-layer'), 'classic 缩略图应保留浅/深色切换层')
-      assert.ok(html.includes('head-v8.png') && html.includes('head-v9.png'))
+      assert.ok(html.includes('head-v8.svg') && html.includes('head-v9.svg'))
     } else {
-      assert.ok(html.includes(`style-${styleId}.png`), `${styleId} 缩略图应引用对应 Krea 2 立绘`)
+      assert.ok(html.includes(`style-${styleId}.svg`), `${styleId} 缩略图应引用对应矢量 SVG 立绘`)
     }
   }
 

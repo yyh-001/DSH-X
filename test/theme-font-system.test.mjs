@@ -236,9 +236,9 @@ test('index.html：引入 motion.css、提供完整外观控件并在首帧无�
     assert.match(indexHtml, new RegExp(`name="mascotStyle"\\s+value="${mascot}"`), `外观页应包含 ${mascot} 看板娘样式单选项`)
   }
   for (const asset of [
-    '/mascot/head-v8.png', '/mascot/head-v9.png',
-    '/mascot/style-whale.png', '/mascot/style-sakura-cat.png',
-    '/mascot/style-kitsune.png', '/mascot/style-cyber-fish.png',
+    '/mascot/head-v8.svg', '/mascot/head-v9.svg',
+    '/mascot/style-whale.svg', '/mascot/style-sakura-cat.svg',
+    '/mascot/style-kitsune.svg', '/mascot/style-cyber-fish.svg',
   ]) {
     assert.ok(indexHtml.includes(asset), `看板娘卡片应引用缩略图资源 ${asset}`)
   }
