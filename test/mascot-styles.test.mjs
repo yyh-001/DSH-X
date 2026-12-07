@@ -12,7 +12,7 @@ const mascotCss = readFileSync(join(ROOT, 'src/public/mascot.css'), 'utf8')
 const previewHtml = readFileSync(join(ROOT, 'src/public/mascot-preview.html'), 'utf8')
 const packCommon = readFileSync(join(ROOT, 'scripts/pack-common.mjs'), 'utf8')
 
-const EXPECTED_STYLES = ['classic', 'whale', 'sakura-cat', 'kitsune', 'cyber-fish']
+const EXPECTED_STYLES = ['classic', 'big-fish', 'whale', 'sakura-cat', 'kitsune', 'cyber-fish']
 const EXPECTED_MOODS = ['curious', 'idle', 'thinking', 'playful', 'happy', 'drowsy', 'sleeping', 'waking', 'surprised']
 
 function kebabDataKey(prop) {
@@ -432,8 +432,8 @@ function createMockDom({
   }
 }
 
-test('5 套看板娘样式清单、settings 契约与磁盘 WebP 素材校验', () => {
-  assert.deepEqual([...MASCOT_STYLES], EXPECTED_STYLES, 'MASCOT_STYLES 应严格包含 5 套样式')
+test('6 套看板娘样式清单、settings 契约与磁盘 WebP 素材校验', () => {
+  assert.deepEqual([...MASCOT_STYLES], EXPECTED_STYLES, 'MASCOT_STYLES 应严格包含 6 套样式')
 
   const h = createMockDom({ reduced: true })
   assert.ok(h.api, '应暴露 globalThis.launcherMascot')
@@ -464,7 +464,7 @@ test('5 套看板娘样式清单、settings 契约与磁盘 WebP 素材校验', 
   }
 })
 
-test('全部 5 套样式的 GPU 分层舞台、极简深墨胶囊眼几何边界与零 SVG 位图重绘结构', () => {
+test('全部 6 套样式的 GPU 分层舞台、极简深墨胶囊眼几何边界与零 SVG 位图重绘结构', () => {
   const h = createMockDom({ reduced: true })
   const hexRe = /^#[0-9a-fA-F]{6}$/
 
@@ -525,8 +525,8 @@ test('全部 5 套样式的 GPU 分层舞台、极简深墨胶囊眼几何边界
     }
 
     if (styleId === 'classic') {
-      assert.ok(partNames.has('tuft') && partNames.has('ear') && partNames.has('bow'), 'classic 必须完整保留呆毛/耳朵/蝴蝶结 GPU 分层')
-      assert.equal(button.querySelectorAll('img').length, 8, 'classic 应渲染 8 张浅/深 HTML <img> 分层素材')
+      assert.ok(partNames.has('tuft') && partNames.has('ear') && partNames.has('ear-left') && partNames.has('bow'), 'classic 必须完整保留呆毛/双耳/蝴蝶结 GPU 分层')
+      assert.equal(button.querySelectorAll('img').length, 10, 'classic 应渲染 10 张浅/深 HTML <img> 分层素材（含镜像左耳）')
     } else {
       assert.ok(partNames.has('art'), `${styleId} 应渲染单层 HTML <img> 立绘`)
       assert.equal(button.querySelector('[data-part="art"]').tagName, 'IMG')
@@ -690,6 +690,32 @@ test('GPU 零 Layout 表情编排：3D 透视追视、思考/犯困反向裁切�
   h2.stepFrames(30, 700)
   const [popSx, popSy] = parseScale(btn2.querySelector('[data-part="eye-left"]'))
   assert.ok(popSx > 1.05 && popSy > 1.07, `surprised 胶囊眼应轻盈放大，实际 scale=(${popSx}, ${popSy})`)
+  // 8. classic 双耳联动：同时挂载并反向驱动 data-part="ear" 与 data-part="ear-left"，暂停后双耳同步归零
+  const hc = createMockDom({ initialStyle: 'classic', pathname: '/mascot-preview.html', withSharedMotion: true })
+  const cBtn = hc.host.querySelector('button')
+  const earRight = cBtn.querySelector('[data-part="ear"]')
+  const earLeft = cBtn.querySelector('[data-part="ear-left"]')
+  assert.ok(earRight && earLeft, 'classic 应同时挂载 data-part="ear" 与 data-part="ear-left"')
+  const leftImgs = earLeft.querySelectorAll('img')
+  assert.equal(leftImgs.length, 2, 'classic 左耳应复用 ear-v8.webp 与 ear-v9.webp 浅/深双层')
+  assert.ok(leftImgs.every((im) => im.style.transform === 'rotate(20deg) scaleX(-1)'), 'classic 左耳应应用 rotate(20deg) scaleX(-1) 镜像定位')
+  const stageHtml = cBtn.innerHTML
+  assert.ok(stageHtml.indexOf('data-part="ear-left"') < stageHtml.indexOf('head-v8.webp'), 'classic 左耳应位于 head 图层之后景（先于 head-v8.webp 渲染）')
+
+  hc.host.dispatchEvent(new hc.context.CustomEvent('mascot-preview-state', { detail: 'surprised' }))
+  hc.stepFrames(24, 100)
+  const parseRot = (el) => {
+    const m = String(el.style.transform || '').match(/^rotate\(([-\d.]+)deg\)$/)
+    return m ? Number(m[1]) : NaN
+  }
+  const earDeg = parseRot(earRight)
+  const earLeftDeg = parseRot(earLeft)
+  assert.ok(Number.isFinite(earDeg) && Math.abs(earDeg) > 0.5, `classic 右耳应随动作旋转，实际 transform=${earRight.style.transform}`)
+  assert.ok(Number.isFinite(earLeftDeg) && Math.abs(earLeftDeg + earDeg) < 0.02, `classic 左耳应与右耳严格对称反向旋转，实际 ear=${earDeg}, ear-left=${earLeftDeg}`)
+
+  hc.setSharedReduced(true)
+  assert.equal(earRight.style.transform, '', '暂停/减少动态时右耳应归零')
+  assert.equal(earLeft.style.transform, '', '暂停/减少动态时左耳应同步归零')
 })
 
 test('优雅按样式降级：Krea 样式丢图回退 classic；仅 classic 自身丢图才退回静态插画', () => {
@@ -768,6 +794,7 @@ test('外观页 #mascotStyleGrid 缩略图原地增强为零动画静态胶囊�
     if (styleId === 'classic') {
       assert.ok(html.includes('mascot-light-layer') && html.includes('mascot-dark-layer'), 'classic 缩略图应保留浅/深色切换层')
       assert.ok(html.includes('head-v8.webp') && html.includes('head-v9.webp'))
+      assert.ok(html.includes('ear-v8.webp') && html.includes('ear-v9.webp') && html.includes('scale(-1 1)'), 'classic 缩略图应包含对称镜像左耳')
     } else {
       assert.ok(html.includes(`style-${styleId}.webp`), `${styleId} 缩略图应引用对应透明 WebP 立绘`)
     }

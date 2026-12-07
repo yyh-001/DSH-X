@@ -11,7 +11,7 @@
     const preset = pick(root.dataset.themePreset, readCache('dsh-x-theme-preset'), ['ocean', 'graphite', 'sakura', 'forest', 'amber', 'violet'], 'ocean')
     const font = pick(root.dataset.fontPreset, readCache('dsh-x-font-preset'), ['system', 'editorial', 'rounded', 'mono'], 'system')
     const scale = pick(root.dataset.fontScale, readCache('dsh-x-font-scale'), ['compact', 'default', 'comfortable'], 'default')
-    const mascot = pick(root.dataset.mascotStyle, readCache('dsh-x-mascot-style'), ['classic', 'whale', 'sakura-cat', 'kitsune', 'cyber-fish'], 'classic')
+    const mascot = pick(root.dataset.mascotStyle, readCache('dsh-x-mascot-style'), ['classic', 'big-fish', 'whale', 'sakura-cat', 'kitsune', 'cyber-fish'], 'classic')
     if (root.dataset.themePreset !== preset) root.dataset.themePreset = preset
     if (root.dataset.fontPreset !== font) root.dataset.fontPreset = font
     if (root.dataset.fontScale !== scale) root.dataset.fontScale = scale

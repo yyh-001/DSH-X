@@ -89,7 +89,7 @@ test('settings.js：导出 6 套主题、4 套字体、3 档字号预设及校�
   assert.deepEqual([...THEME_PRESETS], ['ocean', 'graphite', 'sakura', 'forest', 'amber', 'violet'])
   assert.deepEqual([...FONT_PRESETS], ['system', 'editorial', 'rounded', 'mono'])
   assert.deepEqual([...FONT_SCALES], ['compact', 'default', 'comfortable'])
-  assert.deepEqual([...MASCOT_STYLES], ['classic', 'whale', 'sakura-cat', 'kitsune', 'cyber-fish'])
+  assert.deepEqual([...MASCOT_STYLES], ['classic', 'big-fish', 'whale', 'sakura-cat', 'kitsune', 'cyber-fish'])
   assert.equal(DEFAULT_MASCOT_STYLE, 'classic')
   assert.equal(Object.isFrozen(THEME_PRESETS), true)
   assert.equal(Object.isFrozen(FONT_PRESETS), true)
@@ -237,7 +237,7 @@ test('index.html：引入 motion.css、提供完整外观控件并在首帧无�
   }
   for (const asset of [
     '/mascot/head-v8.webp', '/mascot/head-v9.webp',
-    '/mascot/style-whale.webp', '/mascot/style-sakura-cat.webp',
+    '/mascot/style-big-fish.webp', '/mascot/style-whale.webp', '/mascot/style-sakura-cat.webp',
     '/mascot/style-kitsune.webp', '/mascot/style-cyber-fish.webp',
   ]) {
     assert.ok(indexHtml.includes(asset), `看板娘卡片应引用缩略图资源 ${asset}`)

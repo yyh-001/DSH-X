@@ -13,7 +13,7 @@
       const THEME_PRESETS = ['ocean', 'graphite', 'sakura', 'forest', 'amber', 'violet']
       const FONT_PRESETS = ['system', 'editorial', 'rounded', 'mono']
       const FONT_SCALES = ['compact', 'default', 'comfortable']
-      const MASCOT_STYLES = ['classic', 'whale', 'sakura-cat', 'kitsune', 'cyber-fish']
+      const MASCOT_STYLES = ['classic', 'big-fish', 'whale', 'sakura-cat', 'kitsune', 'cyber-fish']
       const readCache = (key) => { try { return localStorage.getItem(key) || '' } catch { return '' } }
       const writeCache = (key, value) => { try { localStorage.setItem(key, value) } catch {} }
       const pickValid = (raw, cacheKey, allowed, fallback) => {
@@ -1116,7 +1116,7 @@
               </div>
               <div class="appearance-section-caption">
                 <span class="appearance-section-title" id="appearanceMascotTitle" data-i18n="看板娘样式（大肥鱼）">看板娘样式（大肥鱼）</span>
-                <span class="appearance-section-hint" data-i18n="5 款灵动互动形象，点击即刻切换">5 款灵动互动形象，点击即刻切换</span>
+                <span class="appearance-section-hint" data-i18n="6 款灵动互动形象，点击即刻切换">6 款灵动互动形象，点击即刻切换</span>
               </div>
               <div class="mascot-grid" id="mascotStyleGrid" role="radiogroup" aria-labelledby="appearanceMascotTitle">
                 <label class="mascot-card" data-mascot-option="classic" data-motion-spotlight>
@@ -1127,6 +1127,14 @@
                   </span>
                   <span class="mascot-card-name" data-i18n="经典大肥鱼">经典大肥鱼</span>
                   <span class="mascot-card-desc" data-i18n="原版双色灵动萌鱼">原版双色灵动萌鱼</span>
+                </label>
+                <label class="mascot-card" data-mascot-option="big-fish" data-motion-spotlight>
+                  <input type="radio" name="mascotStyle" value="big-fish" />
+                  <span class="mascot-thumb" aria-hidden="true">
+                    <img class="mascot-thumb-img" src="/mascot/style-big-fish.webp" alt="" loading="lazy" decoding="async" />
+                  </span>
+                  <span class="mascot-card-name" data-i18n="萌耳大肥鱼">萌耳大肥鱼</span>
+                  <span class="mascot-card-desc" data-i18n="网页同款双耳绘本鱼">网页同款双耳绘本鱼</span>
                 </label>
                 <label class="mascot-card" data-mascot-option="whale" data-motion-spotlight>
                   <input type="radio" name="mascotStyle" value="whale" />

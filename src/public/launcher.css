@@ -5143,11 +5143,11 @@ html.theme-transitioning .palette-card {
 }
 
 /* ==========================================================================
- * 外观设置：看板娘（大肥鱼）5 款形象选择卡
+ * 外观设置：看板娘（大肥鱼）6 款形象选择卡
  * ========================================================================== */
 .mascot-grid {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
   transition: opacity var(--motion-fast) var(--ease-standard);
 }
@@ -5206,6 +5206,7 @@ html.big-fish-hidden .mascot-grid {
 
 /* 每位角色配独立柔光画布底色，浅/暗模式均保持透明 PNG 的边缘清透与层次感 */
 .mascot-card[data-mascot-option="classic"]    { --ms-bg: radial-gradient(circle at 50% 35%, #edf4ff 0%, #dce9fc 100%); --ms-line: #cdddf5; }
+.mascot-card[data-mascot-option="big-fish"]   { --ms-bg: radial-gradient(circle at 50% 35%, #eef7ff 0%, #d4e7ff 100%); --ms-line: #bfd9fa; }
 .mascot-card[data-mascot-option="whale"]      { --ms-bg: radial-gradient(circle at 50% 35%, #eaf6ff 0%, #d4e8fb 100%); --ms-line: #c4ddf4; }
 .mascot-card[data-mascot-option="sakura-cat"] { --ms-bg: radial-gradient(circle at 50% 35%, #fff2f6 0%, #f8dde6 100%); --ms-line: #eccad6; }
 .mascot-card[data-mascot-option="kitsune"]    { --ms-bg: radial-gradient(circle at 50% 35%, #eef8f2 0%, #d7ecdf 100%); --ms-line: #c2dfd0; }
@@ -5213,6 +5214,8 @@ html.big-fish-hidden .mascot-grid {
 
 html[data-color-scheme="dark"] .mascot-card[data-mascot-option="classic"],
 html[data-theme="dark"] .mascot-card[data-mascot-option="classic"]       { --ms-bg: radial-gradient(circle at 50% 35%, #23314a 0%, #162033 100%); --ms-line: #324463; }
+html[data-color-scheme="dark"] .mascot-card[data-mascot-option="big-fish"],
+html[data-theme="dark"] .mascot-card[data-mascot-option="big-fish"]      { --ms-bg: radial-gradient(circle at 50% 35%, #1e3354 0%, #122139 100%); --ms-line: #2d4b76; }
 html[data-color-scheme="dark"] .mascot-card[data-mascot-option="whale"],
 html[data-theme="dark"] .mascot-card[data-mascot-option="whale"]         { --ms-bg: radial-gradient(circle at 50% 35%, #1d334c 0%, #111f32 100%); --ms-line: #2a4668; }
 html[data-color-scheme="dark"] .mascot-card[data-mascot-option="sakura-cat"],
@@ -5308,9 +5311,6 @@ html.theme-transitioning .mascot-card {
     box-shadow var(--motion-theme, 260ms) var(--ease-standard);
 }
 
-@media (max-width: 760px) {
-  .mascot-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-}
 @media (max-width: 520px) {
   .mascot-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }

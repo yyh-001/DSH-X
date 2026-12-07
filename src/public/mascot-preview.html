@@ -23,6 +23,7 @@
 <header>
   <div class="toolbar-group style-pills" role="group" aria-label="快速切换样式">
     <button class="style-pill" type="button" data-pick-style="classic" aria-pressed="true">经典大肥鱼</button>
+    <button class="style-pill" type="button" data-pick-style="big-fish" aria-pressed="false">萌耳大肥鱼</button>
     <button class="style-pill" type="button" data-pick-style="whale" aria-pressed="false">深海星鲸</button>
     <button class="style-pill" type="button" data-pick-style="sakura-cat" aria-pressed="false">樱花白猫</button>
     <button class="style-pill" type="button" data-pick-style="kitsune" aria-pressed="false">翠林茶狐</button>
@@ -31,6 +32,7 @@
   <div class="toolbar-group">
     <select id="style" aria-label="看板娘样式">
       <option value="classic">经典大肥鱼 (classic)</option>
+      <option value="big-fish">萌耳大肥鱼 (big-fish)</option>
       <option value="whale">深海星鲸 (whale)</option>
       <option value="sakura-cat">樱花白猫 (sakura-cat)</option>
       <option value="kitsune">翠林茶狐 (kitsune)</option>
@@ -72,7 +74,7 @@
   }
 
   function pickStyle(next) {
-    const valid = ['classic', 'whale', 'sakura-cat', 'kitsune', 'cyber-fish'].includes(next) ? next : 'classic';
+    const valid = ['classic', 'big-fish', 'whale', 'sakura-cat', 'kitsune', 'cyber-fish'].includes(next) ? next : 'classic';
     document.documentElement.dataset.mascotStyle = valid;
     styleSelect.value = valid;
     for (const btn of stylePills) {

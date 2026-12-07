@@ -4,10 +4,10 @@
   const scriptSrc = doc.currentScript?.src || (typeof location !== 'undefined' ? location.href : 'http://localhost/mascot.js');
   const assetRoot = new URL('./mascot/', scriptSrc);
 
-  // 5 套看板娘样式注册表：classic 保留原版 v8/v9 分层骨骼，其余 4 套对接 Krea 2 无描边软色块立绘；
+  // 6 套看板娘样式注册表：classic 保留原版 v8/v9 双耳分层骨骼，其余 5 套对接 Krea 2 无描边软色块立绘；
   // 全部动态层（角色位图、腮红、视线、圆角胶囊眼、几何上睑裁切与笑眼/睡眼矢量弧容器）均由 HTML GPU 合成层驱动，
   // 运行期仅更新 CSS transform / opacity，实现 Blink 逐帧 0 Layout、0 位图重绘的丝滑 60fps 表现。
-  const STYLE_IDS = Object.freeze(['classic', 'whale', 'sakura-cat', 'kitsune', 'cyber-fish']);
+  const STYLE_IDS = Object.freeze(['classic', 'big-fish', 'whale', 'sakura-cat', 'kitsune', 'cyber-fish']);
   const DEFAULT_STYLE = 'classic';
   const VIEWBOX = 1254;
   const CLASSIC_FILES = Object.freeze([
@@ -27,7 +27,7 @@
       blushLeft: { x: 76, y: 976, rx: 92, ry: 56, rot: 19 },
       blushRight: { x: 690, y: 1138, rx: 88, ry: 54, rot: 19 },
       blushBase: 0,
-      thumbViewBox: '-290 60 1590 1370',
+      thumbViewBox: '-480 55 1790 1380',
       palette: {
         eyeTop: '#141a32',
         eyeBottom: '#232a47',
@@ -37,6 +37,24 @@
         eyeTop: '#151929',
         eyeBottom: '#252c44',
         blushColor: '#ff8ea8',
+      },
+    },
+    'big-fish': {
+      id: 'big-fish',
+      kind: 'portrait',
+      file: 'style-big-fish.webp',
+      imageBox: { x: -155, y: -30, width: 1425, height: 1425 },
+      headPivot: { x: 405, y: 1385 },
+      leftEye: { x: 210, y: 920, rx: 48, ry: 85, rot: 12 },
+      rightEye: { x: 581, y: 987, rx: 47, ry: 83, rot: 12 },
+      blushLeft: { x: 112, y: 1068, rx: 78, ry: 48, rot: 12 },
+      blushRight: { x: 572, y: 1138, rx: 80, ry: 50, rot: 12 },
+      blushBase: 0,
+      thumbViewBox: '-180 60 1440 1350',
+      palette: {
+        eyeTop: '#141a32',
+        eyeBottom: '#232a47',
+        blushColor: '#ff829e',
       },
     },
     whale: {
@@ -174,13 +192,17 @@
     return `left:${pct(x)};top:${pct(y)};width:${pct(width)};height:${pct(height)}`;
   }
 
-  /** 构造 GPU 合成层位图节点（HTML <img>，脱离 SVG 光栅重绘），classic 保持四件分层，Krea 样式为单层。 */
+  /** 构造 GPU 合成层位图节点（HTML <img>，脱离 SVG 光栅重绘），classic 保持双耳分层骨骼，Krea 样式为单层。 */
   function buildGpuArtMarkup(style) {
     if (style.kind === 'layered') {
       return `
         <div class="mascot-layer" data-part="ear" style="transform-origin:${pct(990)} ${pct(920)}">
           <img class="mascot-art mascot-light-layer" src="${assetRoot}ear-v8.webp" style="${boxStyle(871, 843, 413, 368)}" alt="" draggable="false"/>
           <img class="mascot-art mascot-dark-layer" src="${assetRoot}ear-v9.webp" style="${boxStyle(871, 843, 413, 368)}" alt="" draggable="false"/>
+        </div>
+        <div class="mascot-layer" data-part="ear-left" style="transform-origin:${pct(-135)} ${pct(560)}">
+          <img class="mascot-art mascot-light-layer" src="${assetRoot}ear-v8.webp" style="${boxStyle(-441.5, 451, 413, 368)};transform:rotate(20deg) scaleX(-1)" alt="" draggable="false"/>
+          <img class="mascot-art mascot-dark-layer" src="${assetRoot}ear-v9.webp" style="${boxStyle(-441.5, 451, 413, 368)};transform:rotate(20deg) scaleX(-1)" alt="" draggable="false"/>
         </div>
         <img class="mascot-art mascot-light-layer" src="${assetRoot}head-v8.webp" style="${boxStyle(-325, 198, 1398.6, 1225.8)}" alt="" draggable="false"/>
         <img class="mascot-art mascot-dark-layer" src="${assetRoot}head-v9.webp" style="${boxStyle(-325, 198, 1398.6, 1225.8)}" alt="" draggable="false"/>
@@ -279,6 +301,10 @@
           <image class="mascot-light-layer" href="${assetRoot}ear-v8.webp" x="871" y="843" width="413" height="368"/>
           <image class="mascot-dark-layer" href="${assetRoot}ear-v9.webp" x="871" y="843" width="413" height="368"/>
         </g>
+        <g transform="translate(-235 635) rotate(20) scale(-1 1) translate(-206.5 -184)">
+          <image class="mascot-light-layer" href="${assetRoot}ear-v8.webp" x="0" y="0" width="413" height="368"/>
+          <image class="mascot-dark-layer" href="${assetRoot}ear-v9.webp" x="0" y="0" width="413" height="368"/>
+        </g>
         <image class="mascot-light-layer" href="${assetRoot}head-v8.webp" x="-325" y="198" width="1398.6" height="1225.8"/>
         <image class="mascot-dark-layer" href="${assetRoot}head-v9.webp" x="-325" y="198" width="1398.6" height="1225.8"/>
         <g>
@@ -295,7 +321,7 @@
       <image href="${assetRoot}${style.file}" x="${fmt(box.x)}" y="${fmt(box.y)}" width="${fmt(box.width)}" height="${fmt(box.height)}" preserveAspectRatio="xMidYMid meet"/>`;
   }
 
-  /** 为外观页 5 张选择器缩略图生成零动画静态胶囊眼 SVG（与 icon.png 家族视觉完全统一，独立 defs ID 前缀）。 */
+  /** 为外观页 6 张选择器缩略图生成零动画静态胶囊眼 SVG（与 icon.png 家族视觉完全统一，独立 defs ID 前缀）。 */
   function buildStaticThumbSvg(style) {
     const idPrefix = `mt-${style.id}`;
     const palette = resolvePalette(style);
@@ -584,7 +610,7 @@
     return false;
   }
 
-  /** 首屏若 #mascotStyleGrid 隐藏，延迟到外观页展开或滚动进入视口时再注入 5 套静态缩略图 SVG，避免首屏解码全部立绘。 */
+  /** 首屏若 #mascotStyleGrid 隐藏，延迟到外观页展开或滚动进入视口时再注入 6 套静态缩略图 SVG，避免首屏解码全部立绘。 */
   function setupLazyStyleThumbnails() {
     const grid = doc.querySelector?.('#mascotStyleGrid');
     if (!grid) return;
@@ -736,7 +762,7 @@
     doubleBlinkAt = Infinity;
     writeCache = Object.create(null);
 
-    for (const name of ['head', 'tuft', 'bow', 'ear', 'gaze']) {
+    for (const name of ['head', 'tuft', 'bow', 'ear', 'ear-left', 'gaze']) {
       const el = parts[name];
       if (!el?.style) continue;
       el.style.transform = '';
@@ -1048,6 +1074,7 @@
       writeTransform(parts.head, 'head', `translate3d(${pct(shiftX)},${pct(shiftY)},0) rotate(${fmt(angle)}deg) scale(${fmt(sx)},${fmt(sy)})`);
       writeTransform(parts.tuft, 'tuft', `rotate(${fmt(tuft)}deg)`);
       writeTransform(parts.ear, 'ear', `rotate(${fmt(ear)}deg)`);
+      writeTransform(parts['ear-left'], 'earLeft', `rotate(${fmt(-ear)}deg)`);
       const earRadians = (ear * Math.PI) / 180;
       const bowDx = 28 * (Math.cos(earRadians) - 1);
       const bowDy = 28 * Math.sin(earRadians);
