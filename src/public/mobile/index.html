@@ -169,19 +169,27 @@
         </div>
       </section>
 
-      <!-- Tab 2: 管理 -->
+      <!-- Tab 2: 实例配置 -->
       <section id="panel-manage" class="tab-panel" role="tabpanel" aria-labelledby="tab-manage" hidden>
         <div class="manage-header-stack">
-          <div id="manageSubNav" class="manage-subnav" role="tablist" aria-label="管理分类">
-            <button type="button" class="manage-pill" role="tab" aria-selected="true" data-manage-tab="versions" data-i18n="manageVersions">版本</button>
-            <button type="button" class="manage-pill" role="tab" aria-selected="false" data-manage-tab="plugins" data-i18n="managePlugins">插件</button>
+          <div id="manageProfileBar" class="manage-profile-bar" hidden>
+            <label for="manageProfileSelect" class="manage-profile-label">
+              <svg class="icon icon-sm manage-profile-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <rect width="18" height="7" x="3" y="3" rx="2" />
+                <rect width="18" height="7" x="3" y="14" rx="2" />
+                <line x1="7" x2="7.01" y1="6.5" y2="6.5" />
+                <line x1="7" x2="7.01" y1="17.5" y2="17.5" />
+              </svg>
+              <span data-i18n="manageProfileLabel">实例</span>
+            </label>
+            <select id="manageProfileSelect" class="select-input manage-profile-select" aria-label="选择实例"></select>
+          </div>
+          <div id="manageSubNav" class="manage-subnav" role="tablist" aria-label="实例配置分类">
+            <button type="button" class="manage-pill" role="tab" aria-selected="true" data-manage-tab="plugins" data-i18n="managePlugins">插件</button>
             <button type="button" class="manage-pill" role="tab" aria-selected="false" data-manage-tab="mcp" data-i18n="manageMcp">MCP</button>
             <button type="button" class="manage-pill" role="tab" aria-selected="false" data-manage-tab="skills" data-i18n="manageSkills">技能</button>
+            <button type="button" class="manage-pill" role="tab" aria-selected="false" data-manage-tab="versions" data-i18n="manageVersions">配置</button>
             <button type="button" class="manage-pill" role="tab" aria-selected="false" data-manage-tab="sync" data-i18n="manageSync">同步</button>
-          </div>
-          <div id="manageProfileBar" class="manage-profile-bar" hidden>
-            <label for="manageProfileSelect" class="manage-profile-label" data-i18n="manageProfileLabel">配置集</label>
-            <select id="manageProfileSelect" class="select-input manage-profile-select" aria-label="选择配置集"></select>
           </div>
         </div>
         <div id="manageContent" class="manage-content"></div>
@@ -518,7 +526,7 @@
       </section>
     </main>
 
-    <!-- 底部导航栏（4 Tab：实例 / 管理 / 日志 / 设置） -->
+    <!-- 底部导航栏（4 Tab：实例 / 实例配置 / 日志 / 设置） -->
     <nav class="tab-bar" role="tablist" aria-label="主导航">
       <div class="tab-bar-inner">
         <button type="button" id="tab-instances" class="tab-btn" role="tab" aria-selected="true" aria-controls="panel-instances" data-tab="instances">
@@ -537,7 +545,7 @@
             <rect width="7" height="7" x="3" y="14" rx="1.5" />
             <rect width="7" height="7" x="14" y="14" rx="1.5" />
           </svg>
-          <span data-i18n="tabManage">管理</span>
+          <span data-i18n="tabManage">实例配置</span>
         </button>
         <button type="button" id="tab-logs" class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-logs" data-tab="logs">
           <svg class="icon icon-lg" viewBox="0 0 24 24" aria-hidden="true">
@@ -842,7 +850,7 @@
         <select id="launchVersionSelect" class="select-input"></select>
       </div>
       <div class="field">
-        <label for="launchProfileInput" data-i18n="launchProfileLabel">配置集（Profile）</label>
+        <label for="launchProfileInput" data-i18n="launchProfileLabel">实例标识（Profile）</label>
         <input id="launchProfileInput" type="text" class="text-input mono" list="launchProfileDatalist" maxlength="32" autocomplete="off" spellcheck="false" />
         <datalist id="launchProfileDatalist"></datalist>
       </div>

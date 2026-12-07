@@ -57,7 +57,13 @@ import {
   isSecurePwaOrigin,
   isStandalonePwa,
 } from '../src/public/mobile/pwa-guide.js'
-import { createManageController, filterManageItems } from '../src/public/mobile/manage.js'
+import {
+  createManageController,
+  filterManageItems,
+  formatInstanceOptionLabel,
+  mergeInstanceProfiles,
+  pickInitialManageProfile,
+} from '../src/public/mobile/manage.js'
 
 test('mobile/i18n.js：zh/en 键集合 100% 对齐且占位符一致', () => {
   const zhKeys = Object.keys(I18N.zh).sort()
@@ -1815,4 +1821,321 @@ test('Wave 12：原生前台 SSE、分层返回手势、LAN 自动发现、WebVi
   assert.ok(logRenderBlock.includes('span.textContent = line'))
   assert.ok(appJs.includes('LOG_BOTTOM_THRESHOLD_PX = 24'))
   assert.ok(appJs.includes("behavior: 'smooth'"))
+})
+
+test('Wave 14：全面改名为「实例」/「实例配置」、置顶实例选择器与桌面端对齐子导航顺序', () => {
+  const html = readFileSync(new URL('../src/public/mobile/index.html', import.meta.url), 'utf8')
+  const css = readFileSync(new URL('../src/public/mobile/style.css', import.meta.url), 'utf8')
+  const i18nJs = readFileSync(new URL('../src/public/mobile/i18n.js', import.meta.url), 'utf8')
+  const appJs = readFileSync(new URL('../src/public/mobile/app.js', import.meta.url), 'utf8')
+  const manageJs = readFileSync(new URL('../src/public/mobile/manage.js', import.meta.url), 'utf8')
+
+  // 1. 手机端 UI 中零残留「配置集」
+  for (const [name, content] of [
+    ['index.html', html],
+    ['i18n.js', i18nJs],
+    ['app.js', appJs],
+    ['manage.js', manageJs],
+  ]) {
+    assert.equal(content.includes('配置集'), false, `${name} 不得再包含「配置集」`)
+  }
+
+  // 2. 核心文案更新（中英文）
+  assert.equal(translate('zh', 'tabManage'), '实例配置')
+  assert.equal(translate('en', 'tabManage'), 'Config')
+  assert.equal(translate('zh', 'manageProfileLabel'), '实例')
+  assert.equal(translate('en', 'manageProfileLabel'), 'Instance')
+  assert.equal(translate('zh', 'launchProfileLabel'), '实例标识（Profile）')
+  assert.equal(translate('en', 'launchProfileLabel'), 'Instance ID (Profile)')
+  assert.equal(translate('zh', 'manageVersions'), '配置')
+  assert.equal(translate('en', 'manageVersions'), 'Config')
+  assert.equal(translate('zh', 'pluginsEmpty'), '当前实例暂无已安装插件')
+  assert.equal(translate('en', 'pluginsEmpty'), 'No plugins installed for this instance')
+  assert.equal(translate('zh', 'mcpEmpty'), '当前实例暂无已配置的 MCP 服务')
+  assert.equal(translate('en', 'mcpEmpty'), 'No MCP servers configured for this instance')
+  assert.equal(translate('zh', 'skillsEmpty'), '当前实例暂无可用技能')
+  assert.equal(translate('en', 'skillsEmpty'), 'No skills found for this instance')
+
+  // 3. #manageProfileBar 置顶位于 #manageSubNav 之前，aria-label="选择实例" 且 sticky 吸顶
+  const profileBarIdx = html.indexOf('id="manageProfileBar"')
+  const subNavIdx = html.indexOf('id="manageSubNav"')
+  assert.ok(profileBarIdx > 0 && subNavIdx > profileBarIdx, '#manageProfileBar 必须位于 #manageSubNav 之前')
+  assert.ok(
+    html.includes('id="manageProfileSelect" class="select-input manage-profile-select" aria-label="选择实例"'),
+    '#manageProfileSelect 必须包含 aria-label="选择实例"'
+  )
+  assert.ok(css.includes('.manage-header-stack {\n  position: sticky;') || css.includes('.manage-header-stack {\r\n  position: sticky;'))
+
+  // 4. #manageSubNav 顺序严格对齐桌面端：plugins(默认选中) / mcp / skills / versions(配置) / sync
+  const subNavBlock = html.slice(subNavIdx, html.indexOf('</div>', subNavIdx) + 6)
+  const tabMatches = [...subNavBlock.matchAll(/data-manage-tab="([^"]+)"/g)].map((m) => m[1])
+  assert.deepEqual(tabMatches, ['plugins', 'mcp', 'skills', 'versions', 'sync'])
+  assert.match(subNavBlock, /aria-selected="true"[^>]*data-manage-tab="plugins"/)
+  assert.equal(/aria-selected="true"[^>]*data-manage-tab="(?!plugins)/.test(subNavBlock), false)
+  assert.ok(appJs.includes("subTab: 'plugins'"), 'app.js 默认管理子页签应为 plugins')
+
+  // 5. Tab 1 卡片一键跳转 openInstanceConfig(profile) 与 launchDialog 预填接线
+  assert.ok(appJs.includes('function openInstanceConfig(profile)'))
+  assert.ok(appJs.includes('openInstanceConfig(inst.profile)'))
+  assert.ok(appJs.includes('openInstanceConfig(launch.profile)'))
+  assert.ok(appJs.includes('openLaunchDialog,'))
+  assert.ok(appJs.includes('openDshInstance,'))
+  assert.ok(appJs.includes('startLaunch,'))
+  assert.ok(appJs.includes('restartInstance,'))
+})
+
+test('Wave 14：createManageController 置顶实例下拉、友好标签、初始选中优先级与「配置」当前实例配置卡', async () => {
+  // 1. 纯函数校验：合并去重、初始选中优先级与友好选项标签
+  const merged = mergeInstanceProfiles({
+    apiProfiles: ['web', 'sandbox'],
+    instances: [{ key: '0.2.1@dev', profile: 'dev', status: 'running' }],
+    launches: [
+      { id: 'l1', name: 'DSH-X', profile: 'web' },
+      { id: 'l2', name: 'Work', profile: 'work' },
+    ],
+    activeProfile: 'web',
+  })
+  assert.deepEqual(merged, ['web', 'sandbox', 'dev', 'work'])
+
+  // 初始选中优先级：活跃运行中实例 > 运行中实例 > 首个启动项 > activeProfile > profiles[0]
+  assert.equal(
+    pickInitialManageProfile({
+      profiles: ['web', 'work', 'dev'],
+      instances: [
+        { key: '0.2.1@work', profile: 'work', status: 'running', active: false },
+        { key: '0.2.1@dev', profile: 'dev', status: 'running', active: true },
+      ],
+      launches: [{ id: 'l1', name: 'DSH-X', profile: 'web' }],
+      activeProfile: 'web',
+    }),
+    'dev'
+  )
+  assert.equal(
+    pickInitialManageProfile({
+      profiles: ['web', 'work'],
+      instances: [],
+      launches: [{ id: 'l2', name: 'Work', profile: 'work' }],
+      activeProfile: 'web',
+    }),
+    'work'
+  )
+  assert.equal(
+    pickInitialManageProfile({
+      profiles: ['alpha', 'beta'],
+      instances: [],
+      launches: [],
+      activeProfile: 'beta',
+    }),
+    'beta'
+  )
+  assert.equal(
+    pickInitialManageProfile({
+      profiles: ['alpha', 'beta'],
+      instances: [],
+      launches: [],
+      activeProfile: '',
+    }),
+    'alpha'
+  )
+
+  const tZh = (k, v) => translate('zh', k, v)
+  const labelState = {
+    instances: [
+      { key: '0.2.1@web', profile: 'web', name: 'DSH-X', status: 'running', ready: true, active: true },
+      { key: '0.2.1@solo', profile: 'solo', name: 'solo', status: 'running', ready: true, active: false },
+    ],
+    launches: [
+      { id: 'default', name: 'DSH-X', version: 'auto', profile: 'web', autoLaunch: true, runningKey: '0.2.1@web' },
+      { id: 'work', name: 'Work', version: '0.2.1', profile: 'work', autoLaunch: false, runningKey: '' },
+      { id: 'solo', name: 'solo', version: '0.2.1', profile: 'solo', autoLaunch: false, runningKey: '0.2.1@solo' },
+    ],
+  }
+  assert.equal(formatInstanceOptionLabel('web', labelState, tZh), 'DSH-X · web (运行中)')
+  assert.equal(formatInstanceOptionLabel('work', labelState, tZh), 'Work · work')
+  assert.equal(formatInstanceOptionLabel('solo', labelState, tZh), 'solo (运行中)')
+  assert.equal(formatInstanceOptionLabel('sandbox', labelState, tZh), 'sandbox')
+
+  // 2. 完整控制器运行时校验：子页签可见性、友好选项文本与「配置」子页签当前实例配置卡交互
+  const makeNode = (tag, attrs = {}, children = []) => {
+    const listeners = new Map()
+    const node = {
+      tag,
+      className: attrs.class || '',
+      id: attrs.id || '',
+      value: attrs.value ?? '',
+      textContent: attrs.text ?? '',
+      hidden: false,
+      disabled: Boolean(attrs.disabled),
+      children: [],
+      attrs: { ...attrs },
+      addEventListener(type, fn) { listeners.set(type, fn) },
+      dispatch(type) { listeners.get(type)?.() },
+      click() { attrs.onClick?.() },
+      appendChild(c) { this.children.push(c) },
+      replaceChildren(...nodes) { this.children = nodes.filter(Boolean) },
+    }
+    for (const c of children) if (c) node.children.push(c)
+    return node
+  }
+  const collectText = (node) => {
+    if (!node || typeof node !== 'object') return ''
+    return [node.textContent || '', ...(node.children || []).map(collectText)].filter(Boolean).join(' ')
+  }
+  const findButtons = (node, out = []) => {
+    if (!node || typeof node !== 'object') return out
+    if (node.tag === 'button') out.push(node)
+    for (const c of node.children || []) findButtons(c, out)
+    return out
+  }
+
+  const manageProfileBar = makeNode('div', { id: 'manageProfileBar' })
+  const manageProfileSelect = makeNode('select', { id: 'manageProfileSelect' })
+  const manageContent = makeNode('div', { id: 'manageContent' })
+
+  const state = {
+    authenticated: true,
+    sessionGen: 1,
+    activeInstanceKey: '0.2.1@web',
+    instances: [
+      { key: '0.2.1@web', version: '0.2.1', profile: 'web', name: 'DSH-X', status: 'running', ready: true, active: true },
+    ],
+    launches: [
+      { id: 'default', name: 'DSH-X', version: 'auto', profile: 'web', autoLaunch: true, runningKey: '0.2.1@web' },
+      { id: 'work', name: 'Work', version: '0.2.1', profile: 'work', autoLaunch: false, runningKey: '' },
+    ],
+    pendingStartIds: new Set(),
+    pendingStopKeys: new Set(),
+    pendingRestartKeys: new Set(),
+    manage: {
+      subTab: 'plugins',
+      profile: '',
+      profiles: [],
+      filter: '',
+      legacyUnsupported: false,
+      loading: false,
+      error: '',
+      versions: null,
+      versionsChecking: false,
+      versionsBusy: false,
+      plugins: null,
+      pluginsUpdating: false,
+      mcp: null,
+      mcpProbes: {},
+      mcpProbingAll: false,
+      mcpProbingNames: new Set(),
+      skills: null,
+      sync: null,
+      syncBusy: false,
+    },
+  }
+
+  const dialogCalls = []
+  const openCalls = []
+  const startCalls = []
+  const restartCalls = []
+
+  const ctrl = createManageController({
+    state,
+    el: { manageProfileBar, manageProfileSelect, manageContent },
+    t: tZh,
+    apiFetch: async (path) => {
+      if (path.startsWith('/_dshx/api/plugins')) {
+        return { ok: true, profile: 'web', profiles: ['web', 'sandbox'], plugins: [] }
+      }
+      if (path.startsWith('/_dshx/api/versions')) {
+        return {
+          ok: true,
+          current: '0.2.1',
+          latest: '0.2.2',
+          installed: [{ version: '0.2.1', current: true, running: true }],
+          profiles: ['web', 'sandbox'],
+          activeProfile: 'web',
+        }
+      }
+      if (path.startsWith('/_dshx/api/sync')) {
+        return { ok: true, configured: false, running: false }
+      }
+      return { ok: true, profile: state.manage.profile, profiles: ['web', 'sandbox'], servers: [], skills: [] }
+    },
+    isGenuineDshxUnauthorized: () => false,
+    askConfirm: async () => true,
+    showToast: () => {},
+    createEl: makeNode,
+    createSvgIcon: () => makeNode('svg'),
+    formatRelativeDuration: () => '刚刚',
+    compareSemver: (a, b) => (a === b ? 0 : a > b ? 1 : -1),
+    loadInstances: async () => {},
+    openLaunchDialog: (arg) => dialogCalls.push(arg),
+    openDshInstance: (inst, title) => openCalls.push({ key: inst.key, title }),
+    startLaunch: (launch) => startCalls.push(launch.id),
+    restartInstance: (inst) => restartCalls.push(inst.key),
+  })
+
+  // 加载 plugins：应合并 data.profiles + instances + launches，默认选中运行中实例 web，展示友好标签
+  await ctrl.loadPlugins()
+  assert.equal(manageProfileBar.hidden, false, 'plugins 子页签必须展示置顶实例选择器')
+  assert.equal(state.manage.profile, 'web')
+  assert.deepEqual(
+    manageProfileSelect.children.map((o) => ({ value: o.value, text: o.textContent })),
+    [
+      { value: 'web', text: 'DSH-X · web (运行中)' },
+      { value: 'sandbox', text: 'sandbox' },
+      { value: 'work', text: 'Work · work' },
+    ]
+  )
+
+  // mcp / skills / versions 子页签全部展示 #manageProfileBar，仅 sync 隐藏
+  for (const sub of ['plugins', 'mcp', 'skills', 'versions']) {
+    state.manage.subTab = sub
+    ctrl.renderProfileBar()
+    assert.equal(manageProfileBar.hidden, false, `${sub} 子页签必须保留置顶实例选择器`)
+  }
+  state.manage.subTab = 'sync'
+  ctrl.renderProfileBar()
+  assert.equal(manageProfileBar.hidden, true, 'sync 子页签应隐藏实例选择器')
+
+  // 切回 versions（「配置」子页签）：渲染「当前实例配置」卡片 + 「DSH 版本管理」区块
+  state.manage.subTab = 'versions'
+  await ctrl.loadVersions()
+  assert.equal(manageProfileBar.hidden, false)
+  const webConfigText = collectText(manageContent)
+  assert.ok(webConfigText.includes('当前实例配置'))
+  assert.ok(webConfigText.includes('DSH 版本管理'))
+  assert.ok(webConfigText.includes('DSH-X'))
+  assert.ok(webConfigText.includes('web'))
+  assert.ok(webConfigText.includes('自动最新'))
+  assert.ok(webConfigText.includes('运行中'))
+  assert.ok(webConfigText.includes('已开启'))
+
+  const webBtns = findButtons(manageContent)
+  webBtns.find((b) => b.textContent === '进入')?.click()
+  webBtns.find((b) => b.textContent === '编辑配置')?.click()
+  webBtns.find((b) => b.textContent === '重启')?.click()
+  assert.equal(openCalls.length, 1)
+  assert.equal(openCalls[0].key, '0.2.1@web')
+  assert.equal(dialogCalls.at(-1)?.id, 'default')
+  assert.deepEqual(restartCalls, ['0.2.1@web'])
+
+  // 在「配置」子页签直接切换置顶实例下拉到未运行启动项 work：立即重绘为「未运行」+「启动」/「编辑配置」
+  ctrl.selectProfile('work')
+  const workConfigText = collectText(manageContent)
+  assert.ok(workConfigText.includes('Work'))
+  assert.ok(workConfigText.includes('work'))
+  assert.ok(workConfigText.includes('0.2.1'))
+  assert.ok(workConfigText.includes('未运行'))
+  assert.ok(workConfigText.includes('未开启'))
+  const workBtns = findButtons(manageContent)
+  workBtns.find((b) => b.textContent === '启动')?.click()
+  workBtns.find((b) => b.textContent === '编辑配置')?.click()
+  assert.deepEqual(startCalls, ['work'])
+  assert.equal(dialogCalls.at(-1)?.id, 'work')
+
+  // 切换到无启动项的游离实例 sandbox：展示「未创建启动项」+「创建启动项」并预填 profile
+  ctrl.selectProfile('sandbox')
+  const sandboxText = collectText(manageContent)
+  assert.ok(sandboxText.includes('sandbox'))
+  assert.ok(sandboxText.includes('未创建启动项'))
+  const sandboxBtns = findButtons(manageContent)
+  sandboxBtns.find((b) => b.textContent === '创建启动项')?.click()
+  assert.deepEqual(dialogCalls.at(-1), { profile: 'sandbox', name: 'sandbox' })
 })

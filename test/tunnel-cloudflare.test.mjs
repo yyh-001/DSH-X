@@ -18,6 +18,7 @@ import {
   isIpv6TlsEofLine,
   isProxyFakeIP,
   parseFailedEdgeIP,
+  parseOriginPortMismatch,
   parseQuickTunnelUrl,
   parseRegisteredLine,
   probeCloudflareEdge,
@@ -221,6 +222,45 @@ test('日志解析器：注册成功、失败边缘 IP、Quick Tunnel URL 与无
   assert.equal(isBenignCloudflareLog('ERR Failed to dial edge: unauthorized invalid tunnel token'), false)
   assert.equal(isIpv6TlsEofLine('ERR dial tcp [2606:4700::1]:7844: unexpected EOF'), true)
   assert.equal(isIpv6TlsEofLine('ERR dial tcp 198.41.192.7:7844: unexpected EOF'), false)
+})
+
+test('parseFailedEdgeIP & parseOriginPortMismatch: 忽略回源代理与本地回环，精准识别回源端口不一致', () => {
+  const originServiceErrLine = '2026-12-07T13:59:31Z ERR  error="Unable to reach the origin service. The service may be down or it may not be responding to traffic from cloudflared: dial tcp 127.0.0.1:3334: connectex: No connection could be made because the target machine actively refused it." connIndex=2 event=1 ingressRule=0 originService=http://127.0.0.1:3334'
+  const proxyHttpErrLine = '2026-12-07T13:59:31Z ERR failed to serve incoming request error="failed to proxy HTTP: Unable to reach the origin service. The service may be down or it may not be responding to traffic from cloudflared: dial tcp 127.0.0.1:3334: connectex: No connection could be made because the target machine actively refused it."'
+
+  // a) 回源不可达日志与本地回环 IP 绝不能误判为失败边缘 IP
+  assert.equal(parseFailedEdgeIP(originServiceErrLine), null)
+  assert.equal(parseFailedEdgeIP(proxyHttpErrLine), null)
+  assert.equal(parseFailedEdgeIP('2026-12-07T13:59:31Z ERR failed to proxy HTTP: dial tcp 192.168.1.20:3334: connect: connection refused'), null)
+  assert.equal(parseFailedEdgeIP('2026-12-07T13:59:31Z ERR dial tcp 127.0.0.1:3334: connectex: connection refused'), null)
+  assert.equal(parseFailedEdgeIP('2026-12-07T13:59:31Z ERR dial tcp 127.0.1.1:8080: connection refused'), null)
+  assert.equal(parseFailedEdgeIP('2026-12-07T13:59:31Z ERR dial tcp [::1]:3334: unexpected EOF'), null)
+  assert.equal(parseFailedEdgeIP('2026-12-07T13:59:31Z ERR Failed to dial edge ip=127.0.0.1 error="refused"'), null)
+  assert.equal(parseFailedEdgeIP('2026-12-07T13:59:31Z ERR Failed to dial edge ip=::1 error="eof"'), null)
+  assert.equal(isIpv6TlsEofLine('2026-12-07T13:59:31Z ERR dial tcp [::1]:3334: unexpected EOF'), false)
+
+  // 真实非 Cloudflare 边缘 IP（DNS 污染场景）仍能正常捕获
+  assert.equal(
+    parseFailedEdgeIP('2026-12-07T13:59:31Z ERR Unable to establish connection to 31.13.66.1:7844 timeout'),
+    '31.13.66.1',
+  )
+  assert.equal(
+    parseFailedEdgeIP('2026-12-07T13:59:31Z ERR Failed to dial edge ip=203.0.113.5 error="timeout"'),
+    '203.0.113.5',
+  )
+
+  // b) 回源端口不一致提取：支持 127.0.0.1 / localhost / [::1] 与两种真实日志格式
+  assert.equal(parseOriginPortMismatch(originServiceErrLine, 3335), 3334)
+  assert.equal(parseOriginPortMismatch(proxyHttpErrLine, 3335), 3334)
+  assert.equal(parseOriginPortMismatch('ERR error="Unable to reach the origin service" originService=https://localhost:3334', 3335), 3334)
+  assert.equal(parseOriginPortMismatch('ERR error="Unable to reach the origin service: dial tcp6 [::1]:3334: connect: connection refused"', 3335), 3334)
+
+  // 端口一致、目标端口无效或无关日志均返回 null
+  assert.equal(parseOriginPortMismatch(originServiceErrLine, 3334), null)
+  assert.equal(parseOriginPortMismatch(proxyHttpErrLine, 3334), null)
+  assert.equal(parseOriginPortMismatch(originServiceErrLine, 0), null)
+  assert.equal(parseOriginPortMismatch(originServiceErrLine, undefined), null)
+  assert.equal(parseOriginPortMismatch('2026-01-01T00:00:00Z ERR Failed to dial a quic connection ip=198.41.192.7 error="timeout"', 3335), null)
 })
 
 /* ---------------------------------------------------------- Machine ID & Worker */
@@ -654,6 +694,72 @@ test('CloudflareTunnelManager: 意外崩溃指数退避重拉与 stop() 超时�
   // 停机后不再触发任何重启
   await new Promise((r) => setTimeout(r, 120))
   assert.equal(spawns.length, 2)
+})
+
+test('CloudflareTunnelManager: 回源端口不一致不误报 127.0.0.1 污染并推送去重的中文诊断', async (t) => {
+  const dir = makeTempDir(t)
+  const spawns = []
+  const statuses = []
+  const logs = []
+
+  const manager = new CloudflareTunnelManager({
+    appDir: dir,
+    onStatus: (s) => statuses.push(s),
+    onLog: (entry) => logs.push(entry),
+    ensureBinaryFn: async () => '/fake/bin/cloudflared',
+    spawnFn: (bin, args, opts) => {
+      const child = createFakeChild({ pid: 9100 + spawns.length })
+      spawns.push({ bin, args, opts, child })
+      return child
+    },
+  })
+
+  await manager.start({
+    mode: 'token',
+    token: 'tok-origin-mismatch',
+    publicUrl: 'https://dsh.example.com',
+    targetPort: 3335,
+    edgeIPVersion: '4',
+  })
+
+  spawns[0].child.stderr.write('2026-12-07T13:59:20Z INF Registered tunnel connection connIndex=0 location=hkg05\n')
+  await waitFor(() => manager.getStatus().state === 'running')
+
+  const statusCountBefore = statuses.length
+  const originServiceErrLine = '2026-12-07T13:59:31Z ERR  error="Unable to reach the origin service. The service may be down or it may not be responding to traffic from cloudflared: dial tcp 127.0.0.1:3334: connectex: No connection could be made because the target machine actively refused it." connIndex=2 event=1 ingressRule=0 originService=http://127.0.0.1:3334'
+  const proxyHttpErrLine = '2026-12-07T13:59:31Z ERR failed to serve incoming request error="failed to proxy HTTP: Unable to reach the origin service. The service may be down or it may not be responding to traffic from cloudflared: dial tcp 127.0.0.1:3334: connectex: No connection could be made because the target machine actively refused it."'
+
+  // 连续写入两次请求对应的四条报错日志，验证状态推送与中文告警均做了去重防刷屏
+  spawns[0].child.stderr.write(`${originServiceErrLine}\n`)
+  spawns[0].child.stderr.write(`${proxyHttpErrLine}\n`)
+  spawns[0].child.stderr.write(`${originServiceErrLine}\n`)
+  spawns[0].child.stderr.write(`${proxyHttpErrLine}\n`)
+
+  await waitFor(() => manager.getStatus().lastError.includes('3334') && manager.getStatus().lastError.includes('3335'))
+
+  // 等待流中后续 3 条重复日志也处理完毕
+  await new Promise((r) => setTimeout(r, 30))
+
+  const st = manager.getStatus()
+  assert.equal(st.state, 'running')
+  assert.equal(st.edgeProbe?.polluted?.includes('127.0.0.1') ?? false, false)
+  assert.equal(logs.some((entry) => entry.text.includes('疑似被污染的边缘地址')), false)
+  assert.match(st.lastError, /回源端口.*3334.*3335/)
+  assert.match(st.lastError, /http:\/\/127\.0\.0\.1:3335/)
+
+  const emittedSinceErr = statuses.slice(statusCountBefore)
+  assert.equal(emittedSinceErr.length, 1)
+  assert.equal(emittedSinceErr[0].lastError, st.lastError)
+
+  const diagWarnLogs = logs.filter((entry) => entry.level === 'warn' && entry.text.includes('回源端口（3334）与当前远程网关端口（3335）不一致'))
+  assert.equal(diagWarnLogs.length, 1)
+
+  // 后续其它边缘连接注册（如 connIndex=1）不应抹掉已诊断出的回源端口不一致提示
+  spawns[0].child.stderr.write('2026-12-07T13:59:32Z INF Registered tunnel connection connIndex=1 location=sin02\n')
+  await waitFor(() => manager.getStatus().locations.includes('sin02'))
+  assert.equal(manager.getStatus().lastError, st.lastError)
+
+  await manager.stop()
 })
 
 /* ------------------------------------------------ Worker 模板离线验证 */

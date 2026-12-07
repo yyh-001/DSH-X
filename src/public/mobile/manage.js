@@ -1,5 +1,5 @@
-// DSH-X 手机版管理 Tab 懒加载模块（纯原生 ESM，仅切换至「管理」Tab 时按需 import）
-// 负责版本 / 插件 / MCP / 技能 / 云同步数据拉取、实时搜索筛选、操作交互与旧服务端 404 优雅降级。
+// DSH-X 手机版「实例配置」Tab 懒加载模块（纯原生 ESM，仅切换至「实例配置」Tab 时按需 import）
+// 负责插件 / MCP / 技能 / 实例配置与 DSH 版本 / 云同步数据拉取、实时搜索筛选、操作交互与旧服务端 404 优雅降级。
 
 /**
  * 客户端实时筛选插件 / 技能条目（按 name / displayName / description / path / root 大小写不敏感匹配）。
@@ -13,6 +13,134 @@ export function filterManageItems(items = [], query = '') {
     const fields = [item.name, item.displayName, item.description, item.path, item.root]
     return fields.some((val) => typeof val === 'string' && val.toLowerCase().includes(q))
   })
+}
+
+/**
+ * 合并来自后端 profiles、当前运行中实例与启动项预设的实例标识列表（去重且保序）。
+ */
+export function mergeInstanceProfiles({
+  apiProfiles = null,
+  existingProfiles = [],
+  instances = [],
+  launches = [],
+  activeProfile = '',
+} = {}) {
+  const seen = new Set()
+  const add = (raw) => {
+    const val = String(raw || '').trim()
+    if (val && !seen.has(val)) seen.add(val)
+  }
+  if (Array.isArray(apiProfiles)) {
+    for (const p of apiProfiles) add(p)
+  } else if (Array.isArray(existingProfiles)) {
+    for (const p of existingProfiles) add(p)
+  }
+  if (Array.isArray(instances)) {
+    for (const inst of instances) add(inst?.profile)
+  }
+  if (Array.isArray(launches)) {
+    for (const launch of launches) add(launch?.profile)
+  }
+  add(activeProfile)
+  return [...seen]
+}
+
+/**
+ * 解析初始选中的实例标识：优先当前活跃/运行中实例，其次首个启动项，再其次 activeProfile，最后回退 profiles[0]。
+ */
+export function pickInitialManageProfile({
+  currentProfile = '',
+  profiles = [],
+  instances = [],
+  launches = [],
+  activeInstanceKey = '',
+  activeProfile = '',
+} = {}) {
+  const list = Array.isArray(profiles) ? profiles.map((p) => String(p || '').trim()).filter(Boolean) : []
+  const cur = String(currentProfile || '').trim()
+  if (cur && (!list.length || list.includes(cur))) return cur
+
+  const running = Array.isArray(instances)
+    ? instances.filter((i) => i && i.status !== 'stopped' && String(i.profile || '').trim())
+    : []
+  const activeKey = String(activeInstanceKey || '').trim()
+  const activeInst = running.find((i) => Boolean(i.active || (activeKey && i.key === activeKey)))
+  const firstLaunch = Array.isArray(launches)
+    ? launches.find((l) => l && String(l.profile || '').trim())
+    : null
+
+  const candidates = [
+    activeInst?.profile,
+    running[0]?.profile,
+    firstLaunch?.profile,
+    activeProfile,
+    list[0],
+  ]
+  for (const raw of candidates) {
+    const val = String(raw || '').trim()
+    if (!val) continue
+    if (!list.length || list.includes(val)) return val
+  }
+  return list[0] || ''
+}
+
+/**
+ * 按 profile 关联当前运行的实例与已配置的启动项预设。
+ */
+export function resolveInstanceMeta(profile, state = {}) {
+  const cleanProfile = String(profile || '').trim()
+  const instances = Array.isArray(state?.instances) ? state.instances : []
+  const launches = Array.isArray(state?.launches) ? state.launches : []
+  const activeKey = String(state?.activeInstanceKey || '').trim()
+
+  const runningMatches = instances.filter(
+    (i) => i && i.status !== 'stopped' && String(i.profile || '').trim() === cleanProfile
+  )
+  let runningInst =
+    runningMatches.find((i) => Boolean(i.active || (activeKey && i.key === activeKey))) ||
+    runningMatches[0] ||
+    null
+
+  const launchMatches = launches.filter((l) => l && String(l.profile || '').trim() === cleanProfile)
+  const launch =
+    (runningInst?.key ? launchMatches.find((l) => l.runningKey === runningInst.key) : null) ||
+    launchMatches.find((l) => Boolean(l.runningKey)) ||
+    launchMatches[0] ||
+    null
+
+  if (!runningInst && launch?.runningKey) {
+    const byKey = instances.find((i) => i && i.status !== 'stopped' && i.key === launch.runningKey)
+    if (byKey) runningInst = byKey
+  }
+
+  const isRunning = Boolean(runningInst && runningInst.status !== 'stopped')
+  const isReady = Boolean(runningInst && runningInst.ready !== false)
+  const isActive = Boolean(runningInst && (runningInst.active || (activeKey && runningInst.key === activeKey)))
+  const rawName = String(launch?.name || runningInst?.name || '').trim()
+  const displayName = rawName || cleanProfile
+
+  return {
+    profile: cleanProfile,
+    launch,
+    instance: runningInst,
+    isRunning,
+    isReady,
+    isActive,
+    rawName,
+    displayName,
+  }
+}
+
+/**
+ * 为置顶实例下拉框生成友好展示名（如 "DSH-X · web (运行中)" / "web (运行中)"）。
+ */
+export function formatInstanceOptionLabel(profile, state, t) {
+  const meta = resolveInstanceMeta(profile, state)
+  if (!meta.profile) return ''
+  const base = meta.rawName && meta.rawName !== meta.profile
+    ? `${meta.rawName} · ${meta.profile}`
+    : meta.profile
+  return meta.isRunning ? `${base} (${t('statusRunning')})` : base
 }
 
 export function createManageController(ctx) {
@@ -30,42 +158,108 @@ export function createManageController(ctx) {
     compareSemver,
     loadInstances,
     syncManageProfiles: syncProfilesHook,
+    openLaunchDialog,
+    openDshInstance,
+    startLaunch,
+    restartInstance,
   } = ctx
+
+  let lastProfileBarSig = ''
 
   function syncProfiles(profiles, activeProfile) {
     if (typeof syncProfilesHook === 'function') {
       syncProfilesHook(profiles, activeProfile)
     } else {
-      const list = Array.isArray(profiles) ? profiles.map((p) => String(p || '').trim()).filter(Boolean) : []
-      if (list.length) {
-        state.manage.profiles = [...new Set(list)]
-      }
-      const candidate = String(activeProfile || '').trim()
-      if (candidate && (!state.manage.profile || (list.length && !list.includes(state.manage.profile)))) {
-        state.manage.profile = candidate
-      } else if (!state.manage.profile && state.manage.profiles.length) {
-        state.manage.profile = state.manage.profiles[0]
-      }
+      const merged = mergeInstanceProfiles({
+        apiProfiles: Array.isArray(profiles) ? profiles : null,
+        existingProfiles: state.manage.profiles,
+        instances: state.instances,
+        launches: state.launches,
+        activeProfile,
+      })
+      state.manage.profiles = merged
+      state.manage.profile = pickInitialManageProfile({
+        currentProfile: state.manage.profile,
+        profiles: merged,
+        instances: state.instances,
+        launches: state.launches,
+        activeInstanceKey: state.activeInstanceKey,
+        activeProfile,
+      })
     }
     renderProfileBar()
   }
 
   function renderProfileBar() {
     if (!el.manageProfileBar || !el.manageProfileSelect) return
-    const needsProfile = ['plugins', 'mcp', 'skills'].includes(state.manage.subTab)
+    const merged = mergeInstanceProfiles({
+      apiProfiles: null,
+      existingProfiles: state.manage.profiles,
+      instances: state.instances,
+      launches: state.launches,
+    })
+    if (merged.length) {
+      state.manage.profiles = merged
+      if (!state.manage.profile || !merged.includes(state.manage.profile)) {
+        state.manage.profile = pickInitialManageProfile({
+          currentProfile: state.manage.profile,
+          profiles: merged,
+          instances: state.instances,
+          launches: state.launches,
+          activeInstanceKey: state.activeInstanceKey,
+        })
+      }
+    }
+
+    const needsProfile = ['plugins', 'mcp', 'skills', 'versions'].includes(state.manage.subTab)
     if (!needsProfile || state.manage.legacyUnsupported || !state.manage.profiles.length) {
       el.manageProfileBar.hidden = true
+      lastProfileBarSig = 'hidden'
       return
     }
     el.manageProfileBar.hidden = false
-    const opts = state.manage.profiles.map((p) =>
+    const items = state.manage.profiles.map((p) => ({
+      value: p,
+      text: formatInstanceOptionLabel(p, state, t),
+      selected: p === state.manage.profile,
+    }))
+    const sig = JSON.stringify(items)
+    const childCount = el.manageProfileSelect.children?.length || 0
+    if (sig === lastProfileBarSig && childCount === items.length) {
+      if (state.manage.profile) el.manageProfileSelect.value = state.manage.profile
+      return
+    }
+    lastProfileBarSig = sig
+    const opts = items.map((item) =>
       createEl('option', {
-        value: p,
-        text: p,
-        selected: p === state.manage.profile,
+        value: item.value,
+        text: item.text,
+        selected: item.selected,
       })
     )
     el.manageProfileSelect.replaceChildren(...opts)
+    if (state.manage.profile) {
+      el.manageProfileSelect.value = state.manage.profile
+    }
+  }
+
+  function selectProfile(nextProfile) {
+    const clean = String(nextProfile || '').trim()
+    if (!clean) return
+    const changed = clean !== state.manage.profile
+    state.manage.profile = clean
+    if (changed) {
+      state.manage.plugins = null
+      state.manage.mcp = null
+      state.manage.mcpProbes = {}
+      state.manage.skills = null
+    }
+    renderProfileBar()
+    if (state.manage.subTab === 'versions' && state.manage.versions) {
+      renderTab()
+      return
+    }
+    void loadActiveView({ silent: false })
   }
 
   function manageProfileQuery() {
@@ -173,6 +367,7 @@ export function createManageController(ctx) {
   async function loadPlugins({ silent = false } = {}) {
     if (!state.authenticated) return
     const gen = state.sessionGen
+    if (!state.manage.profile) syncProfiles(null, '')
     state.manage.error = ''
     if (!state.manage.plugins && !silent) state.manage.loading = true
     renderTab()
@@ -246,6 +441,7 @@ export function createManageController(ctx) {
   async function loadMcp({ silent = false } = {}) {
     if (!state.authenticated) return
     const gen = state.sessionGen
+    if (!state.manage.profile) syncProfiles(null, '')
     state.manage.error = ''
     if (!state.manage.mcp && !silent) state.manage.loading = true
     renderTab()
@@ -331,6 +527,7 @@ export function createManageController(ctx) {
   async function loadSkills({ silent = false } = {}) {
     if (!state.authenticated) return
     const gen = state.sessionGen
+    if (!state.manage.profile) syncProfiles(null, '')
     state.manage.error = ''
     if (!state.manage.skills && !silent) state.manage.loading = true
     renderTab()
@@ -523,6 +720,150 @@ export function createManageController(ctx) {
     ])
   }
 
+  function renderInstanceConfigSection() {
+    const selectedProfile = String(state.manage.profile || state.manage.profiles[0] || '').trim()
+    if (!selectedProfile) return null
+
+    const meta = resolveInstanceMeta(selectedProfile, state)
+    const rawLaunchVer = String(meta.launch?.version || '').trim()
+    const versionText = meta.launch
+      ? (!rawLaunchVer || rawLaunchVer === 'auto' ? t('launchVersionAuto') : rawLaunchVer)
+      : (meta.instance?.version ? String(meta.instance.version) : t('launchVersionAuto'))
+
+    const statusBadgeClass = meta.isRunning
+      ? (meta.isReady ? 'badge status-running' : 'badge status-starting')
+      : 'badge status-stopped'
+    const statusBadgeText = meta.isRunning
+      ? (meta.isReady ? t('statusRunning') : t('statusStarting'))
+      : t('statusStopped')
+
+    const statusDetailText = meta.isRunning
+      ? (meta.isReady
+          ? (meta.instance?.version ? `${t('statusRunning')} · ${meta.instance.version}` : t('statusRunning'))
+          : t('statusStarting'))
+      : t('statusStopped')
+
+    const autoLaunchText = meta.launch
+      ? (meta.launch.autoLaunch ? t('instanceAutoLaunchOn') : t('instanceAutoLaunchOff'))
+      : t('instanceUnmanaged')
+
+    const actions = []
+    const openTitle = meta.instance
+      ? (meta.instance.version && meta.instance.profile
+          ? `${meta.instance.version} · ${meta.instance.profile}`
+          : (meta.displayName || meta.instance.key || 'DSH'))
+      : meta.displayName
+
+    if (meta.launch) {
+      const editBtn = createEl('button', {
+        type: 'button',
+        class: 'btn btn-sm btn-ghost',
+        text: t('editInstanceConfig'),
+        onClick: () => void openLaunchDialog?.(meta.launch),
+      })
+      if (meta.isRunning && meta.instance) {
+        const isRestarting = Boolean(state.pendingRestartKeys?.has?.(meta.instance.key))
+        const isStopping = Boolean(state.pendingStopKeys?.has?.(meta.instance.key))
+        actions.push(
+          createEl('button', {
+            type: 'button',
+            class: 'btn btn-sm btn-primary',
+            text: t('enterDsh'),
+            onClick: () => openDshInstance?.(meta.instance, openTitle),
+          }),
+          editBtn,
+          createEl('button', {
+            type: 'button',
+            class: 'btn btn-sm btn-ghost',
+            disabled: isRestarting || isStopping,
+            text: isRestarting ? t('restarting') : t('restart'),
+            onClick: () => void restartInstance?.(meta.instance),
+          })
+        )
+      } else {
+        const launchKey = meta.launch.id || `${meta.launch.version}@${meta.launch.profile}`
+        const isStarting = Boolean(state.pendingStartIds?.has?.(launchKey))
+        actions.push(
+          createEl('button', {
+            type: 'button',
+            class: 'btn btn-sm btn-primary',
+            disabled: isStarting,
+            text: isStarting ? t('starting') : t('start'),
+            onClick: () => void startLaunch?.(meta.launch),
+          }),
+          editBtn
+        )
+      }
+    } else {
+      const createBtn = createEl('button', {
+        type: 'button',
+        class: `btn btn-sm ${meta.isRunning ? 'btn-ghost' : 'btn-primary'}`,
+        text: t('createLaunchForInstance'),
+        onClick: () => void openLaunchDialog?.({ profile: selectedProfile, name: selectedProfile }),
+      })
+      if (meta.isRunning && meta.instance) {
+        const isRestarting = Boolean(state.pendingRestartKeys?.has?.(meta.instance.key))
+        const isStopping = Boolean(state.pendingStopKeys?.has?.(meta.instance.key))
+        actions.push(
+          createEl('button', {
+            type: 'button',
+            class: 'btn btn-sm btn-primary',
+            text: t('enterDsh'),
+            onClick: () => openDshInstance?.(meta.instance, openTitle),
+          }),
+          createBtn,
+          createEl('button', {
+            type: 'button',
+            class: 'btn btn-sm btn-ghost',
+            disabled: isRestarting || isStopping,
+            text: isRestarting ? t('restarting') : t('restart'),
+            onClick: () => void restartInstance?.(meta.instance),
+          })
+        )
+      } else {
+        actions.push(createBtn)
+      }
+    }
+
+    const card = createEl('div', { class: 'card manage-instance-card' }, [
+      createEl('div', { class: 'manage-instance-head' }, [
+        createEl('div', { class: 'manage-instance-heading' }, [
+          createEl('span', { class: 'manage-instance-title', text: meta.displayName }),
+          meta.isActive ? createEl('span', { class: 'badge status-active', text: t('statusActive') }) : null,
+        ]),
+        createEl('span', { class: statusBadgeClass, text: statusBadgeText }),
+      ]),
+      createEl('div', { class: 'manage-kv-grid' }, [
+        createEl('div', { class: 'manage-kv' }, [
+          createEl('span', { class: 'manage-kv-label', text: t('instanceConfigProfileLabel') }),
+          createEl('span', { class: 'manage-kv-val', text: selectedProfile }),
+        ]),
+        createEl('div', { class: 'manage-kv' }, [
+          createEl('span', { class: 'manage-kv-label', text: t('launchVersionLabel') }),
+          createEl('span', { class: 'manage-kv-val', text: versionText }),
+        ]),
+        createEl('div', { class: 'manage-kv' }, [
+          createEl('span', { class: 'manage-kv-label', text: t('instanceConfigAutoLabel') }),
+          createEl('span', { class: 'manage-kv-val', text: autoLaunchText }),
+        ]),
+        createEl('div', { class: 'manage-kv' }, [
+          createEl('span', { class: 'manage-kv-label', text: t('instanceConfigStatusLabel') }),
+          createEl('span', { class: 'manage-kv-val', text: statusDetailText }),
+        ]),
+      ]),
+      createEl('div', { class: 'manage-actions-row' }, actions),
+    ])
+
+    return createEl('div', { class: 'section' }, [
+      createEl('div', { class: 'section-head' }, [
+        createEl('h2', { class: 'section-title' }, [
+          createEl('span', { text: t('instanceConfigTitle') }),
+        ]),
+      ]),
+      card,
+    ])
+  }
+
   function renderVersionsView() {
     const data = state.manage.versions
     const installedRaw = Array.isArray(data?.installed) ? data.installed : []
@@ -611,18 +952,26 @@ export function createManageController(ctx) {
           createEl('p', { class: 'empty-desc', text: t('versionsEmpty') }),
         ])
 
-    return [
-      bannerCard,
-      createEl('div', { class: 'section' }, [
-        createEl('div', { class: 'section-head' }, [
-          createEl('h2', { class: 'section-title' }, [
-            createEl('span', { text: t('versionsInstalledTitle') }),
-            createEl('span', { class: 'count-pill', text: String(installed.length) }),
-          ]),
+    const instanceConfigSection = renderInstanceConfigSection()
+    const versionsLibrarySection = createEl('div', { class: 'section' }, [
+      createEl('div', { class: 'section-head' }, [
+        createEl('h2', { class: 'section-title' }, [
+          createEl('span', { text: t('versionsSectionTitle') }),
         ]),
-        listNode,
       ]),
-    ]
+      bannerCard,
+    ])
+    const installedSection = createEl('div', { class: 'section' }, [
+      createEl('div', { class: 'section-head' }, [
+        createEl('h2', { class: 'section-title' }, [
+          createEl('span', { text: t('versionsInstalledTitle') }),
+          createEl('span', { class: 'count-pill', text: String(installed.length) }),
+        ]),
+      ]),
+      listNode,
+    ])
+
+    return [instanceConfigSection, versionsLibrarySection, installedSection].filter(Boolean)
   }
 
   function renderPluginsView() {
@@ -1023,6 +1372,7 @@ export function createManageController(ctx) {
   return {
     renderProfileBar,
     renderTab,
+    selectProfile,
     loadVersions,
     loadPlugins,
     loadMcp,

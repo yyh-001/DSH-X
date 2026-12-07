@@ -33,6 +33,7 @@ const CLOUDFLARE_EDGE_PORT = 7844
 const DEFAULT_PROBE_TIMEOUT_MS = 4000
 const MAX_PROBE_IPS_PER_FAMILY = 4
 const EDGE_PREFER_THRESHOLD = 0.85 // 至少快 15% 才锁定单一地址族，否则保留双栈 auto
+const ORIGIN_MISMATCH_LOG_COOLDOWN_MS = 30_000
 const MACHINE_ID_FILE = 'machine-id'
 const WORKER_CACHE_FILE = 'cf-tunnel.json'
 
@@ -136,6 +137,18 @@ const FAKE_IP_V4_CIDRS = [
 const FAKE_IP_V6_CIDRS = [
   makeV6Cidr('fc00::', 7),
 ]
+
+/** 本地回环地址段（127.0.0.0/8 与 ::1/128），绝不应被误判为 Cloudflare 边缘节点或 DNS 污染地址。 */
+const LOOPBACK_V4_CIDRS = [
+  makeV4Cidr('127.0.0.0', 8),
+]
+const LOOPBACK_V6_CIDRS = [
+  makeV6Cidr('::1', 128),
+]
+
+function isLoopbackIP(ip) {
+  return matchesCidrs(ip, LOOPBACK_V4_CIDRS, LOOPBACK_V6_CIDRS)
+}
 
 function matchesCidrs(rawIp, v4Cidrs, v6Cidrs) {
   const ip = normalizeIpString(rawIp)
@@ -336,44 +349,74 @@ export function parseRegisteredLine(line) {
 }
 
 const FAILURE_LINE_RE = /\b(failed|error|err|unable|timeout|timed out|eof|refused|reset|unregistered|handshake|retry|retrying|dial)\b/i
+const ORIGIN_PROXY_LINE_RE = /unable to reach the origin service|failed to proxy http|\boriginService\s*=|"originService"\s*:/i
+const ORIGIN_SERVICE_LOOPBACK_PORT_RE = /(?:\boriginService=|"originService"\s*:\s*)"?https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):(\d+)\b/i
+const ORIGIN_UNREACHABLE_DIAL_PORT_RE = /unable to reach the origin service[\s\S]*?\bdial tcp[46]?\s+(?:127\.0\.0\.1|localhost|\[::1\]):(\d+)\b/i
 
 /**
  * 从 cloudflared 连接失败日志中提取边缘节点 IP（支持 IPv4 与带方括号的 IPv6）。
  * 用于运行期发现 DNS 污染 IP 或 IPv6 建连异常，仅对包含失败语义的日志生效。
+ * 回源代理失败日志与本地回环地址（127.0.0.0/8、::1）不属于 Cloudflare 边缘节点，一律返回 null。
  */
 export function parseFailedEdgeIP(line) {
   const text = String(line ?? '')
   if (!text || !FAILURE_LINE_RE.test(text)) return null
+  if (ORIGIN_PROXY_LINE_RE.test(text)) return null
 
   // 1. 优先匹配显式 ip= 字段（cloudflared 结构化字段最准确）
-  const ipField = /\bip=(\[?[0-9a-fA-F:.]+\]?)\b/.exec(text)
+  const ipField = /\bip=(\[?[0-9a-fA-F:.]+\]?)(?=$|[\s,;"'])/.exec(text)
   if (ipField) {
     const candidate = normalizeIpString(ipField[1])
-    if (isIP(candidate)) return candidate
+    if (isIP(candidate)) {
+      return isLoopbackIP(candidate) ? null : candidate
+    }
   }
 
   // 2. 匹配方括号 IPv6:port，例如 dial tcp [2606:4700::1]:7844
-  const bracketV6 = /\[([0-9a-fA-F:]+)\](?::\d+)?/.exec(text)
-  if (bracketV6) {
-    const candidate = normalizeIpString(bracketV6[1])
-    if (isIP(candidate) === 6) return candidate
+  for (const match of text.matchAll(/\[([0-9a-fA-F:.]*:[0-9a-fA-F:.]*)\](?::\d+)?/g)) {
+    const candidate = normalizeIpString(match[1])
+    if (isIP(candidate)) {
+      return isLoopbackIP(candidate) ? null : candidate
+    }
   }
 
   // 3. 匹配 IPv4:port，例如 dial tcp 198.41.192.7:7844
-  const v4Port = /\b(\d{1,3}(?:\.\d{1,3}){3}):\d+\b/.exec(text)
-  if (v4Port) {
-    const candidate = normalizeIpString(v4Port[1])
-    if (isIP(candidate) === 4) return candidate
+  for (const match of text.matchAll(/\b(\d{1,3}(?:\.\d{1,3}){3}):\d+\b/g)) {
+    const candidate = normalizeIpString(match[1])
+    if (isIP(candidate) === 4) {
+      return isLoopbackIP(candidate) ? null : candidate
+    }
   }
 
   // 4. 兜底匹配常见边缘连接报错里的裸 IPv4
-  const bareV4 = /\b(\d{1,3}(?:\.\d{1,3}){3})\b/.exec(text)
-  if (bareV4) {
-    const candidate = normalizeIpString(bareV4[1])
-    if (isIP(candidate) === 4) return candidate
+  for (const match of text.matchAll(/\b(\d{1,3}(?:\.\d{1,3}){3})\b/g)) {
+    const candidate = normalizeIpString(match[1])
+    if (isIP(candidate) === 4) {
+      return isLoopbackIP(candidate) ? null : candidate
+    }
   }
 
   return null
+}
+
+/**
+ * 解析 cloudflared 回源失败日志中的本地回环端口，并与当前远程网关端口（targetPort）比对。
+ * 当回源端口与当前网关端口均为有效端口号且不一致时返回回源端口号，否则返回 null。
+ */
+export function parseOriginPortMismatch(line, targetPort) {
+  const expectedPort = Number(targetPort)
+  if (!Number.isInteger(expectedPort) || expectedPort < 1 || expectedPort > 65535) return null
+
+  const text = String(line ?? '')
+  if (!text) return null
+
+  const match = ORIGIN_SERVICE_LOOPBACK_PORT_RE.exec(text) || ORIGIN_UNREACHABLE_DIAL_PORT_RE.exec(text)
+  if (!match) return null
+
+  const originPort = Number(match[1])
+  if (!Number.isInteger(originPort) || originPort < 1 || originPort > 65535) return null
+  if (originPort === expectedPort) return null
+  return originPort
 }
 
 const QUICK_TUNNEL_URL_RE = /https:\/\/[a-z0-9-]+\.trycloudflare\.com/i
@@ -903,6 +946,9 @@ export class CloudflareTunnelManager {
     this._forcedIpv4Fallback = false
     this._restartingForFallback = false
     this._consecutiveFailures = 0
+    this._originMismatchError = ''
+    this._lastOriginMismatchKey = ''
+    this._lastOriginMismatchLogAt = 0
     this._connLocations = new Map()
     this._logs = []
 
@@ -1000,6 +1046,9 @@ export class CloudflareTunnelManager {
     this._forcedIpv4Fallback = false
     this._restartingForFallback = false
     this._consecutiveFailures = 0
+    this._originMismatchError = ''
+    this._lastOriginMismatchKey = ''
+    this._lastOriginMismatchLogAt = 0
     this._connLocations.clear()
 
     const initialPublicUrl = String(config.publicUrl || '').trim().replace(/\/+$/, '')
@@ -1104,6 +1153,9 @@ export class CloudflareTunnelManager {
       delete env.TUNNEL_TOKEN
     }
 
+    this._originMismatchError = ''
+    this._lastOriginMismatchKey = ''
+    this._lastOriginMismatchLogAt = 0
     this._connLocations.clear()
     this._emitStatus({
       state: 'starting',
@@ -1183,15 +1235,40 @@ export class CloudflareTunnelManager {
       }
       this._consecutiveFailures = 0
       const locations = [...new Set(this._connLocations.values())]
+      const preserveOriginMismatch = Boolean(
+        this._originMismatchError && this._status.lastError === this._originMismatchError,
+      )
       this._emitStatus({
         state: 'running',
         locations,
-        lastError: '',
+        ...(preserveOriginMismatch ? {} : { lastError: '' }),
       })
       return
     }
 
-    // 3. IPv6 TLS 握手 EOF 自动回落到 IPv4
+    // 3. 回源端口与当前远程网关端口不一致诊断（常见于 Zero Trust Token 模式后台回源端口配置偏差）
+    const targetPort = Number(this._activeConfig?.targetPort)
+    const mismatchedOriginPort = parseOriginPortMismatch(line, targetPort)
+    if (mismatchedOriginPort !== null) {
+      const diagnostic = `Cloudflare 隧道回源端口（${mismatchedOriginPort}）与当前远程网关端口（${targetPort}）不一致：请将远程网关端口改为 ${mismatchedOriginPort}，或在 Cloudflare 后台将回源地址改为 http://127.0.0.1:${targetPort}`
+      const mismatchKey = `${mismatchedOriginPort}->${targetPort}`
+      const now = Date.now()
+      const shouldLog = mismatchKey !== this._lastOriginMismatchKey
+        || (now - this._lastOriginMismatchLogAt) >= ORIGIN_MISMATCH_LOG_COOLDOWN_MS
+
+      this._originMismatchError = diagnostic
+      if (shouldLog) {
+        this._lastOriginMismatchKey = mismatchKey
+        this._lastOriginMismatchLogAt = now
+        this._appendLog('warn', diagnostic)
+      }
+      if (this._status.lastError !== diagnostic) {
+        this._emitStatus({ lastError: diagnostic })
+      }
+      return
+    }
+
+    // 4. IPv6 TLS 握手 EOF 自动回落到 IPv4
     if (!this._forcedIpv4Fallback && this._effectiveEdgeIPVersion !== '4' && isIpv6TlsEofLine(line)) {
       this._forcedIpv4Fallback = true
       this._effectiveEdgeIPVersion = '4'
@@ -1201,7 +1278,7 @@ export class CloudflareTunnelManager {
       return
     }
 
-    // 4. 运行期 DNS 污染告警（失败边缘 IP 既非 Cloudflare 官方段也非 TUN Fake-IP）
+    // 5. 运行期 DNS 污染告警（失败边缘 IP 既非 Cloudflare 官方段也非 TUN Fake-IP）
     const failedIp = parseFailedEdgeIP(line)
     if (failedIp && !isCloudflareEdgeIP(failedIp) && !isProxyFakeIP(failedIp)) {
       const prev = this._status.edgeProbe || { v4RttMs: null, v6RttMs: null, polluted: [], chosen: this._effectiveEdgeIPVersion }
@@ -1213,7 +1290,7 @@ export class CloudflareTunnelManager {
       this._appendLog('warn', `运行期发现疑似被污染的边缘地址：${failedIp}`)
     }
 
-    // 5. 记录最近一条非无害错误，供异常退出时呈现给用户
+    // 6. 记录最近一条非无害错误，供异常退出时呈现给用户
     if (!benign && /\b(ERR|FTL|unauthorized|invalid|failed|error)\b/i.test(line)) {
       this._status.lastError = line
     }
@@ -1308,6 +1385,9 @@ export class CloudflareTunnelManager {
 
     this._token = ''
     this._activeConfig = null
+    this._originMismatchError = ''
+    this._lastOriginMismatchKey = ''
+    this._lastOriginMismatchLogAt = 0
     this._connLocations.clear()
     this._emitStatus({
       state: 'stopped',

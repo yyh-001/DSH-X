@@ -393,7 +393,7 @@ const state = {
   logAutoScroll: true,
   logLoading: false,
   manage: {
-    subTab: 'versions',
+    subTab: 'plugins',
     profile: '',
     profiles: [],
     filter: '',
@@ -736,6 +736,7 @@ function applyLanguage(lang, { skipRender = false } = {}) {
   }
   if (el.launchNameInput) el.launchNameInput.placeholder = t('launchNamePlaceholder')
   if (el.launchProfileInput) el.launchProfileInput.placeholder = t('launchProfilePlaceholder')
+  if (el.manageProfileSelect) el.manageProfileSelect.setAttribute('aria-label', t('selectInstanceAria'))
   updatePairServerHint()
   if (!skipRender) {
     renderAll()
@@ -1872,8 +1873,13 @@ function applyInstancesResponse(data, hostIdOverride = '') {
       activeInstanceKey: state.activeInstanceKey,
     })
   }
+  const prevInstancesSig = state.lastInstancesRenderSig
   syncLogInstanceSelection()
+  syncManageProfiles()
   renderInstancesTab()
+  if (state.activeTab === 'manage' && state.manage.subTab === 'versions' && state.lastInstancesRenderSig !== prevInstancesSig) {
+    renderManageTab()
+  }
   if (state.authenticated && !document.hidden && !state.sseConnected) {
     connectMobileSse()
   }
@@ -2396,6 +2402,7 @@ async function startLaunch(launch) {
   if (state.pendingStartIds.has(idKey)) return
   state.pendingStartIds.add(idKey)
   renderInstancesTab()
+  if (state.activeTab === 'manage' && state.manage.subTab === 'versions') renderManageTab()
   try {
     const payload = launch.id
       ? { launchId: launch.id }
@@ -2410,6 +2417,7 @@ async function startLaunch(launch) {
   } finally {
     state.pendingStartIds.delete(idKey)
     renderInstancesTab()
+    if (state.activeTab === 'manage' && state.manage.subTab === 'versions') renderManageTab()
   }
 }
 
@@ -2425,6 +2433,7 @@ async function stopInstance(inst) {
 
   state.pendingStopKeys.add(inst.key)
   renderInstancesTab()
+  if (state.activeTab === 'manage' && state.manage.subTab === 'versions') renderManageTab()
   try {
     await apiFetch('/_dshx/api/instances/stop', { method: 'POST', body: { key: inst.key } })
     showToast(t('instanceStopped'))
@@ -2436,6 +2445,7 @@ async function stopInstance(inst) {
   } finally {
     state.pendingStopKeys.delete(inst.key)
     renderInstancesTab()
+    if (state.activeTab === 'manage' && state.manage.subTab === 'versions') renderManageTab()
   }
 }
 
@@ -2452,6 +2462,7 @@ async function restartInstance(inst) {
 
   state.pendingRestartKeys.add(inst.key)
   renderInstancesTab()
+  if (state.activeTab === 'manage' && state.manage.subTab === 'versions') renderManageTab()
   try {
     await apiFetch('/_dshx/api/instances/restart', {
       method: 'POST',
@@ -2472,6 +2483,7 @@ async function restartInstance(inst) {
   } finally {
     state.pendingRestartKeys.delete(inst.key)
     renderInstancesTab()
+    if (state.activeTab === 'manage' && state.manage.subTab === 'versions') renderManageTab()
   }
 }
 
@@ -2556,15 +2568,18 @@ function populateLaunchDialogOptions(versionsData, preferredVersion = '') {
 
 async function openLaunchDialog(launch = null) {
   const isEdit = Boolean(launch && launch.id)
+  const prefill = !isEdit && launch && typeof launch === 'object' ? launch : null
   state.editingLaunchId = isEdit ? String(launch.id) : ''
-  const preferredVersion = isEdit ? String(launch.version || 'auto').trim() || 'auto' : ''
+  const preferredVersion = isEdit
+    ? String(launch.version || 'auto').trim() || 'auto'
+    : String(prefill?.version || '').trim()
 
   el.launchDialogTitle.textContent = isEdit ? t('launchEditDialogTitle') : t('launchDialogTitle')
-  el.launchNameInput.value = isEdit ? String(launch.name || '') : ''
+  el.launchNameInput.value = isEdit ? String(launch.name || '') : String(prefill?.name || '')
   el.launchProfileInput.value = isEdit
     ? String(launch.profile || 'web')
-    : (state.manage.profile || state.manage.versions?.activeProfile || 'web')
-  el.launchAutoToggle.checked = isEdit ? Boolean(launch.autoLaunch) : false
+    : (String(prefill?.profile || '').trim() || state.manage.profile || state.manage.versions?.activeProfile || 'web')
+  el.launchAutoToggle.checked = isEdit ? Boolean(launch.autoLaunch) : Boolean(prefill?.autoLaunch)
   el.launchDialogError.hidden = true
   el.launchDialogError.textContent = ''
   el.launchDialogSubmitBtn.disabled = false
@@ -3332,6 +3347,31 @@ function renderInstancesTab() {
           ]),
         ]),
         createEl('div', { class: 'instance-actions' }, [
+          inst.profile
+            ? createEl('button', {
+                type: 'button',
+                class: 'btn btn-ghost btn-icon-only',
+                title: t('instanceConfigAction'),
+                'aria-label': t('instanceConfigAction'),
+                disabled: busy,
+                onClick: (e) => {
+                  e.stopPropagation()
+                  openInstanceConfig(inst.profile)
+                },
+              }, [
+                createSvgIcon([
+                  'M21 4h-7',
+                  'M10 4H3',
+                  'M21 12h-9',
+                  'M8 12H3',
+                  'M21 20h-5',
+                  'M12 20H3',
+                  'M14 2v4',
+                  'M8 10v4',
+                  'M16 18v4',
+                ]),
+              ])
+            : null,
           createEl('button', {
             type: 'button',
             class: `btn btn-ghost btn-icon-only${isRestarting ? ' spinning' : ''}`,
@@ -3411,6 +3451,28 @@ function renderInstancesTab() {
           subParts.length ? createEl('div', { class: 'row-sub', text: subParts.join(' · ') }) : null,
         ]),
         createEl('div', { class: 'row-actions' }, [
+          launch.profile
+            ? createEl('button', {
+                type: 'button',
+                class: 'btn btn-ghost btn-icon-only',
+                title: t('instanceConfigAction'),
+                'aria-label': t('instanceConfigAction'),
+                disabled: isStarting || isDeleting,
+                onClick: () => openInstanceConfig(launch.profile),
+              }, [
+                createSvgIcon([
+                  'M21 4h-7',
+                  'M10 4H3',
+                  'M21 12h-9',
+                  'M8 12H3',
+                  'M21 20h-5',
+                  'M12 20H3',
+                  'M14 2v4',
+                  'M8 10v4',
+                  'M16 18v4',
+                ]),
+              ])
+            : null,
           canEdit
             ? createEl('button', {
                 type: 'button',
@@ -4315,15 +4377,47 @@ let manageModulePromise = null
 let manageController = null
 
 function syncManageProfiles(profiles, activeProfile) {
-  const list = Array.isArray(profiles) ? profiles.map((p) => String(p || '').trim()).filter(Boolean) : []
-  if (list.length) {
-    state.manage.profiles = [...new Set(list)]
+  const seen = new Set()
+  const add = (raw) => {
+    const val = String(raw || '').trim()
+    if (val && !seen.has(val)) seen.add(val)
   }
-  const candidate = String(activeProfile || '').trim()
-  if (candidate && (!state.manage.profile || (list.length && !list.includes(state.manage.profile)))) {
-    state.manage.profile = candidate
-  } else if (!state.manage.profile && state.manage.profiles.length) {
-    state.manage.profile = state.manage.profiles[0]
+  if (Array.isArray(profiles)) {
+    for (const p of profiles) add(p)
+  } else {
+    for (const p of state.manage.profiles) add(p)
+  }
+  for (const inst of state.instances) add(inst?.profile)
+  for (const launch of state.launches) add(launch?.profile)
+  add(activeProfile)
+
+  const merged = [...seen]
+  if (merged.length) {
+    state.manage.profiles = merged
+  }
+
+  const cur = String(state.manage.profile || '').trim()
+  if (!cur || (merged.length && !merged.includes(cur))) {
+    const running = state.instances.filter((i) => i && i.status !== 'stopped' && String(i.profile || '').trim())
+    const activeInst = running.find((i) => Boolean(i.active || (state.activeInstanceKey && i.key === state.activeInstanceKey)))
+    const firstLaunch = state.launches.find((l) => l && String(l.profile || '').trim())
+    const candidates = [
+      activeInst?.profile,
+      running[0]?.profile,
+      firstLaunch?.profile,
+      activeProfile,
+      merged[0],
+    ]
+    let chosen = ''
+    for (const raw of candidates) {
+      const val = String(raw || '').trim()
+      if (!val) continue
+      if (!merged.length || merged.includes(val)) {
+        chosen = val
+        break
+      }
+    }
+    state.manage.profile = chosen || merged[0] || ''
   }
   manageController?.renderProfileBar()
 }
@@ -4353,6 +4447,10 @@ async function ensureManageController() {
           compareSemver,
           loadInstances,
           syncManageProfiles,
+          openLaunchDialog,
+          openDshInstance,
+          startLaunch,
+          restartInstance,
         })
         return manageController
       })
@@ -4408,6 +4506,33 @@ function switchManageSubTab(subTab) {
   void ensureManageController()
     .then((ctrl) => ctrl.switchSubTab(subTab))
     .catch(() => {})
+}
+
+function openInstanceConfig(profile) {
+  const targetProfile = String(profile || '').trim()
+  if (targetProfile) {
+    const changed = targetProfile !== state.manage.profile
+    state.manage.profile = targetProfile
+    if (changed) {
+      state.manage.plugins = null
+      state.manage.mcp = null
+      state.manage.mcpProbes = {}
+      state.manage.skills = null
+    }
+    if (!state.manage.profiles.includes(targetProfile)) {
+      state.manage.profiles = [...state.manage.profiles, targetProfile]
+    }
+  }
+  if (state.manage.subTab === 'sync' || !['plugins', 'mcp', 'skills', 'versions'].includes(state.manage.subTab)) {
+    state.manage.subTab = 'plugins'
+  }
+  state.manage.error = ''
+  state.manage.filter = ''
+  document.querySelectorAll('[data-manage-tab]').forEach((btn) => {
+    btn.setAttribute('aria-selected', String(btn.dataset.manageTab === state.manage.subTab))
+  })
+  manageController?.renderProfileBar()
+  switchTab('manage')
 }
 
 function renderAll() {
@@ -5368,16 +5493,24 @@ function bindEvents() {
   })
   el.launchDialogForm?.addEventListener('submit', handleLaunchDialogSubmit)
 
-  // 管理 Tab 子导航与配置集切换
+  // 实例配置 Tab 子导航与置顶实例切换
   document.querySelectorAll('[data-manage-tab]').forEach((btn) => {
     btn.addEventListener('click', () => switchManageSubTab(btn.dataset.manageTab))
   })
   el.manageProfileSelect?.addEventListener('change', () => {
-    state.manage.profile = el.manageProfileSelect.value
-    state.manage.plugins = null
-    state.manage.mcp = null
-    state.manage.mcpProbes = {}
-    state.manage.skills = null
+    const nextProfile = el.manageProfileSelect.value
+    if (manageController?.selectProfile) {
+      manageController.selectProfile(nextProfile)
+      return
+    }
+    const changed = nextProfile !== state.manage.profile
+    state.manage.profile = nextProfile
+    if (changed) {
+      state.manage.plugins = null
+      state.manage.mcp = null
+      state.manage.mcpProbes = {}
+      state.manage.skills = null
+    }
     void loadManageActiveView({ silent: false })
   })
 

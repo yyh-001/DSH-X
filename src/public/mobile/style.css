@@ -98,6 +98,7 @@ html[data-color-scheme="light"][data-theme-preset="ocean"] {
   --safe-bottom: env(safe-area-inset-bottom, 0px);
   --safe-left: env(safe-area-inset-left, 0px);
   --safe-right: env(safe-area-inset-right, 0px);
+  --header-h: 51px;
   --tabbar-h: 60px;
   --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
 }
@@ -1201,6 +1202,11 @@ a {
   color: var(--danger);
 }
 
+.badge.status-stopped {
+  background: var(--bg-subtle);
+  color: var(--muted);
+}
+
 /* ===== 按钮 ===== */
 .btn {
   display: inline-flex;
@@ -1503,11 +1509,17 @@ a {
   transform: scale(0.92);
 }
 
-/* ===== 管理 Tab（版本 / 插件 / MCP / 技能 / 同步） ===== */
+/* ===== 实例配置 Tab（置顶实例选择器 + 插件 / MCP / 技能 / 配置 / 同步） ===== */
 .manage-header-stack {
+  position: sticky;
+  top: calc(var(--header-h, 51px) + var(--safe-top));
+  z-index: 12;
   display: flex;
   flex-direction: column;
   gap: 8px;
+  background: var(--bg);
+  padding: 4px 0 8px;
+  margin-top: -4px;
 }
 
 .manage-subnav {
@@ -1553,26 +1565,71 @@ a {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 6px 12px;
-  border-radius: var(--radius-sm);
+  padding: 8px 12px;
+  border-radius: var(--radius-md);
   background: var(--card);
-  border: 1px solid var(--line);
+  border: 1px solid var(--line-strong);
+  box-shadow: var(--shadow-sm);
 }
 
 .manage-profile-label {
-  font-size: calc(12px * var(--font-scale, 1));
-  font-weight: 650;
-  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: calc(13px * var(--font-scale, 1));
+  font-weight: 700;
+  color: var(--text);
   white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.manage-profile-icon {
+  color: var(--accent);
+  width: 15px;
+  height: 15px;
 }
 
 .manage-profile-select {
-  width: auto;
-  min-width: 140px;
-  max-width: 220px;
-  min-height: 32px;
-  padding: 4px 10px;
-  font-size: calc(12.5px * var(--font-scale, 1));
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 100%;
+  min-height: 34px;
+  padding: 5px 10px;
+  font-size: calc(13px * var(--font-scale, 1));
+  font-weight: 600;
+  border-radius: var(--radius-sm);
+}
+
+.manage-instance-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.manage-instance-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.manage-instance-heading {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.manage-instance-title {
+  font-family: var(--font-display);
+  font-size: calc(15.5px * var(--font-scale, 1));
+  font-weight: 700;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .manage-content {
