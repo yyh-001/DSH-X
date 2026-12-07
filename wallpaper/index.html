@@ -1,35 +1,234 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-color-scheme="light" data-theme-preset="ocean" data-font-preset="system" data-mascot-style="classic">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>DSH-X · 大肥鱼桌面终端</title>
+  <title>DSH-X · 桌面终端 v2</title>
   <link rel="stylesheet" href="assets/mascot.css">
   <link rel="stylesheet" href="terminal.css">
   <script src="wallpaper.js"></script>
 </head>
 <body>
+  <!-- 氛围底层：WebGL 6 主题液态焦散水面 + 主题专属视差微光尘粒子 -->
   <div class="backdrop" aria-hidden="true">
     <canvas class="water-surface"></canvas>
+    <div class="ambient-aura"></div>
+    <canvas class="ambient-layer" id="ambientCanvas"></canvas>
     <div class="backdrop-character"></div>
   </div>
-  <div class="technical-grid" aria-hidden="true"></div>
-  <div class="orbital-diagram" aria-hidden="true"><svg viewBox="0 0 640 640"><circle class="orbit-fine" cx="320" cy="320" r="288"/><circle class="orbit-dash" cx="320" cy="320" r="268"/><circle class="orbit-inner" cx="320" cy="320" r="232"/><path class="orbit-axis" d="M320 0v640M0 320h640M116 116l408 408M116 524l408-408"/><path class="orbit-highlight" d="M320 32a288 288 0 0 1 288 288"/><path class="orbit-marks" d="M314 18h12M314 622h12M18 314v12M622 314v12"/></svg></div>
+
+  <!-- 精密工程网格与四角取景刻度 -->
+  <div class="technical-grid" aria-hidden="true">
+    <span class="grid-scan-beam"></span>
+  </div>
+
+  <!-- 4 层精密天文星环 + 实时 60 秒游标 + 音频呼吸能量弧 -->
+  <div class="orbital-diagram" id="orbitalDiagram" aria-hidden="true">
+    <svg viewBox="0 0 640 640">
+      <circle class="orbit-fine" cx="320" cy="320" r="296"/>
+      <circle class="orbit-dash" cx="320" cy="320" r="274"/>
+      <circle class="orbit-inner" cx="320" cy="320" r="236"/>
+      <circle class="orbit-audio-ring" id="orbitAudioRing" cx="320" cy="320" r="256"/>
+      <path class="orbit-axis" d="M320 0v640M0 320h640M116 116l408 408M116 524l408-408"/>
+      <path class="orbit-highlight" d="M320 24a296 296 0 0 1 296 296"/>
+      <path class="orbit-highlight-2" d="M320 556a236 236 0 0 1-236-236"/>
+      <path class="orbit-marks" d="M314 14h12M314 626h12M14 314v12M626 314v12"/>
+      <!-- 实时秒轨游标（每 60 秒绕观测环精准一周） -->
+      <g class="orbit-sec-hand" id="orbitSecHand">
+        <line x1="320" y1="24" x2="320" y2="44" class="orbit-sec-tick"/>
+        <circle cx="320" cy="24" r="4.5" class="orbit-sec-dot"/>
+      </g>
+    </svg>
+  </div>
+
+  <!-- 顶栏状态遥测 -->
   <header class="terminal-header">
-    <span class="header-label">DEEPSEEK HARNESS</span>
-    <div class="header-status"><span class="status-dot"></span><span>PERSONAL WORKSTATION</span><button id="toggleTheme" class="display-mode" type="button" aria-label="切换昼夜模式" aria-pressed="false"><svg class="mode-day" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3.3"/><path d="M10 1v3M10 16v3M1 10h3M16 10h3M3.6 3.6l2.1 2.1M14.3 14.3l2.1 2.1M3.6 16.4l2.1-2.1M14.3 5.7l2.1-2.1"/></svg><svg class="mode-night" viewBox="0 0 20 20" aria-hidden="true"><path d="M15.6 12.2A6.6 6.6 0 0 1 7.8 4.4a6.6 6.6 0 1 0 7.8 7.8Z"/></svg><span class="mode-day">DAY DISPLAY</span><span class="mode-night">NIGHT DISPLAY</span></button></div>
+    <div class="header-left">
+      <span class="header-label">DEEPSEEK HARNESS</span>
+      <span class="header-sep" aria-hidden="true">//</span>
+      <span class="header-telemetry" id="headerTelemetry">OCEAN · SYSTEM</span>
+    </div>
+    <div class="header-status">
+      <span class="status-dot"></span>
+      <span class="status-text">PERSONAL WORKSTATION</span>
+      <button id="toggleTheme" class="display-mode" type="button" aria-label="切换昼夜模式" aria-pressed="false">
+        <svg class="mode-day" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3.3"/><path d="M10 1v3M10 16v3M1 10h3M16 10h3M3.6 3.6l2.1 2.1M14.3 14.3l2.1 2.1M3.6 16.4l2.1-2.1M14.3 5.7l2.1-2.1"/></svg>
+        <svg class="mode-night" viewBox="0 0 20 20" aria-hidden="true"><path d="M15.6 12.2A6.6 6.6 0 0 1 7.8 4.4a6.6 6.6 0 1 0 7.8 7.8Z"/></svg>
+        <span class="mode-day">DAY DISPLAY</span>
+        <span class="mode-night">NIGHT DISPLAY</span>
+      </button>
+    </div>
   </header>
-  <div class="hero-label"><p class="eyebrow"><span class="section-number">01</span> COMPANION SYSTEM</p><h1>DSH<span class="hero-dash">—</span>X<span class="hero-dot">.</span></h1></div>
-  <div class="companion-callout" aria-hidden="true"><span class="callout-line"></span><span>COMPANION<br><b>大肥鱼 / ONLINE</b></span></div>
-  <main class="workspace">
-    <section class="clock-panel" aria-label="本机时间"><div class="module-heading"><span class="section-number">02</span><span>LOCAL TIME</span><span class="module-end">本地时间</span></div><time class="wallpaper-clock" id="clockTime" aria-label="当前本机时间"><span id="clockHour">--</span><span class="clock-separator">:</span><span id="clockMinute">--</span></time><div class="date-strip"><time id="clockDate"></time><span id="clockWeekday"></span><span class="date-divider"></span><span>UTC<span id="clockTimezone"></span></span></div></section>
-    <section class="music-spectrum" aria-label="音乐频谱"><div class="module-heading"><span class="section-number">03</span><span>AUDIO SIGNAL</span><span class="audio-live"><i></i> AUDIO</span></div><div class="spectrum-chart"><div class="spectrum-guides" aria-hidden="true"></div><div class="spectrum-bars" aria-hidden="true"></div></div><div class="spectrum-caption"><span class="spectrum-status">等待音乐</span><span>LOW <span class="frequency-rule">────────</span> HIGH</span></div></section>
-    <div class="workspace-footer"><span class="mini-mark">×</span><span>YOUR SPACE. YOUR RHYTHM.</span><span class="workspace-code">DSH / 001</span></div>
+
+  <!-- 左上角巨幅字标（逐字揭示动画） -->
+  <div class="hero-label" id="heroLabel">
+    <p class="eyebrow">
+      <span class="section-number">01</span>
+      <span>COMPANION SYSTEM</span>
+      <span class="eyebrow-tag" id="heroPresetChip">深海蓝</span>
+    </p>
+    <h1 class="hero-wordmark" aria-label="DSH-X">
+      <span class="wm-char" style="--ci:0">D</span><span class="wm-char" style="--ci:1">S</span><span class="wm-char" style="--ci:2">H</span><span class="wm-char hero-dash" style="--ci:3">—</span><span class="wm-char" style="--ci:4">X</span><span class="wm-char hero-dot" style="--ci:5">.</span>
+    </h1>
+  </div>
+
+  <!-- 看板娘观测标注（随 5 款角色实时切换） -->
+  <div class="companion-callout" id="companionCallout" aria-hidden="true">
+    <span class="callout-line"></span>
+    <span class="callout-body">
+      <em id="companionCode">UNIT 01 // ONLINE</em>
+      <b id="companionName">经典大肥鱼 · CLASSIC FISH</b>
+    </span>
+  </div>
+
+  <!-- 右侧主工作台：精密时间 + 秒轨进度 + 峰值保持 32 段音频频谱 -->
+  <main class="workspace" id="workspace">
+    <section class="clock-panel" aria-label="本机时间">
+      <div class="module-heading">
+        <span class="section-number">02</span>
+        <span>LOCAL TIME</span>
+        <span class="module-end">本地时间</span>
+      </div>
+      <div class="clock-row">
+        <time class="wallpaper-clock" id="clockTime" aria-label="当前本机时间">
+          <span class="digit-slot" id="clockH0">-</span><span class="digit-slot" id="clockH1">-</span><span class="clock-separator">:</span><span class="digit-slot" id="clockM0">-</span><span class="digit-slot" id="clockM1">-</span>
+        </time>
+        <span class="clock-seconds" id="clockSeconds" aria-hidden="true">
+          <span class="sec-label">SEC</span>
+          <b id="clockSecVal">00</b>
+        </span>
+      </div>
+      <div class="seconds-rail" id="secondsRail" aria-hidden="true">
+        <span class="seconds-fill" id="secondsFill"></span>
+      </div>
+      <div class="date-strip">
+        <time id="clockDate"></time>
+        <span id="clockWeekday"></span>
+        <span class="date-divider"></span>
+        <span>UTC<span id="clockTimezone"></span></span>
+      </div>
+    </section>
+
+    <section class="music-spectrum" aria-label="音乐频谱">
+      <div class="module-heading">
+        <span class="section-number">03</span>
+        <span>AUDIO SIGNAL</span>
+        <span class="audio-live"><i></i><span id="audioLiveTag">STANDBY</span></span>
+      </div>
+      <div class="spectrum-chart">
+        <div class="spectrum-guides" aria-hidden="true"></div>
+        <div class="spectrum-bars" aria-hidden="true"></div>
+        <div class="spectrum-reflect" aria-hidden="true"></div>
+      </div>
+      <div class="spectrum-caption">
+        <span class="spectrum-status">等待音乐</span>
+        <span>LOW <span class="frequency-rule">────────</span> HIGH</span>
+      </div>
+    </section>
+
+    <div class="workspace-footer">
+      <span class="mini-mark">×</span>
+      <span>YOUR SPACE. YOUR RHYTHM.</span>
+      <span class="workspace-code" id="workspaceCode">DSH / 01</span>
+    </div>
   </main>
-  <footer class="terminal-footer"><div class="footer-identity"><span class="barcode" aria-hidden="true"></span><span>DSH-X<span class="footer-sub">DESKTOP TERMINAL</span></span></div><div class="footer-right"><span class="footer-note">让桌面，有一点生命。</span><button id="replayIntro" type="button">重播开场 <span aria-hidden="true">↗</span></button></div></footer>
-  <section class="boot-screen" id="bootScreen" aria-label="DSH-X 桌面终端开场" hidden><div class="boot-corner">PERSONAL WORKSTATION</div><button id="skipIntro" type="button">跳过开场 ↗</button><div class="boot-center"><div class="boot-copy"><span class="boot-kicker">WELCOME TO YOUR SPACE</span><strong>DSH-X<span>.</span></strong><span class="boot-description">桌面终端已就绪</span><div class="boot-progress"></div></div></div><div class="boot-bottom"><span>COMPANION / TIME / AUDIO</span><span>DEEPSEEK HARNESS</span></div></section>
+
+  <!-- 底栏铭牌 + 快速定制开关 + 重播电影开场 -->
+  <footer class="terminal-footer">
+    <div class="footer-identity">
+      <span class="barcode" aria-hidden="true"></span>
+      <span>DSH-X<span class="footer-sub">DESKTOP TERMINAL</span></span>
+    </div>
+    <div class="footer-right">
+      <span class="footer-note">让桌面，有一点生命。</span>
+      <button id="toggleStudio" class="footer-btn" type="button" aria-expanded="false" aria-controls="studioDock">定制 · STUDIO</button>
+      <button id="replayIntro" class="footer-btn" type="button">重播开场 <span aria-hidden="true">↗</span></button>
+    </div>
+  </footer>
+
+  <!-- 桌面悬浮快速定制舱（默认收起保持壁纸极简，展开可即时切换 6 主题 × 5 看板娘 × 4 字体！） -->
+  <aside class="studio-dock" id="studioDock" aria-label="壁纸外观快速定制" hidden>
+    <div class="studio-head">
+      <div class="studio-title">
+        <span class="section-number">04</span>
+        <strong>TERMINAL STUDIO</strong>
+      </div>
+      <button id="closeStudio" class="studio-close" type="button" aria-label="关闭面板">×</button>
+    </div>
+
+    <div class="studio-section">
+      <div class="studio-label"><span>配色主题</span><span class="studio-hint" id="studioThemeName">深海蓝</span></div>
+      <div class="studio-swatches">
+        <button class="studio-swatch" type="button" data-preset="ocean" title="深海蓝"><i style="background:linear-gradient(135deg,#dceefb,#2f66df)"></i><span>深海蓝</span></button>
+        <button class="studio-swatch" type="button" data-preset="amber" title="琥珀暖纸"><i style="background:linear-gradient(135deg,#f8f3ea,#b45d0e)"></i><span>暖纸</span></button>
+        <button class="studio-swatch" type="button" data-preset="forest" title="松林苔绿"><i style="background:linear-gradient(135deg,#e4f5ed,#1d7f57)"></i><span>松林</span></button>
+        <button class="studio-swatch" type="button" data-preset="violet" title="星云紫韵"><i style="background:linear-gradient(135deg,#efeaff,#6d4aff)"></i><span>星云</span></button>
+        <button class="studio-swatch" type="button" data-preset="sakura" title="浅樱暮霞"><i style="background:linear-gradient(135deg,#fae9ef,#c9466d)"></i><span>浅樱</span></button>
+        <button class="studio-swatch" type="button" data-preset="graphite" title="极简石墨"><i style="background:linear-gradient(135deg,#eaecf0,#18191e)"></i><span>石墨</span></button>
+      </div>
+    </div>
+
+    <div class="studio-section">
+      <div class="studio-label"><span>互动看板娘</span><span class="studio-hint" id="studioMascotName">经典大肥鱼</span></div>
+      <div class="studio-pills">
+        <button class="studio-pill" type="button" data-mascot="classic">经典大肥鱼</button>
+        <button class="studio-pill" type="button" data-mascot="whale">深海星鲸</button>
+        <button class="studio-pill" type="button" data-mascot="sakura-cat">樱花白猫</button>
+        <button class="studio-pill" type="button" data-mascot="kitsune">翠林茶狐</button>
+        <button class="studio-pill" type="button" data-mascot="cyber-fish">星夜机娘鱼</button>
+      </div>
+    </div>
+
+    <div class="studio-section">
+      <div class="studio-label"><span>排版字体</span><span class="studio-hint" id="studioFontName">精密终端</span></div>
+      <div class="studio-pills">
+        <button class="studio-pill" type="button" data-font="system">精密终端</button>
+        <button class="studio-pill" type="button" data-font="editorial">书卷衬线</button>
+        <button class="studio-pill" type="button" data-font="rounded">圆润亲和</button>
+        <button class="studio-pill" type="button" data-font="mono">极客等宽</button>
+      </div>
+    </div>
+
+    <div class="studio-foot">
+      <label class="studio-slider">
+        <span>看板娘尺寸</span>
+        <input id="studioScale" type="range" min="60" max="120" value="100" />
+        <b id="studioScaleVal">100%</b>
+      </label>
+    </div>
+  </aside>
+
+  <!-- 电影级开场幕布：四角取景准星 + 逐字斜升 DSH—X. + 实时进度计数 + 上下幕帘切开 -->
+  <section class="boot-screen" id="bootScreen" aria-label="DSH-X 桌面终端开场" hidden>
+    <div class="boot-curtain boot-curtain-top" aria-hidden="true"></div>
+    <div class="boot-curtain boot-curtain-bot" aria-hidden="true"></div>
+    <div class="boot-reticle" aria-hidden="true">
+      <span class="rc tl"></span><span class="rc tr"></span><span class="rc bl"></span><span class="rc br"></span>
+    </div>
+    <div class="boot-corner">PERSONAL WORKSTATION // V2</div>
+    <button id="skipIntro" type="button">跳过开场 ↗</button>
+    <div class="boot-center">
+      <div class="boot-copy">
+        <span class="boot-kicker">INITIALIZING COMPANION SURFACE</span>
+        <strong aria-label="DSH-X">
+          <span class="bc" style="--bi:0">D</span><span class="bc" style="--bi:1">S</span><span class="bc" style="--bi:2">H</span><span class="bc boot-dash" style="--bi:3">—</span><span class="bc" style="--bi:4">X</span><span class="bc boot-dot" style="--bi:5">.</span>
+        </strong>
+        <div class="boot-telemetry-row">
+          <span class="boot-description" id="bootSummary">OCEAN // 经典大肥鱼 // 精密终端</span>
+          <span class="boot-percent" id="bootPercent">00%</span>
+        </div>
+        <div class="boot-progress-track"><div class="boot-progress"></div></div>
+      </div>
+    </div>
+    <div class="boot-bottom">
+      <span>COMPANION / TIME / AUDIO / AMBIENT</span>
+      <span>DEEPSEEK HARNESS</span>
+    </div>
+  </section>
+
   <script src="assets/mascot.js"></script>
   <script src="assets/water.js"></script>
+  <script src="ambient.js"></script>
   <script src="spectrum.js"></script>
   <script src="intro.js"></script>
 </body>

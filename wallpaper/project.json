@@ -1,6 +1,6 @@
 {
-  "title": "DSH-X · 水面与大肥鱼",
-  "description": "DeepSeek 蓝色桌面终端：DSH-X 品牌开场、互动大肥鱼、本机时间与系统音乐频谱，按时间自动切换深浅配色。",
+  "title": "DSH-X · 桌面终端 v2（6 主题 × 5 看板娘 × 4 字体）",
+  "description": "DSH-X 电影级桌面动态壁纸：6 套明暗色彩主题平滑液态水纹、5 款 Krea 2 活体互动看板娘、4 套排版字体、主题专属氛围光尘、天文秒轨星环、峰值保持音频频谱与桌面快速定制面板。",
   "type": "web",
   "file": "index.html",
   "preview": "preview.jpg",
@@ -8,19 +8,67 @@
   "general": {
     "supportsaudioprocessing": true,
     "properties": {
-      "theme": { "order": 0, "type": "combo", "text": "主题", "value": "schedule", "options": [
-        { "label": "按时间自动（07:00–19:00 浅色）", "value": "schedule" },
-        { "label": "浅色蓝白终端", "value": "light" },
-        { "label": "深色蓝黑终端", "value": "dark" },
-        { "label": "跟随系统", "value": "system" }
-      ] },
-      "motion": { "order": 1, "type": "bool", "text": "启用动画与鼠标互动", "value": true },
-      "charactersize": { "order": 2, "type": "slider", "text": "看板娘大小（%）", "value": 100, "min": 50, "max": 120, "step": 1, "precision": 0 },
-      "showlogo": { "order": 3, "type": "bool", "text": "显示 DSH-X 标识", "value": true },
-      "showclock": { "order": 4, "type": "bool", "text": "显示时间", "value": true },
-      "showspectrum": { "order": 5, "type": "bool", "text": "显示音乐频谱", "value": true },
-      "audiosensitivity": { "order": 6, "type": "slider", "text": "频谱灵敏度（%）", "value": 100, "min": 50, "max": 200, "step": 1, "precision": 0 },
-      "showintro": { "order": 7, "type": "bool", "text": "启用 DSH-X 开场", "value": true }
+      "theme": {
+        "order": 0,
+        "type": "combo",
+        "text": "昼夜模式",
+        "value": "schedule",
+        "options": [
+          { "label": "按时间自动（07:00–19:00 浅色）", "value": "schedule" },
+          { "label": "常驻浅色", "value": "light" },
+          { "label": "常驻深色", "value": "dark" },
+          { "label": "跟随系统", "value": "system" }
+        ]
+      },
+      "colorpreset": {
+        "order": 1,
+        "type": "combo",
+        "text": "色彩主题",
+        "value": "ocean",
+        "options": [
+          { "label": "深海蓝 (Ocean)", "value": "ocean" },
+          { "label": "琥珀暖纸 (Amber)", "value": "amber" },
+          { "label": "松林苔绿 (Forest)", "value": "forest" },
+          { "label": "星云紫韵 (Violet)", "value": "violet" },
+          { "label": "浅樱暮霞 (Sakura)", "value": "sakura" },
+          { "label": "极简石墨 (Graphite)", "value": "graphite" }
+        ]
+      },
+      "mascotstyle": {
+        "order": 2,
+        "type": "combo",
+        "text": "看板娘角色",
+        "value": "classic",
+        "options": [
+          { "label": "经典大肥鱼 (Classic)", "value": "classic" },
+          { "label": "深海星鲸 (Whale)", "value": "whale" },
+          { "label": "樱花白猫 (Sakura Cat)", "value": "sakura-cat" },
+          { "label": "翠林茶狐 (Kitsune)", "value": "kitsune" },
+          { "label": "星夜机娘鱼 (Cyber Fish)", "value": "cyber-fish" }
+        ]
+      },
+      "fontpreset": {
+        "order": 3,
+        "type": "combo",
+        "text": "排版字体",
+        "value": "system",
+        "options": [
+          { "label": "精密终端 / 无衬线 (System)", "value": "system" },
+          { "label": "书卷衬线 (Editorial)", "value": "editorial" },
+          { "label": "圆润亲和 (Rounded)", "value": "rounded" },
+          { "label": "极客等宽 (Mono)", "value": "mono" }
+        ]
+      },
+      "motion": { "order": 4, "type": "bool", "text": "启用动画与鼠标互动", "value": true },
+      "showambient": { "order": 5, "type": "bool", "text": "启用主题氛围光尘与视差", "value": true },
+      "charactersize": { "order": 6, "type": "slider", "text": "看板娘大小（%）", "value": 100, "min": 50, "max": 120, "step": 1, "precision": 0 },
+      "showlogo": { "order": 7, "type": "bool", "text": "显示 DSH-X 标识", "value": true },
+      "showclock": { "order": 8, "type": "bool", "text": "显示本机时间", "value": true },
+      "showseconds": { "order": 9, "type": "bool", "text": "显示秒数与秒轨进度", "value": true },
+      "showspectrum": { "order": 10, "type": "bool", "text": "显示音乐频谱", "value": true },
+      "audiosensitivity": { "order": 11, "type": "slider", "text": "频谱灵敏度（%）", "value": 100, "min": 50, "max": 200, "step": 1, "precision": 0 },
+      "showintro": { "order": 12, "type": "bool", "text": "启用 DSH-X 电影级开场", "value": true },
+      "showdock": { "order": 13, "type": "bool", "text": "显示右下角快速定制入口", "value": true }
     }
   }
 }
