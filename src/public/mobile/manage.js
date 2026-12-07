@@ -143,6 +143,47 @@ export function formatInstanceOptionLabel(profile, state, t) {
   return meta.isRunning ? `${base} (${t('statusRunning')})` : base
 }
 
+export const MANAGE_SUBTAB_ORDER = ['plugins', 'mcp', 'skills', 'versions', 'sync']
+
+/**
+ * 生成自定义实例触发器的标题、副标题与状态点类型。
+ */
+export function formatInstanceTriggerSummary(profile, state, t) {
+  const meta = resolveInstanceMeta(profile, state)
+  if (!meta.profile) {
+    return {
+      name: '—',
+      metaText: '',
+      statusKind: 'stopped',
+      versionText: '',
+      statusText: '',
+      profile: '',
+    }
+  }
+  const rawLaunchVer = String(meta.launch?.version || '').trim()
+  const versionText = meta.instance?.version
+    ? String(meta.instance.version).trim()
+    : (rawLaunchVer && rawLaunchVer !== 'auto' ? rawLaunchVer : '')
+  const statusKind = meta.isRunning ? (meta.isReady ? 'running' : 'starting') : 'stopped'
+  const statusText = meta.isRunning
+    ? (meta.isReady ? t('statusRunning') : t('statusStarting'))
+    : t('statusStopped')
+  const metaParts = []
+  if (meta.profile && meta.profile !== meta.displayName) {
+    metaParts.push(meta.profile)
+  }
+  if (versionText) metaParts.push(versionText)
+  if (statusText) metaParts.push(statusText)
+  return {
+    name: meta.displayName,
+    metaText: metaParts.join(' · '),
+    statusKind,
+    versionText,
+    statusText,
+    profile: meta.profile,
+  }
+}
+
 const FALLBACK_NETWORK_ERROR_PATTERN =
   /failed to connect|unable to resolve host|connectex|econnrefused|err_connection|networkerror|failed to fetch|load failed|network request failed|no route to host|sockettimeout|timed out|abort|eof|reset/i
 const FALLBACK_TIMEOUT_ERROR_PATTERN = /timeout|timed out|abort/i
@@ -203,6 +244,148 @@ export function createManageController(ctx) {
   }
 
   let lastProfileBarSig = ''
+  let sheetCloseTimer = null
+  let pendingContentEnter = false
+
+  function syncSubnavPill(subTab) {
+    const idx = MANAGE_SUBTAB_ORDER.indexOf(subTab)
+    if (idx >= 0 && el.manageSubNav?.style?.setProperty) {
+      el.manageSubNav.style.setProperty('--active-subtab-idx', String(idx))
+    }
+  }
+
+  function triggerContentEnter() {
+    const node = el.manageContent
+    if (!node || !node.classList) return
+    node.classList.remove('is-entering')
+    if (typeof window !== 'undefined' && typeof node.offsetWidth === 'number') {
+      void node.offsetWidth
+    }
+    node.classList.add('is-entering')
+  }
+
+  function isPickerOpen() {
+    return Boolean(
+      el.instancePickerSheet &&
+      !el.instancePickerSheet.hidden &&
+      !el.instancePickerSheet.classList?.contains?.('is-closing')
+    )
+  }
+
+  function renderTriggerSummary(summary) {
+    const info = summary || formatInstanceTriggerSummary(state.manage.profile, state, t)
+    if (el.manageProfileName) el.manageProfileName.textContent = info.name
+    if (el.manageProfileMeta) el.manageProfileMeta.textContent = info.metaText
+    if (el.manageProfileDot) {
+      el.manageProfileDot.className = info.statusKind === 'running'
+        ? 'picker-status-dot is-running'
+        : info.statusKind === 'starting'
+          ? 'picker-status-dot is-starting'
+          : 'picker-status-dot'
+    }
+  }
+
+  function renderInstancePickerOptions() {
+    if (!el.instancePickerList) return
+    const profiles = Array.isArray(state.manage.profiles) ? state.manage.profiles : []
+    if (el.instancePickerCount) {
+      el.instancePickerCount.textContent = String(profiles.length)
+    }
+    const nodes = profiles.map((p) => {
+      const meta = resolveInstanceMeta(p, state)
+      const summary = formatInstanceTriggerSummary(p, state, t)
+      const selected = p === state.manage.profile
+      const dotClass = summary.statusKind === 'running'
+        ? 'picker-status-dot is-running'
+        : summary.statusKind === 'starting'
+          ? 'picker-status-dot is-starting'
+          : 'picker-status-dot'
+      const statusBadgeClass = summary.statusKind === 'running'
+        ? 'badge status-running'
+        : summary.statusKind === 'starting'
+          ? 'badge status-starting'
+          : 'badge status-stopped'
+      return createEl(
+        'button',
+        {
+          type: 'button',
+          class: selected ? 'instance-picker-option is-selected' : 'instance-picker-option',
+          role: 'option',
+          'aria-selected': String(selected),
+          dataset: { profile: p },
+          onClick: () => {
+            if (el.manageProfileSelect) el.manageProfileSelect.value = p
+            selectProfile(p)
+            closeInstancePicker()
+          },
+        },
+        [
+          createEl('span', { class: 'picker-option-lead' }, [
+            createEl('span', { class: dotClass, 'aria-hidden': 'true' }),
+            createEl('span', { class: 'picker-option-body' }, [
+              createEl('span', { class: 'picker-option-head' }, [
+                createEl('span', { class: 'picker-option-title', text: meta.displayName }),
+                createEl('span', { class: statusBadgeClass, text: summary.statusText }),
+              ]),
+              createEl('span', { class: 'picker-option-meta' }, [
+                createEl('span', { class: 'picker-profile-chip mono', text: meta.profile }),
+                summary.versionText
+                  ? createEl('span', { class: 'picker-version-chip mono', text: summary.versionText })
+                  : null,
+              ]),
+            ]),
+          ]),
+          createEl('span', { class: 'picker-option-check', 'aria-hidden': 'true' }, [
+            createSvgIcon(['M20 6 9 17l-5-5'], 'icon-sm'),
+          ]),
+        ]
+      )
+    })
+    el.instancePickerList.replaceChildren(...nodes)
+  }
+
+  function openInstancePicker() {
+    if (!el.instancePickerSheet || !state.manage.profiles.length) return
+    if (sheetCloseTimer) {
+      clearTimeout(sheetCloseTimer)
+      sheetCloseTimer = null
+    }
+    el.instancePickerSheet.classList?.remove?.('is-closing')
+    renderInstancePickerOptions()
+    el.instancePickerSheet.hidden = false
+    el.manageProfileTrigger?.setAttribute?.('aria-expanded', 'true')
+  }
+
+  function closeInstancePicker({ immediate = false } = {}) {
+    if (!el.instancePickerSheet) return
+    el.manageProfileTrigger?.setAttribute?.('aria-expanded', 'false')
+    if (el.instancePickerSheet.hidden) return
+    if (sheetCloseTimer) {
+      clearTimeout(sheetCloseTimer)
+      sheetCloseTimer = null
+    }
+    const prefersReduced = Boolean(
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches
+    )
+    const canAnimate =
+      !immediate &&
+      !prefersReduced &&
+      typeof window !== 'undefined' &&
+      typeof window.requestAnimationFrame === 'function' &&
+      Boolean(el.instancePickerSheet.classList)
+    if (!canAnimate) {
+      el.instancePickerSheet.classList?.remove?.('is-closing')
+      el.instancePickerSheet.hidden = true
+      return
+    }
+    el.instancePickerSheet.classList.add('is-closing')
+    sheetCloseTimer = setTimeout(() => {
+      sheetCloseTimer = null
+      el.instancePickerSheet.classList?.remove?.('is-closing')
+      el.instancePickerSheet.hidden = true
+    }, 175)
+  }
 
   function syncProfiles(profiles, activeProfile) {
     if (typeof syncProfilesHook === 'function') {
@@ -252,6 +435,7 @@ export function createManageController(ctx) {
     const needsProfile = ['plugins', 'mcp', 'skills', 'versions'].includes(state.manage.subTab)
     if (!needsProfile || state.manage.legacyUnsupported || !state.manage.profiles.length) {
       el.manageProfileBar.hidden = true
+      closeInstancePicker({ immediate: true })
       lastProfileBarSig = 'hidden'
       return
     }
@@ -261,7 +445,8 @@ export function createManageController(ctx) {
       text: formatInstanceOptionLabel(p, state, t),
       selected: p === state.manage.profile,
     }))
-    const sig = JSON.stringify(items)
+    const triggerSummary = formatInstanceTriggerSummary(state.manage.profile, state, t)
+    const sig = JSON.stringify({ items, triggerSummary })
     const childCount = el.manageProfileSelect.children?.length || 0
     if (sig === lastProfileBarSig && childCount === items.length) {
       if (state.manage.profile) el.manageProfileSelect.value = state.manage.profile
@@ -279,6 +464,10 @@ export function createManageController(ctx) {
     if (state.manage.profile) {
       el.manageProfileSelect.value = state.manage.profile
     }
+    renderTriggerSummary(triggerSummary)
+    if (isPickerOpen()) {
+      renderInstancePickerOptions()
+    }
   }
 
   function selectProfile(nextProfile) {
@@ -286,11 +475,15 @@ export function createManageController(ctx) {
     if (!clean) return
     const changed = clean !== state.manage.profile
     state.manage.profile = clean
+    if (el.manageProfileSelect) {
+      el.manageProfileSelect.value = clean
+    }
     if (changed) {
       state.manage.plugins = null
       state.manage.mcp = null
       state.manage.mcpProbes = {}
       state.manage.skills = null
+      pendingContentEnter = true
     }
     renderProfileBar()
     if (state.manage.subTab === 'versions' && state.manage.versions) {
@@ -684,13 +877,18 @@ export function createManageController(ctx) {
   }
 
   function switchSubTab(subTab) {
-    if (!['versions', 'plugins', 'mcp', 'skills', 'sync'].includes(subTab)) return
+    if (!MANAGE_SUBTAB_ORDER.includes(subTab)) return
+    const changed = state.manage.subTab !== subTab
     state.manage.subTab = subTab
     state.manage.error = ''
     state.manage.filter = ''
-    document.querySelectorAll('[data-manage-tab]').forEach((btn) => {
-      btn.setAttribute('aria-selected', String(btn.dataset.manageTab === subTab))
-    })
+    if (changed) pendingContentEnter = true
+    syncSubnavPill(subTab)
+    if (typeof document !== 'undefined' && typeof document.querySelectorAll === 'function') {
+      document.querySelectorAll('[data-manage-tab]').forEach((btn) => {
+        btn.setAttribute('aria-selected', String(btn.dataset.manageTab === subTab))
+      })
+    }
     renderProfileBar()
     renderTab()
     void loadActiveView({ silent: false })
@@ -1315,6 +1513,7 @@ export function createManageController(ctx) {
 
   function renderTab() {
     if (!el.manageContent) return
+    syncSubnavPill(state.manage.subTab)
     renderProfileBar()
 
     if (state.manage.legacyUnsupported) {
@@ -1365,6 +1564,10 @@ export function createManageController(ctx) {
     else if (sub === 'sync') nodes = renderSyncView()
 
     el.manageContent.replaceChildren(...nodes)
+    if (pendingContentEnter) {
+      pendingContentEnter = false
+      triggerContentEnter()
+    }
 
     if (restoreFilterFocus) {
       const nextInput = document.getElementById('manageFilterInput')
@@ -1385,6 +1588,10 @@ export function createManageController(ctx) {
     renderProfileBar,
     renderTab,
     selectProfile,
+    openInstancePicker,
+    closeInstancePicker,
+    isPickerOpen,
+    renderInstancePickerOptions,
     loadVersions,
     loadPlugins,
     loadMcp,

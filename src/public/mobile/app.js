@@ -519,10 +519,23 @@ const el = {
   launchesList: document.getElementById('launchesList'),
   addLaunchBtn: document.getElementById('addLaunchBtn'),
 
+  tabBarInner: document.querySelector('.tab-bar-inner'),
+  tabBarPill: document.getElementById('tabBarPill'),
+
   manageSubNav: document.getElementById('manageSubNav'),
+  manageSubnavPill: document.getElementById('manageSubnavPill'),
   manageProfileBar: document.getElementById('manageProfileBar'),
+  manageProfileTrigger: document.getElementById('manageProfileTrigger'),
+  manageProfileDot: document.getElementById('manageProfileDot'),
+  manageProfileName: document.getElementById('manageProfileName'),
+  manageProfileMeta: document.getElementById('manageProfileMeta'),
   manageProfileSelect: document.getElementById('manageProfileSelect'),
   manageContent: document.getElementById('manageContent'),
+  instancePickerSheet: document.getElementById('instancePickerSheet'),
+  instancePickerTitle: document.getElementById('instancePickerTitle'),
+  instancePickerCount: document.getElementById('instancePickerCount'),
+  instancePickerCloseBtn: document.getElementById('instancePickerCloseBtn'),
+  instancePickerList: document.getElementById('instancePickerList'),
 
   logInstanceSelect: document.getElementById('logInstanceSelect'),
   logSearchInput: document.getElementById('logSearchInput'),
@@ -748,6 +761,8 @@ function applyLanguage(lang, { skipRender = false } = {}) {
   if (el.launchNameInput) el.launchNameInput.placeholder = t('launchNamePlaceholder')
   if (el.launchProfileInput) el.launchProfileInput.placeholder = t('launchProfilePlaceholder')
   if (el.manageProfileSelect) el.manageProfileSelect.setAttribute('aria-label', t('selectInstanceAria'))
+  if (el.manageProfileTrigger) el.manageProfileTrigger.setAttribute('aria-label', t('selectInstanceAria'))
+  if (el.instancePickerCloseBtn) el.instancePickerCloseBtn.setAttribute('aria-label', t('closeLabel'))
   updatePairServerHint()
   if (!skipRender) {
     renderAll()
@@ -4604,11 +4619,57 @@ async function loadManageActiveView({ silent = false, force = false } = {}) {
   }
 }
 
+const TAB_ORDER = ['instances', 'manage', 'logs', 'settings']
+const MANAGE_SUBTAB_ORDER = ['plugins', 'mcp', 'skills', 'versions', 'sync']
+
+function syncTabBarPill(tab) {
+  const idx = TAB_ORDER.indexOf(tab)
+  if (idx < 0) return
+  el.tabBarInner?.style?.setProperty('--active-tab-idx', String(idx))
+}
+
+function syncManageSubnavPill(subTab) {
+  const idx = MANAGE_SUBTAB_ORDER.indexOf(subTab)
+  if (idx < 0) return
+  el.manageSubNav?.style?.setProperty('--active-subtab-idx', String(idx))
+}
+
+function isInstancePickerOpen() {
+  if (manageController?.isPickerOpen) return manageController.isPickerOpen()
+  return Boolean(
+    el.instancePickerSheet &&
+    !el.instancePickerSheet.hidden &&
+    !el.instancePickerSheet.classList?.contains('is-closing')
+  )
+}
+
+function closeInstancePicker(opts) {
+  if (manageController?.closeInstancePicker) {
+    manageController.closeInstancePicker(opts)
+    return
+  }
+  if (el.instancePickerSheet) {
+    el.instancePickerSheet.classList?.remove('is-closing')
+    el.instancePickerSheet.hidden = true
+  }
+  el.manageProfileTrigger?.setAttribute('aria-expanded', 'false')
+}
+
+async function openInstancePicker() {
+  try {
+    const ctrl = await ensureManageController()
+    ctrl.openInstancePicker?.()
+  } catch {
+    // 忽略懒加载失败
+  }
+}
+
 function switchManageSubTab(subTab) {
-  if (!['versions', 'plugins', 'mcp', 'skills', 'sync'].includes(subTab)) return
+  if (!MANAGE_SUBTAB_ORDER.includes(subTab)) return
   state.manage.subTab = subTab
   state.manage.error = ''
   state.manage.filter = ''
+  syncManageSubnavPill(subTab)
   document.querySelectorAll('[data-manage-tab]').forEach((btn) => {
     btn.setAttribute('aria-selected', String(btn.dataset.manageTab === subTab))
   })
@@ -4641,6 +4702,7 @@ function openInstanceConfig(profile) {
   }
   state.manage.error = ''
   state.manage.filter = ''
+  syncManageSubnavPill(state.manage.subTab)
   document.querySelectorAll('[data-manage-tab]').forEach((btn) => {
     btn.setAttribute('aria-selected', String(btn.dataset.manageTab === state.manage.subTab))
   })
@@ -4670,15 +4732,35 @@ function renderAll() {
 // ===== Tab 切换 =====
 
 function switchTab(tab) {
-  if (!['instances', 'manage', 'logs', 'settings'].includes(tab)) return
+  if (!TAB_ORDER.includes(tab)) return
+  const prevTab = state.activeTab
   state.activeTab = tab
+  if (tab !== 'manage') {
+    closeInstancePicker({ immediate: true })
+  }
+  syncTabBarPill(tab)
   document.querySelectorAll('.tab-btn').forEach((btn) => {
     btn.setAttribute('aria-selected', String(btn.dataset.tab === tab))
   })
-  document.getElementById('panel-instances').hidden = tab !== 'instances'
-  document.getElementById('panel-manage').hidden = tab !== 'manage'
-  document.getElementById('panel-logs').hidden = tab !== 'logs'
-  document.getElementById('panel-settings').hidden = tab !== 'settings'
+  const panels = {
+    instances: document.getElementById('panel-instances'),
+    manage: document.getElementById('panel-manage'),
+    logs: document.getElementById('panel-logs'),
+    settings: document.getElementById('panel-settings'),
+  }
+  for (const [key, panel] of Object.entries(panels)) {
+    if (!panel) continue
+    const active = key === tab
+    panel.hidden = !active
+    if (!active) {
+      panel.classList?.remove('is-entering')
+    }
+  }
+  if (tab !== prevTab && panels[tab]?.classList) {
+    panels[tab].classList.remove('is-entering')
+    void panels[tab].offsetWidth
+    panels[tab].classList.add('is-entering')
+  }
 
   if (tab === 'manage') {
     void loadManageActiveView({ silent: false })
@@ -4739,6 +4821,8 @@ async function copyTextSafe(text) {
 async function enterAuthenticatedConsole({ keepPairModal = false } = {}) {
   el.consoleShell.hidden = false
   if (!keepPairModal) el.pairView.hidden = true
+  syncTabBarPill(state.activeTab)
+  syncManageSubnavPill(state.manage.subTab)
   renderAll()
   startPolling()
   connectMobileSse()
@@ -5531,6 +5615,10 @@ async function bootstrap() {
 }
 
 function handleNativeBackPress() {
+  if (isInstancePickerOpen()) {
+    closeInstancePicker()
+    return
+  }
   if (el.confirmDialog && !el.confirmDialog.hidden) {
     closeConfirm(false)
     return
@@ -5609,6 +5697,17 @@ function bindEvents() {
   // 实例配置 Tab 子导航与置顶实例切换
   document.querySelectorAll('[data-manage-tab]').forEach((btn) => {
     btn.addEventListener('click', () => switchManageSubTab(btn.dataset.manageTab))
+  })
+  el.manageProfileTrigger?.addEventListener('click', () => {
+    if (isInstancePickerOpen()) {
+      closeInstancePicker()
+    } else {
+      void openInstancePicker()
+    }
+  })
+  el.instancePickerCloseBtn?.addEventListener('click', () => closeInstancePicker())
+  el.instancePickerSheet?.addEventListener('click', (e) => {
+    if (e.target === el.instancePickerSheet) closeInstancePicker()
   })
   el.manageProfileSelect?.addEventListener('change', () => {
     const nextProfile = el.manageProfileSelect.value
@@ -5897,7 +5996,8 @@ function bindEvents() {
   })
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return
-    if (!el.confirmDialog.hidden) closeConfirm(false)
+    if (isInstancePickerOpen()) closeInstancePicker()
+    else if (!el.confirmDialog.hidden) closeConfirm(false)
     else if (el.inputDialog && !el.inputDialog.hidden) closeInputDialog(null)
     else if (el.launchDialog && !el.launchDialog.hidden) closeLaunchDialog()
     else if (!el.pwaGuideDialog.hidden) closePwaGuideDialog()
@@ -6008,6 +6108,7 @@ function bindPullToRefresh() {
   const getScrollTop = () => window.scrollY || document.documentElement.scrollTop || 0
 
   const isDialogOpen = () => Boolean(
+    isInstancePickerOpen() ||
     (el.confirmDialog && !el.confirmDialog.hidden) ||
     (el.inputDialog && !el.inputDialog.hidden) ||
     (el.launchDialog && !el.launchDialog.hidden) ||
@@ -6027,7 +6128,7 @@ function bindPullToRefresh() {
     if (getScrollTop() > 0) return
     const target = e.target
     if (target && typeof target.closest === 'function') {
-      if (target.closest('.dialog-backdrop, .pair-view, #logOutput, pre, .quick-switch-strip, input, textarea, select')) {
+      if (target.closest('.dialog-backdrop, .sheet-backdrop, .pair-view, #logOutput, pre, .quick-switch-strip, input, textarea, select')) {
         return
       }
     }

@@ -6,8 +6,8 @@
         </shape>
     </item>
     <item
-        android:width="96dp"
-        android:height="96dp"
+        android:width="120dp"
+        android:height="120dp"
         android:gravity="center"
-        android:drawable="@mipmap/ic_launcher" />
+        android:drawable="@drawable/splash_logo" />
 </layer-list>

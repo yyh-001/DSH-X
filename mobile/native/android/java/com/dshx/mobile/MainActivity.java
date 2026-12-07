@@ -7,11 +7,16 @@ import android.content.res.Configuration;
 import android.graphics.Color;
 import android.os.Build;
 import android.os.Bundle;
+import android.view.View;
 import android.view.Window;
+import android.view.animation.DecelerateInterpolator;
 import android.webkit.WebView;
+import android.window.SplashScreenView;
+import androidx.annotation.RequiresApi;
 import androidx.core.view.WindowInsetsControllerCompat;
 import com.getcapacitor.BridgeActivity;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.json.JSONObject;
 
 public class MainActivity extends BridgeActivity {
@@ -20,12 +25,72 @@ public class MainActivity extends BridgeActivity {
     protected void onCreate(Bundle savedInstanceState) {
         registerPlugin(DshxNativePlugin.class);
         super.onCreate(savedInstanceState);
+        // Android 12+ 安装柔和淡出退场动画，避免系统启动画面生硬闪切。
+        installSplashExitAnimation();
         // 首帧即对齐系统深浅色，避免 WebView CSS 尚未绘制时闪出白色画布。
         applyLaunchWindowColors();
         // 用 Application 的生命周期回调统计前后台，避免覆写 BridgeActivity 的 onStart/onStop。
         NoticeSyncService.ensureLifecycleTracking(this);
         // 显式路由冷启动通知意图（幂等消费 EXTRA_FROM_NOTIFICATION，不依赖父类是否触发 onNewIntent）。
         routeNotificationInstanceIfNeeded(getIntent());
+    }
+
+    private void installSplashExitAnimation() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            return;
+        }
+        try {
+            Api31Splash.install(this);
+        } catch (Throwable ignored) {
+            // 极少数定制系统 SplashScreen 异常时安全降级为系统默认退场，不阻塞启动。
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.S)
+    private static final class Api31Splash {
+        static void install(MainActivity activity) {
+            activity.getSplashScreen().setOnExitAnimationListener(Api31Splash::animateExit);
+        }
+
+        private static void animateExit(SplashScreenView splashView) {
+            if (splashView == null) {
+                return;
+            }
+            final AtomicBoolean removed = new AtomicBoolean(false);
+            final Runnable removeOnce = () -> {
+                if (removed.compareAndSet(false, true)) {
+                    try {
+                        splashView.remove();
+                    } catch (Throwable ignored) {
+                    }
+                }
+            };
+            try {
+                DecelerateInterpolator interpolator = new DecelerateInterpolator();
+                View iconView = splashView.getIconView();
+                if (iconView != null) {
+                    iconView.animate()
+                        .alpha(0f)
+                        .scaleX(1.06f)
+                        .scaleY(1.06f)
+                        .setDuration(200L)
+                        .setInterpolator(interpolator)
+                        .start();
+                }
+                splashView.postDelayed(removeOnce, 450L);
+                splashView.animate()
+                    .alpha(0f)
+                    .setDuration(220L)
+                    .setInterpolator(interpolator)
+                    .withEndAction(() -> {
+                        splashView.removeCallbacks(removeOnce);
+                        removeOnce.run();
+                    })
+                    .start();
+            } catch (Throwable ignored) {
+                removeOnce.run();
+            }
+        }
     }
 
     void applyLaunchWindowColors() {

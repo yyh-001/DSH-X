@@ -173,18 +173,33 @@
       <section id="panel-manage" class="tab-panel" role="tabpanel" aria-labelledby="tab-manage" hidden>
         <div class="manage-header-stack">
           <div id="manageProfileBar" class="manage-profile-bar" hidden>
-            <label for="manageProfileSelect" class="manage-profile-label">
-              <svg class="icon icon-sm manage-profile-icon" viewBox="0 0 24 24" aria-hidden="true">
-                <rect width="18" height="7" x="3" y="3" rx="2" />
-                <rect width="18" height="7" x="3" y="14" rx="2" />
-                <line x1="7" x2="7.01" y1="6.5" y2="6.5" />
-                <line x1="7" x2="7.01" y1="17.5" y2="17.5" />
+            <button
+              type="button"
+              id="manageProfileTrigger"
+              class="instance-picker-trigger"
+              aria-haspopup="listbox"
+              aria-expanded="false"
+              aria-controls="instancePickerList"
+              aria-label="选择实例"
+            >
+              <span class="picker-trigger-lead">
+                <span id="manageProfileDot" class="picker-status-dot" aria-hidden="true"></span>
+                <span class="picker-trigger-text">
+                  <span class="picker-trigger-top">
+                    <span class="picker-eyebrow" data-i18n="manageProfileLabel">实例</span>
+                    <span id="manageProfileName" class="picker-name">—</span>
+                  </span>
+                  <span id="manageProfileMeta" class="picker-meta"></span>
+                </span>
+              </span>
+              <svg class="icon picker-chevron" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="m6 9 6 6 6-6" />
               </svg>
-              <span data-i18n="manageProfileLabel">实例</span>
-            </label>
-            <select id="manageProfileSelect" class="select-input manage-profile-select" aria-label="选择实例"></select>
+            </button>
+            <select id="manageProfileSelect" class="sr-only-select" aria-label="选择实例" tabindex="-1" aria-hidden="true"></select>
           </div>
-          <div id="manageSubNav" class="manage-subnav" role="tablist" aria-label="实例配置分类">
+          <div id="manageSubNav" class="manage-subnav" role="tablist" aria-label="实例配置分类" style="--active-subtab-idx: 0">
+            <span id="manageSubnavPill" class="manage-subnav-pill" aria-hidden="true"></span>
             <button type="button" class="manage-pill" role="tab" aria-selected="true" data-manage-tab="plugins" data-i18n="managePlugins">插件</button>
             <button type="button" class="manage-pill" role="tab" aria-selected="false" data-manage-tab="mcp" data-i18n="manageMcp">MCP</button>
             <button type="button" class="manage-pill" role="tab" aria-selected="false" data-manage-tab="skills" data-i18n="manageSkills">技能</button>
@@ -528,7 +543,8 @@
 
     <!-- 底部导航栏（4 Tab：实例 / 实例配置 / 日志 / 设置） -->
     <nav class="tab-bar" role="tablist" aria-label="主导航">
-      <div class="tab-bar-inner">
+      <div class="tab-bar-inner" style="--active-tab-idx: 0">
+        <span id="tabBarPill" class="tab-bar-pill" aria-hidden="true"></span>
         <button type="button" id="tab-instances" class="tab-btn" role="tab" aria-selected="true" aria-controls="panel-instances" data-tab="instances">
           <svg class="icon icon-lg" viewBox="0 0 24 24" aria-hidden="true">
             <rect width="18" height="7" x="3" y="3" rx="2" />
@@ -810,6 +826,26 @@
       }
     })()
   </script>
+
+  <!-- ===== 实例选择底部抽屉 ===== -->
+  <div id="instancePickerSheet" class="sheet-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="instancePickerTitle">
+    <div class="sheet-panel">
+      <div class="sheet-handle" aria-hidden="true"></div>
+      <div class="sheet-header">
+        <div class="sheet-header-lead">
+          <h3 id="instancePickerTitle" class="sheet-title" data-i18n="selectInstanceTitle">选择实例</h3>
+          <span id="instancePickerCount" class="count-pill">0</span>
+        </div>
+        <button type="button" id="instancePickerCloseBtn" class="icon-btn sheet-close-btn" aria-label="关闭">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M18 6 6 18" />
+            <path d="m6 6 12 12" />
+          </svg>
+        </button>
+      </div>
+      <div id="instancePickerList" class="sheet-list" role="listbox" aria-labelledby="instancePickerTitle"></div>
+    </div>
+  </div>
 
   <!-- ===== 通用确认弹窗 ===== -->
   <div id="confirmDialog" class="dialog-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="confirmTitle">

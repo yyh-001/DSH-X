@@ -1,6 +1,9 @@
 package com.dshx.mobile;
 
 import android.Manifest;
+import android.animation.ObjectAnimator;
+import android.animation.PropertyValuesHolder;
+import android.animation.ValueAnimator;
 import android.annotation.SuppressLint;
 import android.app.DownloadManager;
 import android.content.ComponentCallbacks2;
@@ -37,6 +40,8 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewParent;
 import android.view.Window;
+import android.view.animation.AccelerateDecelerateInterpolator;
+import android.view.animation.DecelerateInterpolator;
 import android.webkit.CookieManager;
 import android.webkit.URLUtil;
 import android.webkit.ValueCallback;
@@ -460,6 +465,11 @@ public class DshWebViewActivity extends AppCompatActivity {
     private WebView webView;
     private ProgressBar progressBar;
     private LinearLayout loadingOverlay;
+    private FrameLayout loadingBrandWrap;
+    private View loadingBrandHalo;
+    private FrameLayout loadingBrandBadge;
+    private TextView loadingBrandText;
+    private ObjectAnimator loadingBrandAnimator;
     private ProgressBar loadingSpinner;
     private TextView loadingTitleView;
     private TextView loadingSubtitleView;
@@ -505,6 +515,7 @@ public class DshWebViewActivity extends AppCompatActivity {
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        applyActivityOpenTransition();
         NoticeSyncService.ensureLifecycleTracking(this);
 
         applyIntentExtras(getIntent());
@@ -1200,6 +1211,40 @@ public class DshWebViewActivity extends AppCompatActivity {
         finish();
     }
 
+    private void applyActivityOpenTransition() {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                overrideActivityTransition(OVERRIDE_TRANSITION_OPEN, android.R.anim.fade_in, android.R.anim.fade_out);
+                overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, android.R.anim.fade_in, android.R.anim.fade_out);
+            } else {
+                applyLegacyFadeTransition();
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void applyLegacyFadeTransition() {
+        overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out);
+    }
+
+    @Override
+    public void finish() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            try {
+                overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, android.R.anim.fade_in, android.R.anim.fade_out);
+            } catch (Throwable ignored) {
+            }
+        }
+        super.finish();
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            try {
+                applyLegacyFadeTransition();
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
     private void applySystemBarColors() {
         int bgColor = colorBg();
         int barColor = colorBarBg();
@@ -1253,6 +1298,15 @@ public class DshWebViewActivity extends AppCompatActivity {
         }
         if (loadingOverlay != null) {
             loadingOverlay.setBackgroundColor(bgColor);
+        }
+        if (loadingBrandHalo != null) {
+            loadingBrandHalo.setBackground(makeRoundedRect(colorAccentSoft(), dp(1), colorAccentRing(), dp(22)));
+        }
+        if (loadingBrandBadge != null) {
+            loadingBrandBadge.setBackground(makeRoundedRect(colorAccent(), 0, 0, dp(16)));
+        }
+        if (loadingBrandText != null) {
+            loadingBrandText.setTextColor(colorPrimaryBtnFg());
         }
         if (loadingSpinner != null) {
             loadingSpinner.setIndeterminateTintList(ColorStateList.valueOf(colorAccent()));
@@ -2161,12 +2215,39 @@ public class DshWebViewActivity extends AppCompatActivity {
         int outerPad = dp(28);
         layout.setPadding(outerPad, outerPad, outerPad, outerPad);
 
-        loadingSpinner = new ProgressBar(this, null, android.R.attr.progressBarStyle);
-        loadingSpinner.setIndeterminate(true);
-        loadingSpinner.setIndeterminateTintList(ColorStateList.valueOf(colorAccent()));
-        LinearLayout.LayoutParams spinnerParams = new LinearLayout.LayoutParams(dp(36), dp(36));
-        spinnerParams.bottomMargin = dp(18);
-        layout.addView(loadingSpinner, spinnerParams);
+        loadingBrandWrap = new FrameLayout(this);
+        loadingBrandHalo = new View(this);
+        loadingBrandHalo.setBackground(makeRoundedRect(colorAccentSoft(), dp(1), colorAccentRing(), dp(22)));
+        loadingBrandWrap.addView(loadingBrandHalo, new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT
+        ));
+
+        loadingBrandBadge = new FrameLayout(this);
+        loadingBrandBadge.setBackground(makeRoundedRect(colorAccent(), 0, 0, dp(16)));
+        loadingBrandBadge.setElevation(dp(3));
+
+        loadingBrandText = new TextView(this);
+        loadingBrandText.setText("DX");
+        loadingBrandText.setTextColor(colorPrimaryBtnFg());
+        loadingBrandText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f);
+        loadingBrandText.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        loadingBrandText.setLetterSpacing(0.04f);
+        loadingBrandText.setGravity(Gravity.CENTER);
+        FrameLayout.LayoutParams brandTextParams = new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        brandTextParams.gravity = Gravity.CENTER;
+        loadingBrandBadge.addView(loadingBrandText, brandTextParams);
+
+        FrameLayout.LayoutParams badgeParams = new FrameLayout.LayoutParams(dp(56), dp(56));
+        badgeParams.gravity = Gravity.CENTER;
+        loadingBrandWrap.addView(loadingBrandBadge, badgeParams);
+
+        LinearLayout.LayoutParams brandWrapParams = new LinearLayout.LayoutParams(dp(72), dp(72));
+        brandWrapParams.bottomMargin = dp(20);
+        layout.addView(loadingBrandWrap, brandWrapParams);
 
         loadingTitleView = new TextView(this);
         loadingTitleView.setText(resolveLoadingTitle());
@@ -2180,20 +2261,36 @@ public class DshWebViewActivity extends AppCompatActivity {
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
         );
-        titleParams.bottomMargin = dp(6);
+        titleParams.bottomMargin = dp(10);
         layout.addView(loadingTitleView, titleParams);
+
+        LinearLayout statusRow = new LinearLayout(this);
+        statusRow.setOrientation(LinearLayout.HORIZONTAL);
+        statusRow.setGravity(Gravity.CENTER);
+
+        loadingSpinner = new ProgressBar(this, null, android.R.attr.progressBarStyle);
+        loadingSpinner.setIndeterminate(true);
+        loadingSpinner.setIndeterminateTintList(ColorStateList.valueOf(colorAccent()));
+        LinearLayout.LayoutParams spinnerParams = new LinearLayout.LayoutParams(dp(24), dp(24));
+        spinnerParams.rightMargin = dp(8);
+        statusRow.addView(loadingSpinner, spinnerParams);
 
         loadingSubtitleView = new TextView(this);
         loadingSubtitleView.setText("首次加载取决于网络延迟");
         loadingSubtitleView.setTextColor(colorMuted());
         loadingSubtitleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
-        loadingSubtitleView.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams subParams = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
+        loadingSubtitleView.setGravity(Gravity.CENTER_VERTICAL);
+        statusRow.addView(loadingSubtitleView, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+
+        LinearLayout.LayoutParams statusRowParams = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
         );
-        subParams.bottomMargin = dp(24);
-        layout.addView(loadingSubtitleView, subParams);
+        statusRowParams.bottomMargin = dp(26);
+        layout.addView(statusRow, statusRowParams);
 
         loadingBackBtn = makeActionPill("返回控制台", colorPillBg(), colorMuted(), dp(1), colorDivider());
         loadingBackBtn.setOnClickListener(v -> returnToConsole());
@@ -2204,6 +2301,40 @@ public class DshWebViewActivity extends AppCompatActivity {
         layout.addView(loadingBackBtn, backParams);
 
         return layout;
+    }
+
+    private void startLoadingBrandAnimation() {
+        stopLoadingBrandAnimation(true);
+        if (loadingBrandWrap == null) {
+            return;
+        }
+        PropertyValuesHolder alpha = PropertyValuesHolder.ofFloat(View.ALPHA, 0.72f, 1.0f);
+        PropertyValuesHolder scaleX = PropertyValuesHolder.ofFloat(View.SCALE_X, 0.97f, 1.02f);
+        PropertyValuesHolder scaleY = PropertyValuesHolder.ofFloat(View.SCALE_Y, 0.97f, 1.02f);
+        loadingBrandAnimator = ObjectAnimator.ofPropertyValuesHolder(loadingBrandWrap, alpha, scaleX, scaleY);
+        loadingBrandAnimator.setDuration(1100L);
+        loadingBrandAnimator.setRepeatCount(ValueAnimator.INFINITE);
+        loadingBrandAnimator.setRepeatMode(ValueAnimator.REVERSE);
+        loadingBrandAnimator.setInterpolator(new AccelerateDecelerateInterpolator());
+        loadingBrandAnimator.start();
+    }
+
+    private void stopLoadingBrandAnimation(boolean resetVisual) {
+        if (loadingBrandAnimator != null) {
+            loadingBrandAnimator.cancel();
+            loadingBrandAnimator = null;
+        }
+        if (resetVisual) {
+            resetLoadingBrandVisualState();
+        }
+    }
+
+    private void resetLoadingBrandVisualState() {
+        if (loadingBrandWrap != null) {
+            loadingBrandWrap.setAlpha(1f);
+            loadingBrandWrap.setScaleX(1f);
+            loadingBrandWrap.setScaleY(1f);
+        }
     }
 
     private String resolveLoadingTitle() {
@@ -2218,8 +2349,11 @@ public class DshWebViewActivity extends AppCompatActivity {
         if (loadingOverlay != null) {
             loadingOverlay.animate().cancel();
             loadingOverlay.setAlpha(1f);
+            loadingOverlay.setScaleX(1f);
+            loadingOverlay.setScaleY(1f);
             loadingOverlay.setVisibility(View.VISIBLE);
         }
+        startLoadingBrandAnimation();
     }
 
     private void hideLoadingOverlay() {
@@ -2229,6 +2363,7 @@ public class DshWebViewActivity extends AppCompatActivity {
     private void hideLoadingOverlay(boolean immediate) {
         if (loadingOverlay == null || loadingOverlay.getVisibility() != View.VISIBLE) {
             loadingOverlayDismissed = true;
+            stopLoadingBrandAnimation(true);
             return;
         }
         if (loadingOverlayDismissed && !immediate) {
@@ -2237,17 +2372,27 @@ public class DshWebViewActivity extends AppCompatActivity {
         loadingOverlayDismissed = true;
         loadingOverlay.animate().cancel();
         if (immediate) {
+            stopLoadingBrandAnimation(true);
             loadingOverlay.setAlpha(1f);
+            loadingOverlay.setScaleX(1f);
+            loadingOverlay.setScaleY(1f);
             loadingOverlay.setVisibility(View.GONE);
             return;
         }
+        stopLoadingBrandAnimation(false);
         loadingOverlay.animate()
             .alpha(0f)
-            .setDuration(140L)
+            .scaleX(0.985f)
+            .scaleY(0.985f)
+            .setDuration(180L)
+            .setInterpolator(new DecelerateInterpolator())
             .withEndAction(() -> {
                 if (loadingOverlayDismissed && loadingOverlay != null) {
                     loadingOverlay.setVisibility(View.GONE);
                     loadingOverlay.setAlpha(1f);
+                    loadingOverlay.setScaleX(1f);
+                    loadingOverlay.setScaleY(1f);
+                    resetLoadingBrandVisualState();
                 }
             })
             .start();
@@ -2463,6 +2608,16 @@ public class DshWebViewActivity extends AppCompatActivity {
         return parseHexColorOrDefault(overrideAccentColorHex, palette().accent);
     }
 
+    private int colorAccentSoft() {
+        int accent = colorAccent();
+        return Color.argb(darkTheme ? 30 : 22, Color.red(accent), Color.green(accent), Color.blue(accent));
+    }
+
+    private int colorAccentRing() {
+        int accent = colorAccent();
+        return Color.argb(darkTheme ? 56 : 40, Color.red(accent), Color.green(accent), Color.blue(accent));
+    }
+
     private int colorPrimaryBtnBg() {
         return colorAccent();
     }
@@ -2567,6 +2722,7 @@ public class DshWebViewActivity extends AppCompatActivity {
         unregisterNetworkCallbackSafe();
         cancelPendingTransientRetry();
         executor.shutdownNow();
+        stopLoadingBrandAnimation(true);
         if (loadingOverlay != null) {
             loadingOverlay.animate().cancel();
         }

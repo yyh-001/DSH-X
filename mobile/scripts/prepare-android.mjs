@@ -16,6 +16,7 @@ export const ANDROID_RES_OVERLAYS = [
   'values/styles.xml',
   'values-night/colors.xml',
   'values-night/styles.xml',
+  'drawable/splash_logo.xml',
   'drawable/splash_brand.xml',
 ]
 

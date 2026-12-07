@@ -58,9 +58,11 @@ import {
   isStandalonePwa,
 } from '../src/public/mobile/pwa-guide.js'
 import {
+  MANAGE_SUBTAB_ORDER,
   createManageController,
   filterManageItems,
   formatInstanceOptionLabel,
+  formatInstanceTriggerSummary,
   mergeInstanceProfiles,
   pickInitialManageProfile,
 } from '../src/public/mobile/manage.js'
@@ -1861,8 +1863,12 @@ test('Wave 14：全面改名为「实例」/「实例配置」、置顶实例选
   const subNavIdx = html.indexOf('id="manageSubNav"')
   assert.ok(profileBarIdx > 0 && subNavIdx > profileBarIdx, '#manageProfileBar 必须位于 #manageSubNav 之前')
   assert.ok(
-    html.includes('id="manageProfileSelect" class="select-input manage-profile-select" aria-label="选择实例"'),
-    '#manageProfileSelect 必须包含 aria-label="选择实例"'
+    html.includes('id="manageProfileSelect" class="sr-only-select" aria-label="选择实例" tabindex="-1" aria-hidden="true"'),
+    '#manageProfileSelect 必须保留 aria-label="选择实例" 并以 sr-only-select 隐藏同步'
+  )
+  assert.ok(
+    html.includes('id="manageProfileTrigger"') && html.includes('aria-haspopup="listbox"'),
+    '#manageProfileBar 必须包含自定义实例选择触发器 #manageProfileTrigger'
   )
   assert.ok(css.includes('.manage-header-stack {\n  position: sticky;') || css.includes('.manage-header-stack {\r\n  position: sticky;'))
 
@@ -2675,4 +2681,340 @@ test('Wave 16：克制磨砂单槽 Toast、网络错误人性化映射、离线�
   assert.ok(narrowBlock.includes('.instance-actions'))
   assert.ok(narrowBlock.includes('justify-content: flex-end;'))
   assert.ok(narrowBlock.includes('#launchesList .list-row'))
+})
+
+test('Wave 17：自定义主题实例选择器底部抽屉、滑块动效、硬件返回优先关闭与降级无障碍完整落位', async () => {
+  const html = readFileSync(new URL('../src/public/mobile/index.html', import.meta.url), 'utf8')
+  const css = readFileSync(new URL('../src/public/mobile/style.css', import.meta.url), 'utf8')
+  const appJs = readFileSync(new URL('../src/public/mobile/app.js', import.meta.url), 'utf8')
+
+  // 1. HTML 结构：自定义实例触发器、隐藏同步 select、底部抽屉与双滑动胶囊
+  for (const id of [
+    'manageProfileTrigger',
+    'manageProfileDot',
+    'manageProfileName',
+    'manageProfileMeta',
+    'manageProfileSelect',
+    'instancePickerSheet',
+    'instancePickerTitle',
+    'instancePickerCount',
+    'instancePickerCloseBtn',
+    'instancePickerList',
+    'tabBarPill',
+    'manageSubnavPill',
+  ]) {
+    assert.ok(html.includes(`id="${id}"`), `index.html 必须包含 #${id}`)
+  }
+  assert.ok(html.includes('class="sr-only-select"'))
+  assert.ok(html.includes('role="listbox"'))
+  assert.equal(html.includes('配置集'), false)
+
+  // 2. 双语新文案对齐
+  assert.equal(translate('zh', 'selectInstanceTitle'), '选择实例')
+  assert.equal(translate('en', 'selectInstanceTitle'), 'Select Instance')
+  assert.equal(translate('zh', 'closeLabel'), '关闭')
+  assert.equal(translate('en', 'closeLabel'), 'Close')
+  assert.deepEqual(MANAGE_SUBTAB_ORDER, ['plugins', 'mcp', 'skills', 'versions', 'sync'])
+
+  // 3. formatInstanceTriggerSummary 纯函数校验
+  const tZh = (k, v) => translate('zh', k, v)
+  const sampleState = {
+    activeInstanceKey: '0.2.3-alpha.3@web',
+    instances: [
+      { key: '0.2.3-alpha.3@web', version: '0.2.3-alpha.3', profile: 'web', name: 'DSH-X', status: 'running', ready: true, active: true },
+    ],
+    launches: [
+      { id: 'default', name: 'DSH-X', version: '0.2.3-alpha.3', profile: 'web', autoLaunch: true, runningKey: '0.2.3-alpha.3@web' },
+      { id: 'dsbot', name: 'ds-bot', version: 'auto', profile: 'dsbot', autoLaunch: false, runningKey: '' },
+      { id: 'work', name: 'Work', version: '0.2.1', profile: 'work', autoLaunch: false, runningKey: '' },
+    ],
+  }
+  assert.deepEqual(formatInstanceTriggerSummary('web', sampleState, tZh), {
+    name: 'DSH-X',
+    metaText: 'web · 0.2.3-alpha.3 · 运行中',
+    statusKind: 'running',
+    versionText: '0.2.3-alpha.3',
+    statusText: '运行中',
+    profile: 'web',
+  })
+  assert.deepEqual(formatInstanceTriggerSummary('dsbot', sampleState, tZh), {
+    name: 'ds-bot',
+    metaText: 'dsbot · 未运行',
+    statusKind: 'stopped',
+    versionText: '',
+    statusText: '未运行',
+    profile: 'dsbot',
+  })
+  assert.deepEqual(formatInstanceTriggerSummary('sandbox', sampleState, tZh), {
+    name: 'sandbox',
+    metaText: '未运行',
+    statusKind: 'stopped',
+    versionText: '',
+    statusText: '未运行',
+    profile: 'sandbox',
+  })
+
+  // 4. createManageController 自定义触发器渲染、打开底部抽屉、点击切换实例、滑动子导航与轮询防重播
+  const makeNode = (tag, attrs = {}, children = []) => {
+    const listeners = new Map()
+    const classes = new Set(String(attrs.class || '').split(/\s+/).filter(Boolean))
+    const styles = new Map()
+    const node = {
+      tag,
+      id: attrs.id || '',
+      value: attrs.value ?? '',
+      textContent: attrs.text ?? '',
+      hidden: Boolean(attrs.hidden),
+      disabled: Boolean(attrs.disabled),
+      dataset: { ...(attrs.dataset || {}) },
+      children: [],
+      attrs: { ...attrs },
+      get className() {
+        return [...classes].join(' ')
+      },
+      set className(val) {
+        classes.clear()
+        for (const c of String(val || '').split(/\s+/).filter(Boolean)) classes.add(c)
+      },
+      classList: {
+        add(...list) { for (const c of list) classes.add(c) },
+        remove(...list) { for (const c of list) classes.delete(c) },
+        contains(c) { return classes.has(c) },
+      },
+      style: {
+        setProperty(k, v) { styles.set(k, String(v)) },
+        getPropertyValue(k) { return styles.get(k) || '' },
+      },
+      setAttribute(k, v) { this.attrs[k] = String(v) },
+      getAttribute(k) { return this.attrs[k] ?? null },
+      addEventListener(type, fn) { listeners.set(type, fn) },
+      dispatch(type) { listeners.get(type)?.() },
+      click() { attrs.onClick?.() },
+      appendChild(c) { this.children.push(c) },
+      replaceChildren(...nodes) { this.children = nodes.filter(Boolean) },
+    }
+    for (const c of children) if (c) node.children.push(c)
+    return node
+  }
+  const collectText = (node) => {
+    if (!node || typeof node !== 'object') return ''
+    return [node.textContent || '', ...(node.children || []).map(collectText)].filter(Boolean).join(' ')
+  }
+
+  const manageSubNav = makeNode('div', { id: 'manageSubNav' })
+  const manageProfileBar = makeNode('div', { id: 'manageProfileBar' })
+  const manageProfileTrigger = makeNode('button', { id: 'manageProfileTrigger', 'aria-expanded': 'false' })
+  const manageProfileDot = makeNode('span', { id: 'manageProfileDot', class: 'picker-status-dot' })
+  const manageProfileName = makeNode('span', { id: 'manageProfileName' })
+  const manageProfileMeta = makeNode('span', { id: 'manageProfileMeta' })
+  const manageProfileSelect = makeNode('select', { id: 'manageProfileSelect' })
+  const manageContent = makeNode('div', { id: 'manageContent' })
+  const instancePickerSheet = makeNode('div', { id: 'instancePickerSheet', hidden: true })
+  const instancePickerCount = makeNode('span', { id: 'instancePickerCount' })
+  const instancePickerList = makeNode('div', { id: 'instancePickerList' })
+
+  const state = {
+    authenticated: true,
+    sessionGen: 1,
+    activeInstanceKey: sampleState.activeInstanceKey,
+    instances: sampleState.instances,
+    launches: sampleState.launches,
+    pendingStartIds: new Set(),
+    pendingStopKeys: new Set(),
+    pendingRestartKeys: new Set(),
+    manage: {
+      subTab: 'plugins',
+      profile: '',
+      profiles: [],
+      filter: '',
+      legacyUnsupported: false,
+      loading: false,
+      error: '',
+      versions: null,
+      versionsChecking: false,
+      versionsBusy: false,
+      plugins: null,
+      pluginsUpdating: false,
+      mcp: null,
+      mcpProbes: {},
+      mcpProbingAll: false,
+      mcpProbingNames: new Set(),
+      skills: null,
+      sync: null,
+      syncBusy: false,
+    },
+  }
+
+  const ctrl = createManageController({
+    state,
+    el: {
+      manageSubNav,
+      manageProfileBar,
+      manageProfileTrigger,
+      manageProfileDot,
+      manageProfileName,
+      manageProfileMeta,
+      manageProfileSelect,
+      manageContent,
+      instancePickerSheet,
+      instancePickerCount,
+      instancePickerList,
+    },
+    t: tZh,
+    apiFetch: async (path) => {
+      if (path.startsWith('/_dshx/api/plugins')) {
+        return { ok: true, profile: state.manage.profile || 'web', profiles: ['web', 'dsbot', 'work'], plugins: [] }
+      }
+      if (path.startsWith('/_dshx/api/mcp')) {
+        return { ok: true, profile: state.manage.profile || 'web', profiles: ['web', 'dsbot', 'work'], servers: [] }
+      }
+      if (path.startsWith('/_dshx/api/sync')) {
+        return { ok: true, configured: false, running: false }
+      }
+      return { ok: true, profile: state.manage.profile || 'web', profiles: ['web', 'dsbot', 'work'] }
+    },
+    isGenuineDshxUnauthorized: () => false,
+    askConfirm: async () => true,
+    showToast: () => {},
+    createEl: makeNode,
+    createSvgIcon: () => makeNode('svg'),
+    formatRelativeDuration: () => '刚刚',
+    compareSemver: () => 0,
+    loadInstances: async () => {},
+  })
+
+  await ctrl.loadPlugins()
+  assert.equal(state.manage.profile, 'web')
+  assert.equal(manageProfileName.textContent, 'DSH-X')
+  assert.equal(manageProfileMeta.textContent, 'web · 0.2.3-alpha.3 · 运行中')
+  assert.equal(manageProfileDot.classList.contains('is-running'), true)
+  assert.equal(manageProfileSelect.value, 'web')
+  assert.equal(manageSubNav.style.getPropertyValue('--active-subtab-idx'), '0')
+
+  // 打开自定义底部抽屉：展示 3 个实例选项，web 选中
+  ctrl.openInstancePicker()
+  assert.equal(instancePickerSheet.hidden, false)
+  assert.equal(ctrl.isPickerOpen(), true)
+  assert.equal(manageProfileTrigger.getAttribute('aria-expanded'), 'true')
+  assert.equal(instancePickerCount.textContent, '3')
+  assert.equal(instancePickerList.children.length, 3)
+  assert.equal(instancePickerList.children[0].getAttribute('role'), 'option')
+  assert.equal(instancePickerList.children[0].getAttribute('aria-selected'), 'true')
+  assert.equal(instancePickerList.children[2].getAttribute('aria-selected'), 'false')
+  assert.ok(collectText(instancePickerList.children[0]).includes('DSH-X'))
+  assert.ok(collectText(instancePickerList.children[0]).includes('0.2.3-alpha.3'))
+  assert.ok(collectText(instancePickerList.children[2]).includes('Work'))
+
+  // 点击第 3 个选项 work：同步 state.manage.profile 与隐藏 select、更新触发器文本与状态点、平滑关闭抽屉
+  manageContent.classList.remove('is-entering')
+  instancePickerList.children[2].click()
+  await new Promise((r) => setTimeout(r, 10))
+  assert.equal(state.manage.profile, 'work')
+  assert.equal(manageProfileSelect.value, 'work')
+  assert.equal(manageProfileName.textContent, 'Work')
+  assert.equal(manageProfileMeta.textContent, 'work · 0.2.1 · 未运行')
+  assert.equal(manageProfileDot.classList.contains('is-running'), false)
+  assert.equal(instancePickerSheet.hidden, true)
+  assert.equal(ctrl.isPickerOpen(), false)
+  assert.equal(manageProfileTrigger.getAttribute('aria-expanded'), 'false')
+  assert.equal(manageContent.classList.contains('is-entering'), true, '切换实例后应触发 #manageContent 入场动效')
+
+  // 后台静默轮询刷新不得重复触发 #manageContent 入场动效
+  manageContent.classList.remove('is-entering')
+  await ctrl.loadPlugins({ silent: true })
+  assert.equal(manageContent.classList.contains('is-entering'), false, '后台静默刷新绝不得重播入场动效')
+
+  // 切换子页签更新滑动胶囊索引，切到 sync 自动隐藏/关闭实例选择器
+  ctrl.switchSubTab('mcp')
+  assert.equal(manageSubNav.style.getPropertyValue('--active-subtab-idx'), '1')
+  ctrl.openInstancePicker()
+  assert.equal(instancePickerSheet.hidden, false)
+  ctrl.switchSubTab('sync')
+  assert.equal(manageSubNav.style.getPropertyValue('--active-subtab-idx'), '4')
+  assert.equal(manageProfileBar.hidden, true)
+  assert.equal(instancePickerSheet.hidden, true)
+
+  // 5. Android 硬件返回键（handleNativeBackPress）优先关闭 #instancePickerSheet，而非切 Tab 或最小化
+  const backFnCode = appJs.slice(appJs.indexOf('function handleNativeBackPress'), appJs.indexOf('function bindEvents'))
+  assert.ok(
+    backFnCode.indexOf('closeInstancePicker()') > 0 &&
+    backFnCode.indexOf('closeInstancePicker()') < backFnCode.indexOf('closeConfirm(false)'),
+    'handleNativeBackPress 必须最先检查并关闭 #instancePickerSheet'
+  )
+  let pickerOpen = true
+  const switchedTabs = []
+  let minimized = 0
+  const backSandbox = {
+    BACK_EXIT_WINDOW_MS: 2000,
+    state: { authenticated: true, activeTab: 'manage', pairModalOpen: false, lastBackPressAt: 0 },
+    el: {
+      confirmDialog: { hidden: true },
+      inputDialog: { hidden: true },
+      launchDialog: { hidden: true },
+      pwaGuideDialog: { hidden: true },
+      pairView: { hidden: true },
+    },
+    isInstancePickerOpen: () => pickerOpen,
+    closeInstancePicker: () => { pickerOpen = false },
+    closeConfirm: () => {},
+    closeInputDialog: () => {},
+    closeLaunchDialog: () => {},
+    closePwaGuideDialog: () => {},
+    hidePairView: () => {},
+    switchTab: (tab) => {
+      switchedTabs.push(tab)
+      backSandbox.state.activeTab = tab
+    },
+    getNativeBridge: () => ({ minimizeApp: () => { minimized += 1 } }),
+    showToast: () => {},
+    t: tZh,
+  }
+  vm.runInNewContext(backFnCode, backSandbox)
+
+  backSandbox.handleNativeBackPress()
+  assert.equal(pickerOpen, false, '第一次按返回键必须先关闭实例底部抽屉')
+  assert.deepEqual(switchedTabs, [], '关闭抽屉时不得同时切换 Tab')
+  assert.equal(minimized, 0)
+
+  backSandbox.handleNativeBackPress()
+  assert.deepEqual(switchedTabs, ['instances'], '抽屉关闭后再按返回键才切回首页 Tab')
+  assert.equal(minimized, 0)
+
+  // 校验 Escape 键与滑动 Tab 胶囊接线
+  const keydownBlock = appJs.slice(appJs.indexOf("document.addEventListener('keydown'"), appJs.indexOf("window.addEventListener('beforeinstallprompt'"))
+  assert.ok(keydownBlock.includes('if (isInstancePickerOpen()) closeInstancePicker()'))
+  assert.ok(appJs.includes("setProperty('--active-tab-idx'"))
+  assert.ok(appJs.includes("setProperty('--active-subtab-idx'"))
+  assert.ok(appJs.includes("classList.add('is-entering')"))
+
+  // 6. CSS 动效令牌、自定义下拉美化、底部抽屉、双滑动胶囊与 prefers-reduced-motion 降级
+  assert.ok(css.includes('--ease-out: cubic-bezier(0.22, 1, 0.36, 1);'))
+  assert.ok(css.includes('--ease-spring: cubic-bezier(0.34, 1.45, 0.64, 1);'))
+  assert.ok(css.includes('.sr-only-select'))
+  assert.ok(css.includes('.instance-picker-trigger'))
+  assert.ok(css.includes('.picker-chevron'))
+  assert.ok(css.includes('.sheet-backdrop'))
+  assert.ok(css.includes('.sheet-panel'))
+  assert.ok(css.includes('.instance-picker-option'))
+  assert.ok(css.includes('transform: translateX(calc(var(--active-tab-idx, 0) * 100%));'))
+  assert.ok(css.includes('transform: translateX(calc(var(--active-subtab-idx, 0) * 100%));'))
+  assert.ok(css.includes('@keyframes panelEnter'))
+  assert.ok(css.includes('@keyframes contentEnter'))
+  assert.ok(css.includes('@keyframes dialogCardIn'))
+  assert.ok(css.includes('@keyframes sheetSlideUp'))
+  assert.ok(css.includes('@keyframes sheetSlideDown'))
+  assert.ok(css.includes('220ms var(--ease-spring)'))
+  assert.ok(css.includes('.select-input {\n  appearance: none;') || css.includes('.select-input {\r\n  appearance: none;'))
+
+  const reducedMotionBlock = css.slice(css.indexOf('@media (prefers-reduced-motion: reduce)'))
+  for (const selector of [
+    '.tab-panel.is-entering',
+    '.manage-content.is-entering',
+    '.dialog-backdrop',
+    '.dialog-card',
+    '.sheet-backdrop',
+    '.sheet-panel',
+  ]) {
+    assert.ok(reducedMotionBlock.includes(selector), `prefers-reduced-motion 必须禁用 ${selector} 动效`)
+  }
 })

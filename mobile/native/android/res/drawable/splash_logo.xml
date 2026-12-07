@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Centered 52x52 rounded squircle inside Android 12+ SplashScreen 66dp circular safe zone -->
+    <path
+        android:fillColor="#2563EB"
+        android:pathData="M40,28 L68,28 A12,12 0 0,1 80,40 L80,68 A12,12 0 0,1 68,80 L40,80 A12,12 0 0,1 28,68 L28,40 A12,12 0 0,1 40,28 Z" />
+
+    <!-- Subtle inner glass border sheen -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M40,28.6 L68,28.6 A11.4,11.4 0 0,1 79.4,40 L79.4,68 A11.4,11.4 0 0,1 68,79.4 L40,79.4 A11.4,11.4 0 0,1 28.6,68 L28.6,40 A11.4,11.4 0 0,1 40,28.6 Z"
+        android:strokeColor="#33FFFFFF"
+        android:strokeWidth="1.2" />
+
+    <!-- Geometric monogram: D -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M37.5,44 L41.5,44 A10,10 0 0,1 41.5,64 L37.5,64 Z"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="4.2" />
+
+    <!-- Geometric monogram: X -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M56.5,44 L70.5,64 M70.5,44 L56.5,64"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="4.2" />
+
+</vector>

@@ -369,7 +369,7 @@ test('Android 原生 Java 覆盖层与桥接脚本结构完整', () => {
   assert.equal(lines.includes('android/'), false, 'mobile/.gitignore 不能包含未锚定的 android/')
 })
 
-test('Android 零白屏启动主题、DayNight 色彩、品牌 Splash 与原生 WebView 加载遮罩完整', () => {
+test('Android 零白屏启动主题、DayNight 色彩、矢量品牌 Splash、退场与过渡动效完整', () => {
   const resRoot = join(MOBILE_DIR, 'native', 'android', 'res')
   const javaDir = join(MOBILE_DIR, 'native', 'android', 'java', 'com', 'dshx', 'mobile')
 
@@ -377,6 +377,7 @@ test('Android 零白屏启动主题、DayNight 色彩、品牌 Splash 与原生 
   const darkColors = readFileSync(join(resRoot, 'values-night', 'colors.xml'), 'utf8')
   const lightStyles = readFileSync(join(resRoot, 'values', 'styles.xml'), 'utf8')
   const darkStyles = readFileSync(join(resRoot, 'values-night', 'styles.xml'), 'utf8')
+  const splashLogo = readFileSync(join(resRoot, 'drawable', 'splash_logo.xml'), 'utf8')
   const splashBrand = readFileSync(join(resRoot, 'drawable', 'splash_brand.xml'), 'utf8')
   const mainJava = readFileSync(join(javaDir, 'MainActivity.java'), 'utf8')
   const webViewJava = readFileSync(join(javaDir, 'DshWebViewActivity.java'), 'utf8')
@@ -387,12 +388,27 @@ test('Android 零白屏启动主题、DayNight 色彩、品牌 Splash 与原生 
   assert.ok(darkColors.includes('name="dshx_launch_bg">#0F1014</color>'))
   assert.ok(darkColors.includes('name="colorPrimary">#181A20</color>'))
 
-  // 品牌启动图（layer-list + 96dp 居中图标）
+  // 矢量启动 Logo（108x108 画布 + 居中 52x52 安全区圆角方徽 + DX 几何笔画）
+  assert.ok(ANDROID_RES_OVERLAYS.includes('drawable/splash_logo.xml'), 'ANDROID_RES_OVERLAYS 必须包含 drawable/splash_logo.xml')
+  assert.ok(splashLogo.includes('<vector'))
+  assert.ok(splashLogo.includes('android:width="108dp"'))
+  assert.ok(splashLogo.includes('android:height="108dp"'))
+  assert.ok(splashLogo.includes('android:viewportWidth="108"'))
+  assert.ok(splashLogo.includes('android:viewportHeight="108"'))
+  assert.ok(splashLogo.includes('#2563EB'))
+  assert.ok(splashLogo.includes('M40,28 L68,28 A12,12 0 0,1 80,40 L80,68 A12,12 0 0,1 68,80 L40,80 A12,12 0 0,1 28,68 L28,40 A12,12 0 0,1 40,28 Z'))
+  assert.ok(splashLogo.includes('#33FFFFFF'))
+  assert.ok(splashLogo.includes('android:strokeColor="#FFFFFF"'))
+  assert.ok(splashLogo.includes('android:strokeLineCap="round"'))
+  assert.ok(splashLogo.includes('android:strokeWidth="4.2"'))
+
+  // 品牌启动图（layer-list + 120dp 居中矢量图标，不再直接裁切方图 mipmap）
   assert.ok(splashBrand.includes('<layer-list'))
   assert.ok(splashBrand.includes('@color/dshx_launch_bg'))
-  assert.ok(splashBrand.includes('@mipmap/ic_launcher'))
-  assert.ok(splashBrand.includes('android:width="96dp"'))
-  assert.ok(splashBrand.includes('android:height="96dp"'))
+  assert.ok(splashBrand.includes('@drawable/splash_logo'))
+  assert.equal(splashBrand.includes('@mipmap/ic_launcher'), false, 'splash_brand.xml 不应再引用 @mipmap/ic_launcher')
+  assert.ok(splashBrand.includes('android:width="120dp"'))
+  assert.ok(splashBrand.includes('android:height="120dp"'))
   assert.ok(splashBrand.includes('android:gravity="center"'))
 
   // DayNight Launch Theme 与 NoActionBar Theme
@@ -404,7 +420,8 @@ test('Android 零白屏启动主题、DayNight 色彩、品牌 Splash 与原生 
     assert.ok(xml.includes('name="AppTheme.NoActionBar" parent="Theme.AppCompat.DayNight.NoActionBar"'), label)
     assert.ok(xml.includes('name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen"'), label)
     assert.ok(xml.includes('name="windowSplashScreenBackground">@color/dshx_launch_bg</item>'), label)
-    assert.ok(xml.includes('name="windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>'), label)
+    assert.ok(xml.includes('name="windowSplashScreenAnimatedIcon">@drawable/splash_logo</item>'), label)
+    assert.equal(xml.includes('@mipmap/ic_launcher'), false, `${label} 不应将全幅方图 @mipmap/ic_launcher 直接传给 SplashScreen`)
     assert.ok(xml.includes('name="postSplashScreenTheme">@style/AppTheme.NoActionBar</item>'), label)
     assert.ok(xml.includes('name="android:windowBackground">@drawable/splash_brand</item>'), label)
     assert.ok(xml.includes(`name="android:windowLightStatusBar">${lightStatus}</item>`), label)
@@ -428,7 +445,7 @@ test('Android 零白屏启动主题、DayNight 色彩、品牌 Splash 与原生 
     rmSync(tempRes, { recursive: true, force: true })
   }
 
-  // MainActivity 同步窗口与 WebView 深浅色背景
+  // MainActivity 同步窗口与 WebView 深浅色背景，并注册 Android 12+ 柔和退场动画
   assert.ok(mainJava.includes('Configuration.UI_MODE_NIGHT_MASK'))
   assert.ok(mainJava.includes('Configuration.UI_MODE_NIGHT_YES'))
   assert.ok(mainJava.includes('#0F1014'))
@@ -437,12 +454,37 @@ test('Android 零白屏启动主题、DayNight 色彩、品牌 Splash 与原生 
   assert.ok(mainJava.includes('WindowInsetsControllerCompat'))
   assert.ok(mainJava.includes('getBridge().getWebView()'))
   assert.ok(mainJava.includes('setBackgroundColor(bgColor)'))
+  assert.ok(mainJava.includes('installSplashExitAnimation()'))
+  assert.ok(mainJava.includes('Build.VERSION_CODES.S'))
+  assert.ok(mainJava.includes('getSplashScreen().setOnExitAnimationListener'))
+  assert.ok(mainJava.includes('SplashScreenView'))
+  assert.ok(mainJava.includes('DecelerateInterpolator'))
+  assert.ok(mainJava.includes('splashView.getIconView()'))
+  assert.ok(mainJava.includes('splashView.remove()'))
 
-  // DshWebViewActivity 同步 WebView 背景并呈现原生加载遮罩
+  // DshWebViewActivity 同步 WebView 背景、极简品牌呼吸加载遮罩与淡入淡出页面过渡
   assert.ok(webViewJava.includes('webView.setBackgroundColor(colorBg())'))
   assert.ok(webViewJava.includes('loadingOverlay'))
   assert.ok(webViewJava.includes('buildLoadingOverlay'))
+  assert.ok(webViewJava.includes('loadingBrandBadge'))
+  assert.ok(webViewJava.includes('loadingBrandText.setText("DX")'))
+  assert.ok(webViewJava.includes('dp(56), dp(56)'))
+  assert.ok(webViewJava.includes('dp(24), dp(24)'))
+  assert.ok(webViewJava.includes('ObjectAnimator.ofPropertyValuesHolder'))
+  assert.ok(webViewJava.includes('ValueAnimator.INFINITE'))
+  assert.ok(webViewJava.includes('ValueAnimator.REVERSE'))
+  assert.ok(webViewJava.includes('1100L'))
+  assert.ok(webViewJava.includes('startLoadingBrandAnimation()'))
+  assert.ok(webViewJava.includes('stopLoadingBrandAnimation('))
   assert.ok(webViewJava.includes('hideLoadingOverlay'))
+  assert.ok(webViewJava.includes('scaleX(0.985f)'))
+  assert.ok(webViewJava.includes('180L'))
+  assert.ok(webViewJava.includes('overrideActivityTransition'))
+  assert.ok(webViewJava.includes('OVERRIDE_TRANSITION_OPEN'))
+  assert.ok(webViewJava.includes('OVERRIDE_TRANSITION_CLOSE'))
+  assert.ok(webViewJava.includes('overridePendingTransition'))
+  assert.ok(webViewJava.includes('android.R.anim.fade_in'))
+  assert.ok(webViewJava.includes('android.R.anim.fade_out'))
   assert.ok(webViewJava.includes('onPageCommitVisible'))
   assert.ok(webViewJava.includes('onPageFinished'))
   assert.ok(webViewJava.includes('newProgress >= 75'))
