@@ -2840,6 +2840,7 @@ async function saveManagerSettings(body) {
     systemPathResult = result
     if (!result.ok) pushLog(`系统 PATH 未改：${result.message}`)
     else if (SYSTEM_PATH) {
+      writeDshxShims({ dir: result.dir })
       // 多实例没有唯一的「当前版本」：跟随最近运行的实例，尚未启动时沿用启动默认的安装列表顺序。
       const version = primaryInstance()?.version || listedVersions(await loadConfig())[0]
       if (version) writeDshShims(version, { dir: result.dir })
@@ -2940,6 +2941,7 @@ const {
   preferredPnpmDir,
   versionBinDir,
   writeDshShims,
+  writeDshxShims,
   systemBinDir,
   applySystemPath,
   readUserDshHome,
@@ -2989,6 +2991,7 @@ export {
   withBundledRuntime,
   withVersionBin,
   writeDshShims,
+  writeDshxShims,
 }
 
 /** 当前 profile 目录。 */
@@ -8316,6 +8319,9 @@ export async function startServer() {
   DATA = resolveDataDir()
   CONFIG = join(DATA, 'config.json')
   await mkdir(DATA, { recursive: true })
+  // 启动器就绪前先写出 dshx 控制面 shim，确保子进程与系统 PATH 无需额外安装即可调用 dshx
+  writeDshxShims()
+  if (SYSTEM_PATH) writeDshxShims({ dir: systemBinDir() })
   // 旧形态数据（没有环境的启动项、带插件清单的 profile）收养成环境；失败不挡启动，下次再试。
   await migrateLegacyData().catch((error) => pushLog(`[实例] 迁移旧数据失败，下次启动再试：${error instanceof Error ? error.message : error}`))
   cleanStaleUpdates()

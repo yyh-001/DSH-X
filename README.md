@@ -27,7 +27,7 @@
 </p>
 
 <p align="center">
-  <samp><a href="#安装">快速安装</a> · <a href="#界面预览">界面预览</a> · <a href="docs/releases">更新日志</a> · <a href="CONTRIBUTING.md">参与贡献</a></samp>
+  <samp><a href="#安装">快速安装</a> · <a href="#界面预览">界面预览</a> · <a href="#dshx-ai-cli">AI CLI</a> · <a href="docs/releases">更新日志</a> · <a href="CONTRIBUTING.md">参与贡献</a></samp>
 </p>
 
 ## 核心特性
@@ -36,6 +36,7 @@
 - **插件、MCP 与技能市场** — 内置「已安装 / 精选 / 市场」三签视图与多镜像回退，支持一键安装、按配置开关及 `.dspack` 实例镜像导入导出。
 - **全端协同：本机 · WSL · SSH · 手机** — 统一管理 WSL 与 SSH 远端主机；提供 **Android 原生 App + PWA**，支持扫码配对、局域网/Cloudflare 自动选路、系统悬浮球与原生任务通知。
 - **桌面增强** — 内置原生系统通知、侧栏浏览器（Browser Use）与 Computer Use（电脑操作）。
+- **AI 原生控制面 CLI（`dshx`）** — 面向 AI 代理的纯单行 JSON 控制面，支持未运行时无头自动拉起、一步自发现 Schema、`dsh` 子进程开箱即用 PATH 注入及写操作前静默快照回滚。
 - **启动诊断与安全回退** — 原始日志与启动耗时分析；每次启动自动备份配置层，插件异常时一键恢复或回退。
 
 ## 界面预览
@@ -135,6 +136,26 @@ DSH-X 把「运行环境」和「用户数据」解耦，心智上对应 Docker 
 | **会话隔离** | 数据目录 `homes/<名称>` 独立目录 | 会话、记忆、技能、插件全部隔离 |
 | **自定义** | 自定义目录、配置与端口 | 支持导入本地目录、WSL / SSH 远端或一键设为 `DSH_HOME` |
 
+## dshx AI CLI
+
+`dshx` 是专为 AI 代理打造的 DSH-X 命令行控制面，所有输出固定为**单行紧凑 JSON**（含语义化退出码与自动脱敏），零交互提示：
+
+- **开箱即用**：DSH-X 启动的所有 `dsh` 子进程均自动将 `dshx` 注入 `PATH`（并带 `DSH_X_MANAGER_URL`）；开启「添加到系统 PATH」或通过 `npm i -g dsh-x-core` 安装后也可在任意终端直接调用。
+- **无头自动拉起**：管理服务未运行时，操作类命令自动以 `DSH_NO_OPEN=1` 无头后台拉起核心并等待就绪（传 `--no-auto-start` 可禁止）。
+- **安全自动化**：支持 ID / 名称双键解析与歧义候选提示；高风险插件与 MCP 变更前自动静默拍配置快照，并在 JSON 中返回 `backup.rollbackCommand`。
+
+```sh
+dshx                              # 一步自发现完整 JSON Schema 与心智模型
+dshx status                       # 单次调用获取守护进程、实例、启动项、设备与数据全拓扑
+dshx launch start dev             # 按名称启动并等待就绪，返回访问地址或结构化排障日志
+dshx instance mcp list            # 管理实例的插件 / MCP / 技能（支持 --device / --home 作用域）
+dshx data sessions --limit 20     # 跨目录检索、归档与清理会话
+dshx mobile pair                  # 签发手机端一次性配对码与链接
+dshx api GET /api/state           # 任意 /api/* 路由通用逃生舱（自动 Bearer 鉴权）
+```
+
+配套 AI 代理技能手册见 [`skills/dshx-cli/SKILL.md`](skills/dshx-cli/SKILL.md)。
+
 ## 开发与构建
 
 需要 **Node.js 22.18+**。服务端与管理页**零第三方运行时依赖**；运行 Electron 外壳或打包前请先执行 `npm install`。
@@ -142,6 +163,7 @@ DSH-X 把「运行环境」和「用户数据」解耦，心智上对应 Docker 
 | 命令 | 说明 |
 | --- | --- |
 | `npm start` | 启动管理页服务（开发调试） |
+| `npm run dshx -- status` | 从源码运行 `dshx` AI CLI |
 | `npm test` | 运行全量离线测试套件（`node --test`） |
 | `npm run electron` | 从源码启动 Electron 桌面外壳 |
 | `npm run dist` | 构建当前平台安装包 |

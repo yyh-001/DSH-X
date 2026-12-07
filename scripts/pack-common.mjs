@@ -25,6 +25,7 @@ export const NODE_MIRRORS = [
 /** 启动器自己的源码文件（安装目录顶层）。 */
 const APP_FILES = [
   'start.js',
+  'cli.js',
   'server.js',
   'instance-link.js',
   'lan-proxy.js',
@@ -169,9 +170,9 @@ export async function copyAppFiles(out) {
   await cp(join(ROOT, 'src', 'assets'), join(out, 'assets'), { recursive: true })
   await cp(join(ROOT, 'src', 'perf'), join(out, 'perf'), { recursive: true })
   await cp(join(ROOT, 'src', 'compat'), join(out, 'compat'), { recursive: true })
-  for (const dir of ['routes', 'services']) {
+  for (const dir of ['routes', 'services', 'cli']) {
     const source = join(ROOT, 'src', dir)
-    // 路由与服务拆分子目录存在时递归拷进核心根，避免新增拆分模块后打包漏文件
+    // 路由、服务与 CLI 子目录存在时递归拷进核心根，避免新增拆分模块后打包漏文件
     if (existsSync(source)) await cp(source, join(out, dir), { recursive: true })
   }
   // 整合包配方（packs/）：随安装包发，插件页的「内置整合包」就地安装，不用联网去 Release 拿。

@@ -1,0 +1,197 @@
+/**
+ * `dshx` AI 控制面主路由器：保证任何正常路径、参数错误、网络异常或未捕获错误
+ * 都只输出一份合法脱敏 JSON 信封，并返回语义化退出码。
+ */
+import { CORE_VERSION } from '../app-version.js'
+import { parseArgv } from './args.js'
+import { createClient } from './client.js'
+import { runData } from './commands/data.js'
+import { runInstance } from './commands/instance.js'
+import { runLaunch } from './commands/launch.js'
+import { runMobile } from './commands/mobile.js'
+import { runApi, runBackup, runDoctor, runLogs, runRepair, runSettings } from './commands/ops.js'
+import { runRemote } from './commands/remote.js'
+import { runDaemon, runStatus } from './commands/status.js'
+import { runVersion } from './commands/version.js'
+import { EXIT_CODES, normalizeError, usageError } from './errors.js'
+import { redactText, redactValue } from './redact.js'
+import { applyGlobalScope } from './resolvers.js'
+import { COMMAND_GROUPS, buildSchemaPayload } from './schema.js'
+
+function formatJson(payload, pretty = false) {
+  return pretty ? `${JSON.stringify(payload, null, 2)}\n` : `${JSON.stringify(payload)}\n`
+}
+
+/**
+ * 执行一次 CLI 调用并返回 `{ exitCode, payload, stdout }`（便于单测与可执行入口共用）。
+ */
+export async function executeCli(argv) {
+  const startedAt = Date.now()
+  let pretty = false
+  let commandLabel = 'schema'
+  let metaExtras = {}
+
+  try {
+    const { positionals, globalOpts, flags } = parseArgv(argv)
+    pretty = globalOpts.pretty
+
+    // --version / -v
+    if (globalOpts.version && positionals.length === 0) {
+      commandLabel = 'version-info'
+      const payload = {
+        ok: true,
+        data: { tool: 'dshx', version: CORE_VERSION, node: process.versions.node },
+        meta: { command: commandLabel, elapsedMs: Date.now() - startedAt },
+      }
+      return { exitCode: EXIT_CODES.OK, payload, stdout: formatJson(payload, pretty) }
+    }
+
+    const [groupRaw, subRaw, ...rest] = positionals
+    const group = String(groupRaw || '').trim().toLowerCase()
+    const sub = String(subRaw || '').trim().toLowerCase()
+
+    // 裸跑 `dshx`、`-h/--help`、`dshx schema [group]`、`dshx <group> [sub] --describe`
+    if (!group || group === 'schema' || globalOpts.help || globalOpts.describe) {
+      const targetGroup = group === 'schema' ? sub : group
+      const targetSub = group === 'schema' ? (rest[0] || '') : sub
+      commandLabel = targetGroup ? `schema ${targetGroup}` : 'schema'
+      const schema = buildSchemaPayload(targetGroup, targetSub)
+      if (!schema) {
+        throw usageError(`Unknown command group or subcommand: "${[targetGroup, targetSub].filter(Boolean).join(' ')}".`, {
+          hint: 'Run `dshx schema` to list all supported groups.',
+          candidates: Object.keys(COMMAND_GROUPS).map((name) => ({ group: name, summary: COMMAND_GROUPS[name].summary })),
+        })
+      }
+      const payload = {
+        ok: true,
+        data: schema,
+        meta: { command: commandLabel, elapsedMs: Date.now() - startedAt },
+      }
+      return { exitCode: EXIT_CODES.OK, payload, stdout: formatJson(payload, pretty) }
+    }
+
+    commandLabel = sub && !['status', 'doctor', 'logs', 'api'].includes(group) ? `${group} ${sub}` : group
+
+    // 独立处理 daemon（status 永不自动拉起，start 自己拉起，stop 自己停止）
+    if (group === 'daemon') {
+      const data = await runDaemon(sub, rest, flags, globalOpts)
+      const payload = {
+        ok: true,
+        data: redactValue(data),
+        meta: { command: commandLabel, elapsedMs: Date.now() - startedAt },
+      }
+      return { exitCode: EXIT_CODES.OK, payload, stdout: formatJson(payload, pretty) }
+    }
+
+    // 离线优先命令：doctor --offline / logs --offline 绝不自动拉起守护进程
+    if (group === 'doctor' && globalOpts.offline) {
+      const data = await runDoctor(null, positionals.slice(1), flags, globalOpts)
+      const payload = {
+        ok: true,
+        data: redactValue(data),
+        meta: { command: commandLabel, elapsedMs: Date.now() - startedAt, offline: true },
+      }
+      return { exitCode: EXIT_CODES.OK, payload, stdout: formatJson(payload, pretty) }
+    }
+    if (group === 'logs' && globalOpts.offline) {
+      const data = await runLogs(null, positionals.slice(1), flags, globalOpts)
+      const payload = {
+        ok: true,
+        data: redactValue(data),
+        meta: { command: commandLabel, elapsedMs: Date.now() - startedAt, offline: true },
+      }
+      return { exitCode: EXIT_CODES.OK, payload, stdout: formatJson(payload, pretty) }
+    }
+
+    if (!Object.hasOwn(COMMAND_GROUPS, group)) {
+      throw usageError(`Unknown command group: "${group}".`, {
+        hint: 'Run `dshx schema` to inspect all supported command groups.',
+        candidates: Object.keys(COMMAND_GROUPS).map((name) => ({ group: name, summary: COMMAND_GROUPS[name].summary })),
+        suggestedCommands: ['dshx schema', 'dshx status'],
+      })
+    }
+
+    const client = await createClient(globalOpts, { autoStart: true })
+    await applyGlobalScope(client, globalOpts, {
+      scopeDevice: ['instance', 'backup', 'version', 'api', 'status'].includes(group),
+      scopeLaunch: ['instance', 'backup', 'api'].includes(group),
+      scopeHome: ['instance', 'backup', 'version', 'api'].includes(group),
+    })
+    metaExtras = {
+      managerUrl: client.baseUrl,
+      device: client.deviceMeta,
+      autoStarted: client.autoStarted,
+    }
+
+    let rawData
+    if (group === 'status') {
+      rawData = await runStatus(client, globalOpts)
+    } else if (group === 'launch') {
+      rawData = await runLaunch(client, sub, rest, flags, globalOpts)
+    } else if (group === 'instance') {
+      rawData = await runInstance(client, sub, rest, flags, globalOpts)
+    } else if (group === 'data') {
+      rawData = await runData(client, sub, rest, flags, globalOpts)
+    } else if (group === 'version') {
+      rawData = await runVersion(client, sub, rest, flags)
+    } else if (group === 'remote') {
+      rawData = await runRemote(client, sub, rest, flags, globalOpts)
+    } else if (group === 'mobile') {
+      rawData = await runMobile(client, sub, rest, flags, globalOpts)
+    } else if (group === 'doctor') {
+      rawData = await runDoctor(client, positionals.slice(1), flags, globalOpts)
+    } else if (group === 'repair') {
+      rawData = await runRepair(client, sub, rest, flags)
+    } else if (group === 'backup') {
+      rawData = await runBackup(client, sub, rest, flags)
+    } else if (group === 'logs') {
+      rawData = await runLogs(client, positionals.slice(1), flags, globalOpts)
+    } else if (group === 'settings') {
+      rawData = await runSettings(client, sub, rest, flags)
+    } else if (group === 'api') {
+      rawData = await runApi(client, positionals.slice(1), flags)
+    }
+
+    const preservePairing = Boolean(rawData && typeof rawData === 'object' && rawData.__preservePairing === true)
+    if (preservePairing) {
+      const { __preservePairing, ...cleaned } = rawData
+      rawData = cleaned
+    }
+
+    const safeData = redactValue(rawData, {
+      preservePairing,
+      preserveWorkflowTokens: group === 'api',
+    })
+    const payload = {
+      ok: true,
+      data: safeData,
+      meta: {
+        command: commandLabel,
+        elapsedMs: Date.now() - startedAt,
+        ...metaExtras,
+      },
+    }
+    return { exitCode: EXIT_CODES.OK, payload, stdout: formatJson(payload, pretty) }
+  } catch (error) {
+    const cliErr = normalizeError(error)
+    const payload = {
+      ok: false,
+      code: cliErr.code,
+      message: redactText(cliErr.message),
+      ...(cliErr.hint ? { hint: redactText(cliErr.hint) } : {}),
+      ...(cliErr.candidates ? { candidates: redactValue(cliErr.candidates) } : {}),
+      ...(cliErr.suggestedCommands ? { suggestedCommands: cliErr.suggestedCommands } : {}),
+      ...(cliErr.details !== undefined ? { details: redactValue(cliErr.details) } : {}),
+      meta: {
+        command: commandLabel,
+        elapsedMs: Date.now() - startedAt,
+        ...metaExtras,
+      },
+    }
+    return {
+      exitCode: cliErr.exitCode,
+      payload,
+      stdout: formatJson(payload, pretty),
+    }
+  }
+}

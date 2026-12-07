@@ -112,6 +112,14 @@ function isTopLevelNavigation(req) {
   return mode === 'navigate' || (!mode && dest === 'document')
 }
 
+function extractBearerToken(req) {
+  const raw = req?.headers?.authorization
+  const header = Array.isArray(raw) ? raw[0] : raw
+  if (typeof header !== 'string') return undefined
+  const match = /^Bearer\s+(\S+)$/i.exec(header.trim())
+  return match ? match[1] : undefined
+}
+
 export class ManagerAuth {
   /**
    * @param {Buffer} secret 持久化的签名密钥
@@ -200,10 +208,12 @@ export class ManagerAuth {
     return true
   }
 
-  /** 请求是否带着有效 cookie（绑定 Host、未过期、签名正确）。 */
+  /** 请求是否带着有效凭据（Authorization: Bearer <launchToken> 或绑定 Host 的签名 cookie）。 */
   isAuthenticated(req) {
     const authority = requestAuthority(req)
     if (!authority) return false
+    const bearer = extractBearerToken(req)
+    if (bearer && sameSecret(bearer, this.launchToken)) return true
     const value = cookieValue(req.headers?.cookie, cookieName(authority))
     if (!value) return false
     const parts = value.split('.')

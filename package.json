@@ -6,12 +6,16 @@
   "type": "module",
   "description": "DeepSeek Harness 桌面启动器：启动项与多实例，版本、插件、整合包、MCP 和技能管理。",
   "main": "src/start.js",
+  "bin": {
+    "dshx": "src/cli.js"
+  },
   "engines": {
     "node": ">=22.18.0"
   },
   "scripts": {
     "start": "node src/start.js",
     "server": "node src/server.js",
+    "dshx": "node src/cli.js",
     "electron": "electron shell/main.mjs",
     "dev:core": "node scripts/dev.mjs core",
     "dev:shell": "node scripts/dev.mjs shell",

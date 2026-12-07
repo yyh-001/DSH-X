@@ -27,7 +27,7 @@
 </p>
 
 <p align="center">
-  <samp><a href="#installation">Installation</a> · <a href="#screenshots">Screenshots</a> · <a href="docs/releases">Changelog</a> · <a href="CONTRIBUTING.en.md">Contributing</a></samp>
+  <samp><a href="#installation">Installation</a> · <a href="#screenshots">Screenshots</a> · <a href="#dshx-ai-cli">AI CLI</a> · <a href="docs/releases">Changelog</a> · <a href="CONTRIBUTING.en.md">Contributing</a></samp>
 </p>
 
 ## Highlights
@@ -36,6 +36,7 @@
 - **Plugin, MCP & Skills markets** — Installed / Curated / Market views with mirror fallback, one-click installs, per-profile toggles, and `.dspack` instance import/export.
 - **Local, WSL, SSH & Mobile access** — Manage WSL and SSH remote hosts; includes **Android native app + PWA** with QR pairing, LAN/Cloudflare auto-routing, system floating ball, and native task notifications.
 - **Desktop enhancements** — Built-in native notifications, sidebar browser (Browser Use), and Computer Use.
+- **AI-native CLI (`dshx`)** — Compact single-line JSON control plane built for AI agents, with headless daemon auto-start, self-discoverable schema, out-of-the-box `PATH` injection inside `dsh`, and silent pre-mutation config snapshots.
 - **Diagnostics & safe recovery** — Raw logs and startup profiling; automatic pre-launch config snapshots with one-click recovery and rollback.
 
 ## Screenshots
@@ -135,6 +136,26 @@ Pick the isolation level when creating a launch entry (user and version director
 | **Session isolation** | Isolated home under `homes/<name>` in data dir | Everything isolated: sessions, memories, skills & plugins |
 | **Custom** | Custom user directory, profile & port | Pick local folders, WSL / SSH remotes, or set `DSH_HOME` env var |
 
+## dshx AI CLI
+
+`dshx` is an AI-native command-line control plane for DSH-X. Every command emits **single-line compact JSON** (with semantic exit codes and secret redaction) and never prompts interactively:
+
+- **Out of the box**: DSH-X injects `dshx` into every launched `dsh` child process `PATH` (alongside `DSH_X_MANAGER_URL`); it is also available system-wide when "Add to system PATH" is enabled or after `npm i -g dsh-x-core`.
+- **Headless auto-start**: If the manager daemon is not running, operational commands automatically spawn `dsh-x-core` headlessly (`DSH_NO_OPEN=1`) and wait until ready (opt out with `--no-auto-start`).
+- **Safe full automation**: Dual-key (`id` or `name`) target resolution with structured disambiguation candidates; risky profile plugin/MCP mutations silently create a backup snapshot and return `backup.rollbackCommand`.
+
+```sh
+dshx                              # self-discover full JSON schema & mental model
+dshx status                       # single-call topology snapshot (daemon, launches, instances, devices, data)
+dshx launch start dev             # start by name and wait until ready or return structured failure logs
+dshx instance mcp list            # manage plugins, MCP servers & skills (supports --device / --home)
+dshx data sessions --limit 20     # query, archive, pin, or delete sessions across data homes
+dshx mobile pair                  # issue a one-time mobile pairing code & URL
+dshx api GET /api/state           # universal escape hatch to any /api/* route with Bearer auth
+```
+
+See the companion AI agent skill at [`skills/dshx-cli/SKILL.md`](skills/dshx-cli/SKILL.md).
+
 ## Development
 
 Requires **Node.js 22.18+**. The backend and web UI have **zero third-party runtime dependencies**; run `npm install` before launching the Electron shell or packaging installers.
@@ -142,6 +163,7 @@ Requires **Node.js 22.18+**. The backend and web UI have **zero third-party runt
 | Command | Purpose |
 | --- | --- |
 | `npm start` | Launch manager server and UI |
+| `npm run dshx -- status` | Run `dshx` AI CLI from source |
 | `npm test` | Run offline test suite (`node --test`) |
 | `npm run electron` | Run Electron desktop shell from source |
 | `npm run dist` | Build installer for the current platform |

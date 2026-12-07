@@ -286,7 +286,7 @@ export function createRuntimeEnvService(deps = {}) {
   }
 
   /**
-   * 写一份「跟着启动器当前版本走」的 dsh 命令行入口。
+   * 写一份「跟着启动器当前版本走」的 dsh 命令行入口，同时补齐 AI 控制面 dshx 入口。
    * 打包后的 node 就是 Electron 本体，shim 里要带上 ELECTRON_RUN_AS_NODE，否则 Electron 会按 GUI 起。
    */
   function writeDshShims(version, options = {}) {
@@ -299,6 +299,31 @@ export function createRuntimeEnvService(deps = {}) {
       const asNode = Boolean(runtimeNodeEnv.ELECTRON_RUN_AS_NODE)
       writeFileSync(join(target, 'dsh.cmd'), `@ECHO off\r\n${asNode ? 'SET "ELECTRON_RUN_AS_NODE=1"\r\n' : ''}"${node}" "${bin}" %*\r\n`)
       const sh = join(target, 'dsh')
+      writeFileSync(sh, `#!/bin/sh\n${asNode ? 'ELECTRON_RUN_AS_NODE=1 ' : ''}exec "${node}" "${bin}" "$@"\n`)
+      try {
+        chmodSync(sh, 0o755)
+      } catch { /* Windows 上无所谓 */ }
+    } catch {
+      return ''
+    }
+    writeDshxShims({ dir: target })
+    return target
+  }
+
+  /**
+   * 写一份 dshx CLI 命令行入口（AI 代理控制面），与 dsh 共用启动器运行时节点与 .bin 目录。
+   * 独立于已安装的 dsh 版本，启动器一就绪就能让子进程和系统 PATH 里的 AI 直接调用 `dshx`。
+   */
+  function writeDshxShims(options = {}) {
+    const target = options.dir ?? join(getDataDir(), '.bin')
+    const bin = options.bin ?? join(root, 'cli.js')
+    if (!existsSync(bin)) return ''
+    try {
+      mkdirSync(target, { recursive: true })
+      const node = runtimeNode
+      const asNode = Boolean(runtimeNodeEnv.ELECTRON_RUN_AS_NODE)
+      writeFileSync(join(target, 'dshx.cmd'), `@ECHO off\r\n${asNode ? 'SET "ELECTRON_RUN_AS_NODE=1"\r\n' : ''}"${node}" "${bin}" %*\r\n`)
+      const sh = join(target, 'dshx')
       writeFileSync(sh, `#!/bin/sh\n${asNode ? 'ELECTRON_RUN_AS_NODE=1 ' : ''}exec "${node}" "${bin}" "$@"\n`)
       try {
         chmodSync(sh, 0o755)
@@ -496,6 +521,7 @@ export function createRuntimeEnvService(deps = {}) {
     const profileName = getProfileName()
     const host = getHost()
     const workerCompatExists = workerCompat && existsSync(workerCompat)
+    const cliEntry = join(root, 'cli.js')
     return {
       ...process.env,
       // 打包后 RUNTIME_NODE 是 Electron 本体：子进程带这个变量才会按 node 跑（见 platform.js）
@@ -505,6 +531,7 @@ export function createRuntimeEnvService(deps = {}) {
       DSH_BIN: binPath(version),
       DSH_VERSION: version,
       DSH_PROFILE: profileName,
+      ...(existsSync(cliEntry) ? { DSH_X_CLI: cliEntry } : {}),
       // 只给官方市场 schema 提供缺省值；用户保存过的 indexes（包括空数组）始终优先。
       DSH_X_PLUGIN_MARKET_SOURCES: JSON.stringify(safePluginMarketSources(loadSettingsSync().pluginMarketSources)),
       // 插件桌面 API 的发现信息：管理页端口每次启动可能顺延，插件不许硬编码 3780。
@@ -540,6 +567,7 @@ export function createRuntimeEnvService(deps = {}) {
     preferredPnpmDir,
     versionBinDir,
     writeDshShims,
+    writeDshxShims,
     systemBinDir,
     applySystemPath,
     readUserDshHome,

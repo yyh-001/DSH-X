@@ -64,9 +64,8 @@ export async function buildCorePackage({ appDir = DEFAULT_APP, version, outDir =
     type: 'module',
     // 核心由外壳用 server.js 启动，不是 Electron 入口
     main: 'server.js',
-    // npm 版入口：npm i -g 之后 dsh-x-core 直接起 web 管理页（外壳加载的仍是 server.js）；
-    // 名字不叫 dsh-x，免得和启动器自己的命令撞车。
-    bin: { 'dsh-x-core': 'start.js' },
+    // npm 版入口：npm i -g 之后 dsh-x-core 直接起 web 管理页，dshx 提供 AI 原生 JSON 控制面。
+    bin: { 'dsh-x-core': 'start.js', dshx: 'cli.js' },
     engines: { node: '>=22.18.0' },
     files: ['**/*'],
     // SSH transport 的依赖必须随核心包走：npm pack 默认不带 node_modules。
