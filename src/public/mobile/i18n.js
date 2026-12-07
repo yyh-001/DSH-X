@@ -398,6 +398,8 @@ export const I18N = {
     lanDiscoveredToast: '已发现局域网地址并自动切换',
     lanDiscoverNotFound: '未在当前局域网发现该主机',
     scrollToBottom: '回到底部',
+    networkUnreachable: '无法连接到电脑端',
+    networkTimeout: '连接超时，请稍后重试',
   },
   en: {
     connecting: 'Connecting',
@@ -796,6 +798,8 @@ export const I18N = {
     lanDiscoveredToast: 'Found host on LAN and reconnected',
     lanDiscoverNotFound: 'Host not found on local network',
     scrollToBottom: 'Scroll to bottom',
+    networkUnreachable: 'Unable to reach host',
+    networkTimeout: 'Connection timed out',
   },
 }
 

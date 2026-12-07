@@ -2362,20 +2362,46 @@ html[data-theme="dark"] .theme-swatch-card[data-theme-preset="violet"]   { --sw-
 }
 
 .toast {
-  padding: 8px 14px;
-  border-radius: 999px;
-  background: var(--text);
-  color: var(--bg);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: min(340px, calc(100vw - 32px));
+  padding: 9px 14px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(20, 25, 36, 0.92);
+  color: #f8fafc;
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
   font-size: 12.5px;
   font-weight: 600;
-  box-shadow: var(--shadow-md);
-  text-align: center;
+  line-height: 1.35;
+  text-align: left;
+  word-break: break-word;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.22);
   animation: toastIn 180ms var(--ease);
 }
 
+.toast::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex: 0 0 auto;
+  background: #22c55e;
+}
+
+html[data-color-scheme="dark"] .toast,
+html[data-theme="dark"] .toast {
+  background: rgba(38, 45, 62, 0.95);
+}
+
 .toast.error {
-  background: var(--danger);
-  color: #ffffff;
+  border-color: rgba(244, 63, 94, 0.38);
+}
+
+.toast.error::before {
+  background: #fb7185;
 }
 
 @keyframes spin {
@@ -2400,6 +2426,37 @@ html[data-theme="dark"] .theme-swatch-card[data-theme-preset="violet"]   { --sw-
 @keyframes logPillIn {
   from { opacity: 0; transform: translateY(6px) scale(0.94); }
   to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+/* ===== 窄屏手机（360～440dp）实例与启动项双行排版 ===== */
+@media (max-width: 440px) {
+  .instance-card {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+
+  .instance-main {
+    flex: none;
+  }
+
+  .instance-actions {
+    justify-content: flex-end;
+  }
+
+  #launchesList .list-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+
+  #launchesList .list-row .row-info {
+    flex: none;
+  }
+
+  #launchesList .list-row .row-actions {
+    justify-content: flex-end;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

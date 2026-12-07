@@ -759,12 +759,21 @@ function applyLanguage(lang, { skipRender = false } = {}) {
 
 // ===== 辅助 UI（Toast、确认弹窗、时间与节点构造） =====
 
+let activeToastTimer = null
+
 function showToast(message, { error = false, duration = 2600 } = {}) {
+  const text = String(message ?? '').trim()
+  if (!text || !el.toastContainer) return
+  if (activeToastTimer) {
+    clearTimeout(activeToastTimer)
+    activeToastTimer = null
+  }
   const node = document.createElement('div')
   node.className = error ? 'toast error' : 'toast'
-  node.textContent = message
-  el.toastContainer.appendChild(node)
-  setTimeout(() => {
+  node.textContent = text
+  el.toastContainer.replaceChildren(node)
+  activeToastTimer = setTimeout(() => {
+    activeToastTimer = null
     node.remove()
   }, duration)
 }
@@ -923,6 +932,34 @@ class ApiError extends Error {
     this.data = data
     this.retryAfterSec = retryAfterSec
   }
+}
+
+const NETWORK_ERROR_PATTERN =
+  /failed to connect|unable to resolve host|connectex|econnrefused|err_connection|networkerror|failed to fetch|load failed|network request failed|no route to host|sockettimeout|timed out|abort|eof|reset/i
+const TIMEOUT_ERROR_PATTERN = /timeout|timed out|abort/i
+
+function isNetworkError(err) {
+  if (!err) return false
+  const status = Number(err?.status || 0)
+  if (!status) return true
+  const msg = typeof err === 'string' ? err : String(err?.message || '')
+  return NETWORK_ERROR_PATTERN.test(msg)
+}
+
+function formatErrorMessage(err, { legacy404 = false } = {}) {
+  if (!err) return 'Error'
+  const status = Number(err?.status || 0)
+  const msg = typeof err === 'string' ? err.trim() : String(err?.message || '').trim()
+  if (status === 404 && legacy404) {
+    return t('legacyServerUnsupported')
+  }
+  if (!status && (err?.name === 'AbortError' || TIMEOUT_ERROR_PATTERN.test(msg))) {
+    return t('networkTimeout')
+  }
+  if (isNetworkError(err)) {
+    return t('networkUnreachable')
+  }
+  return msg || 'Error'
 }
 
 function invalidateRenderSignatures() {
@@ -1913,9 +1950,12 @@ async function loadInstances({ silent = false, force = false } = {}) {
     if (gen !== state.sessionGen || (targetHostId && getCurrentHostId() && targetHostId !== getCurrentHostId())) return
     if (isGenuineDshxUnauthorized(err)) return
     state.consecutivePollFailures += 1
-    state.instancesError = err?.message || 'Network error'
+    state.instancesError = formatErrorMessage(err)
     state.instancesLoaded = true
     renderInstancesTab()
+    if (!silent && !isNetworkError(err)) {
+      showToast(t('actionFailed', { msg: state.instancesError }), { error: true })
+    }
   } finally {
     if (gen === state.sessionGen) {
       state.instancesInFlight = false
@@ -1971,7 +2011,9 @@ async function loadLogs({ silent = false } = {}) {
     if (gen !== state.sessionGen) return
     if (isGenuineDshxUnauthorized(err)) return
     state.consecutivePollFailures += 1
-    if (!silent) showToast(t('actionFailed', { msg: err.message || 'Error' }), { error: true })
+    if (!silent && !isNetworkError(err)) {
+      showToast(t('actionFailed', { msg: formatErrorMessage(err) }), { error: true })
+    }
   } finally {
     if (gen === state.sessionGen) {
       state.logsInFlight = false
@@ -1981,7 +2023,7 @@ async function loadLogs({ silent = false } = {}) {
   }
 }
 
-async function loadDevices() {
+async function loadDevices({ silent = false } = {}) {
   if (!state.authenticated) return
   const gen = state.sessionGen
   try {
@@ -1993,7 +2035,9 @@ async function loadDevices() {
   } catch (err) {
     if (gen !== state.sessionGen) return
     if (isGenuineDshxUnauthorized(err)) return
-    showToast(t('actionFailed', { msg: err.message || 'Error' }), { error: true })
+    if (!silent && !isNetworkError(err)) {
+      showToast(t('actionFailed', { msg: formatErrorMessage(err) }), { error: true })
+    }
   }
 }
 
@@ -2014,7 +2058,7 @@ async function refreshCurrentTab({ manual = false } = {}) {
     const jobs = [loadInstances({ silent: true, force: manual })]
     if (state.activeTab === 'manage') jobs.push(loadManageActiveView({ silent: !manual, force: manual }))
     if (state.activeTab === 'logs') jobs.push(loadLogs({ silent: !manual }))
-    if (state.activeTab === 'settings') jobs.push(loadDevices())
+    if (state.activeTab === 'settings') jobs.push(loadDevices({ silent: !manual }))
     if (manual) jobs.push(probeHostRoutes({ allowAutoSwitch: false, manual: false }))
     await Promise.all(jobs)
   } finally {
@@ -2423,7 +2467,7 @@ async function startLaunch(launch) {
     await loadInstances({ silent: true })
   } catch (err) {
     if (!isGenuineDshxUnauthorized(err)) {
-      showToast(t('actionFailed', { msg: err.message || 'Error' }), { error: true })
+      showToast(t('actionFailed', { msg: formatErrorMessage(err) }), { error: true })
     }
   } finally {
     state.pendingStartIds.delete(idKey)
@@ -2451,7 +2495,7 @@ async function stopInstance(inst) {
     await loadInstances({ silent: true })
   } catch (err) {
     if (!isGenuineDshxUnauthorized(err)) {
-      showToast(t('actionFailed', { msg: err.message || 'Error' }), { error: true })
+      showToast(t('actionFailed', { msg: formatErrorMessage(err) }), { error: true })
     }
   } finally {
     state.pendingStopKeys.delete(inst.key)
@@ -2488,7 +2532,7 @@ async function restartInstance(inst) {
     await loadInstances({ silent: true, force: true })
   } catch (err) {
     if (!isGenuineDshxUnauthorized(err)) {
-      const msg = Number(err?.status) === 404 ? t('legacyServerUnsupported') : t('actionFailed', { msg: err.message || 'Error' })
+      const msg = Number(err?.status) === 404 ? t('legacyServerUnsupported') : t('actionFailed', { msg: formatErrorMessage(err) })
       showToast(msg, { error: true })
     }
   } finally {
@@ -2517,7 +2561,7 @@ async function deleteLaunch(launch) {
     await loadInstances({ silent: true, force: true })
   } catch (err) {
     if (!isGenuineDshxUnauthorized(err)) {
-      const msg = Number(err?.status) === 404 ? t('legacyServerUnsupported') : t('actionFailed', { msg: err.message || 'Error' })
+      const msg = Number(err?.status) === 404 ? t('legacyServerUnsupported') : t('actionFailed', { msg: formatErrorMessage(err) })
       showToast(msg, { error: true })
     }
   } finally {
@@ -2653,7 +2697,7 @@ async function handleLaunchDialogSubmit(event) {
       return
     }
     el.launchDialogError.textContent =
-      Number(err?.status) === 404 ? t('legacyServerUnsupported') : (err?.message || t('actionFailed', { msg: 'Error' }))
+      Number(err?.status) === 404 ? t('legacyServerUnsupported') : formatErrorMessage(err)
     el.launchDialogError.hidden = false
   } finally {
     el.launchDialogSubmitBtn.disabled = false
@@ -2686,10 +2730,10 @@ async function renameDevice(dev) {
       state.me.device.deviceName = trimmed
     }
     showToast(t('deviceRenamed'))
-    await loadDevices()
+    await loadDevices({ silent: true })
   } catch (err) {
     if (!isGenuineDshxUnauthorized(err)) {
-      const msg = Number(err?.status) === 404 ? t('legacyServerUnsupported') : t('actionFailed', { msg: err.message || 'Error' })
+      const msg = Number(err?.status) === 404 ? t('legacyServerUnsupported') : t('actionFailed', { msg: formatErrorMessage(err) })
       showToast(msg, { error: true })
     }
   }
@@ -2744,10 +2788,10 @@ async function revokeDevice(dev) {
       showPairView({ modal: false })
       return
     }
-    await loadDevices()
+    await loadDevices({ silent: true })
   } catch (err) {
     if (!isGenuineDshxUnauthorized(err)) {
-      showToast(t('actionFailed', { msg: err.message || 'Error' }), { error: true })
+      showToast(t('actionFailed', { msg: formatErrorMessage(err) }), { error: true })
     }
   }
 }
@@ -3248,7 +3292,7 @@ async function openNativeDshInstance(instanceKey, instanceTitle = '') {
     })
     await loadInstances({ silent: true })
   } catch (err) {
-    showToast(t('nativeOpenFailed', { msg: err?.message || 'Error' }), { error: true })
+    showToast(t('nativeOpenFailed', { msg: formatErrorMessage(err) }), { error: true })
   }
 }
 
@@ -4506,6 +4550,8 @@ async function ensureManageController() {
           t,
           apiFetch,
           isGenuineDshxUnauthorized,
+          isNetworkError,
+          formatErrorMessage,
           askConfirm,
           showToast,
           createEl,
@@ -4648,7 +4694,7 @@ function switchTab(tab) {
       })
     }
   } else if (tab === 'settings') {
-    loadDevices()
+    loadDevices({ silent: true })
     renderDesktopAppearanceSyncBtn()
     renderEndpointsPanel()
     renderSavedHostsList()
@@ -4921,7 +4967,7 @@ async function connectNativeHostLive(host, gen, { skipLanDiscover = false } = {}
           handleCandidateUnauthorized(targetOrigin)
           return
         }
-        lastInstancesError = err?.message || 'Network error'
+        lastInstancesError = formatErrorMessage(err)
         // 多链路竞速尚未结束且未触发故障转移时，暂缓展示错误卡，等备选链路结果返回再定
         if (!hasMultipleCandidates || failoverTriggered || probesSettled) {
           state.instancesError = lastInstancesError
@@ -5072,7 +5118,7 @@ async function connectNativeHostLive(host, gen, { skipLanDiscover = false } = {}
 
   const anyHealthy = finalResults.some((r) => r.status === 'ok' && matchesExpectedHost(r))
   if (!failoverTriggered && !anyHealthy && !state.instancesLoaded) {
-    state.instancesError = lastInstancesError || 'Network error'
+    state.instancesError = lastInstancesError || t('networkUnreachable')
     state.instancesLoaded = true
     renderInstancesTab()
   }
@@ -5390,7 +5436,7 @@ async function bootstrap() {
       if (instancesRes.status === 'fulfilled') {
         applyInstancesResponse(instancesRes.value, merged.hostId)
       } else {
-        state.instancesError = instancesRes.reason?.message || 'Network error'
+        state.instancesError = formatErrorMessage(instancesRes.reason)
         state.instancesLoaded = true
       }
       state.probing = false
@@ -5407,8 +5453,8 @@ async function bootstrap() {
       applyInstancesResponse(instancesRes.value, savedHost.hostId || curOrigin)
     } else {
       state.instancesError = instancesRes.status === 'rejected'
-        ? (instancesRes.reason?.message || 'Network error')
-        : 'Network unavailable'
+        ? formatErrorMessage(instancesRes.reason)
+        : t('networkUnreachable')
       state.instancesLoaded = true
     }
     state.probing = false
@@ -5695,7 +5741,7 @@ function bindEvents() {
       }
     } catch (err) {
       el.nativeNotifyToggle.checked = !desired
-      showToast(t('actionFailed', { msg: err?.message || 'Error' }), { error: true })
+      showToast(t('actionFailed', { msg: formatErrorMessage(err) }), { error: true })
     }
   })
   el.nativeBgBtn?.addEventListener('click', async () => {
@@ -5706,7 +5752,7 @@ function bindEvents() {
         showToast(t('nativeBgGranted'))
       }
     } catch (err) {
-      showToast(t('actionFailed', { msg: err?.message || 'Error' }), { error: true })
+      showToast(t('actionFailed', { msg: formatErrorMessage(err) }), { error: true })
     }
   })
   el.nativeNotifyTestBtn?.addEventListener('click', async () => {
@@ -5719,7 +5765,9 @@ function bindEvents() {
       await apiFetch('/_dshx/api/notices/test', { method: 'POST' })
       showToast(t('nativeNotifyTestSent'))
     } catch (err) {
-      showToast(t('actionFailed', { msg: err?.message || 'Error' }), { error: true })
+      if (!isGenuineDshxUnauthorized(err)) {
+        showToast(t('actionFailed', { msg: formatErrorMessage(err) }), { error: true })
+      }
     }
   })
   el.unpairSelfBtn.addEventListener('click', () => unpairSelf())

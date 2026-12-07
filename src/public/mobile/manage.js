@@ -143,6 +143,10 @@ export function formatInstanceOptionLabel(profile, state, t) {
   return meta.isRunning ? `${base} (${t('statusRunning')})` : base
 }
 
+const FALLBACK_NETWORK_ERROR_PATTERN =
+  /failed to connect|unable to resolve host|connectex|econnrefused|err_connection|networkerror|failed to fetch|load failed|network request failed|no route to host|sockettimeout|timed out|abort|eof|reset/i
+const FALLBACK_TIMEOUT_ERROR_PATTERN = /timeout|timed out|abort/i
+
 export function createManageController(ctx) {
   const {
     state,
@@ -150,6 +154,8 @@ export function createManageController(ctx) {
     t,
     apiFetch,
     isGenuineDshxUnauthorized,
+    isNetworkError: ctxIsNetworkError,
+    formatErrorMessage: ctxFormatErrorMessage,
     askConfirm,
     showToast,
     createEl,
@@ -163,6 +169,38 @@ export function createManageController(ctx) {
     startLaunch,
     restartInstance,
   } = ctx
+
+  const isNetworkError = typeof ctxIsNetworkError === 'function'
+    ? ctxIsNetworkError
+    : (err) => {
+        if (!err) return false
+        const status = Number(err?.status || 0)
+        if (!status) return true
+        const msg = typeof err === 'string' ? err : String(err?.message || '')
+        return FALLBACK_NETWORK_ERROR_PATTERN.test(msg)
+      }
+
+  const formatErrorMessage = typeof ctxFormatErrorMessage === 'function'
+    ? ctxFormatErrorMessage
+    : (err, { legacy404 = false } = {}) => {
+        if (!err) return 'Error'
+        const status = Number(err?.status || 0)
+        const msg = typeof err === 'string' ? err.trim() : String(err?.message || '').trim()
+        if (status === 404 && legacy404) return t('legacyServerUnsupported')
+        if (!status && (err?.name === 'AbortError' || FALLBACK_TIMEOUT_ERROR_PATTERN.test(msg))) {
+          return t('networkTimeout')
+        }
+        if (isNetworkError(err)) return t('networkUnreachable')
+        return msg || 'Error'
+      }
+
+  function showActionErrorToast(err) {
+    if (isGenuineDshxUnauthorized(err)) return
+    const msg = Number(err?.status) === 404
+      ? t('legacyServerUnsupported')
+      : t('actionFailed', { msg: formatErrorMessage(err) })
+    showToast(msg, { error: true })
+  }
 
   let lastProfileBarSig = ''
 
@@ -274,9 +312,9 @@ export function createManageController(ctx) {
       renderTab()
       return
     }
-    state.manage.error = err?.message || 'Network error'
+    state.manage.error = formatErrorMessage(err)
     renderTab()
-    if (!silent) {
+    if (!silent && !isNetworkError(err)) {
       showToast(t('actionFailed', { msg: state.manage.error }), { error: true })
     }
   }
@@ -324,10 +362,7 @@ export function createManageController(ctx) {
         loadInstances({ silent: true, force: true }),
       ])
     } catch (err) {
-      if (!isGenuineDshxUnauthorized(err)) {
-        const msg = Number(err?.status) === 404 ? t('legacyServerUnsupported') : t('actionFailed', { msg: err.message || 'Error' })
-        showToast(msg, { error: true })
-      }
+      showActionErrorToast(err)
     } finally {
       state.manage.versionsBusy = false
       renderTab()
@@ -354,10 +389,7 @@ export function createManageController(ctx) {
       showToast(t('versionsUninstalledToast', { ver: version }))
       await loadVersions({ silent: true })
     } catch (err) {
-      if (!isGenuineDshxUnauthorized(err)) {
-        const msg = Number(err?.status) === 404 ? t('legacyServerUnsupported') : t('actionFailed', { msg: err.message || 'Error' })
-        showToast(msg, { error: true })
-      }
+      showActionErrorToast(err)
     } finally {
       state.manage.versionsBusy = false
       renderTab()
@@ -403,9 +435,7 @@ export function createManageController(ctx) {
       showToast(t('pluginsToggledToast'))
     } catch (err) {
       if (checkboxEl) checkboxEl.checked = !enabled
-      if (!isGenuineDshxUnauthorized(err)) {
-        showToast(t('actionFailed', { msg: err.message || 'Error' }), { error: true })
-      }
+      showActionErrorToast(err)
     }
   }
 
@@ -429,9 +459,7 @@ export function createManageController(ctx) {
       }
       showToast(t('pluginsUpdatedToast'))
     } catch (err) {
-      if (!isGenuineDshxUnauthorized(err)) {
-        showToast(t('actionFailed', { msg: err.message || 'Error' }), { error: true })
-      }
+      showActionErrorToast(err)
     } finally {
       state.manage.pluginsUpdating = false
       renderTab()
@@ -482,9 +510,7 @@ export function createManageController(ctx) {
       showToast(t('mcpToggledToast'))
     } catch (err) {
       if (checkboxEl) checkboxEl.checked = !enabled
-      if (!isGenuineDshxUnauthorized(err)) {
-        showToast(t('actionFailed', { msg: err.message || 'Error' }), { error: true })
-      }
+      showActionErrorToast(err)
     }
   }
 
@@ -511,9 +537,7 @@ export function createManageController(ctx) {
       }
       showToast(t('mcpProbeDone'))
     } catch (err) {
-      if (!isGenuineDshxUnauthorized(err)) {
-        showToast(t('actionFailed', { msg: err.message || 'Error' }), { error: true })
-      }
+      showActionErrorToast(err)
     } finally {
       if (isAll) {
         state.manage.mcpProbingAll = false
@@ -568,9 +592,7 @@ export function createManageController(ctx) {
       showToast(t('skillsToggledToast'))
     } catch (err) {
       if (checkboxEl) checkboxEl.checked = !enabled
-      if (!isGenuineDshxUnauthorized(err)) {
-        showToast(t('actionFailed', { msg: err.message || 'Error' }), { error: true })
-      }
+      showActionErrorToast(err)
     }
   }
 
@@ -585,9 +607,7 @@ export function createManageController(ctx) {
       showToast(t('skillsToggledToast'))
     } catch (err) {
       if (checkboxEl) checkboxEl.checked = !enabled
-      if (!isGenuineDshxUnauthorized(err)) {
-        showToast(t('actionFailed', { msg: err.message || 'Error' }), { error: true })
-      }
+      showActionErrorToast(err)
     }
   }
 
@@ -626,9 +646,7 @@ export function createManageController(ctx) {
       state.manage.sync = { ...(state.manage.sync || {}), ...data }
       showToast(mode === 'up' ? t('syncUploadedToast') : t('syncDownloadedToast'))
     } catch (err) {
-      if (!isGenuineDshxUnauthorized(err)) {
-        showToast(t('actionFailed', { msg: err.message || 'Error' }), { error: true })
-      }
+      showActionErrorToast(err)
     } finally {
       state.manage.syncBusy = false
       renderTab()
@@ -644,9 +662,7 @@ export function createManageController(ctx) {
       state.manage.sync = { ...(state.manage.sync || {}), ...data }
       showToast(t('syncStoppedToast'))
     } catch (err) {
-      if (!isGenuineDshxUnauthorized(err)) {
-        showToast(t('actionFailed', { msg: err.message || 'Error' }), { error: true })
-      }
+      showActionErrorToast(err)
     } finally {
       state.manage.syncBusy = false
       renderTab()
@@ -737,11 +753,7 @@ export function createManageController(ctx) {
       ? (meta.isReady ? t('statusRunning') : t('statusStarting'))
       : t('statusStopped')
 
-    const statusDetailText = meta.isRunning
-      ? (meta.isReady
-          ? (meta.instance?.version ? `${t('statusRunning')} · ${meta.instance.version}` : t('statusRunning'))
-          : t('statusStarting'))
-      : t('statusStopped')
+    const statusDetailText = statusBadgeText
 
     const autoLaunchText = meta.launch
       ? (meta.launch.autoLaunch ? t('instanceAutoLaunchOn') : t('instanceAutoLaunchOff'))

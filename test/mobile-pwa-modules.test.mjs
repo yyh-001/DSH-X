@@ -2345,3 +2345,334 @@ test('MuMu 真机 UI 打磨：运行中实例统一友好命名、静默检查�
   assert.equal(toasts[0].msg, '检查更新失败：HTTP 403')
   assert.equal(toasts[0].opts.error, true)
 })
+
+test('Wave 16：克制磨砂单槽 Toast、网络错误人性化映射、离线切换零刷屏与 360-392dp 窄屏排版', async () => {
+  const css = readFileSync(new URL('../src/public/mobile/style.css', import.meta.url), 'utf8')
+  const appJs = readFileSync(new URL('../src/public/mobile/app.js', import.meta.url), 'utf8')
+
+  // 1. 新增网络错误双语文案校验（全量 zh/en 键与占位符对齐由首个 i18n 单测保障）
+  assert.equal(translate('zh', 'networkUnreachable'), '无法连接到电脑端')
+  assert.equal(translate('en', 'networkUnreachable'), 'Unable to reach host')
+  assert.equal(translate('zh', 'networkTimeout'), '连接超时，请稍后重试')
+  assert.equal(translate('en', 'networkTimeout'), 'Connection timed out')
+
+  // 2. showToast 单槽替换（绝不叠罗汉，且忽略空白消息并清理旧计时器）
+  const toastCode = appJs.slice(
+    appJs.indexOf('let activeToastTimer = null'),
+    appJs.indexOf('let confirmResolver = null')
+  )
+  const timers = new Map()
+  let nextTimerId = 1
+  const clearedIds = []
+  const toastContainer = {
+    children: [],
+    replaceChildren(...nodes) {
+      this.children = nodes.filter(Boolean)
+    },
+  }
+  const toastSandbox = {
+    el: { toastContainer },
+    document: {
+      createElement(tag) {
+        const node = {
+          tag,
+          className: '',
+          textContent: '',
+          remove() {
+            const idx = toastContainer.children.indexOf(node)
+            if (idx >= 0) toastContainer.children.splice(idx, 1)
+          },
+        }
+        return node
+      },
+    },
+    setTimeout(fn, ms) {
+      const id = nextTimerId++
+      timers.set(id, { fn, ms })
+      return id
+    },
+    clearTimeout(id) {
+      clearedIds.push(id)
+      timers.delete(id)
+    },
+  }
+  vm.runInNewContext(toastCode, toastSandbox)
+
+  toastSandbox.showToast('   ')
+  toastSandbox.showToast('')
+  toastSandbox.showToast(null)
+  assert.equal(toastContainer.children.length, 0, '空白或空消息不得渲染 Toast')
+  assert.equal(timers.size, 0)
+
+  toastSandbox.showToast('第一条错误', { error: true, duration: 2600 })
+  assert.equal(toastContainer.children.length, 1)
+  assert.equal(toastContainer.children[0].className, 'toast error')
+  assert.equal(toastContainer.children[0].textContent, '第一条错误')
+  const firstTimerId = [...timers.keys()][0]
+
+  toastSandbox.showToast('第二条提示', { error: false, duration: 1800 })
+  assert.equal(toastContainer.children.length, 1, '连续触发 showToast 必须单槽替换，绝不堆叠')
+  assert.equal(toastContainer.children[0].className, 'toast')
+  assert.equal(toastContainer.children[0].textContent, '第二条提示')
+  assert.ok(clearedIds.includes(firstTimerId), '新 Toast 必须清除旧计时器')
+  assert.equal(timers.size, 1)
+
+  const secondTimer = [...timers.values()][0]
+  assert.equal(secondTimer.ms, 1800)
+  secondTimer.fn()
+  assert.equal(toastContainer.children.length, 0, '到期后应自动移除 Toast 节点')
+
+  // 3. isNetworkError / formatErrorMessage 人性化映射（杜绝裸 OkHttp/Java 错误串）
+  const errHelperCode = appJs.slice(
+    appJs.indexOf('const NETWORK_ERROR_PATTERN'),
+    appJs.indexOf('function invalidateRenderSignatures')
+  )
+  const makeErrSandbox = (lang) => {
+    const sb = { t: (k, v) => translate(lang, k, v) }
+    vm.runInNewContext(errHelperCode, sb)
+    return sb
+  }
+  const errZh = makeErrSandbox('zh')
+  const errEn = makeErrSandbox('en')
+
+  const rawConnectErr = new Error('Failed to connect to /127.0.0.1:18432')
+  const rawTimeoutErr = new Error('SocketTimeoutException: timeout')
+  const abortErr = { name: 'AbortError', message: 'The operation was aborted.' }
+  const server500Err = { status: 500, message: 'Internal Server Error' }
+  const legacy404Err = { status: 404, message: 'Not Found' }
+
+  assert.equal(errZh.isNetworkError(rawConnectErr), true)
+  assert.equal(errZh.isNetworkError({ status: 0, message: 'Failed to connect to /127.0.0.1:18432' }), true)
+  assert.equal(errZh.isNetworkError({ status: 502, message: 'connect ECONNREFUSED 127.0.0.1:18432' }), true)
+  assert.equal(errZh.isNetworkError(rawTimeoutErr), true)
+  assert.equal(errZh.isNetworkError(abortErr), true)
+  assert.equal(errZh.isNetworkError(server500Err), false)
+  assert.equal(errZh.isNetworkError(legacy404Err), false)
+  assert.equal(errZh.isNetworkError(null), false)
+
+  assert.equal(errZh.formatErrorMessage(rawConnectErr), '无法连接到电脑端')
+  assert.equal(errEn.formatErrorMessage(rawConnectErr), 'Unable to reach host')
+  assert.equal(errZh.formatErrorMessage({ status: 0, message: 'Unable to resolve host "abc.trycloudflare.com"' }), '无法连接到电脑端')
+  assert.equal(errZh.formatErrorMessage(rawTimeoutErr), '连接超时，请稍后重试')
+  assert.equal(errEn.formatErrorMessage(rawTimeoutErr), 'Connection timed out')
+  assert.equal(errZh.formatErrorMessage(abortErr), '连接超时，请稍后重试')
+  assert.equal(errZh.formatErrorMessage(server500Err), 'Internal Server Error')
+  assert.equal(errZh.formatErrorMessage(legacy404Err), 'Not Found')
+  assert.equal(errZh.formatErrorMessage(legacy404Err, { legacy404: true }), translate('zh', 'legacyServerUnsupported'))
+
+  // 校验 app.js 被动读取（loadInstances / loadLogs / loadDevices）不因断网弹 Toast 且接入 manage.js
+  const passiveReadBlock = appJs.slice(
+    appJs.indexOf('async function loadInstances('),
+    appJs.indexOf('async function refreshCurrentTab(')
+  )
+  assert.ok(passiveReadBlock.includes('state.instancesError = formatErrorMessage(err)'))
+  assert.equal((passiveReadBlock.match(/!isNetworkError\(err\)/g) || []).length >= 3, true, 'loadInstances/loadLogs/loadDevices 均须在断网时静默不弹 Toast')
+  assert.ok(appJs.includes('isNetworkError,\n          formatErrorMessage,') || appJs.includes('isNetworkError,\r\n          formatErrorMessage,'))
+
+  // 4. createManageController：离线切换子页签零 Toast、内联卡片中文提示、写操作弹友好错误、当前实例配置「运行状态」不冗余截断
+  const makeNode = (tag, attrs = {}, children = []) => {
+    const listeners = new Map()
+    const node = {
+      tag,
+      className: attrs.class || '',
+      id: attrs.id || '',
+      value: attrs.value ?? '',
+      textContent: attrs.text ?? '',
+      checked: Boolean(attrs.checked),
+      hidden: false,
+      disabled: Boolean(attrs.disabled),
+      children: [],
+      attrs: { ...attrs },
+      addEventListener(type, fn) { listeners.set(type, fn) },
+      dispatch(type) { listeners.get(type)?.() },
+      click() { attrs.onClick?.() },
+      appendChild(c) { this.children.push(c) },
+      replaceChildren(...nodes) { this.children = nodes.filter(Boolean) },
+    }
+    for (const c of children) if (c) node.children.push(c)
+    return node
+  }
+  const collectText = (node) => {
+    if (!node || typeof node !== 'object') return ''
+    return [node.textContent || '', ...(node.children || []).map(collectText)].filter(Boolean).join(' ')
+  }
+  const findByClass = (node, cls, out = []) => {
+    if (!node || typeof node !== 'object') return out
+    if (String(node.className || '').split(/\s+/).includes(cls)) out.push(node)
+    for (const c of node.children || []) findByClass(c, cls, out)
+    return out
+  }
+
+  const manageContent = makeNode('div', { id: 'manageContent' })
+  const manageState = {
+    authenticated: true,
+    sessionGen: 1,
+    activeInstanceKey: '0.2.3-alpha.3@web',
+    instances: [
+      { key: '0.2.3-alpha.3@web', version: '0.2.3-alpha.3', profile: 'web', name: 'DSH-X', status: 'running', ready: true, active: true },
+    ],
+    launches: [
+      { id: 'default', name: 'DSH-X', version: '0.2.3-alpha.3', profile: 'web', autoLaunch: true, runningKey: '0.2.3-alpha.3@web' },
+    ],
+    pendingStartIds: new Set(),
+    pendingStopKeys: new Set(),
+    pendingRestartKeys: new Set(),
+    manage: {
+      subTab: 'plugins',
+      profile: 'web',
+      profiles: ['web'],
+      filter: '',
+      legacyUnsupported: false,
+      loading: false,
+      error: '',
+      versions: null,
+      versionsChecking: false,
+      versionsBusy: false,
+      plugins: null,
+      pluginsUpdating: false,
+      mcp: null,
+      mcpProbes: {},
+      mcpProbingAll: false,
+      mcpProbingNames: new Set(),
+      skills: null,
+      sync: null,
+      syncBusy: false,
+    },
+  }
+
+  const manageToasts = []
+  let apiMode = 'offline'
+  // 故意不传 formatErrorMessage / isNetworkError，同时校验 manage.js 内部安全回退
+  const ctrl = createManageController({
+    state: manageState,
+    el: {
+      manageProfileBar: makeNode('div'),
+      manageProfileSelect: makeNode('select'),
+      manageContent,
+    },
+    t: (k, v) => translate('zh', k, v),
+    apiFetch: async (path, opts = {}) => {
+      if (apiMode === 'offline') {
+        throw new Error('Failed to connect to /127.0.0.1:18432')
+      }
+      if (apiMode === 'timeout') {
+        throw new Error('SocketTimeoutException: timed out')
+      }
+      if (apiMode === 'server500') {
+        const err = new Error('Plugin store corrupted')
+        err.status = 500
+        throw err
+      }
+      if (opts.method === 'POST') {
+        throw new Error('Failed to connect to /127.0.0.1:18432')
+      }
+      if (path.startsWith('/_dshx/api/plugins')) {
+        return { ok: true, profile: 'web', profiles: ['web'], plugins: [{ name: 'demo-plugin', enabled: true }] }
+      }
+      if (path.startsWith('/_dshx/api/versions')) {
+        return { ok: true, current: '0.2.3-alpha.3', latest: '0.2.3-alpha.3', installed: ['0.2.3-alpha.3'], profiles: ['web'], activeProfile: 'web' }
+      }
+      return { ok: true }
+    },
+    isGenuineDshxUnauthorized: () => false,
+    askConfirm: async () => true,
+    showToast: (msg, opts) => manageToasts.push({ msg, opts }),
+    createEl: makeNode,
+    createSvgIcon: () => makeNode('svg'),
+    formatRelativeDuration: () => '刚刚',
+    compareSemver: () => 0,
+    loadInstances: async () => {},
+  })
+
+  // 被动加载全部 5 个子页签遇断网：0 Toast + 内联显示「无法连接到电脑端」（绝不泄露 127.0.0.1）
+  for (const [sub, loader] of [
+    ['plugins', () => ctrl.loadPlugins()],
+    ['mcp', () => ctrl.loadMcp()],
+    ['skills', () => ctrl.loadSkills()],
+    ['versions', () => ctrl.loadVersions()],
+    ['sync', () => ctrl.loadSync()],
+  ]) {
+    manageState.manage.subTab = sub
+    await loader()
+    assert.equal(manageToasts.length, 0, `离线被动加载 ${sub} 绝不能弹 Toast`)
+    assert.equal(manageState.manage.error, '无法连接到电脑端')
+    const rendered = collectText(manageContent)
+    assert.ok(rendered.includes('无法连接到电脑端'))
+    assert.equal(rendered.includes('Failed to connect'), false)
+    assert.equal(rendered.includes('127.0.0.1'), false)
+  }
+
+  // 超时同样静默不弹 Toast，内联显示超时文案
+  apiMode = 'timeout'
+  manageState.manage.subTab = 'plugins'
+  await ctrl.loadPlugins()
+  assert.equal(manageToasts.length, 0)
+  assert.equal(manageState.manage.error, '连接超时，请稍后重试')
+
+  // 非网络 500 服务端错误才弹一次 Toast
+  apiMode = 'server500'
+  await ctrl.loadPlugins()
+  assert.equal(manageToasts.length, 1)
+  assert.equal(manageToasts[0].msg, '操作失败：Plugin store corrupted')
+  assert.equal(manageToasts[0].opts.error, true)
+  manageToasts.length = 0
+
+  // 正常加载插件后，显式写操作（切换开关）遇断网：弹出 1 条克制且人性化的错误 Toast
+  apiMode = 'onlineGetOfflinePost'
+  await ctrl.loadPlugins()
+  const checkboxes = []
+  const walkInputs = (n) => {
+    if (!n || typeof n !== 'object') return
+    if (n.tag === 'input' && n.attrs?.type === 'checkbox') checkboxes.push(n)
+    for (const c of n.children || []) walkInputs(c)
+  }
+  walkInputs(manageContent)
+  assert.equal(checkboxes.length, 1)
+  checkboxes[0].checked = false
+  checkboxes[0].dispatch('change')
+  await new Promise((r) => setTimeout(r, 10))
+  assert.equal(manageToasts.length, 1, '显式写操作失败应提示 1 条 Toast')
+  assert.ok(manageToasts[0].msg.includes('无法连接到电脑端'))
+  assert.equal(manageToasts[0].msg.includes('Failed to connect'), false)
+  assert.equal(manageToasts[0].opts.error, true)
+
+  // 「配置」页当前实例配置卡片：「运行状态」tile 展示精简「运行中」，不再冗余拼接版本号导致 392dp 截断
+  manageState.manage.subTab = 'versions'
+  await ctrl.loadVersions()
+  const kvTiles = findByClass(manageContent, 'manage-kv')
+  const statusTile = kvTiles.find((tile) => collectText(tile).includes('运行状态'))
+  assert.ok(statusTile, '必须渲染「运行状态」kv 磁贴')
+  const statusValNode = findByClass(statusTile, 'manage-kv-val')[0]
+  assert.equal(statusValNode?.textContent, '运行中', '运行状态磁贴应精简为「运行中」避免与 DSH 版本磁贴重复与截断')
+  assert.equal(collectText(manageContent).includes('运行中 ·'), false)
+
+  // 5. CSS 断言：克制深色磨砂 Toast（不再使用刺眼 var(--danger) 实心红）+ @media (max-width: 440px) 实例双行排版
+  const toastCssBlock = css.slice(css.indexOf('/* ===== Toast 轻提示 ===== */'), css.indexOf('@keyframes spin'))
+  assert.ok(toastCssBlock.includes('background: rgba(20, 25, 36, 0.92);'))
+  assert.ok(toastCssBlock.includes('html[data-color-scheme="dark"] .toast'))
+  assert.ok(toastCssBlock.includes('background: rgba(38, 45, 62, 0.95);'))
+  assert.ok(toastCssBlock.includes('color: #f8fafc;'))
+  assert.ok(toastCssBlock.includes('backdrop-filter: blur(12px);'))
+  assert.ok(toastCssBlock.includes('border-radius: 12px;'))
+  assert.ok(toastCssBlock.includes('max-width: min(340px, calc(100vw - 32px));'))
+  assert.ok(toastCssBlock.includes('.toast::before'))
+  assert.ok(toastCssBlock.includes('background: #22c55e;'))
+  assert.ok(toastCssBlock.includes('border-color: rgba(244, 63, 94, 0.38);'))
+  assert.ok(toastCssBlock.includes('.toast.error::before'))
+  assert.ok(toastCssBlock.includes('background: #fb7185;'))
+  const toastErrorRule = toastCssBlock.slice(
+    toastCssBlock.indexOf('.toast.error {'),
+    toastCssBlock.indexOf('}', toastCssBlock.indexOf('.toast.error {')) + 1
+  )
+  assert.equal(toastErrorRule.includes('background: var(--danger)'), false, '.toast.error 严禁使用高饱和实心 var(--danger) 背景')
+
+  const narrowMediaIdx = css.indexOf('@media (max-width: 440px)')
+  assert.ok(narrowMediaIdx > 0, 'style.css 必须包含 @media (max-width: 440px) 窄屏媒体查询')
+  const narrowBlock = css.slice(narrowMediaIdx, css.indexOf('@media (prefers-reduced-motion: reduce)'))
+  assert.ok(narrowBlock.includes('.instance-card'))
+  assert.ok(narrowBlock.includes('flex-direction: column;'))
+  assert.ok(narrowBlock.includes('align-items: stretch;'))
+  assert.ok(narrowBlock.includes('.instance-actions'))
+  assert.ok(narrowBlock.includes('justify-content: flex-end;'))
+  assert.ok(narrowBlock.includes('#launchesList .list-row'))
+})
