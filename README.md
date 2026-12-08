@@ -109,7 +109,14 @@ DSH-X 将「运行环境」与「用户数据」解耦，心智模型对应 Dock
 
 ### 桌面增强与外观
 
-Electron 桌面壳提供原生系统通知、侧栏内置浏览器（Browser Use，支持宿主快捷键直通）、可选 Computer Use（电脑操作）及面向插件的本机桌面能力接口（见 [`docs/desktop-api.md`](docs/desktop-api.md)）；外观页内置多套明暗配色主题、字体与字号预设及多款看板娘样式。
+Electron 桌面壳提供原生系统通知、侧栏内置浏览器（Browser Use，支持宿主快捷键直通）、可选 Computer Use（电脑操作）及面向插件的本机桌面能力接口（见 [`docs/desktop-api.md`](docs/desktop-api.md)）；外观页内置 6 套明暗色彩主题、4 套字体预设与 6 款看板娘，点击即可实时切换。
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/screenshot-themes-dark.jpg" />
+    <img src="docs/screenshots/screenshot-themes.jpg" alt="多套明暗色彩主题、字体预设与看板娘风格" width="840" />
+  </picture>
+</p>
 
 <details>
 <summary>更多界面截图（主页、远程配对、配置管理、设置、多标签页）</summary>

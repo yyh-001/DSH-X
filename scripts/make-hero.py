@@ -213,16 +213,16 @@ def render_variant(lang: str, dark: bool) -> Image.Image:
         foot_font = load_font(17, weight=400, en=True)
 
         draw.text((lx, 286), 'DeepSeek Harness Launcher', fill=accent, font=kicker_font)
-        draw.text((lx, 354), 'Multi-instance isolation, built-in plugin market,', fill=sub_color, font=sub_font)
-        draw.text((lx, 390), 'WSL / SSH remotes, and mobile control.', fill=sub_color, font=sub_font)
+        draw.text((lx, 354), 'Multi-instance isolation, plugin & MCP markets, session data,', fill=sub_color, font=sub_font)
+        draw.text((lx, 390), 'WSL / SSH remotes, mobile control, and dshx AI CLI.', fill=sub_color, font=sub_font)
 
         px = lx
-        for label in ('Multi-Instance', 'Plugin Market', 'WSL & SSH', 'Mobile PWA'):
+        for label in ('Multi-Instance', 'Plugin & MCP', 'WSL / SSH', 'Mobile & CLI'):
             w = draw_pill(canvas, px, 466, label, pill_font, dark)
             px += w + 12
 
         draw = ImageDraw.Draw(canvas)
-        draw.text((lx, 566), 'Windows · macOS · Linux  ·  MIT Open Source', fill=foot_color, font=foot_font)
+        draw.text((lx, 566), 'Windows · macOS · Linux · Android  ·  MIT Open Source', fill=foot_color, font=foot_font)
     else:
         kicker_font = load_font(36, weight=700, en=False)
         sub_font = load_font(24, weight=400, en=False)
@@ -230,16 +230,16 @@ def render_variant(lang: str, dark: bool) -> Image.Image:
         foot_font = load_font(18, weight=400, en=False)
 
         draw.text((lx, 286), 'DeepSeek Harness 启动器', fill=accent, font=kicker_font)
-        draw.text((lx, 356), '多实例环境隔离、在线插件与技能市场，', fill=sub_color, font=sub_font)
-        draw.text((lx, 394), '支持本机、WSL / SSH 远端与手机随时遥控。', fill=sub_color, font=sub_font)
+        draw.text((lx, 356), '多实例环境隔离、插件与 MCP 市场、会话数据管理，', fill=sub_color, font=sub_font)
+        draw.text((lx, 394), '支持 WSL / SSH 远端、手机遥控与 dshx AI CLI。', fill=sub_color, font=sub_font)
 
         px = lx
-        for label in ('多实例隔离', '插件市场', 'WSL / SSH', '手机远程'):
+        for label in ('多实例隔离', '插件与 MCP', 'WSL / SSH', '手机遥控', 'dshx CLI'):
             w = draw_pill(canvas, px, 470, label, pill_font, dark)
             px += w + 12
 
         draw = ImageDraw.Draw(canvas)
-        draw.text((lx, 568), 'Windows · macOS · Linux  ·  社区开源（非 DeepSeek 官方产品）', fill=foot_color, font=foot_font)
+        draw.text((lx, 568), 'Windows · macOS · Linux · Android  ·  社区开源（非 DeepSeek 官方产品）', fill=foot_color, font=foot_font)
 
     # 整体圆角裁切 + 极细外描边
     mask = make_rounded_mask(W, H, BANNER_RADIUS)

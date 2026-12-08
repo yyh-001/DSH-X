@@ -109,7 +109,14 @@ Manage local, **WSL**, and **SSH** remote hosts uniformly across instances, plug
 
 ### Desktop Enhancements & Appearance
 
-The Electron desktop shell adds native system notifications, a sidebar browser (Browser Use with host shortcut passthrough), optional Computer Use, and a local plugin desktop API ([`docs/desktop-api.md`](docs/desktop-api.md)), along with multiple light/dark themes, font presets, and mascot styles.
+The Electron desktop shell adds native system notifications, a sidebar browser (Browser Use with host shortcut passthrough), optional Computer Use, and a local plugin desktop API ([`docs/desktop-api.md`](docs/desktop-api.md)), along with 6 light/dark color themes, 4 typography presets, and 6 mascot styles that switch live.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/screenshot-themes-dark-en.jpg" />
+    <img src="docs/screenshots/screenshot-themes-en.jpg" alt="Multiple light/dark color themes, typography presets, and mascot styles" width="840" />
+  </picture>
+</p>
 
 <details>
 <summary>More screenshots (Home, Remote Pairing, Profiles, Settings, Multi-Tab View)</summary>
