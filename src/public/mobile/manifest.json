@@ -1,23 +1,28 @@
 {
-  "name": "DSH-X Mobile",
+  "name": "DSH-X",
   "short_name": "DSH-X",
-  "description": "DSH-X 移动端远程控制台，支持多主机多链路自动选路与实例管理",
-  "start_url": "/_dshx/m/",
-  "id": "/_dshx/m/",
+  "description": "DSH-X 远程控制台，支持电脑端与手机端自适应布局、多主机多链路自动选路与实例管理",
+  "start_url": "/_dshx/app/",
+  "id": "/_dshx/app/",
   "scope": "/",
   "display": "standalone",
-  "orientation": "portrait-primary",
   "background_color": "#18181b",
   "theme_color": "#18181b",
   "icons": [
     {
-      "src": "/_dshx/m/icon.png",
+      "src": "/_dshx/m/icon-rounded-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/_dshx/m/icon-rounded-512.png",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "/_dshx/m/icon.png",
+      "src": "/_dshx/m/icon-maskable.png",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "maskable"

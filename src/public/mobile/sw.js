@@ -2,7 +2,7 @@
 // 只负责缓存 /_dshx/m/ 移动端静态壳资源与对 /_dshx/api/* 做网络优先兜底；
 // 严禁拦截或缓存 / 及上游 dsh 实例路径，避免影响 dsh 实时会话、SSE 与 WebSocket。
 
-const SHELL_CACHE = 'dshx-mobile-shell-v3'
+const SHELL_CACHE = 'dshx-mobile-shell-v11'
 const API_CACHE = 'dshx-mobile-api-v1'
 
 const SHELL_CORE_URLS = [
@@ -14,12 +14,13 @@ const SHELL_CORE_URLS = [
   '/_dshx/m/i18n.js',
   '/_dshx/m/routes.js',
   '/_dshx/m/pwa-guide.js',
-  '/_dshx/m/manifest.json',
 ]
 
 // 图标属于可选静态资源：部分环境尚未映射 icon.png 时不能拖垮整个 SW 安装
 const SHELL_OPTIONAL_URLS = [
-  '/_dshx/m/icon.png',
+  '/_dshx/m/icon-rounded-192.png',
+  '/_dshx/m/icon-rounded-512.png',
+  '/_dshx/m/icon-maskable.png',
 ]
 
 // 只对无敏感凭证且适合离线只读展示的 API 路径允许写离线兜底缓存；
@@ -82,9 +83,11 @@ self.addEventListener('fetch', (event) => {
 
   const { pathname } = url
 
-  // 上游 dsh 路径、/_dshx/open/* 及 SSE 长连接 /_dshx/api/events 彻底透传，绝不介入也不缓存
+  // 上游 dsh 路径、/_dshx/m/shared/* 视觉资源、manifest.json（确保始终读最新图标清单）、/_dshx/open/* 及 SSE 长连接彻底透传
   if (
     (!pathname.startsWith('/_dshx/m/') && !pathname.startsWith('/_dshx/api/')) ||
+    pathname.startsWith('/_dshx/m/shared/') ||
+    pathname === '/_dshx/m/manifest.json' ||
     pathname === '/_dshx/api/events'
   ) {
     return
@@ -120,8 +123,9 @@ self.addEventListener('fetch', (event) => {
     return
   }
 
-  // /_dshx/m/* 移动端静态壳：缓存优先 + 后台静默更新（Stale-While-Revalidate），
-  // PWA 再次打开时 0ms 直接命中本地 CacheStorage 绘制外壳，同时后台通过 event.waitUntil 拉新更新缓存。
+  // /_dshx/m/* 移动端静态壳：
+  // - 浏览器顶层导航（mode === 'navigate'）走网络优先，确保已配对用户访问旧 /_dshx/m/ 链接时能立刻命中服务端 302 直达 /_dshx/app/，断网才回退缓存；
+  // - 其余静态脚本/样式走缓存优先 + 后台静默更新（Stale-While-Revalidate）。
   const isNavShell =
     request.mode === 'navigate' ||
     pathname === '/_dshx/m/' ||
@@ -129,12 +133,38 @@ self.addEventListener('fetch', (event) => {
   const cleanNavUrl = `${self.location.origin}/_dshx/m/`
   const cacheKey = isNavShell && url.search ? cleanNavUrl : request
 
+  if (request.mode === 'navigate') {
+    event.respondWith((async () => {
+      const cache = await caches.open(SHELL_CACHE)
+      try {
+        // 原样透传 navigate 请求（保留 redirect: 'manual'），服务端返回 302 -> /_dshx/app/ 时浏览器原生跟随跳转
+        const netRes = await fetch(request)
+        if (netRes && netRes.ok && !netRes.redirected && (netRes.type === 'basic' || netRes.type === 'default')) {
+          await cache.put(cacheKey, netRes.clone()).catch(() => {})
+        }
+        return netRes
+      } catch {
+        const cached =
+          (await cache.match(cacheKey)) ||
+          (await cache.match('/_dshx/m/')) ||
+          (await cache.match('/_dshx/m/index.html')) ||
+          (await cache.match(cleanNavUrl))
+        if (cached) return cached
+        throw new Error('Offline and no cached asset available')
+      }
+    })())
+    return
+  }
+
   const revalidate = async (cache) => {
     try {
-      const fetchTarget =
-        isNavShell && url.search ? new Request(cleanNavUrl, { cache: 'no-cache' }) : request
+      // 始终用 no-cache 触发服务端 ETag 校验，避免后台刷新读到陈旧 HTTP 缓存造成 HTML/CSS/JS 版本错配
+      const fetchTarget = new Request(
+        isNavShell && url.search ? cleanNavUrl : request.url,
+        { cache: 'no-cache' }
+      )
       const res = await fetch(fetchTarget)
-      if (res.ok && (res.type === 'basic' || res.type === 'default')) {
+      if (res.ok && !res.redirected && (res.type === 'basic' || res.type === 'default')) {
         await cache.put(cacheKey, res.clone()).catch(() => {})
       }
       return res

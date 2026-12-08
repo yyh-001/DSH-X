@@ -29,7 +29,13 @@ test('npm 元数据：按通道取 dist-tag，取不到退回 latest', () => {
   assert.equal(resolveCoreRelease(metadata, VERSION_CHANNEL.ALPHA).version, '0.1.22-alpha.1')
   const alpha = resolveCoreRelease(metadata, VERSION_CHANNEL.ALPHA)
   assert.equal(alpha.electron, '44.7.0')
+  assert.equal(alpha.shell, '')
   assert.equal(alpha.tarball, 'https://example.com/0.1.22-alpha.1.tgz')
+  const withShell = resolveCoreRelease({
+    'dist-tags': { rc: '0.2.1-rc.9' },
+    versions: { '0.2.1-rc.9': release('0.2.1-rc.9', { dshX: { electron: '44.7.0', shell: '0.2.1-rc.8' } }) },
+  }, VERSION_CHANNEL.RC)
+  assert.equal(withShell.shell, '0.2.1-rc.8')
   assert.equal(resolveCoreRelease({ 'dist-tags': { next: '1.0.0' }, versions: {} }, VERSION_CHANNEL.RC), null)
   assert.equal(resolveCoreRelease({ 'dist-tags': { latest: '1.0.0' }, versions: {} }, VERSION_CHANNEL.OFFICIAL), null)
 })

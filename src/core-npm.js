@@ -106,8 +106,9 @@ function releaseOf(version, info) {
     integrity: String(dist.integrity || ''),
     shasum: String(dist.shasum || ''),
     unpackedSize: Number(dist.unpackedSize) || 0,
-    // 发布脚本写进核心 package.json：这份核心是按哪个 Electron 版本构建/验证的
+    // 发布脚本写进核心 package.json：这份核心是按哪个 Electron 与外壳版本构建/验证的
     electron: String(info.dshX?.electron || ''),
+    shell: String(info.dshX?.shell || ''),
   }
 }
 

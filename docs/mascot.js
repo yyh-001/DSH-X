@@ -133,8 +133,15 @@
     (root?.dataset?.colorScheme ?? root?.getAttribute?.('data-color-scheme')) === 'dark' ? 'dark' : 'light'
   );
   const fmt = (n) => (Math.abs(n) < 1e-3 ? '0' : String(Math.round(n * 100) / 100));
-  const pct = (u) => `${Math.round((u / VIEWBOX) * 10000) / 100}%`;
+  const fmtDeg = (n) => (Math.abs(n) < 1e-4 ? '0' : String(Math.round(n * 1000) / 1000));
+  const fmtScale = (n) => String(Math.round(n * 10000) / 10000);
+  const pct = (u) => `${Math.round((u / VIEWBOX) * 100000) / 1000}%`;
   const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, n));
+  const softClampShiftY = (raw, topSoft = -7.5, topMax = -11.5, botSoft = 18, botMax = 22) => {
+    if (raw < topSoft) return topSoft - (topSoft - topMax) * Math.tanh((topSoft - raw) / 6.5);
+    if (raw > botSoft) return botSoft + (botMax - botSoft) * Math.tanh((raw - botSoft) / 6.5);
+    return raw;
+  };
 
   // 幂等 DOM 属性写入：避免在静止态或减少动态模式下发出无意义的属性变更。
   function setAttr(el, name, value) {
@@ -162,13 +169,17 @@
     return `radial-gradient(closest-side,${palette.blushColor}cc 0%,${palette.blushColor}47 58%,${palette.blushColor}00 100%)`;
   }
 
-  /** 计算单只圆角胶囊眼（stadium pill）与饱满软糯笑眼弧几何参数。 */
+  /** 计算单只圆角胶囊眼（stadium pill）、柔和上眼睑细弧与饱满软糯笑眼弧几何参数。 */
   function buildEyeGeometry(side, eye) {
     const rx = eye.rx;
     const ry = eye.ry;
     const lidHalf = rx * 1.06;
     const lidStroke = Math.max(16, Math.round(rx * 0.35));
-    return { side, rx, ry, lidHalf, lidStroke };
+    const droopHalf = rx * 1.24;
+    const droopStroke = Math.max(10, Math.round(rx * 0.22));
+    const vbW = Math.ceil((droopHalf + lidStroke) * 2.2);
+    const vbH = Math.ceil(ry * 2.2);
+    return { side, rx, ry, lidHalf, lidStroke, droopHalf, droopStroke, vbW, vbH };
   }
 
   function boxStyle(x, y, width, height) {
@@ -199,26 +210,28 @@
       <img class="mascot-art" data-part="art" src="${assetRoot}${style.file}" style="${boxStyle(box.x, box.y, box.width, box.height)}" alt="" draggable="false"/>`;
   }
 
-  /** 构造单只 GPU 零布局胶囊眼：HTML 包装 + 反向平移裁切框（思考/犯困）+ 静态轻量矢量笑眼/睡眼弧。 */
+  /** 构造单只 GPU 零布局胶囊眼：纯圆角胶囊（柔和压扁+微倾）+ 柔和上眼睑圆头细弧（犯困/思考）+ 静态轻量矢量笑眼/睡眼弧。 */
   function buildGpuEyeMarkup(side, eye, geom, palette) {
-    const { rx, ry, lidHalf, lidStroke } = geom;
-    const vbW = Math.ceil((lidHalf + lidStroke) * 2.2);
-    const vbH = Math.ceil(ry * 2.2);
+    const { rx, ry, lidHalf, lidStroke, droopHalf, droopStroke, vbW, vbH } = geom;
     const smileD = `M${fmt(-lidHalf)} ${fmt(ry * 0.16)}Q0 ${fmt(-ry * 0.48)} ${fmt(lidHalf)} ${fmt(ry * 0.16)}`;
     const sleepD = `M${fmt(-lidHalf)} ${fmt(ry * 0.04)}Q0 ${fmt(ry * 0.26)} ${fmt(lidHalf)} ${fmt(ry * 0.04)}`;
+    const droopD = `M${fmt(-droopHalf)} ${fmt(ry * 0.11)}Q0 ${fmt(-ry * 0.19)} ${fmt(droopHalf)} ${fmt(ry * 0.11)}`;
     const vb = `${fmt(-vbW / 2)} ${fmt(-vbH / 2)} ${fmt(vbW)} ${fmt(vbH)}`;
+    const lidBoxStyle = `width:${fmt((vbW / (rx * 2)) * 100)}%;height:${fmt((vbH / (ry * 2)) * 100)}%;opacity:0`;
 
-    // socket 以眼心定位，内部 eye 与 lid 均为纯 HTML GPU 合成层（0 Blink Layout！）
+    // socket 以眼心定位，内部 eye / droop-lid / lid 均为纯 HTML GPU 合成层（0 Blink Layout！）
     return `
       <div class="mascot-socket" data-part="socket-${side}" style="left:${pct(eye.x)};top:${pct(eye.y)};width:${pct(rx * 2)};height:${pct(ry * 2)};transform:translate(-50%,-50%) rotate(${fmt(eye.rot)}deg)">
         <div class="mascot-eye" data-part="eye-${side}">
-          <div class="mascot-lid-clip" data-part="lid-clip-${side}">
-            <div class="mascot-lid-unclip" data-part="lid-unclip-${side}">
-              <div class="mascot-pill" data-part="pill-${side}" data-pal-pill="true" style="background:${eyeGradientCss(palette)}"></div>
-            </div>
-          </div>
+          <div class="mascot-pill" data-part="pill-${side}" data-pal-pill="true" style="background:${eyeGradientCss(palette)}"></div>
         </div>
-        <div class="mascot-lid" data-part="lid-${side}" style="width:${fmt((vbW / (rx * 2)) * 100)}%;height:${fmt((vbH / (ry * 2)) * 100)}%;opacity:0">
+        <div class="mascot-droop-lid" data-part="lid-droop-${side}" style="${lidBoxStyle}">
+          <svg class="mascot-face-svg" viewBox="${vb}" aria-hidden="true">
+            <path d="${droopD}" fill="none" stroke="${palette.eyeTop}" data-pal-stroke="eyeTop"
+              stroke-width="${fmt(droopStroke)}" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </div>
+        <div class="mascot-lid" data-part="lid-${side}" style="${lidBoxStyle}">
           <div class="mascot-lid-layer" data-part="lid-smile-${side}" style="opacity:0">
             <svg class="mascot-face-svg" viewBox="${vb}" aria-hidden="true">
               <path d="${smileD}" fill="none" stroke="${palette.eyeTop}" data-pal-stroke="eyeTop"
@@ -354,6 +367,7 @@
   let failed = false;
   const failedStyles = new Set();
   const probedStyles = new Set();
+  const warmedImages = new Map();
   let requestedStyle = readDocumentStyle();
   let renderedStyle = requestedStyle;
   let lastDocumentStyle = requestedStyle;
@@ -364,21 +378,25 @@
   let writeCache = Object.create(null);
 
   let frame = 0, last = 0, clock = 0, nextBlink = 2.6 + Math.random() * 3.2;
-  let blinkStart = -10, reactionAt = -10, reactionTuft = 0, reactionBow = 0, reactionEar = 0;
+  let blinkStart = -10, reactionTuft = 0, reactionBow = 0, reactionEar = 0;
   let blinkDuration = 0.23, doubleBlinkAt = Infinity, nextGlance = 3.2;
   let glanceX = 0, glanceY = 0;
   let pointerAt = -10, targetX = 0, targetY = 0, x = 0, y = 0, petGlow = 0;
   let lastClickAt = -10, rapidClickCount = 0;
+  let pokePressed = false, pokePressDir = 0, pokeSide = 1, hasPendingPress = false;
+  let forcePokeSquash = 0, forcePokeY = 0, forcePokeTilt = 0, forcePokeX = 0, forcePokeEnergy = 0;
+  let switchToken = 0, switchRevealReady = true, leavingStage = null, leavingTimer = 0, warmTimer = 0;
   let isNeutral = false, lastActive = false;
 
-  // 独立临界阻尼弹簧通道：柔和呼吸、平滑追视、几何上睑裁切与温润表情变形（杜绝神经质抖动与过冲回弹）。
+  // 独立弹簧通道：柔和呼吸、平滑追视、几何上睑裁切、C² 软弹点击反馈与丝滑切换入场。
   const defaults = {
     tilt: 0, lift: 0, squash: 1,
     leftX: 1, leftY: 1, rightX: 1, rightY: 1,
-    smile: 0, wink: 0, sleepLid: 0, lidCut: 0, lidTilt: 0,
+    smile: 0, wink: 0, sleepLid: 0, lidDroop: 0, lidTilt: 0,
     ear: 0, tuft: 0, bow: 0, energy: 0.55, droop: 0,
     gazeX: 0, gazeY: 0,
-    blush: 0, switchScale: 1, switchLift: 0,
+    blush: 0, switchScale: 1, switchLift: 0, switchOpacity: 1,
+    pokeSquash: 0, pokeY: 0, pokeTilt: 0, pokeX: 0, pokeEnergy: 0,
   };
   const springs = Object.fromEntries(
     Object.entries(defaults).map(([key, value]) => [key, { value, velocity: 0 }])
@@ -470,13 +488,15 @@
     );
   }
 
+  const isHiddenPause = () => doc.hidden
+    || root?.classList?.contains?.('big-fish-hidden')
+    || doc.body?.classList?.contains?.('subpage-open')
+    || root?.classList?.contains?.('internal-dsh-active');
+
   const active = () => !failed
-    && !doc.hidden
     && !isReduced()
-    && !root?.classList?.contains?.('big-fish-hidden')
-    && !root?.classList?.contains?.('launcher-idle')
-    && !doc.body?.classList?.contains?.('subpage-open')
-    && !root?.classList?.contains?.('internal-dsh-active');
+    && !isHiddenPause()
+    && !root?.classList?.contains?.('launcher-idle');
 
   let rect = host.getBoundingClientRect ? host.getBoundingClientRect() : { left: 0, top: 0, width: 500, height: 500 };
   const refreshRect = () => {
@@ -530,9 +550,39 @@
     }
   }
 
+  function clearLeavingStage() {
+    if (leavingTimer && typeof clearTimeout === 'function') clearTimeout(leavingTimer);
+    leavingTimer = 0;
+    if (leavingStage) {
+      leavingStage.remove?.();
+      leavingStage = null;
+    }
+  }
+
+  function warmOtherStyleAssets() {
+    if (failed || isReduced() || typeof Image !== 'function') return;
+    for (const id of STYLE_IDS) {
+      if (id === renderedStyle || failedStyles.has(id)) continue;
+      const st = STYLES[id];
+      if (!st) continue;
+      const files = st.kind === 'layered' ? st.files : [st.file];
+      for (const file of files) {
+        if (warmedImages.has(file)) continue;
+        const img = new Image();
+        img.decoding = 'async';
+        img.src = new URL(file, assetRoot).href;
+        img.decode?.().catch?.(() => {});
+        warmedImages.set(file, img);
+      }
+    }
+  }
+
   function teardownToStaticFallback() {
     if (failed) return;
     failed = true;
+    if (warmTimer && typeof clearTimeout === 'function') clearTimeout(warmTimer);
+    warmTimer = 0;
+    clearLeavingStage();
     sync();
     host.remove?.();
     ro?.disconnect?.();
@@ -574,12 +624,52 @@
     }
   }
 
+  function resetPokeDynamics() {
+    pokePressed = false;
+    pokePressDir = 0;
+    hasPendingPress = false;
+    forcePokeSquash = forcePokeY = forcePokeTilt = forcePokeX = forcePokeEnergy = 0;
+    for (const key of ['pokeSquash', 'pokeY', 'pokeTilt', 'pokeX', 'pokeEnergy']) {
+      springs[key].value = 0;
+      springs[key].velocity = 0;
+    }
+  }
+
   function renderStyle(styleId, { animate = false, isFallback = false } = {}) {
     const resolved = failedStyles.has(styleId) ? DEFAULT_STYLE : normalizeStyle(styleId);
     const style = STYLES[resolved];
+    const shouldAnimate = Boolean(animate && active());
+    const canGhost = shouldAnimate
+      && typeof host.insertBefore === 'function'
+      && typeof setTimeout === 'function'
+      && button.firstElementChild;
+
+    clearLeavingStage();
+    if (canGhost) {
+      const ghost = button.firstElementChild;
+      for (const node of ghost.querySelectorAll?.('[data-part]') || []) {
+        node.removeAttribute?.('data-part');
+      }
+      const computedOp = typeof getComputedStyle === 'function' ? getComputedStyle(ghost).opacity : '';
+      if (computedOp && ghost.style?.setProperty) {
+        ghost.style.setProperty('--stage-out-opacity', computedOp);
+      }
+      ghost.setAttribute?.('aria-hidden', 'true');
+      ghost.classList?.add?.('mascot-stage-leaving');
+      host.insertBefore(ghost, button);
+      leavingStage = ghost;
+      const cleanup = () => {
+        if (leavingStage === ghost) clearLeavingStage();
+        else ghost.remove?.();
+      };
+      ghost.addEventListener?.('animationend', cleanup, { once: true });
+      leavingTimer = setTimeout(cleanup, 300);
+    }
+
     activeConfig = style;
     renderedStyle = resolved;
     writeCache = Object.create(null);
+    const myToken = ++switchToken;
 
     const built = buildStageMarkup(style);
     eyeGeoms = { left: built.leftGeom, right: built.rightGeom };
@@ -596,14 +686,44 @@
 
     probeStyleAssets(resolved);
 
-    // 切换样式时在开启动画下给一个温润的临界阻尼轻浮入场；减少动态下瞬间静默切换。
-    if (animate && active()) {
-      springs.switchScale.value = 0.94;
-      springs.switchScale.velocity = 0.7;
-      springs.switchLift.value = 16;
-      springs.switchLift.velocity = -48;
+    // 切换样式时采用无缝交叉淡化 + 临界阻尼微浮入场，首帧即锁定初始 transform/opacity，杜绝首帧闪跳与先现眼后出图。
+    if (shouldAnimate) {
+      resetPokeDynamics();
+      springs.switchOpacity.value = 0;
+      springs.switchOpacity.velocity = 0;
+      springs.switchScale.value = 0.968;
+      springs.switchScale.velocity = 0;
+      springs.switchLift.value = 18;
+      springs.switchLift.velocity = 0;
+      switchRevealReady = true;
+
+      if (typeof setTimeout === 'function') {
+        const artImg = button.querySelector?.('.mascot-art');
+        if (artImg && !(artImg.complete && artImg.naturalWidth > 0)) {
+          switchRevealReady = false;
+          const reveal = () => { if (myToken === switchToken) switchRevealReady = true; };
+          if (typeof artImg.decode === 'function') {
+            artImg.decode().then(reveal, reveal);
+          } else {
+            artImg.addEventListener?.('load', reveal, { once: true });
+            artImg.addEventListener?.('error', reveal, { once: true });
+          }
+          setTimeout(reveal, 140);
+        }
+      }
+
+      // 首帧同步写入初始合成状态，避免在下次 rAF 前先以 scale(1)/opacity(1) 闪一帧。
+      const initShiftX = x * 6.2;
+      const initShiftY = softClampShiftY(springs.lift.value + y * 1.4 + 18, -7.5, -11.5, 18, 22);
+      const initAngle = springs.tilt.value + x * 2.0;
+      writeOpacity(parts.head, 'headOp', '0');
+      writeTransform(parts.head, 'head', `translate3d(${pct(initShiftX)},${pct(initShiftY)},0) rotate(${fmtDeg(initAngle)}deg) scale(0.968,0.968)`);
+      writeTransform(parts.gaze, 'gaze', `translate3d(${pct(springs.gazeX.value * 20)},${pct(springs.gazeY.value * 13)},0)`);
       isNeutral = false;
     } else {
+      switchRevealReady = true;
+      springs.switchOpacity.value = 1;
+      springs.switchOpacity.velocity = 0;
       springs.switchScale.value = 1;
       springs.switchScale.velocity = 0;
       springs.switchLift.value = 0;
@@ -636,7 +756,13 @@
       channel.velocity = 0;
     }
     x = y = petGlow = 0;
-    reactionAt = blinkStart = pointerAt = -10;
+    blinkStart = pointerAt = -10;
+    pokePressed = false;
+    pokePressDir = 0;
+    hasPendingPress = false;
+    forcePokeSquash = forcePokeY = forcePokeTilt = forcePokeX = forcePokeEnergy = 0;
+    switchRevealReady = true;
+    clearLeavingStage();
     glanceX = glanceY = 0;
     nextGlance = clock + 3.2;
     nextBlink = clock + 2.8;
@@ -651,19 +777,17 @@
     }
     for (const side of ['left', 'right']) {
       const eyeEl = parts[`eye-${side}`];
-      const clipEl = parts[`lid-clip-${side}`];
-      const unclipEl = parts[`lid-unclip-${side}`];
+      const droopEl = parts[`lid-droop-${side}`];
       const lidEl = parts[`lid-${side}`];
       if (eyeEl?.style) { eyeEl.style.transform = ''; eyeEl.style.opacity = ''; }
-      if (clipEl?.style) { clipEl.style.transform = ''; clipEl.style.overflow = ''; }
-      if (unclipEl?.style) { unclipEl.style.transform = ''; }
+      if (droopEl?.style) { droopEl.style.transform = ''; droopEl.style.opacity = '0'; }
       if (lidEl?.style) { lidEl.style.transform = ''; lidEl.style.opacity = '0'; }
       if (parts[`lid-smile-${side}`]?.style) parts[`lid-smile-${side}`].style.opacity = '0';
       if (parts[`lid-sleep-${side}`]?.style) {
         parts[`lid-sleep-${side}`].style.opacity = '1';
         parts[`lid-sleep-${side}`].style.transform = '';
       }
-      writeCache[`clipActive-${side}`] = false;
+      writeCache[`droopOp-${side}`] = '0';
       writeCache[`lidOp-${side}`] = '0';
       writeCache[`lidSmileOp-${side}`] = '0';
       writeCache[`lidSleepOp-${side}`] = '1';
@@ -674,9 +798,22 @@
     isNeutral = true;
   }
 
+  function freezePose() {
+    for (const channel of Object.values(springs)) {
+      channel.velocity = 0;
+    }
+    pokePressed = false;
+    hasPendingPress = false;
+    forcePokeSquash = forcePokeY = forcePokeTilt = forcePokeX = forcePokeEnergy = 0;
+    blinkStart = -10;
+    doubleBlinkAt = Infinity;
+  }
+
   function relax() {
     targetX = 0;
     targetY = 0;
+    pokePressed = false;
+    hasPendingPress = false;
   }
 
   function sync() {
@@ -690,9 +827,17 @@
     if (nowActive) {
       isNeutral = false;
       frame = requestAnimationFrame(tick);
-    } else {
+    } else if (isReduced() || isHiddenPause()) {
+      if (!previewState && isHiddenPause() && state !== 'idle') {
+        state = 'idle';
+        stateAt = clock;
+        stateUntil = clock + stateDuration('idle');
+        setAttr(host, 'data-state', 'idle');
+      }
       if (!isNeutral) neutral();
       relax();
+    } else {
+      freezePose();
     }
   }
 
@@ -764,35 +909,76 @@
   root?.addEventListener?.('pointerleave', relax);
 
   // 不对鼠标悬浮/滑过施加摸头抖动或强切好奇状态：启动项卡片叠在看板娘右上区域，
-  // 悬浮抖动会在光标进出卡片时造成突兀晃动；仅保留全局视线温和追视与显式点击互动。
+  // 悬浮抖动会在光标进出卡片时造成突兀晃动；仅保留全局视线温和追视、按压微软压感与显式点击软弹互动。
+  const resolvePokeDir = (px, advanceSide = false) => {
+    const raw = clamp((px - 0.42) * 2.1, -1, 1);
+    if (Math.abs(raw) >= 0.22) return raw;
+    if (advanceSide) pokeSide = -pokeSide;
+    return pokeSide * 0.52;
+  };
+
+  button.addEventListener('pointerdown', (event) => {
+    if (!active() || (event.button != null && event.button !== 0)) return;
+    const px = rect.width > 0 && typeof event.clientX === 'number' ? (event.clientX - rect.left) / rect.width : 0.42;
+    pokePressed = true;
+    hasPendingPress = true;
+    pokePressDir = resolvePokeDir(px, true);
+    forcePokeSquash = clamp(forcePokeSquash * 0.25 - 6.0, -10, 10);
+    forcePokeY = clamp(forcePokeY * 0.25 + 820, -1600, 1400);
+    forcePokeTilt = clamp(forcePokeTilt * 0.35 + pokePressDir * 220, -600, 600);
+  });
+
+  const releasePokePress = () => { pokePressed = false; };
+  const cancelPokePress = () => { pokePressed = false; hasPendingPress = false; };
+  button.addEventListener('pointerup', releasePokePress);
+  button.addEventListener('pointercancel', cancelPokePress);
+  button.addEventListener('pointerleave', cancelPokePress);
+
   button.addEventListener('click', (event) => {
     if (!active()) return;
-    const px = event.detail && rect.width > 0 ? (event.clientX - rect.left) / rect.width : 0.4;
+    pokePressed = false;
+    const px = event.detail && rect.width > 0 ? (event.clientX - rect.left) / rect.width : 0.42;
     const py = event.detail && rect.height > 0 ? (event.clientY - rect.top) / rect.height : 0.4;
-    // 连戳检测：0.55s 内连点两次触发轻盈惊喜（surprised）
-    if (clock - lastClickAt < 0.55) rapidClickCount += 1;
+    const clickGap = clock - lastClickAt;
+    if (clickGap < 0.55) rapidClickCount += 1;
     else rapidClickCount = 1;
     lastClickAt = clock;
 
-    reactionAt = clock;
+    const isWaking = !previewState && (state === 'sleeping' || state === 'drowsy');
+    const isSurprised = !previewState && !isWaking && (rapidClickCount >= 2 || (state === 'surprised' && clickGap < 0.55));
+    const dir = hasPendingPress ? pokePressDir : resolvePokeDir(px, rapidClickCount <= 2);
+    hasPendingPress = false;
+
     reactionTuft = py < 0.3 ? 1 : px > 0.73 ? 0.25 : 0.7;
     reactionBow = px > 0.73 ? 1 : py < 0.3 ? 0.25 : 0.6;
     reactionEar = px > 0.73 ? 0.9 : py < 0.3 ? 0.2 : 0.55;
     petGlow = Math.max(petGlow, 0.78);
 
+    const rhythm = rapidClickCount === 1 ? 1.0
+      : rapidClickCount === 2 ? 1.08
+      : clamp(0.75 + clickGap * 0.35, 0.72, 0.92);
+    const wakeScale = isWaking ? 0.85 : 1.0;
+    const amp = rhythm * wakeScale;
+    forcePokeSquash = clamp(forcePokeSquash * 0.20 + 7.2 * amp, -10, 11);
+    forcePokeY = clamp(forcePokeY * 0.20 - 1020 * amp, -1800, 1400);
+    forcePokeTilt = clamp(forcePokeTilt * 0.30 - dir * 480 * amp, -760, 760);
+    forcePokeX = clamp(forcePokeX * 0.30 - dir * 460 * amp, -760, 760);
+    forcePokeEnergy = clamp(forcePokeEnergy * 0.30 + 135 * amp, -90, 190);
+
     if (!previewState) {
-      if (state === 'sleeping' || state === 'drowsy') setState('waking', 2.0);
-      else if (rapidClickCount >= 2) {
+      if (isWaking) {
         rapidClickCount = 0;
-        setState('surprised', 1.45);
+        setState('waking', 2.0);
+      } else if (isSurprised) {
+        if (state === 'surprised') stateUntil = clock + 1.45;
+        else setState('surprised', 1.45);
       } else {
-        setState('happy', 1.85);
+        if (state === 'happy') stateUntil = clock + 1.85;
+        else setState('happy', 1.85);
       }
     }
   });
 
-  /** 点击反应包络：0.95s 内柔和起落，两端归零无过冲。 */
-  const reactionAmount = (age) => (age >= 0 && age < 0.95 ? Math.sin((age / 0.95) * Math.PI) : 0);
   const smoothstep = (t) => t * t * (3 - 2 * t);
 
   function tick(now) {
@@ -800,15 +986,14 @@
       frame = 0;
       return;
     }
-    const dt = last ? Math.min((now - last) / 1000, 0.035) : 1 / 60;
+    const dt = last ? clamp((now - last) / 1000, 0, 0.035) : 1 / 60;
     last = now;
     clock += dt;
 
     // 柔和丝滑的光标体态跟随，消除阶梯感
-    const ease = 1 - Math.exp(-dt * 5.5);
+    const ease = 1 - Math.exp(-dt * 4.8);
     x += (targetX - x) * ease;
     y += (targetY - y) * ease;
-    const reaction = reactionAmount(clock - reactionAt);
 
     if (!previewState && clock >= stateUntil) {
       sequence = (sequence + 1) % playlist.length;
@@ -817,14 +1002,14 @@
     }
 
     const age = clock - stateAt;
-    // 舒缓静谧的呼吸律动（周期 ~5.5s，小幅柔缓起伏，不显机械晃动）
+    // 舒缓静谧的呼吸律动（周期 ~5.5s，克制微幅起伏，在卡片边缘参照下也不显上下晃动）
     const breath = Math.sin(clock * 1.15);
-    let tilt = Math.sin(clock * 0.58) * 0.75;
-    let lift = breath * 2.4;
-    let squash = 1 + breath * 0.0045;
+    let tilt = Math.sin(clock * 0.58) * 0.65;
+    let lift = breath * 1.4;
+    let squash = 1 + breath * 0.0035;
     let leftXTarget = 1, leftYTarget = 1, rightXTarget = 1, rightYTarget = 1;
     let smileTarget = 0, winkTarget = 0, sleepLidTarget = 0;
-    let lidCutTarget = 0, lidTiltTarget = 0, blushMood = 0;
+    let lidDroopTarget = 0, lidTiltTarget = 0, blushMood = 0;
 
     // 无人交互时沉静自然地偶尔移目停留（3.0s ~ 5.8s 间隔，35% 柔和回看正前方，零神经质微颤）
     if (clock >= nextGlance) {
@@ -843,23 +1028,26 @@
     let lookX = targetX * attention + glanceX * idleMix;
     let lookY = targetY * attention + glanceY * idleMix;
 
-    // 温润克制的情绪编排：下巴始终紧贴屏幕左下角，绝不悬空离地
+    // 温润克制的情绪编排：下巴始终紧贴屏幕左下角，情绪主要靠眼神/歪头/腮红传达，不做突兀上下抽跳
     let droopTarget = 0;
     switch (state) {
       case 'curious':
-        tilt += 4.2; lift -= 4.5;
+        tilt += 3.6; lift -= 1.6;
         leftXTarget = rightXTarget = 1.02;
         leftYTarget = rightYTarget = 1.07;
         droopTarget = -0.25; blushMood = 0.12;
         break;
       case 'thinking':
-        tilt -= 3.8;
-        lidCutTarget = 0.34; lidTiltTarget = 3.0;
-        lookX += 0.38; lookY -= 0.48;
+        tilt -= 3.2;
+        leftXTarget = rightXTarget = 1.03;
+        leftYTarget = rightYTarget = 0.82;
+        lidDroopTarget = 0.68;
+        lidTiltTarget = 2.6;
+        lookX += 0.36; lookY -= 0.42;
         break;
       case 'playful': {
-        tilt += Math.sin(age * 1.8) * 1.8;
-        lift -= Math.sin(Math.min(age / 1.4, 1) * Math.PI) * 5.5;
+        tilt += Math.sin(age * 1.6) * 1.5;
+        lift -= 1.2;
         leftXTarget = 1.02; leftYTarget = 1.07;
         const pCycle = previewState === 'playful' ? (age % 3.0) : age;
         winkTarget = (pCycle > 0.38 && pCycle < 2.15) ? 1 : 0;
@@ -867,36 +1055,35 @@
         break;
       }
       case 'drowsy':
-        tilt += 3.2; lift += 6;
-        lidCutTarget = 0.55; lidTiltTarget = -3.2;
-        leftYTarget = rightYTarget = 0.96;
+        tilt += 2.8; lift += 2.2;
+        leftXTarget = rightXTarget = 1.06;
+        leftYTarget = rightYTarget = 0.50;
+        lidDroopTarget = 1.0;
+        lidTiltTarget = 5.6;
         droopTarget = 0.45;
         break;
       case 'sleeping':
-        tilt += 4.5; lift += 10;
+        tilt += 3.8; lift += 3.8;
         leftYTarget = rightYTarget = 0.04;
-        squash += Math.sin(age * 1.3) * 0.008;
+        squash += Math.sin(age * 1.3) * 0.005;
         lookX = lookY = 0; droopTarget = 1; sleepLidTarget = 1;
         break;
       case 'waking':
-        lift -= 7.0 * Math.sin(Math.min(age / 2.0, 1) * Math.PI);
+        lift -= 1.4 * Math.sin(Math.min(age / 2.0, 1) * Math.PI);
         leftYTarget = rightYTarget = 1.08;
         droopTarget = -0.45;
         break;
       case 'happy':
         smileTarget = 1; droopTarget = -0.22; blushMood = 0.58;
-        lift -= 6.5 * Math.sin(Math.min(age / 0.85, 1) * Math.PI);
+        lift -= 1.0;
         break;
-      case 'surprised': {
-        const bounce = Math.sin(Math.min(age / 0.65, 1) * Math.PI);
-        tilt -= 2.6 * bounce;
-        lift -= 9.5 * bounce;
-        squash += 0.022 * Math.sin(Math.min(age / 0.75, 1) * Math.PI * 2);
+      case 'surprised':
+        tilt -= 1.0;
+        lift -= 1.4;
         leftXTarget = rightXTarget = 1.10;
         leftYTarget = rightYTarget = 1.12;
         droopTarget = -0.55; blushMood = 0.50;
         break;
-      }
     }
 
     // 临界阻尼弹簧平滑过渡：柔和连贯、零突兀回弹
@@ -917,10 +1104,47 @@
     const smile = clamp(spring('smile', smileTarget, dt, 115, 20.5), 0, 1);
     const wink = clamp(spring('wink', winkTarget, dt, 125, 21), 0, 1);
     const sleepLid = clamp(spring('sleepLid', sleepLidTarget, dt, 80, 18), 0, 1);
-    const lidCut = clamp(spring('lidCut', lidCutTarget, dt, 82, 18.5), 0, 0.72);
+    const lidDroop = clamp(spring('lidDroop', lidDroopTarget, dt, 82, 18.5), 0, 1);
     const lidTilt = spring('lidTilt', lidTiltTarget, dt, 82, 18.5);
-    const switchScale = spring('switchScale', 1, dt, 135, 22);
-    const switchLift = spring('switchLift', 0, dt, 135, 22);
+    const switchScale = spring('switchScale', switchRevealReady ? 1 : 0.968, dt, 78, 17.6);
+    const switchLift = spring('switchLift', switchRevealReady ? 0 : 18, dt, 78, 17.6);
+    const switchOpacity = clamp(spring('switchOpacity', switchRevealReady ? 1 : 0, dt, 128, 22.6), 0, 1);
+
+    // C² 近临界阻尼软弹点击通道（ζ ≈ 0.85）：单次丝滑麻薯按压回位，连点无余振叠加与拍频抽动
+    const pokeSteps = Math.max(1, Math.ceil(dt / 0.008));
+    const pokeStep = dt / pokeSteps;
+    const forceDecay = Math.exp(-pokeStep * 24);
+    const pokeSqTarget = pokePressed ? -0.024 : 0;
+    const pokeYTarget = pokePressed ? 3.2 : 0;
+    const pokeTiltTarget = pokePressed ? pokePressDir * 1.3 : 0;
+    const pokeXTarget = pokePressed ? pokePressDir * 2.0 : 0;
+    for (let i = 0; i < pokeSteps; i++) {
+      springs.pokeSquash.velocity += ((pokeSqTarget - springs.pokeSquash.value) * 135 - springs.pokeSquash.velocity * 20.0 + forcePokeSquash) * pokeStep;
+      springs.pokeSquash.value += springs.pokeSquash.velocity * pokeStep;
+      springs.pokeY.velocity += ((pokeYTarget - springs.pokeY.value) * 118 - springs.pokeY.velocity * 18.8 + forcePokeY) * pokeStep;
+      springs.pokeY.value += springs.pokeY.velocity * pokeStep;
+      springs.pokeTilt.velocity += ((pokeTiltTarget - springs.pokeTilt.value) * 90 - springs.pokeTilt.velocity * 15.8 + forcePokeTilt) * pokeStep;
+      springs.pokeTilt.value += springs.pokeTilt.velocity * pokeStep;
+      springs.pokeX.velocity += ((pokeXTarget - springs.pokeX.value) * 98 - springs.pokeX.velocity * 16.8 + forcePokeX) * pokeStep;
+      springs.pokeX.value += springs.pokeX.velocity * pokeStep;
+      springs.pokeEnergy.velocity += ((0 - springs.pokeEnergy.value) * 72 - springs.pokeEnergy.velocity * 14.5 + forcePokeEnergy) * pokeStep;
+      springs.pokeEnergy.value += springs.pokeEnergy.velocity * pokeStep;
+      forcePokeSquash *= forceDecay;
+      forcePokeY *= forceDecay;
+      forcePokeTilt *= forceDecay;
+      forcePokeX *= forceDecay;
+      forcePokeEnergy *= forceDecay;
+    }
+    if (Math.abs(forcePokeSquash) < 1e-4) forcePokeSquash = 0;
+    if (Math.abs(forcePokeY) < 1e-2) forcePokeY = 0;
+    if (Math.abs(forcePokeTilt) < 1e-3) forcePokeTilt = 0;
+    if (Math.abs(forcePokeX) < 1e-2) forcePokeX = 0;
+    if (Math.abs(forcePokeEnergy) < 1e-3) forcePokeEnergy = 0;
+    const pokeSquash = springs.pokeSquash.value;
+    const pokeY = springs.pokeY.value;
+    const pokeTilt = springs.pokeTilt.value;
+    const pokeX = springs.pokeX.value;
+    const pokeEnergy = clamp(springs.pokeEnergy.value, -0.6, 1.4);
 
     petGlow *= Math.exp(-dt * 1.2);
     const baseBlush = activeConfig.blushBase ?? 0;
@@ -932,43 +1156,45 @@
 
     // GPU 合成层驱动：全部位图通过 HTML CSS translate3d/rotate/scale 在合成线程运行，零 SVG 光栅重绘、零主线程 Layout！
     if (activeConfig.kind === 'layered') {
-      const inertia = clamp(-springs.tilt.velocity * 0.07, -2.0, 2.0);
+      const inertia = clamp(-(springs.tilt.velocity + springs.pokeTilt.velocity * 0.45) * 0.07, -2.5, 2.5);
       const tuftTarget = mood.tuft + x * 3.4 * energy + breath * 1.3 * energy - droop * 8
-        + inertia + play * 3.2 + stretch * 2.5 + reaction * 7.5 * reactionTuft;
-      const tuft = spring('tuft', clamp(tuftTarget, -12, 12), dt, 58, 16);
+        + inertia + play * 3.2 + stretch * 2.5 + pokeEnergy * 7.2 * reactionTuft;
+      const tuft = spring('tuft', clamp(tuftTarget, -12, 12), dt, 58, 15.5);
       const earTarget = mood.ear - x * 2.6 * energy + Math.sin(clock * 1.15 - 0.45) * 1.2 * energy
         + droop * 5.2 + inertia * 0.6 - play * 1.8 - stretch * 1.6
-        + reactionAmount(clock - reactionAt - 0.08) * 5 * reactionEar;
-      const ear = spring('ear', clamp(earTarget, -7.5, 9), dt, 50, 15.5);
+        + pokeEnergy * 4.8 * reactionEar;
+      const ear = spring('ear', clamp(earTarget, -7.5, 9), dt, 50, 14.5);
       const bowTarget = mood.bow + ear * 0.35 + breath * 0.45 * energy - droop * 2.6
-        + reactionAmount(clock - reactionAt - 0.13) * 4.2 * reactionBow;
-      const bow = spring('bow', clamp(bowTarget, -6.5, 6.5), dt, 75, 18);
+        + pokeEnergy * 3.8 * reactionBow;
+      const bow = spring('bow', clamp(bowTarget, -6.5, 6.5), dt, 75, 17);
 
-      const angle = tilt + x * 2.0;
-      const shiftX = x * 6.5;
-      const shiftY = clamp(lift + y * 3.5 - reaction * 9.5 + switchLift, -12, 24);
-      const totalSquash = clamp(squash, 0.94, 1.06);
+      const angle = tilt + x * 2.0 + pokeTilt;
+      const shiftX = x * 6.0 + pokeX;
+      const shiftY = softClampShiftY(lift + y * 1.4 + pokeY + switchLift, -8.0, -12.0, 18, 24);
+      const totalSquash = clamp(squash + pokeSquash, 0.945, 1.05);
       const sx = switchScale / totalSquash;
       const sy = switchScale * totalSquash;
 
-      writeTransform(parts.head, 'head', `translate3d(${pct(shiftX)},${pct(shiftY)},0) rotate(${fmt(angle)}deg) scale(${fmt(sx)},${fmt(sy)})`);
-      writeTransform(parts.tuft, 'tuft', `rotate(${fmt(tuft)}deg)`);
-      writeTransform(parts.ear, 'ear', `rotate(${fmt(ear)}deg)`);
+      writeTransform(parts.head, 'head', `translate3d(${pct(shiftX)},${pct(shiftY)},0) rotate(${fmtDeg(angle)}deg) scale(${fmtScale(sx)},${fmtScale(sy)})`);
+      writeTransform(parts.tuft, 'tuft', `rotate(${fmtDeg(tuft)}deg)`);
+      writeTransform(parts.ear, 'ear', `rotate(${fmtDeg(ear)}deg)`);
       const earRadians = (ear * Math.PI) / 180;
       const bowDx = 28 * (Math.cos(earRadians) - 1);
       const bowDy = 28 * Math.sin(earRadians);
-      writeTransform(parts.bow, 'bow', `translate3d(${pct(bowDx)},${pct(bowDy)},0) rotate(${fmt(bow)}deg)`);
+      writeTransform(parts.bow, 'bow', `translate3d(${pct(bowDx)},${pct(bowDy)},0) rotate(${fmtDeg(bow)}deg)`);
     } else {
-      // Krea 无描边立绘：下巴始终稳稳贴地（最大上浮 <= 10 单位，严禁硬纸片式弹飞或露底边），柔润轻弹
-      const hopArc = reaction * 8.5;
-      const angle = tilt + x * 2.2 + play * 1.1;
-      const shiftX = x * 7 + play * 2.4;
-      const shiftY = clamp(lift + y * 3.5 - hopArc + switchLift, -11, 22);
-      const totalSquash = clamp(squash, 0.94, 1.05);
+      // Krea 无描边立绘：下巴始终稳稳贴地（软上限渐近 <= 11.5 单位，永不硬顶死也不露底边），柔润弹性微弹
+      const angle = tilt + x * 2.0 + play * 1.0 + pokeTilt;
+      const shiftX = x * 6.2 + play * 2.0 + pokeX;
+      const shiftY = softClampShiftY(lift + y * 1.4 + pokeY + switchLift, -7.5, -11.5, 18, 22);
+      const totalSquash = clamp(squash + pokeSquash, 0.945, 1.05);
       const sx = switchScale / totalSquash;
       const sy = switchScale * totalSquash;
-      writeTransform(parts.head, 'head', `translate3d(${pct(shiftX)},${pct(shiftY)},0) rotate(${fmt(angle)}deg) scale(${fmt(sx)},${fmt(sy)})`);
+      writeTransform(parts.head, 'head', `translate3d(${pct(shiftX)},${pct(shiftY)},0) rotate(${fmtDeg(angle)}deg) scale(${fmtScale(sx)},${fmtScale(sy)})`);
     }
+
+    // 切换淡入透明度写入（到位后清空内联值保持与默认 opacity:1 完全一致）
+    writeOpacity(parts.head, 'headOp', switchOpacity >= 0.995 ? '' : fmt(switchOpacity));
 
     // 腮红脏检查写入
     writeOpacity(parts.blush, 'blushOp', fmt(blushOp));
@@ -1000,26 +1226,6 @@
         : 1 - Math.max(0, -gazeNormX) * 0.13 + Math.max(0, gazeNormX) * 0.04;
       const perspY = 1 - Math.abs(gazeNormY) * 0.025;
 
-      // 零 Layout 纯 CSS 几何上睑裁切（思考/犯困：外框下移微倾并 overflow:hidden，内框精确逆变换保持胶囊原地不动！）
-      const clipEl = parts[`lid-clip-${side}`];
-      const unclipEl = parts[`lid-unclip-${side}`];
-      const needClip = lidCut > 0.005;
-      if (needClip) {
-        if (!writeCache[`clipActive-${side}`]) {
-          writeCache[`clipActive-${side}`] = true;
-          if (clipEl?.style) clipEl.style.overflow = 'hidden';
-        }
-        const angle = side === 'left' ? lidTilt : -lidTilt;
-        // 外框高 200%（2H），故下移 lidCut*50% = lidCut*H；内框高 100%（H），逆移 -lidCut*100% = -lidCut*H，矩阵乘积恒等于 I！
-        writeTransform(clipEl, `clipTx-${side}`, `translate3d(0,${fmt(lidCut * 50)}%,0) rotate(${fmt(angle)}deg)`);
-        writeTransform(unclipEl, `unclipTx-${side}`, `rotate(${fmt(-angle)}deg) translate3d(0,${fmt(-lidCut * 100)}%,0)`);
-      } else if (writeCache[`clipActive-${side}`]) {
-        writeCache[`clipActive-${side}`] = false;
-        if (clipEl?.style) clipEl.style.overflow = '';
-        writeTransform(clipEl, `clipTx-${side}`, '');
-        writeTransform(unclipEl, `unclipTx-${side}`, '');
-      }
-
       // 柔顺自然眨眼曲线（约 85ms 轻闭 + 20ms 轻合 + 125ms 缓睁）；俏皮态右眼温柔 wink
       const phase = (clock - blinkStart - (side === 'right' ? 0.010 : 0)) / blinkDuration;
       const blink = phase < 0 || phase >= 1 ? 1
@@ -1038,9 +1244,34 @@
       const sx = baseSx * perspX * blinkWiden;
       const sy = Math.max(0.03, open * perspY);
 
+      // 柔和压扁眯眼（犯困/思考）：保持纯圆角胶囊不露直角，外眼角轻柔微垂（左负右正 / \）并略微下沉贴合上眼皮重力
+      const eyeTilt = side === 'left' ? -lidTilt : lidTilt;
+      const eyeDropUnits = lidDroop * Math.max(0, 1 - sy) * geom.ry * 0.36;
+      const eyeDropSocketPct = (eyeDropUnits / (geom.ry * 2)) * 100;
+
       writeOpacity(parts[`eye-${side}`], `eyeOp-${side}`, fmt(eyeShown));
       if (eyeShown > 0.002) {
-        writeTransform(parts[`eye-${side}`], `eyeTx-${side}`, `scale(${fmt(sx)},${fmt(sy)})`);
+        const hasSoftTilt = Math.abs(eyeTilt) > 0.04 || Math.abs(eyeDropSocketPct) > 0.05;
+        const eyeTx = hasSoftTilt
+          ? `translate3d(0,${fmt(eyeDropSocketPct)}%,0) rotate(${fmtDeg(eyeTilt)}deg) scale(${fmtScale(sx)},${fmtScale(sy)})`
+          : `scale(${fmtScale(sx)},${fmtScale(sy)})`;
+        writeTransform(parts[`eye-${side}`], `eyeTx-${side}`, eyeTx);
+      }
+
+      // 柔和上眼睑细弧：沿压扁后胶囊上缘紧贴随动，眨眼或入睡时随胶囊同步淡出避免双线重叠
+      const droopEl = parts[`lid-droop-${side}`];
+      const droopVis = lidDroop * eyeShown;
+      const droopOpStr = droopVis <= 0.002 ? '0' : fmt(droopVis);
+      writeOpacity(droopEl, `droopOp-${side}`, droopOpStr);
+      if (droopVis > 0.002) {
+        const eyeDropLidPct = (eyeDropUnits / geom.vbH) * 100;
+        const localRimPct = ((-sy * geom.ry + geom.ry * 0.06) / geom.vbH) * 100;
+        const droopAngle = eyeTilt * 1.18;
+        writeTransform(
+          droopEl,
+          `droopTx-${side}`,
+          `translate(-50%,-50%) translate3d(0,${fmt(eyeDropLidPct)}%,0) rotate(${fmtDeg(droopAngle)}deg) translate3d(0,${fmt(localRimPct)}%,0) scale(${fmtScale(sx)},1)`
+        );
       }
 
       // 仅在闭眼/笑眼弧可见时更新预烘焙静态矢量容器的透明度与变换（全程 0 SVG 属性写入、0 Layout！）
@@ -1069,11 +1300,14 @@
     frame = requestAnimationFrame(tick);
   }
 
-  // 初始挂载当前样式、增强外观页静态缩略图并同步动画状态
+  // 初始挂载当前样式、增强外观页静态缩略图、同步动画状态并在空闲时静默预解码其余款式 WebP（零切换白帧）
   setAttr(host, 'data-state', state);
   renderStyle(requestedStyle, { animate: false });
   hydrateStyleThumbnails();
   sync();
+  if (typeof setTimeout === 'function') {
+    warmTimer = setTimeout(warmOtherStyleAssets, 550);
+  }
 
   // 对外暴露只读样式清单与即时热切换辅助（零重载、与 html[data-mascot-style] 双向兼容且不回写 html 属性）
   globalThis.launcherMascot = Object.freeze({

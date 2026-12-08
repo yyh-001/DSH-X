@@ -889,11 +889,9 @@
       }
     })
     el.plugins.querySelectorAll('input[data-toggle-plugin]').forEach((input) => {
-      input.onchange = () => run(() => post('/api/environments/plugins/toggle', {
-        id: env.id,
-        name: input.dataset.togglePlugin,
-        enabled: input.checked,
-      }))
+      input.onchange = () => {
+        void togglePluginSwitch(env.id, input.dataset.togglePlugin, input.checked, input)
+      }
     })
     el.plugins.querySelectorAll('[data-remove-plugin]').forEach((button) => {
       button.onclick = () => run(() => post('/api/environments/plugins/remove', { id: env.id, name: button.dataset.removePlugin }))
@@ -1116,6 +1114,54 @@
       } else {
         el.hint.textContent = error.message
       }
+    }
+  }
+
+  /**
+   * 切换已安装插件开关：就地切换当前开关与卡片 .off 状态，保留原 DOM 节点让 220ms 弹簧滑轨和卡片淡入淡出完整演完，
+   * 再与后端请求并行汇合后刷新列表；直接走 run() 会立刻 renderView() 重写 innerHTML，截断开关动效。
+   */
+  async function togglePluginSwitch(envId, name, enabled, input) {
+    if (busy) {
+      if (input) input.checked = !enabled
+      return
+    }
+    busy = true
+    if (typeof environmentState !== 'undefined') environmentState.busy = true
+    const card = input?.closest?.('.plugin-installed-card') || null
+    if (typeof markSwitchPending === 'function') {
+      markSwitchPending(input, enabled)
+    } else if (input) {
+      input.checked = enabled
+      input.disabled = true
+      input.classList?.add?.('is-switching')
+      input.setAttribute?.('aria-busy', 'true')
+    }
+    card?.classList?.toggle?.('off', !enabled)
+    el.plugins?.querySelectorAll?.('input, button')?.forEach((control) => {
+      if (control !== input) control.disabled = true
+    })
+    const waitMotion = () => {
+      if (typeof switchMotionFinished === 'function') return switchMotionFinished()
+      if (globalThis.launcherMotion?.reduced?.() || globalThis.document?.documentElement?.classList?.contains?.('reduce-motion')) {
+        return Promise.resolve()
+      }
+      return new Promise((resolve) => setTimeout(resolve, 240))
+    }
+    try {
+      await Promise.all([
+        post('/api/environments/plugins/toggle', { id: envId, name, enabled }),
+        waitMotion(),
+      ])
+    } catch (error) {
+      if (input) input.checked = !enabled
+      card?.classList?.toggle?.('off', enabled)
+      notify(error.message)
+      await waitMotion()
+    } finally {
+      busy = false
+      if (typeof environmentState !== 'undefined') environmentState.busy = false
+      await load()
     }
   }
 

@@ -678,7 +678,7 @@ test('启动项配置卡：设为环境变量 DSH_HOME 开关跟随当前用户�
     openProjectDialog() { projectDialogCalls += 1 },
     openPluginHomesDialog() { pluginHomesDialogCalls += 1 },
     showPane: async (pane) => { shownPanes.push(pane) },
-    showPackDialog(dialog) { if (dialog) dialog.hidden = false },
+    showPackDialog(dialog, focus) { if (dialog) dialog.hidden = false; context.__openedFocusTarget = focus },
     hidePackDialog: async (dialog) => { if (dialog) dialog.hidden = true; return true },
     trapPackDialog() {},
     isReducedMotion: () => true,
@@ -728,6 +728,7 @@ test('启动项配置卡：设为环境变量 DSH_HOME 开关跟随当前用户�
 
   await context.openEnvLaunchConfig(launchEntry)
   assert.equal(byId('envLaunchConfigDialog').hidden, false)
+  assert.notEqual(context.__openedFocusTarget, byId('envLaunchName'), '打开编辑启动项弹窗不应自动聚焦名称输入框')
   assert.equal(envSelect.value, 'env-1')
   assert.equal(envPickValue.textContent, '默认实例 · 自动（正式版）')
   assert.equal(envPanel.hidden, true)

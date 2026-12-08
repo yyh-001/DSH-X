@@ -7,13 +7,25 @@
   if (window.__dshxMobilePillLoaded) return
   // 避免在子 iframe、原生 App 内置顶部切换栏或移动端控制台页面自身重复挂载
   if (window.self !== window.top) return
-  if (window.location.pathname.startsWith('/_dshx/m')) return
+  if (window.location.pathname.startsWith('/_dshx/m') || window.location.pathname.startsWith('/_dshx/app')) return
   if (/DSHXNativeApp\//i.test(navigator.userAgent || '')) return
   window.__dshxMobilePillLoaded = true
 
   const POS_KEY = 'dshx_pill_pos_v1'
   const LANG_KEY = 'dshx_mobile_lang'
   const THEME_KEY = 'dshx_mobile_theme'
+
+  // 与原版控制台保持一致的自适应视口判定：平板（>=768px）与电脑宽屏走新标签页，不挂载悬浮返回胶囊；手机窄屏挂载
+  function isDesktopLayout() {
+    const ua = typeof navigator !== 'undefined' ? String(navigator.userAgent || '') : ''
+    const vw = typeof window.innerWidth === 'number' ? window.innerWidth : 0
+    const vh = typeof window.innerHeight === 'number' ? window.innerHeight : 0
+    const isPhoneUa = /iPhone|iPod|Android.*Mobile|Mobile Safari/i.test(ua)
+    if (isPhoneUa && vh > 0 && vh < 560) return false
+    return vw >= 768 && (vh === 0 || vh >= 520)
+  }
+
+  if (isDesktopLayout()) return
 
   function getLang() {
     try {
@@ -359,7 +371,7 @@
 
     const backLink = document.createElement('a')
     backLink.className = 'action-link'
-    backLink.href = '/_dshx/m/'
+    backLink.href = '/_dshx/app/'
     backLink.textContent = text('backConsole')
 
     const secLabel = document.createElement('div')
@@ -589,8 +601,16 @@
     pillBtn.addEventListener('pointerup', finishPointer)
     pillBtn.addEventListener('pointercancel', finishPointer)
 
-    window.addEventListener('resize', applyDockedPosition, { passive: true })
-    window.addEventListener('orientationchange', () => setTimeout(applyDockedPosition, 120), { passive: true })
+    function syncVisibility() {
+      const hide = isDesktopLayout()
+      host.hidden = hide
+      host.style.display = hide ? 'none' : ''
+      if (hide) closePopover()
+      else applyDockedPosition()
+    }
+
+    window.addEventListener('resize', syncVisibility, { passive: true })
+    window.addEventListener('orientationchange', () => setTimeout(syncVisibility, 120), { passive: true })
 
     // 挂载后轻量拉取一次当前实例名称与多实例计数，无常驻轮询开销
     async function prefetchActiveMeta() {

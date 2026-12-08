@@ -476,7 +476,8 @@ async function start() {
     relaunch: relaunchApp,
     shellUpdate: {
       state: () => updater.state(),
-      check: () => updater.check(),
+      check: (options) => updater.check(options),
+      waitForCheck: (timeoutMs) => updater.waitForCheck(timeoutMs),
       download: () => updater.download(),
       install: () => updater.install(),
     },

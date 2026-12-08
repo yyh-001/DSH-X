@@ -722,6 +722,9 @@ test('保存与打开弹窗的接线：新建走引导时名字也代填，带 e
 test('记住上次选的档：打开「添加启动项」落在保存过的档，切档时顺手存回设置', () => {
   const open = section('    function openLaunchEditor(entry) {', '    async function closeLaunchEditor()')
   assert.match(open, /setLaunchIsolation\(entry \? 'custom' : launchIsolationSaved, !entry\)/, '新建从上次那一档开始')
+  assert.match(open, /t\(entry \? '编辑启动项' : '添加启动项'\)/, '弹窗标题应为「添加启动项 / 编辑启动项」而非「添加实例」')
+  assert.doesNotMatch(open, /launchNameEl\.focus\(/, '打开添加/编辑启动项弹窗都不应自动聚焦名称输入框')
+  assert.match(open, /launchFormEl\.focus\?\.\(\)/, '焦点放到弹窗容器以保留键盘导航')
   const click = section('    const onLaunchIsolationClick = (event) => {', '    async function prepareGuidedLaunch(')
   assert.match(click, /if \(editingLaunchId\) return/, '编辑老启动项时不写偏好')
   assert.match(click, /launchIsolationSaved = launchIsolation/, '本地也立刻记住，不等写盘回来')

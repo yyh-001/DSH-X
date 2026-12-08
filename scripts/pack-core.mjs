@@ -37,7 +37,7 @@ export function corePackageName() {
 }
 
 /** 生成核心 tarball；返回路径与完整性信息（演示和 CI 共用）。 */
-export async function buildCorePackage({ appDir = DEFAULT_APP, version, outDir = join(ROOT, 'release'), electronVersion, name } = {}) {
+export async function buildCorePackage({ appDir = DEFAULT_APP, version, outDir = join(ROOT, 'release'), electronVersion, shellVersion, name } = {}) {
   if (!existsSync(join(appDir, 'server.js'))) throw new Error(`缺少核心层：${appDir}（先跑 npm run stage:core）`)
   // 跨平台核心包要在 mac 上也能直接跑：POSIX 包装脚本必须带可执行位（npm pack 会保留）
   if (process.platform !== 'win32') {
@@ -49,6 +49,12 @@ export async function buildCorePackage({ appDir = DEFAULT_APP, version, outDir =
   const rootPkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'))
   const pkgVersion = String(version || rootPkg.version)
   const electron = String(electronVersion || JSON.parse(readFileSync(join(ROOT, 'node_modules', 'electron', 'package.json'), 'utf8')).version)
+  let shell = String(shellVersion || '').trim()
+  if (!shell) {
+    try {
+      shell = String(JSON.parse(readFileSync(join(ROOT, 'shell', 'package.json'), 'utf8')).version || '').trim()
+    } catch { /* 非仓库根调用时允许缺省 */ }
+  }
   const packageName = String(name || corePackageName())
   const staging = join(outDir, `.core-pack-${process.pid}`)
   await rm(staging, { recursive: true, force: true })
@@ -71,8 +77,8 @@ export async function buildCorePackage({ appDir = DEFAULT_APP, version, outDir =
     // SSH transport 的依赖必须随核心包走：npm pack 默认不带 node_modules。
     dependencies: rootPkg.dependencies || {},
     bundleDependencies: ['ssh2'],
-    // 核心按哪个 Electron 版本构建；外壳发现不一致就让用户更新外壳
-    dshX: { electron },
+    // 核心按哪个 Electron 与外壳版本构建；外壳低于配套版本或 Electron 不一致时，只提示更新外壳安装包
+    dshX: { electron, ...(shell ? { shell } : {}) },
   }, null, 2)}\n`)
   await mkdir(outDir, { recursive: true })
   try {

@@ -865,7 +865,9 @@ test('实例卡片和配置卡片同一个样子：色块 + 名字 + 一行摘�
   assert.equal(tileOf(card)?.char, '甲', '色块是实例名的第一个字')
   assert.match(card, /<span class="pack-card-name">甲实例<\/span>/)
   assert.match(card, /<div class="pack-card-meta">DSH 1\.0\.0 · 1 个插件<\/div>/, '一行摘要：版本 + 第三方插件数')
-  assert.match(card, /<div class="pack-card-tags"><span class="pack-tag">1 个启动项在用<\/span><\/div>/, '标签行')
+  assert.match(card, /<div class="pack-card-head">\s*<span class="pack-card-name">甲实例<\/span>\s*<div class="pack-card-tags"><span class="pack-tag">1 个启动项在用<\/span><\/div>\s*<\/div>/, '标签落在标题行右侧，不另起一行撑高卡片')
+  const css = readFileSync(new URL('../src/public/launcher.css', import.meta.url), 'utf8')
+  assert.match(css, /\.pack-card-tags \{[^}]*flex-wrap:\s*nowrap/, '右侧标签组单行不折行，保证各行卡片等高')
   assert.match(card, /<details class="pack-more profile-menu"><summary title="更多操作" aria-label="更多操作">/, '右边有「更多操作」')
   // 和配置卡片逐个标签对得上（选中态、文字、data-* 不算；菜单里的项各页不同，只比到菜单为止）
   const { grid: profiles } = profileGrid({ packs: [{ profile: 'work', name: 'work', removable: true, pluginCount: 0, plugins: [] }], tags: () => ['来源'] })

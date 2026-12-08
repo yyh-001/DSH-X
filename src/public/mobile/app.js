@@ -19,6 +19,7 @@ import {
   loadHostSnapshot as readHostSnapshot,
   normalizeFontPreset,
   normalizeFontScale,
+  normalizeLayoutMode,
   normalizeOrigin,
   normalizeThemeMode,
   normalizeThemePreset,
@@ -30,6 +31,7 @@ import {
   probeSingleEndpoint as probeRouteEndpoint,
   raceEndpointProbes,
   redirectToEndpoint as navigateToEndpoint,
+  resolveEffectiveLayout,
   saveHostSnapshot as writeHostSnapshot,
   selectSmartRoute,
   upsertSavedHost as upsertHostRecord,
@@ -53,6 +55,7 @@ const STORAGE = {
   themePreset: 'dshx_mobile_theme_preset',
   fontPreset: 'dshx_mobile_font_preset',
   fontScale: 'dshx_mobile_font_scale',
+  layoutMode: 'dshx_mobile_layout',
   appearanceCustomized: 'dshx_mobile_appearance_customized',
   lang: 'dshx_mobile_lang',
   autoSwitch: 'dshx_mobile_auto_switch',
@@ -375,6 +378,8 @@ const state = {
   themePreset: normalizeThemePreset(lsGet(STORAGE.themePreset, 'ocean')),
   fontPreset: normalizeFontPreset(lsGet(STORAGE.fontPreset, 'system')),
   fontScale: normalizeFontScale(lsGet(STORAGE.fontScale, 'default')),
+  layoutMode: normalizeLayoutMode(lsGet(STORAGE.layoutMode, 'auto')),
+  effectiveLayout: 'mobile',
   autoSwitch: lsGet(STORAGE.autoSwitch, '0') === '1',
   deviceKey: getOrCreateDeviceKey({ syncToNative: hadLocalDeviceKey }),
   hosts: loadSavedHosts(),
@@ -484,6 +489,9 @@ const state = {
   lastLogsRenderSig: '',
   lastEndpointsSig: '',
   notifyDefaultsApplied: false,
+  nativeUnifiedConsoleOpen: false,
+  nativeUnifiedConsoleDismissed: false,
+  pairBackdropLoaded: false,
 }
 
 // ===== DOM 引用 =====
@@ -495,6 +503,7 @@ const el = {
   connDot: document.getElementById('connDot'),
   connLabel: document.getElementById('connLabel'),
   connRtt: document.getElementById('connRtt'),
+  layoutToggleBtn: document.getElementById('layoutToggleBtn'),
   refreshBtn: document.getElementById('refreshBtn'),
   routeBanner: document.getElementById('routeBanner'),
   routeBannerTitle: document.getElementById('routeBannerTitle'),
@@ -553,6 +562,7 @@ const el = {
   updateAddressBtn: document.getElementById('updateAddressBtn'),
   syncDesktopThemeBtn: document.getElementById('syncDesktopThemeBtn'),
   themePresetGrid: document.getElementById('themePresetGrid'),
+  layoutModeRow: document.getElementById('layoutModeRow'),
   endpointsList: document.getElementById('endpointsList'),
   customEndpointForm: document.getElementById('customEndpointForm'),
   customEndpointInput: document.getElementById('customEndpointInput'),
@@ -711,6 +721,62 @@ function applyTheme(mode, opts = {}) {
   applyAppearance({ theme: mode }, opts)
 }
 
+function getLayoutEnv() {
+  return {
+    isNative: isNativeApp(),
+    width: typeof window !== 'undefined' ? window.innerWidth : 0,
+    height: typeof window !== 'undefined' ? window.innerHeight : 0,
+    coarsePointer: Boolean(window.matchMedia && window.matchMedia('(pointer: coarse)').matches),
+    userAgent: typeof navigator !== 'undefined' ? (navigator.userAgent || '') : '',
+  }
+}
+
+function syncLayoutToggleButton() {
+  if (!el.layoutToggleBtn) return
+  if (isNativeApp()) {
+    el.layoutToggleBtn.hidden = true
+    return
+  }
+  const vw = typeof window !== 'undefined' ? window.innerWidth : 0
+  // 手机窄屏且处于自动模式时隐藏顶栏切换钮，保持移动端顶栏克制；电脑宽屏或用户手动切过布局时显示快捷切换
+  el.layoutToggleBtn.hidden = vw < 720 && state.layoutMode === 'auto'
+  const label = state.effectiveLayout === 'desktop'
+    ? t('layoutSwitchToMobile')
+    : t('layoutSwitchToDesktop')
+  el.layoutToggleBtn.setAttribute('aria-label', label)
+  el.layoutToggleBtn.title = label
+}
+
+function applyLayoutMode(mode, { persist = true } = {}) {
+  if (mode !== undefined) {
+    state.layoutMode = normalizeLayoutMode(mode)
+    if (persist) {
+      lsSet(STORAGE.layoutMode, state.layoutMode)
+    }
+  }
+  const prevEffective = state.effectiveLayout
+  const nextEffective = resolveEffectiveLayout(state.layoutMode, getLayoutEnv())
+  state.effectiveLayout = nextEffective
+
+  const root = document.documentElement
+  root.dataset.layoutMode = state.layoutMode
+  root.dataset.layout = nextEffective
+
+  if (el.layoutModeRow) {
+    el.layoutModeRow.hidden = isNativeApp()
+  }
+  document.querySelectorAll('[data-layout-opt]').forEach((btn) => {
+    btn.setAttribute('aria-pressed', String(btn.dataset.layoutOpt === state.layoutMode))
+  })
+  syncLayoutToggleButton()
+
+  if (prevEffective !== nextEffective) {
+    renderPwaGuideUI()
+    renderFooterNote()
+    if (state.instancesLoaded) renderInstancesTab()
+  }
+}
+
 function restoreAppearanceFromNative(appearanceJson) {
   if (hadLocalAppearance || !appearanceJson) return false
   const parsed = parseAppearanceJson(appearanceJson)
@@ -763,6 +829,7 @@ function applyLanguage(lang, { skipRender = false } = {}) {
   if (el.manageProfileSelect) el.manageProfileSelect.setAttribute('aria-label', t('selectInstanceAria'))
   if (el.manageProfileTrigger) el.manageProfileTrigger.setAttribute('aria-label', t('selectInstanceAria'))
   if (el.instancePickerCloseBtn) el.instancePickerCloseBtn.setAttribute('aria-label', t('closeLabel'))
+  syncLayoutToggleButton()
   updatePairServerHint()
   if (!skipRender) {
     renderAll()
@@ -1614,7 +1681,7 @@ function showRouteBanner({ warn, title, sub, targetUrl, actionLabel }) {
       })
     : createEl('a', {
         class: 'btn btn-sm btn-primary',
-        href: `${targetUrl}/_dshx/m/`,
+        href: `${targetUrl}/_dshx/app/`,
         text: actionLabel,
       })
   el.routeBannerActions.replaceChildren(
@@ -2890,9 +2957,49 @@ function setPairManualExpanded(expanded) {
   }
 }
 
+function mountPairVisualBackdrop(healthData = state.health) {
+  if (isNativeApp()) return
+  const root = document.documentElement
+  const visual = healthData?.visual
+  if (visual && typeof visual === 'object') {
+    if (visual.mascotStyle) root.dataset.mascotStyle = String(visual.mascotStyle)
+    if (visual.hideBigFish === true) root.classList.add('big-fish-hidden')
+    if (visual.hideBackground === true) root.classList.add('background-hidden')
+  }
+  if (healthData?.appearance) {
+    maybeAdoptDesktopAppearance(healthData.appearance)
+  }
+  if (state.pairBackdropLoaded) return
+  state.pairBackdropLoaded = true
+  try {
+    if (!document.querySelector('link[data-dshx-shared-mascot-css]')) {
+      const link = document.createElement('link')
+      link.rel = 'stylesheet'
+      link.href = '/_dshx/m/shared/mascot.css'
+      link.dataset.dshxSharedMascotCss = '1'
+      document.head.appendChild(link)
+    }
+    if (!root.classList.contains('background-hidden')) {
+      const water = document.createElement('script')
+      water.src = '/_dshx/m/shared/water.js'
+      water.defer = true
+      document.body.appendChild(water)
+    }
+    if (!root.classList.contains('big-fish-hidden')) {
+      const mascot = document.createElement('script')
+      mascot.src = '/_dshx/m/shared/mascot.js'
+      mascot.defer = true
+      document.body.appendChild(mascot)
+    }
+  } catch {
+    // 静态视觉层加载失败不影响核心配对功能
+  }
+}
+
 function showPairView({ modal = false, pairPayload = null, errorMessage = '', autoSubmit = false } = {}) {
   state.pairModalOpen = modal
   el.pairView.hidden = false
+  mountPairVisualBackdrop(state.health)
   el.pairView.classList.toggle('as-modal', modal)
   el.pairTopbar.hidden = modal
   el.pairCloseBtn.hidden = !modal
@@ -3017,7 +3124,7 @@ async function submitPairNow() {
     // 跨主机配对必须跳转到目标源发起同源 POST，否则浏览器不会为目标域种下 SameSite=Lax HttpOnly Cookie；
     // 改用 URL hash 传递一次性配对码，避免进入 HTTP 请求行、代理日志或 Referer
     if (!isNativeApp() && targetServerOrigin !== window.location.origin) {
-      const target = new URL('/_dshx/m/', targetServerOrigin)
+      const target = new URL('/_dshx/app/', targetServerOrigin)
       const hashParams = new URLSearchParams()
       hashParams.set('pair', code)
       hashParams.set('name', deviceName)
@@ -3152,10 +3259,14 @@ async function submitPairNow() {
     state.probing = false
 
     el.pairCodeInput.value = ''
-    hidePairView()
-    showToast(t('pairSuccess'))
-    await enterAuthenticatedConsole()
+    if (!shouldRedirectToUnifiedApp({ ignoreAddParam: true })) {
+      hidePairView()
+      showToast(t('pairSuccess'))
+    }
+    await enterAuthenticatedConsole({ ignoreAddParam: true })
     if (native) {
+      state.nativeUnifiedConsoleDismissed = false
+      void openNativeUnifiedConsole({ force: true })
       void ensureAppVersionLoaded().then(() => renderAppUpdateUI())
       setTimeout(() => { void checkAppUpdate({ silent: true }) }, 1800)
     }
@@ -3278,6 +3389,41 @@ function formatRunningInstanceSubParts(inst, targetLabel, statusText) {
   return subParts
 }
 
+async function openNativeUnifiedConsole({ force = false } = {}) {
+  const native = getNativeBridge()
+  const origin = getActiveOrigin()
+  if (!native || typeof native.openUnifiedConsole !== 'function') return false
+  if (!state.authenticated || !origin || !state.activeToken) return false
+  if (state.nativeUnifiedConsoleOpen) return false
+  if (!force && state.nativeUnifiedConsoleDismissed) return false
+  state.nativeUnifiedConsoleOpen = true
+  try {
+    const host = getCurrentHostRecord()
+    const dark = document.documentElement.dataset.colorScheme === 'dark'
+    const colors = getThemeColors(state.themePreset, dark)
+    await native.openUnifiedConsole({
+      origin,
+      token: state.activeToken,
+      hostId: host?.hostId || '',
+      hostName: host?.hostName || '',
+      instanceTitle: host?.hostName || 'DSH-X',
+      darkTheme: dark,
+      themePreset: state.themePreset,
+      bgColor: colors.bg,
+      barBgColor: colors.barBg,
+      accentColor: colors.accent,
+    })
+    // 用户在统一页面顶栏点「主机」或返回原生壳后留在主机/扫码页，避免死循环自动弹回
+    state.nativeUnifiedConsoleDismissed = true
+    await loadInstances({ silent: true })
+    return true
+  } catch {
+    return false
+  } finally {
+    state.nativeUnifiedConsoleOpen = false
+  }
+}
+
 async function openNativeDshInstance(instanceKey, instanceTitle = '') {
   const native = getNativeBridge()
   const origin = getActiveOrigin()
@@ -3311,13 +3457,27 @@ async function openNativeDshInstance(instanceKey, instanceTitle = '') {
   }
 }
 
+// 电脑端远程控制台保留在当前标签页，进入 DSH 实例时新开浏览器标签页，无需注入悬浮返回窗
+function shouldOpenInstanceInNewTab() {
+  return !isNativeApp() && state.effectiveLayout === 'desktop'
+}
+
 function openDshInstance(inst, displayTitle = '') {
   if (isNativeApp()) {
     const resolvedTitle = (inst ? formatRunningInstanceLabel(inst) : '') || String(displayTitle || '').trim()
     void openNativeDshInstance(inst.key, resolvedTitle)
     return
   }
-  window.location.href = `/_dshx/open/${encodeURIComponent(inst.key)}`
+  const url = `/_dshx/open/${encodeURIComponent(inst.key)}`
+  if (shouldOpenInstanceInNewTab()) {
+    // 不用 features 里的 noopener（规范要求此时返回 null 会误判为弹窗拦截），改为打开后立刻置空 opener
+    const opened = window.open(url, '_blank')
+    if (opened) {
+      try { opened.opener = null } catch {}
+      return
+    }
+  }
+  window.location.href = url
 }
 
 function renderInstancesLoading() {
@@ -3335,6 +3495,7 @@ function renderInstancesLoading() {
 function computeInstancesRenderSignature(stoppedLaunches) {
   return JSON.stringify([
     state.lang,
+    state.effectiveLayout,
     isNativeApp(),
     state.instancesLoaded,
     state.instancesError,
@@ -3409,9 +3570,12 @@ function renderInstancesTab() {
         const isReady = inst.ready !== false
         const instanceLabel = formatRunningInstanceLabel(inst)
         const href = `/_dshx/open/${encodeURIComponent(inst.key)}`
+        const openInNewTab = shouldOpenInstanceInNewTab()
         return createEl('a', {
           class: `quick-chip${isActive ? ' is-active' : ''}`,
           href,
+          target: openInNewTab ? '_blank' : undefined,
+          rel: openInNewTab ? 'noopener noreferrer' : undefined,
           onClick: isNativeApp()
             ? (e) => {
                 e.preventDefault()
@@ -3523,6 +3687,8 @@ function renderInstancesTab() {
           createEl('a', {
             class: 'instance-open-pill',
             href: openHref,
+            target: shouldOpenInstanceInNewTab() ? '_blank' : undefined,
+            rel: shouldOpenInstanceInNewTab() ? 'noopener noreferrer' : undefined,
             text: t('enterDsh'),
             onClick: (e) => {
               e.stopPropagation()
@@ -3812,7 +3978,7 @@ function renderEndpointsPanel() {
             })
           : createEl('a', {
               class: 'btn btn-sm btn-ghost',
-              href: `${c.url}/_dshx/m/`,
+              href: `${c.url}/_dshx/app/`,
               text: res?.status === 'mixed-content' ? t('openDirect') : t('switchTo'),
             })
       )
@@ -4457,7 +4623,7 @@ function renderPwaGuideUI() {
   el.pwaSettingsDesc.textContent = descriptor.settingsDesc
   el.pwaSettingsBtn.textContent = descriptor.primaryLabel
 
-  if (state.pwaDismissed) {
+  if (state.pwaDismissed || (state.effectiveLayout === 'desktop' && scenario !== 'native')) {
     el.pwaBanner.hidden = true
     el.pairPwaBanner.hidden = true
     return
@@ -4491,7 +4657,7 @@ function renderFooterNote() {
   if (state.health?.version) {
     parts.push(t('footerVersion', { version: state.health.version }))
   }
-  if (!isStandalonePwa() && !isNativeApp()) {
+  if (!isStandalonePwa() && !isNativeApp() && state.effectiveLayout !== 'desktop') {
     parts.push(t('footerPwaHint'))
   }
   el.appFooterNote.textContent = parts.join(' · ')
@@ -4818,7 +4984,36 @@ async function copyTextSafe(text) {
 
 // ===== 启动流程与事件绑定 =====
 
-async function enterAuthenticatedConsole({ keepPairModal = false } = {}) {
+/**
+ * 浏览器 / PWA 已完成设备配对后，电脑端与手机端统一跳转到原版桌面界面 `/_dshx/app/`，
+ * 不再在浏览器端维护第二套控制台；原生 Android/iOS App（Capacitor）仍保留本地多主机壳，
+ * 也可在地址后附带 `?legacy=1` 临时留在轻量壳排障。
+ */
+function shouldRedirectToUnifiedApp({ keepPairModal = false, ignoreAddParam = false } = {}) {
+  if (isNativeApp() || keepPairModal) return false
+  try {
+    const params = new URLSearchParams(window.location.search || '')
+    if (params.get('legacy') === '1') return false
+    if (!ignoreAddParam && params.get('add') === '1') return false
+  } catch {
+    // 忽略解析异常
+  }
+  return true
+}
+
+function redirectToUnifiedApp({ keepPairModal = false, ignoreAddParam = false } = {}) {
+  if (!shouldRedirectToUnifiedApp({ keepPairModal, ignoreAddParam })) return false
+  // 已位于 `/_dshx/app/`（如未配对原地渲染配对页后刚完成配对）时直接 reload，确保重新请求服务端拿到已鉴权原版控制台
+  if (window.location.pathname === '/_dshx/app/' && !window.location.search && !window.location.hash) {
+    window.location.reload()
+  } else {
+    window.location.replace('/_dshx/app/')
+  }
+  return true
+}
+
+async function enterAuthenticatedConsole({ keepPairModal = false, ignoreAddParam = false } = {}) {
+  if (redirectToUnifiedApp({ keepPairModal, ignoreAddParam })) return
   el.consoleShell.hidden = false
   if (!keepPairModal) el.pairView.hidden = true
   syncTabBarPill(state.activeTab)
@@ -5023,6 +5218,10 @@ async function connectNativeHostLive(host, gen, { skipLanDiscover = false } = {}
           renderSavedHostsList()
           renderEndpointsPanel()
           renderFooterNote()
+          // 原生 App 连上主机且鉴权通过后，直接进入与桌面/手机网页同一套的 /_dshx/app/ 统一界面
+          if (!state.nativeUnifiedConsoleDismissed && !state.pairModalOpen) {
+            void openNativeUnifiedConsole()
+          }
         }
       })
       .catch((err) => {
@@ -5271,6 +5470,7 @@ async function activateNativeHost(host, { isBoot = false } = {}) {
   if (!native || !host) return
 
   const gen = nextSessionGen()
+  state.nativeUnifiedConsoleDismissed = false
   saveActiveHostId(host.hostId)
 
   const candidates = buildHostCandidateOrigins(host)
@@ -5427,6 +5627,7 @@ async function bootstrapNative() {
 
 async function bootstrap() {
   applyAppearance({}, { markCustomized: false, syncNative: false })
+  applyLayoutMode(state.layoutMode, { persist: false })
   applyLanguage(state.lang, { skipRender: true })
 
   if (isNativeApp()) {
@@ -5434,20 +5635,34 @@ async function bootstrap() {
     return
   }
 
-  // 注册 Service Worker（限定在 /_dshx/m/ 作用域，绝不接管上游 dsh 路径）
+  // 注册 Service Worker（作用域限定在 /_dshx/，覆盖 manifest.start_url=/_dshx/app/ 且绝不接管上游 dsh 路径）
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('/_dshx/m/sw.js', { scope: '/_dshx/m/' }).catch(() => {})
+    const hadController = Boolean(navigator.serviceWorker.controller)
+    let swReloading = false
+    navigator.serviceWorker.addEventListener?.('controllerchange', () => {
+      // 旧版 SW 被新版替换时自动刷新一次，彻底避免新 HTML 配旧缓存 CSS/i18n 的错配状态
+      if (!hadController || swReloading) return
+      swReloading = true
+      window.location.reload()
+    })
+    navigator.serviceWorker.register('/_dshx/m/sw.js', { scope: '/_dshx/' })
+      .then((reg) => { try { reg?.update?.() } catch {} })
+      .catch(() => {})
   }
 
   state.pendingUrlPair = parseUrlPairing()
+  const urlSearchParams = new URLSearchParams(window.location.search || '')
+  const isAddHostMode = urlSearchParams.get('add') === '1'
+  const isAppEntry = window.location.pathname === '/_dshx/app/'
   const curOrigin = normalizeOrigin(window.location.origin)
-  const savedHost = !state.pendingUrlPair
+  const savedHost = (!state.pendingUrlPair && !isAddHostMode && !isAppEntry)
     ? (state.hosts.find((h) => hostContainsOrigin(h, curOrigin)) || null)
     : null
 
-  // 秒开路径：浏览器/PWA 已保存当前源主机且无待处理扫码参数 → 同步回填快照并立刻展现控制台外壳
+  // 秒开路径：浏览器/PWA 已保存当前源主机且无待处理扫码参数 → 确认在线且已鉴权后直达原版 /_dshx/app/
   if (savedHost) {
     const gen = nextSessionGen()
+    const deferShellForUnifiedApp = shouldRedirectToUnifiedApp()
     state.activeHostId = savedHost.hostId || curOrigin
     const snap = loadHostSnapshot(savedHost.hostId) || loadHostSnapshot(curOrigin)
     if (snap) {
@@ -5465,18 +5680,23 @@ async function bootstrap() {
     state.instancesError = ''
     state.probeResults = []
     state.probing = true
-    el.consoleShell.hidden = false
-    el.pairView.hidden = true
-    renderAll()
+    if (!deferShellForUnifiedApp) {
+      el.consoleShell.hidden = false
+      el.pairView.hidden = true
+      renderAll()
+    }
 
     const [healthRes, meRes, instancesRes] = await Promise.allSettled([
       apiFetch('/_dshx/api/health', { skipAuthHandling: true, timeoutMs: 4000 }),
       apiFetch('/_dshx/api/me', { skipAuthHandling: true, timeoutMs: 4000 }),
-      apiFetch('/_dshx/api/instances', { skipAuthHandling: true, timeoutMs: 5000 }),
+      deferShellForUnifiedApp
+        ? Promise.resolve(null)
+        : apiFetch('/_dshx/api/instances', { skipAuthHandling: true, timeoutMs: 5000 }),
     ])
     if (gen !== state.sessionGen) return
 
-    if (healthRes.status === 'fulfilled' && healthRes.value?.ok) {
+    const hostReachable = healthRes.status === 'fulfilled' && healthRes.value?.ok === true
+    if (hostReachable) {
       state.health = healthRes.value
     }
 
@@ -5517,10 +5737,22 @@ async function bootstrap() {
       state.activeHostId = merged.hostId
       saveHosts(state.hosts)
 
-      if (instancesRes.status === 'fulfilled') {
+      // 主机在线且鉴权有效：直接切到统一原版控制台，避免闪现旧壳
+      if (hostReachable && redirectToUnifiedApp()) {
+        return
+      }
+
+      if (deferShellForUnifiedApp) {
+        el.consoleShell.hidden = false
+        el.pairView.hidden = true
+      }
+      if (instancesRes.status === 'fulfilled' && instancesRes.value) {
         applyInstancesResponse(instancesRes.value, merged.hostId)
-      } else {
+      } else if (!deferShellForUnifiedApp) {
         state.instancesError = formatErrorMessage(instancesRes.reason)
+        state.instancesLoaded = true
+      } else {
+        state.instancesError = t('networkUnreachable')
         state.instancesLoaded = true
       }
       state.probing = false
@@ -5532,8 +5764,12 @@ async function bootstrap() {
     }
 
     // 离线或暂时不可达：留在控制台展示本地快照（或重试卡片），由后台测速标红离线或提示备用链路
+    if (deferShellForUnifiedApp) {
+      el.consoleShell.hidden = false
+      el.pairView.hidden = true
+    }
     state.authenticated = true
-    if (instancesRes.status === 'fulfilled' && !instancesRes.value?.offline) {
+    if (instancesRes.status === 'fulfilled' && instancesRes.value && !instancesRes.value?.offline) {
       applyInstancesResponse(instancesRes.value, savedHost.hostId || curOrigin)
     } else {
       state.instancesError = instancesRes.status === 'rejected'
@@ -5557,9 +5793,22 @@ async function bootstrap() {
 
   if (healthRes.status === 'fulfilled' && healthRes.value?.ok) {
     state.health = healthRes.value
+    if (state.health.appearance) maybeAdoptDesktopAppearance(state.health.appearance)
   }
 
-  // 若携带了 #pair= / ?pair= 扫码参数，自动发起配对并直达控制台（失败时留在配对卡片提示）
+  // 从统一控制台点击「配对新主机」进入（?add=1）：直接以原版背景展示配对表单，关闭后返回 /_dshx/app/
+  if (isAddHostMode) {
+    showPairView({ modal: false })
+    if (el.pairCloseBtn) {
+      el.pairCloseBtn.hidden = false
+      el.pairCloseBtn.onclick = () => { window.location.replace('/_dshx/app/') }
+    }
+    return
+  }
+
+  // 若携带了 #pair= / ?pair= 扫码参数：
+  // 已对当前主机完成配对时（例如再次点开之前用过的配对链接），不再重复提交已失效的一次性码，直接进入控制台；
+  // 只有未鉴权或链接明确指向另一台主机时才发起配对。
   if (state.pendingUrlPair) {
     if (meRes.status === 'fulfilled' && meRes.value?.device) {
       state.authenticated = true
@@ -5577,6 +5826,16 @@ async function bootstrap() {
       })
       state.activeHostId = merged.hostId
       saveHosts(state.hosts)
+
+      const targetHostId = String(state.pendingUrlPair?.hostId || '').trim()
+      const currentHostId = String(hostInfo.hostId || state.health?.hostId || '').trim()
+      const isDifferentHost = Boolean(targetHostId && currentHostId && targetHostId !== currentHostId)
+      if (!isDifferentHost) {
+        state.pendingUrlPair = null
+        await enterAuthenticatedConsole()
+        return
+      }
+
       showPairView({ modal: true, pairPayload: state.pendingUrlPair, autoSubmit: true })
       const ok = await submitPairNow()
       if (!ok) {
@@ -5884,6 +6143,23 @@ function bindEvents() {
   document.querySelectorAll('[data-font-scale]').forEach((btn) => {
     btn.addEventListener('click', () => applyAppearance({ fontScale: btn.dataset.fontScale }, { markCustomized: true }))
   })
+  document.querySelectorAll('[data-layout-opt]').forEach((btn) => {
+    btn.addEventListener('click', () => applyLayoutMode(btn.dataset.layoutOpt, { persist: true }))
+  })
+  el.layoutToggleBtn?.addEventListener('click', () => {
+    const autoTarget = resolveEffectiveLayout('auto', getLayoutEnv())
+    const next = state.effectiveLayout === 'desktop' ? 'mobile' : 'desktop'
+    // 切回与当前视口自动判定一致的布局时恢复为 auto，方便后续拖动窗口继续自适应
+    applyLayoutMode(next === autoTarget ? 'auto' : next, { persist: true })
+  })
+  let layoutResizeTimer = null
+  window.addEventListener('resize', () => {
+    if (layoutResizeTimer) clearTimeout(layoutResizeTimer)
+    layoutResizeTimer = setTimeout(() => {
+      layoutResizeTimer = null
+      applyLayoutMode(undefined, { persist: false })
+    }, 80)
+  }, { passive: true })
   el.syncDesktopThemeBtn?.addEventListener('click', () => {
     const app = state.me?.host?.appearance
     if (!app || typeof app !== 'object') return
@@ -6123,6 +6399,7 @@ function bindPullToRefresh() {
   }
 
   el.consoleShell.addEventListener('touchstart', (e) => {
+    if (state.effectiveLayout === 'desktop') return
     if (ptr.refreshing || !state.authenticated || state.pairModalOpen || isDialogOpen()) return
     if (!e.touches || e.touches.length !== 1) return
     if (getScrollTop() > 0) return

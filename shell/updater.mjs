@@ -40,7 +40,10 @@ export function createUpdater({ onBeforeInstall, version } = {}) {
     latest: '',
     progress: null,
     error: '',
+    checkedAt: 0,
   }
+  let checkInFlight = null
+  let lastAttemptAt = 0
   const listeners = new Set()
   const snapshot = () => ({ ...state, progress: state.progress ? { ...state.progress } : null })
   const emit = () => {
@@ -60,8 +63,8 @@ export function createUpdater({ onBeforeInstall, version } = {}) {
       autoUpdater.setFeedURL({ provider: 'generic', url: process.env.DSH_UPDATE_FEED })
     }
     autoUpdater.on('checking-for-update', () => { state.status = 'checking'; state.error = ''; emit() })
-    autoUpdater.on('update-available', (info) => { state.status = 'available'; state.latest = String(info?.version || ''); emit() })
-    autoUpdater.on('update-not-available', () => { state.status = 'current'; state.latest = ''; emit() })
+    autoUpdater.on('update-available', (info) => { state.status = 'available'; state.latest = String(info?.version || ''); state.checkedAt = Date.now(); emit() })
+    autoUpdater.on('update-not-available', () => { state.status = 'current'; state.latest = ''; state.checkedAt = Date.now(); emit() })
     autoUpdater.on('download-progress', (progress) => {
       state.status = 'downloading'
       state.progress = {
@@ -90,17 +93,46 @@ export function createUpdater({ onBeforeInstall, version } = {}) {
       listeners.add(listener)
       return () => listeners.delete(listener)
     },
-    async check() {
+    async check({ maxAgeMs = 0 } = {}) {
       if (!enabled) return snapshot()
+      if (state.status === 'downloading' || state.status === 'ready') return snapshot()
+      // 合并并发检查：启动检查、/api/self 与定时复查撞在一起时复用同一轮请求
+      if (checkInFlight) return checkInFlight
+      if (maxAgeMs > 0 && lastAttemptAt > 0 && Date.now() - lastAttemptAt < maxAgeMs) {
+        return snapshot()
+      }
       state.status = 'checking'
       state.error = ''
       emit()
+      checkInFlight = (async () => {
+        try {
+          await autoUpdater.checkForUpdates()
+        } catch (error) {
+          state.status = 'error'
+          state.error = friendlyError(error)
+          emit()
+        } finally {
+          lastAttemptAt = Date.now()
+          if (state.status === 'current' || state.status === 'available') state.checkedAt = lastAttemptAt
+          checkInFlight = null
+        }
+        return snapshot()
+      })()
+      return checkInFlight
+    },
+    /** 等待在途的外壳检查落地（带上限，防止国内 GitHub 挂起拖死首屏 /api/self）。 */
+    async waitForCheck(timeoutMs = 8_000) {
+      if (!enabled || !checkInFlight) return snapshot()
+      const ms = Math.max(0, Number(timeoutMs) || 0)
+      if (!ms) return snapshot()
+      let timer = null
       try {
-        await autoUpdater.checkForUpdates()
-      } catch (error) {
-        state.status = 'error'
-        state.error = friendlyError(error)
-        emit()
+        await Promise.race([
+          checkInFlight,
+          new Promise((resolve) => { timer = setTimeout(resolve, ms) }),
+        ])
+      } finally {
+        if (timer !== null) clearTimeout(timer)
       }
       return snapshot()
     },

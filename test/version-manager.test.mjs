@@ -4,6 +4,7 @@ import test from 'node:test'
 import vm from 'node:vm'
 
 const html = readFileSync(new URL('../src/public/index.html', import.meta.url), 'utf8')
+const css = readFileSync(new URL('../src/public/launcher.css', import.meta.url), 'utf8')
 const vmJs = readFileSync(new URL('../src/public/version-manager.js', import.meta.url), 'utf8')
 const installCode = vmJs.slice(vmJs.indexOf('  async function manualInstallVersion('), vmJs.indexOf('  function paintVersionManager('))
 const paintCode = vmJs.slice(vmJs.indexOf('  function paintVersionManager('), vmJs.indexOf('  manageVersionsEl.onclick ='))
@@ -256,4 +257,133 @@ test('检测按所跟通道提示，安装列表仍保留更高的 Alpha', async
   const message = context.describeVersionCheck({ latest: '2.0.0-alpha.1', updateLatest: '1.2.0', current: '1.1.0', update: true })
   assert.match(message, /发现新版本 1\.2\.0/)
   assert.doesNotMatch(message, /alpha/)
+})
+
+test('卸载、优化与安装均提供目标行加载动效与进度条，结束或失败后完整复位', async () => {
+  const elements = new Map()
+  const element = (id) => {
+    if (!elements.has(id)) {
+      const classes = new Set()
+      elements.set(id, {
+        value: '', innerHTML: '', textContent: '', disabled: false, attrs: {}, classes,
+        classList: {
+          toggle(name, force) {
+            if (force === undefined) {
+              if (classes.has(name)) classes.delete(name)
+              else classes.add(name)
+              return classes.has(name)
+            }
+            if (force) classes.add(name)
+            else classes.delete(name)
+            return Boolean(force)
+          },
+          contains(name) { return classes.has(name) },
+        },
+        setAttribute(name, value) { this.attrs[name] = value },
+        querySelectorAll: () => [],
+      })
+    }
+    return elements.get(id)
+  }
+  const progressCalls = []
+  let resolvePost
+  let rejectPost
+  let onPostStart
+  const waitForPost = () => new Promise((resolve) => { onPostStart = resolve })
+  const { context } = installer({
+    state: { installing: null, instances: [] },
+    remote: { versions: ['0.3.0', '0.2.0', '0.1.0'] },
+    installProgress: { phase: 'download', done: 80, total: 100 },
+    versionCheck: { busy: false, message: '', error: '' },
+    versionManageMarkup: '', versionInstallOptions: '', versionInstallSelectEl: element('select'),
+    versionSizes: { '0.1.0': 1024 * 1024, '0.2.0': 2 * 1024 * 1024 }, versionSizesTotal: 3 * 1024 * 1024, versionSizesLoading: false,
+    formatBytes: (bytes) => `${(bytes / 1048576).toFixed(1)} MB`,
+    installedList: () => ['0.1.0', '0.2.0'], latestRemoteVersion: () => '0.3.0', allVersionList: () => ['0.3.0', '0.2.0', '0.1.0'],
+    versionScopeState: null,
+    compareVersion: (a, b) => a.localeCompare(b), versionNames: (values) => values,
+    escapeHtml: (text) => String(text), syncUiSelect() {},
+    progressHint: (prefix) => `${prefix}…`,
+    paintProgress: (wrap, bar, progressState, busy) => { progressCalls.push({ wrap, bar, progressState, busy }) },
+    loadVersionSizes: async () => {},
+    document: { getElementById: element },
+    render() { context.paintVersionManager() },
+    post: () => new Promise((resolve, reject) => {
+      resolvePost = resolve
+      rejectPost = reject
+      if (onPostStart) { const notifyStart = onPostStart; onPostStart = null; notifyStart() }
+    }),
+  })
+  vm.runInContext(paintCode, context)
+
+  // 1) 卸载进行中：进度条应切到不定进度（state = null, busy = true）并带 danger 样式，仅目标行进入卸载动效
+  let started = waitForPost()
+  const uninstalling = context.uninstallVersion('0.1.0')
+  await started
+  assert.equal(context.action, 'uninstall')
+  assert.equal(context.__versionActionTarget, '0.1.0')
+  assert.equal(element('versionManageHint').textContent, '正在卸载 0.1.0…')
+  assert.equal(element('versionManageHint').classes.has('is-busy'), true)
+  assert.equal(element('versionManageHint').classes.has('is-uninstall'), true)
+  assert.equal(element('versionManageProgress').classes.has('is-uninstall'), true)
+  assert.equal(progressCalls.at(-1).progressState, null, '卸载不得沿用上次安装的残留百分比')
+  assert.equal(progressCalls.at(-1).busy, true, '卸载期间必须显示进度条')
+  const uninstallListHtml = element('versionManageList').innerHTML
+  assert.match(uninstallListHtml, /version-manage-row is-uninstalling[\s\S]*?0\.1\.0[\s\S]*?version-manage-status is-danger[^>]*>正在卸载…/)
+  assert.match(uninstallListHtml, /version-remove loading"[^>]*data-remove-version="0\.1\.0"[^>]*aria-busy="true"[^>]*disabled><span class="spin"/)
+  assert.doesNotMatch(uninstallListHtml, /version-remove loading"[^>]*data-remove-version="0\.2\.0"/, '其他版本行不应出现卸载转圈')
+
+  // 卸载完成后完整复位
+  resolvePost()
+  await uninstalling
+  assert.equal(context.action, '')
+  assert.equal(context.__versionActionTarget, '')
+  assert.equal(element('versionManageHint').classes.has('is-busy'), false)
+  assert.equal(element('versionManageHint').classes.has('is-uninstall'), false)
+  assert.equal(element('versionManageProgress').classes.has('is-uninstall'), false)
+  assert.equal(progressCalls.at(-1).busy, false)
+
+  // 2) 卸载失败路径也要清除目标态与加载动效
+  started = waitForPost()
+  const failingUninstall = context.uninstallVersion('0.2.0')
+  await started
+  assert.equal(context.__versionActionTarget, '0.2.0')
+  rejectPost(new Error('文件被占用'))
+  await failingUninstall
+  assert.equal(context.action, '')
+  assert.equal(context.__versionActionTarget, '')
+  assert.equal(element('versionManageProgress').classes.has('is-uninstall'), false)
+  assert.equal(progressCalls.at(-1).busy, false)
+
+  // 3) 优化依赖期间目标行与按钮进入优化加载态
+  started = waitForPost()
+  const optimizing = context.optimizeVersion('0.2.0')
+  await started
+  assert.equal(element('versionManageHint').textContent, '正在优化 0.2.0 的依赖…')
+  assert.equal(element('versionManageHint').classes.has('is-busy'), true)
+  assert.equal(element('versionManageHint').classes.has('is-uninstall'), false)
+  const optimizeListHtml = element('versionManageList').innerHTML
+  assert.match(optimizeListHtml, /version-manage-row is-optimizing[\s\S]*?0\.2\.0/)
+  assert.match(optimizeListHtml, /version-optimize loading"[^>]*data-optimize-version="0\.2\.0"[^>]*aria-busy="true"/)
+  resolvePost()
+  await optimizing
+  assert.equal(context.__versionActionTarget, '')
+
+  // 4) 安装按钮加载态与 CSS 动效/减动效规则齐全
+  started = waitForPost()
+  const installing = context.manualInstallVersion('0.3.0')
+  await started
+  assert.equal(element('versionManageInstall').classes.has('loading'), true)
+  assert.equal(element('versionManageInstall').attrs['aria-busy'], 'true')
+  resolvePost()
+  await installing
+  assert.equal(element('versionManageInstall').classes.has('loading'), false)
+  assert.equal(element('versionManageInstall').attrs['aria-busy'], 'false')
+
+  assert.match(html, /id="versionManageInstall"[^>]*><span class="spin"/)
+  assert.match(css, /#versionManageProgress\.is-uninstall/)
+  assert.match(css, /\.version-manage-row\.is-uninstalling/)
+  assert.match(css, /#versionManageDialog \.version-remove\.loading/)
+  assert.match(css, /@keyframes version-row-sheen/)
+  assert.match(css, /html\.reduce-motion \.version-manage-row\.is-uninstalling::after/)
+  assert.match(css, /prefers-reduced-motion: reduce[\s\S]*?\.version-manage-row\.is-uninstalling::after/)
 })

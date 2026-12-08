@@ -777,12 +777,135 @@ test('状态推送：弹窗开着时 channelPlans 变了，说明跟着变，开
   assert.equal(String(h.slider.value), '0')
 })
 
-test('「新版本」升级入口是操作区里的紧凑图标按钮，安装中直接变成旋转图标动画、不再铺底栏进度条', () => {
+test('「新版本」升级入口采用苹果风格环形下载进度图标，进度推送就地更新且不重建列表 DOM', () => {
   const copy = page.slice(page.indexOf('<span class="launch-preset-copy">'), page.indexOf('<span class="launch-actions">'))
   assert.doesNotMatch(copy, /launch-new-version/, '左侧文案与标题区不放新版本胶囊，避免挤压名称或加高卡片')
   const actions = page.slice(page.indexOf('<span class="launch-actions">'), page.indexOf('data-launch-id="${entry.id}"'))
-  assert.match(actions, /class="launch-edit launch-new-version[\s\S]*?#lucide-\$\{activeUpgrade \? 'refresh-cw' : 'arrow-up-to-line'\}/, '操作区使用统一尺寸的升级图标，安装中切换为旋转图标')
+  assert.match(actions, /class="launch-edit launch-new-version\$\{activeUpgrade \? ' is-installing is-indeterminate' : ' has-update'\}"/, '安装中切换为环形下载进度按钮')
+  assert.match(actions, /launch-progress-svg[\s\S]*launch-progress-track[\s\S]*launch-progress-pie[\s\S]*launch-progress-arc[\s\S]*launch-progress-orbit/, '环形进度图标包含外轨、扇形、外弧与持续旋转高光环四层矢量圆环')
   const css = readFileSync(new URL('../src/public/launcher.css', import.meta.url), 'utf8')
-  assert.match(css, /\.launch-edit\.launch-new-version\.is-installing svg \{ animation: spin/)
+  assert.match(css, /\.launch-progress-arc \{[^}]*stroke-dashoffset:\s*calc\(100 - var\(--upgrade-progress, 0\)\)/, '外弧随 --upgrade-progress 顺时针推进')
+  assert.match(css, /\.launch-progress-pie \{[^}]*stroke-dashoffset:\s*calc\(100 - var\(--upgrade-progress, 0\)\)/, '居中扇形随 --upgrade-progress 同步扫满')
+  assert.match(css, /\.launch-progress-orbit \{[^}]*animation:\s*launch-progress-spin/, '全程保留连续旋转外环动效，避免进度停顿期间视觉像卡死')
+  assert.match(css, /\.launch-edit\.launch-new-version\.is-installing\.is-indeterminate \.launch-progress-orbit \{[^}]*stroke-dasharray:/, '等待阶段无缝衔接开口旋转圆环')
   assert.match(page.replace(/\r\n/g, '\n'), /setProgress\(false\)/, '主页不再展示底部安装进度条')
+
+  // 行为验证：安装期间多次进度推送不触发 innerHTML 重写，进度单调递增且提示就地刷新
+  const entries = [auto('bot', 'alpha')]
+  let innerWrites = 0
+  let rawHtml = ''
+  const buttonClasses = new Set(['launch-edit', 'launch-new-version', 'is-installing', 'is-indeterminate'])
+  const buttonStyles = {}
+  const buttonAttrs = {}
+  const activeButton = {
+    dataset: { versionId: 'bot' },
+    title: '正在安装…',
+    classList: {
+      toggle(name, force) {
+        if (force) buttonClasses.add(name)
+        else buttonClasses.delete(name)
+      },
+      contains: (name) => buttonClasses.has(name),
+    },
+    style: { setProperty(k, v) { buttonStyles[k] = v } },
+    setAttribute(k, v) { buttonAttrs[k] = String(v) },
+    getAttribute: (k) => buttonAttrs[k] ?? null,
+  }
+  const { context } = sandbox(['paintLaunchHome'], (dom) => {
+    const list = dom.element('launchPresets')
+    Object.defineProperty(list, 'innerHTML', {
+      get: () => rawHtml,
+      set(val) { innerWrites += 1; rawHtml = val },
+    })
+    list.querySelectorAll = (selector) => (
+      selector === '.launch-new-version.is-installing' && rawHtml.includes('is-installing') ? [activeButton] : []
+    )
+    return {
+      remote: remoteOf(['0.2.3-alpha.4']),
+      action: 'update',
+      updatingLaunchId: 'bot',
+      installProgress: { phase: 'resolve' },
+      launchDialogClosing: false,
+      launchHomeMarkup: '',
+      DEFAULT_LAUNCH_ID: '0000000000000000',
+      state: { ...stateOf({ installed: ['0.2.3-alpha.3'], published: ['0.2.3-alpha.4'], entries }), installing: '0.2.3-alpha.4' },
+      launchEntries: () => entries,
+      launchEntryTask: () => undefined,
+      versionInstalls: new Map(),
+      launchPresetsEl: list,
+      launchDialogEl: { hidden: true },
+      launchSaveEl: { disabled: false },
+      launchDeleteEl: { disabled: false },
+      launchAddEl: dom.element('launchAdd'),
+      launchIconMarkup: () => '<svg></svg>',
+      render() {},
+      notify() {},
+      openInstance: async () => {},
+      positionLaunchLink() {},
+      showAsk() {},
+    }
+  })
+
+  // 1. 初始连接/解析（done=0）：写入 1 次 DOM，保持等待旋转态
+  context.paintLaunchHome()
+  assert.equal(innerWrites, 1, '进入安装态时渲染一次按钮 DOM')
+  assert.equal(buttonClasses.has('is-indeterminate'), true, '解析数为 0 时保持等待旋转态')
+  assert.equal(buttonStyles['--upgrade-progress'], '0')
+
+  // 2. 连续多次进度推送：DOM 零重建，进度单调递增
+  const observedPcts = []
+  for (const step of [
+    { phase: 'resolve', done: 20 },
+    { phase: 'resolve', done: 90 },
+    { phase: 'download', done: 10, total: 100 },
+    { phase: 'download', done: 60, total: 100 },
+    { phase: 'download', done: 100, total: 100 },
+  ]) {
+    context.installProgress = step
+    context.paintLaunchHome()
+    observedPcts.push(Number(buttonStyles['--upgrade-progress']))
+  }
+  assert.equal(innerWrites, 1, '整个解析/下载/收尾期间绝不能重写 innerHTML（否则动效抽动）')
+  assert.equal(buttonClasses.has('is-indeterminate'), false, '拿到进度后切入确定进度扇形环')
+  assert.equal(buttonClasses.has('is-finalizing'), true, 'done >= total 时进入收尾呼吸态')
+  for (let i = 1; i < observedPcts.length; i += 1) {
+    assert.ok(observedPcts[i] >= observedPcts[i - 1], `进度必须单调不倒退: ${observedPcts.join(' -> ')}`)
+  }
+  assert.ok(observedPcts[0] >= 3 && observedPcts[1] <= 25, '解析阶段温和推进到 25% 以内')
+  assert.ok(observedPcts[3] > 50 && observedPcts[3] < 96, '下载阶段按比例平滑推进')
+  assert.equal(observedPcts.at(-1), 98, '收尾阶段停在 98% 留出收尾反馈')
+
+  // 3. 模拟 npm 解包期间 done/total 长时间不变：超过静默阈值后在 95% 以内温和蠕动，绝不提前进入 finalizing
+  context.computeLaunchUpgradeProgress(null, '')
+  const t0 = 1_700_000_000_000
+  const stalledStep = { phase: 'download', done: 82, total: 100 }
+  const initial = context.computeLaunchUpgradeProgress(stalledStep, 'bot', t0)
+  const shortlyAfter = context.computeLaunchUpgradeProgress(stalledStep, 'bot', t0 + 1000)
+  const afterStall = context.computeLaunchUpgradeProgress(stalledStep, 'bot', t0 + 15000)
+  const afterLongStall = context.computeLaunchUpgradeProgress(stalledStep, 'bot', t0 + 120000)
+  assert.equal(shortlyAfter.pct, initial.pct, '1.8 秒以内严格展示真实进度，不做额外插值')
+  assert.ok(afterStall.pct > initial.pct && afterStall.pct <= 95, `长停顿期间应温和推进且不越过 95%：${initial.pct} -> ${afterStall.pct}`)
+  assert.equal(afterStall.finalizing, false)
+  assert.ok(afterLongStall.pct <= 95, '再久的静默也不得提前封顶到 98% 收尾态')
+  const finished = context.computeLaunchUpgradeProgress({ phase: 'download', done: 100, total: 100 }, 'bot', t0 + 121000)
+  assert.equal(finished.pct, 98)
+  assert.equal(finished.finalizing, true)
+  assert.equal(activeButton.title, '正在收尾…', '按钮 title 随进度就地更新')
+
+  // 3. 安装完成后再开始新一轮升级，进度归零并回到等待旋转态（不沿用上次的 98%）
+  context.updatingLaunchId = ''
+  context.action = ''
+  context.installProgress = null
+  context.state = stateOf({ installed: ['0.2.3-alpha.3', '0.2.3-alpha.4'], published: ['0.2.3-alpha.4'], entries })
+  context.paintLaunchHome()
+
+  context.updatingLaunchId = 'bot'
+  context.action = 'update'
+  context.installProgress = { phase: 'resolve' }
+  context.remote = remoteOf(['0.2.3-alpha.5'])
+  context.state = { ...stateOf({ installed: ['0.2.3-alpha.4'], published: ['0.2.3-alpha.5'], entries }), installing: '0.2.3-alpha.5' }
+  context.paintLaunchHome()
+  assert.equal(buttonClasses.has('is-indeterminate'), true, '新一轮升级应回到等待旋转态')
+  assert.equal(buttonClasses.has('is-finalizing'), false, '新一轮升级不应残留收尾态')
+  assert.equal(buttonStyles['--upgrade-progress'], '0', '新一轮升级进度应从 0 起算')
 })

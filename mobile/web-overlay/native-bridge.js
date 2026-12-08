@@ -268,6 +268,7 @@
 
     async openDshInstance({
       origin,
+      targetPath = '',
       instanceKey,
       token,
       hostId = '',
@@ -290,6 +291,9 @@
         hostName: String(hostName || ''),
         instanceTitle: String(instanceTitle || ''),
       }
+      if (typeof targetPath === 'string' && targetPath.startsWith('/_dshx/')) {
+        payload.targetPath = targetPath
+      }
       if (typeof darkTheme === 'boolean') {
         payload.darkTheme = darkTheme
       }
@@ -304,6 +308,15 @@
         }
       }
       return nativePlugin.openDshInstance(payload)
+    },
+
+    /** 在原生全屏 WebView 中直接打开宿主机统一的 `/_dshx/app/` 页面，与桌面/手机网页共用同一套 UI。 */
+    async openUnifiedConsole(options = {}) {
+      return this.openDshInstance({
+        ...options,
+        instanceKey: '__console__',
+        targetPath: '/_dshx/app/',
+      })
     },
 
     async consumeLaunchTarget() {

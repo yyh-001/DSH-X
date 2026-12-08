@@ -328,6 +328,9 @@ html[data-theme="dark"] {
   --switch-on: var(--accent);
   /* 内部标签页那层标签条：比页面底色深一档，选中的标签才能从页面里自然立起来 */
   --chrome-strip: #0b0b0e;
+  /* 暗色主题下 --accent-soft 是半透明 rgba，直接给带外扩圆角的标签悬停会和伪元素叠出竖线；
+     这里按同等比例把强调色预混到不透明的 --chrome-strip 上，视觉一致且彻底无接缝。 */
+  --tab-hover: color-mix(in srgb, var(--accent) 15%, var(--chrome-strip));
   /* 设置页左侧导航：与右侧内容靠色块自然分隔，不画割裂的竖线 */
   --settings-nav-bg: #111114;
   --surface-glass: rgba(24, 25, 31, var(--panel-opacity, 1));
@@ -405,6 +408,7 @@ html[data-theme="dark"][data-theme-preset="graphite"] {
   --accent-ring: rgba(233, 234, 238, 0.28);
   --accent-fg: #121316;
   --chrome-strip: #0a0b0d;
+  --tab-hover: color-mix(in srgb, var(--accent) 11%, var(--chrome-strip));
   --settings-nav-bg: #141519;
   --switch-off: #444652;
   --switch-on: #c7c9d1;

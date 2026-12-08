@@ -184,6 +184,7 @@
     if (!version || action || state.installing || installedList().includes(version)) return
     // 手动安装只增添运行时，不停实例、不启动页面，也不改启动项版本或编辑器草稿。
     action = 'install'
+    globalThis.__versionActionTarget = version
     // 安装开始后「发现新版本」那行就过期了：进度优先，别两者叠着显示
     resetVersionCheck()
     render()
@@ -198,12 +199,13 @@
         void loadVersionSizes()
       }
     } catch (error) { notify(error.message) }
-    finally { action = ''; render() }
+    finally { action = ''; globalThis.__versionActionTarget = ''; render() }
   }
 
   async function optimizeVersion(version) {
     if (!version || action || state.installing || runningInfo(version)) return
     action = 'optimize'
+    globalThis.__versionActionTarget = version
     resetVersionCheck()
     render()
     try {
@@ -218,7 +220,7 @@
       }
       notify(t('依赖优化完成'), t('优化依赖'))
     } catch (error) { notify(error.message) }
-    finally { action = ''; render() }
+    finally { action = ''; globalThis.__versionActionTarget = ''; render() }
   }
 
   /** 目录大小的显示单位：B / KB / MB / GB。 */
@@ -269,30 +271,51 @@
     // 检测期间也锁住安装：列表可能正在换，同时点会装到旧列表里的版本
     const scopeLoading = versionTargetIsWsl() && !versionScopeState
     const busy = Boolean(action) || Boolean(state.installing) || versionCheck.busy || scopeLoading
+    const activeVersion = typeof globalThis.__versionActionTarget === 'string' ? globalThis.__versionActionTarget : ''
+    const uninstalling = action === 'uninstall'
+    const optimizing = action === 'optimize' || installProgress?.phase === 'optimize'
+    const installing = Boolean(state.installing) || action === 'install' || action === 'update' || optimizing
+    const progressBusy = installing || uninstalling
     versionInstallSelectEl.disabled = busy || !available.length
-    document.getElementById('versionManageInstall').disabled = busy || !versionInstallSelectEl.value
+    const installButton = document.getElementById('versionManageInstall')
+    installButton.disabled = busy || !versionInstallSelectEl.value
+    installButton.classList?.toggle('loading', action === 'install')
+    installButton.setAttribute?.('aria-busy', action === 'install' ? 'true' : 'false')
     checkButton.disabled = busy
     checkButton.classList.toggle('loading', versionCheck.busy)
     checkButton.setAttribute('aria-busy', versionCheck.busy ? 'true' : 'false')
     syncUiSelect(versionInstallSelectEl)
-    const installing = Boolean(state.installing) || action === 'install' || action === 'update' || action === 'optimize'
     // 检测结果排在最后：安装 / 卸载 / 优化进行中时，进度比「刚检测到什么」更重要
     const checkNote = versionCheck.error || versionCheck.message
-    document.getElementById('versionManageHint').textContent = scopeLoading ? t('正在读取远端版本…')
+    const hintEl = document.getElementById('versionManageHint')
+    hintEl.textContent = scopeLoading ? t('正在读取远端版本…')
       : versionCheck.busy ? t('正在检测版本…')
-      : action === 'optimize' || installProgress?.phase === 'optimize' ? t('正在优化依赖…') : installing ? progressHint(t('正在安装'))
-      : action === 'uninstall' ? t('正在卸载…')
+      : optimizing ? (activeVersion ? t('正在优化 {version} 的依赖…', { version: activeVersion }) : t('正在优化依赖…'))
+      : installing ? progressHint(t('正在安装'))
+      : uninstalling ? (activeVersion ? t('正在卸载 {version}…', { version: activeVersion }) : t('正在卸载…'))
       : checkNote || (!available.length && !versionNames(remote.versions).length ? t('读不到远程版本。') : '')
-    paintProgress(document.getElementById('versionManageProgress'), document.getElementById('versionManageProgressBar'), installProgress, installing)
+    hintEl.classList?.toggle('is-busy', scopeLoading || versionCheck.busy || progressBusy)
+    hintEl.classList?.toggle('is-uninstall', uninstalling)
+    const progressEl = document.getElementById('versionManageProgress')
+    progressEl?.classList?.toggle('is-uninstall', uninstalling)
+    // 卸载没有下载百分比，传 null 强制进入平滑不定进度滑动条，避免沿用上次安装的残留百分比
+    paintProgress(progressEl, document.getElementById('versionManageProgressBar'), uninstalling ? null : installProgress, progressBusy)
     const list = document.getElementById('versionManageList')
     const markup = installed.map((version) => {
       const live = (state.instances || []).find((item) => item.version === version && ['running', 'starting', 'stopping'].includes(item.status)) || runningInfo(version)
       const status = live ? live.status === 'starting' ? t('启动中') : live.status === 'stopping' ? t('停止中')
         : t('正在运行 · {profile}', { profile: live.profile || t('运行中') }) : t('未运行')
+      const isRemoving = uninstalling && activeVersion === version
+      const isOptimizing = optimizing && activeVersion === version
       const label = t('卸载版本')
       const optimize = t('优化依赖')
       const size = versionSizes?.[version] ? formatBytes(versionSizes[version]) : ''
-      return `<div class="version-manage-row" role="listitem"><div class="version-manage-info"><strong>${escapeHtml(version)}</strong>${size ? `<span class="version-manage-size">${escapeHtml(size)}</span>` : ''}${live ? `<span title="${escapeHtml(status)}">${escapeHtml(status)}</span>` : ''}</div><button class="ghost version-optimize" type="button" data-optimize-version="${escapeHtml(version)}" title="${escapeHtml(t('整理重复依赖，减少内存和磁盘占用'))}" ${busy || live ? 'disabled' : ''}>${escapeHtml(optimize)}</button><button class="ghost icon-btn version-remove" type="button" data-remove-version="${escapeHtml(version)}" title="${escapeHtml(label)}" aria-label="${escapeHtml(label)}" ${busy || live ? 'disabled' : ''}><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-trash-2"/></svg></button></div>`
+      const rowStatus = isRemoving ? t('正在卸载…') : isOptimizing ? t('正在优化依赖…') : (live ? status : '')
+      const rowStatusClass = isRemoving ? 'version-manage-status is-danger' : isOptimizing ? 'version-manage-status is-accent' : ''
+      const rowClass = `version-manage-row${isRemoving ? ' is-uninstalling' : ''}${isOptimizing ? ' is-optimizing' : ''}`
+      const optimizeClass = `ghost version-optimize${isOptimizing ? ' loading' : ''}`
+      const removeClass = `ghost icon-btn version-remove${isRemoving ? ' loading' : ''}`
+      return `<div class="${rowClass}" role="listitem"><div class="version-manage-info"><strong>${escapeHtml(version)}</strong>${size ? `<span class="version-manage-size">${escapeHtml(size)}</span>` : ''}${rowStatus ? `<span${rowStatusClass ? ` class="${rowStatusClass}"` : ''} title="${escapeHtml(rowStatus)}">${escapeHtml(rowStatus)}</span>` : ''}</div><button class="${optimizeClass}" type="button" data-optimize-version="${escapeHtml(version)}" title="${escapeHtml(t('整理重复依赖，减少内存和磁盘占用'))}" aria-busy="${isOptimizing ? 'true' : 'false'}" ${busy || live ? 'disabled' : ''}><span class="spin" aria-hidden="true"></span><span>${escapeHtml(optimize)}</span></button><button class="${removeClass}" type="button" data-remove-version="${escapeHtml(version)}" title="${escapeHtml(label)}" aria-label="${escapeHtml(label)}" aria-busy="${isRemoving ? 'true' : 'false'}" ${busy || live ? 'disabled' : ''}><span class="spin" aria-hidden="true"></span><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-trash-2"/></svg></button></div>`
     }).join('') || `<p class="hint version-manage-empty">${escapeHtml(t('尚未安装任何版本'))}</p>`
     // 状态推送和安装进度频繁变化，保留相同的行以免键盘焦点被重建打断。
     if (versionManageMarkup !== markup) {
@@ -321,7 +344,8 @@
     if (event.key !== 'Tab') return
     const controls = [...versionManageDialogEl.querySelectorAll('button')].filter((el) => !el.disabled && el.getClientRects().length)
     const first = controls[0], last = controls.at(-1)
-    if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus() }
+    if (document.activeElement === launchFormEl || !launchFormEl.contains(document.activeElement)) { event.preventDefault(); (event.shiftKey ? last : first)?.focus() }
+    else if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus() }
     else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus() }
   }
 
@@ -467,6 +491,7 @@
         : t('卸载 {version}？插件和数据会保留。', { version }))
     if (!ok) return
     action = 'uninstall'
+    globalThis.__versionActionTarget = version
     resetVersionCheck()
     render()
     try {
@@ -481,7 +506,7 @@
       }
     }
     catch (error) { notify(error.message) }
-    finally { action = ''; render() }
+    finally { action = ''; globalThis.__versionActionTarget = ''; render() }
   }
 
   function openLaunchEditor(entry) {
@@ -532,7 +557,7 @@
     launchUpdateChannelEl.value = String(UPDATE_CHANNELS.indexOf(launchChannel(entry)))
     paintLaunchChannel()
     launchDeleteEl.hidden = !entry || entry.id === DEFAULT_LAUNCH_ID
-    document.getElementById('launchDialogTitle').textContent = t(entry ? '编辑实例' : '添加实例')
+    document.getElementById('launchDialogTitle').textContent = t(entry ? '编辑启动项' : '添加启动项')
     showDialog(launchDialogEl)
     paintLaunchProfiles()
     if (!launchBackendIsWsl() && entry?.dshHome) void refreshLaunchHomeProfiles()
@@ -542,7 +567,8 @@
     // 环境下拉在 environments-page.js 里填（它挂上这个钩子；钩子不在时就是没有环境页）
     globalThis.onLaunchEditorOpen?.(entry || null)
     if (typeof paintLaunchEnvironmentPick === 'function') paintLaunchEnvironmentPick()
-    launchNameEl.focus()
+    // 打开添加/编辑启动项弹窗都不自动聚焦名称输入框；聚焦弹窗容器保留 Esc / Tab 键盘导航
+    launchFormEl.focus?.()
   }
 
   /**
@@ -601,7 +627,8 @@
     if (event.key !== 'Tab') return
     const controls = [...launchFormEl.querySelectorAll('button, input, select, textarea, summary')].filter((el) => !el.disabled && el.getClientRects().length)
     const first = controls[0], last = controls.at(-1)
-    if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus() }
+    if (document.activeElement === launchFormEl || !launchFormEl.contains(document.activeElement)) { event.preventDefault(); (event.shiftKey ? last : first)?.focus() }
+    else if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus() }
     else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus() }
   }
   launchFormEl.onsubmit = async (event) => {

@@ -116,8 +116,14 @@ def corner_mask(size, ratio=CORNER_RADIUS):
 
 
 def fit(size, base):
-    img = base.resize((size, size), Image.Resampling.LANCZOS)
+    img = base.resize((size, size), Image.Resampling.LANCZOS).convert("RGBA")
     img.putalpha(corner_mask(size))
+    # 清零完全透明圆角区域的残留 RGB，避免部分浏览器或 Windows .ico 缩放器透出白边/直角底色
+    px = img.load()
+    for y in range(size):
+        for x in range(size):
+            if px[x, y][3] == 0:
+                px[x, y] = (0, 0, 0, 0)
     return img
 
 
@@ -182,8 +188,13 @@ def main():
     fit(256, base).save(os.path.join(ASSETS, "dsh-preview.png"))
     # 托盘用的 PNG（带圆角/透明边）：Windows 用 tray.ico，mac/Linux 用这张
     fit(64, base).save(os.path.join(ASSETS, "tray.png"))
-    # 管理页背景虚影用的大图（浏览器缩放要够清晰，favicon 的 64px 不够）
+    # 管理页背景虚影与 Android/iOS maskable 用的满幅方图（浏览器缩放要够清晰，favicon 的 64px 不够）
     base.save(os.path.join(ROOT, "src", "public", "icon.png"))
+    # 远程访问 PWA 图标（purpose: any）：带与桌面端一致的圆角透明边，放 Windows/macOS 桌面时是圆角而非直角正方形
+    mobile_dir = os.path.join(ROOT, "src", "public", "mobile")
+    if os.path.isdir(mobile_dir):
+        fit(MASTER_SIZE, base).save(os.path.join(mobile_dir, "icon.png"))
+        fit(192, base).save(os.path.join(mobile_dir, "icon-192.png"))
     write_ico(os.path.join(ASSETS, "dsh.ico"), ICO_SIZES, base, png_size=256)
     write_ico(os.path.join(ASSETS, "icon.ico"), ICO_SIZES, base, png_size=256)
     write_ico(os.path.join(ASSETS, "tray.ico"), TRAY_SIZES, base)

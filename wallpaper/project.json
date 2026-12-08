@@ -1,6 +1,6 @@
 {
-  "title": "DSH-X · 桌面终端 v2（6 主题 × 5 看板娘 × 4 字体）",
-  "description": "DSH-X 电影级桌面动态壁纸：6 套明暗色彩主题平滑液态水纹、5 款 Krea 2 活体互动看板娘、4 套排版字体、主题专属氛围光尘、天文秒轨星环、峰值保持音频频谱与桌面快速定制面板。",
+  "title": "DSH-X · 桌面终端 v2（6 主题 × 6 看板娘 × 4 字体）",
+  "description": "DSH-X 电影级桌面动态壁纸：6 套明暗色彩主题平滑液态水纹、6 款活体互动看板娘（含原版双耳分层大肥鱼与 5 款 Krea 2 立绘）、4 套排版字体、主题专属氛围光尘、天文秒轨星环、峰值保持音频频谱与桌面快速定制面板。",
   "type": "web",
   "file": "index.html",
   "preview": "preview.jpg",
@@ -8,8 +8,19 @@
   "general": {
     "supportsaudioprocessing": true,
     "properties": {
-      "theme": {
+      "layoutmode": {
         "order": 0,
+        "type": "combo",
+        "text": "画面模式",
+        "value": "standard",
+        "options": [
+          { "label": "标准终端（完整字标与遥测信息）", "value": "standard" },
+          { "label": "精简模式（仅时钟、频谱与看板娘）", "value": "minimal" },
+          { "label": "纯粹模式（零文字，仅水面光尘与看板娘）", "value": "pure" }
+        ]
+      },
+      "theme": {
+        "order": 1,
         "type": "combo",
         "text": "昼夜模式",
         "value": "schedule",
@@ -21,7 +32,7 @@
         ]
       },
       "colorpreset": {
-        "order": 1,
+        "order": 2,
         "type": "combo",
         "text": "色彩主题",
         "value": "ocean",
@@ -35,12 +46,13 @@
         ]
       },
       "mascotstyle": {
-        "order": 2,
+        "order": 3,
         "type": "combo",
         "text": "看板娘角色",
         "value": "classic",
         "options": [
-          { "label": "经典大肥鱼 (Classic)", "value": "classic" },
+          { "label": "经典大肥鱼 · 原版分层 (Classic)", "value": "classic" },
+          { "label": "萌耳大肥鱼 (Plush Big Fish)", "value": "big-fish" },
           { "label": "深海星鲸 (Whale)", "value": "whale" },
           { "label": "樱花白猫 (Sakura Cat)", "value": "sakura-cat" },
           { "label": "翠林茶狐 (Kitsune)", "value": "kitsune" },
@@ -48,7 +60,7 @@
         ]
       },
       "fontpreset": {
-        "order": 3,
+        "order": 4,
         "type": "combo",
         "text": "排版字体",
         "value": "system",
@@ -59,16 +71,16 @@
           { "label": "极客等宽 (Mono)", "value": "mono" }
         ]
       },
-      "motion": { "order": 4, "type": "bool", "text": "启用动画与鼠标互动", "value": true },
-      "showambient": { "order": 5, "type": "bool", "text": "启用主题氛围光尘与视差", "value": true },
-      "charactersize": { "order": 6, "type": "slider", "text": "看板娘大小（%）", "value": 100, "min": 50, "max": 120, "step": 1, "precision": 0 },
-      "showlogo": { "order": 7, "type": "bool", "text": "显示 DSH-X 标识", "value": true },
-      "showclock": { "order": 8, "type": "bool", "text": "显示本机时间", "value": true },
-      "showseconds": { "order": 9, "type": "bool", "text": "显示秒数与秒轨进度", "value": true },
-      "showspectrum": { "order": 10, "type": "bool", "text": "显示音乐频谱", "value": true },
-      "audiosensitivity": { "order": 11, "type": "slider", "text": "频谱灵敏度（%）", "value": 100, "min": 50, "max": 200, "step": 1, "precision": 0 },
-      "showintro": { "order": 12, "type": "bool", "text": "启用 DSH-X 电影级开场", "value": true },
-      "showdock": { "order": 13, "type": "bool", "text": "显示右下角快速定制入口", "value": true }
+      "motion": { "order": 5, "type": "bool", "text": "启用动画与鼠标互动", "value": true },
+      "showambient": { "order": 6, "type": "bool", "text": "启用主题氛围光尘与视差", "value": true },
+      "charactersize": { "order": 7, "type": "slider", "text": "看板娘大小（%）", "value": 100, "min": 50, "max": 120, "step": 1, "precision": 0 },
+      "showlogo": { "order": 8, "type": "bool", "text": "显示 DSH-X 标识（标准模式）", "value": true },
+      "showclock": { "order": 9, "type": "bool", "text": "显示本机时间", "value": true },
+      "showseconds": { "order": 10, "type": "bool", "text": "显示秒数与秒轨进度", "value": true },
+      "showspectrum": { "order": 11, "type": "bool", "text": "显示音乐频谱", "value": true },
+      "audiosensitivity": { "order": 12, "type": "slider", "text": "频谱灵敏度（%）", "value": 100, "min": 50, "max": 200, "step": 1, "precision": 0 },
+      "showintro": { "order": 13, "type": "bool", "text": "启用 DSH-X 电影级开场", "value": true },
+      "showdock": { "order": 14, "type": "bool", "text": "显示右下角快速定制入口", "value": true }
     }
   }
 }

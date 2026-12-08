@@ -2,7 +2,7 @@
 <html lang="zh-CN" data-lang="__APP_LANG__" data-theme="__APP_THEME__" data-theme-preset="__APP_THEME_PRESET__" data-font-preset="__APP_FONT_PRESET__" data-font-scale="__APP_FONT_SCALE__" data-mascot-style="__APP_MASCOT_STYLE__" data-panel-transparency="__APP_PANEL_TRANSPARENCY__" data-reduce-motion="__APP_REDUCE_MOTION__" data-hide-background="__APP_HIDE_BACKGROUND__" data-hide-big-fish="__APP_HIDE_BIG_FISH__">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <title>DSH-X</title>
   <link rel="icon" href="/favicon.ico?v=dsh" sizes="any" />
   <link rel="icon" type="image/png" href="/favicon.png?v=dsh" />
@@ -27,12 +27,14 @@
         root.dataset.theme = theme
         root.dataset.colorScheme = theme === 'system' ? (systemDark.matches ? 'dark' : 'light') : theme
         writeCache('dsh-x-theme', theme)
+        window.syncWaterBackdrop?.()
         return theme
       }
       window.setLauncherThemePreset = (value) => {
         const preset = pickValid(value, 'dsh-x-theme-preset', THEME_PRESETS, 'ocean')
         if (root.dataset.themePreset !== preset) root.dataset.themePreset = preset
         writeCache('dsh-x-theme-preset', preset)
+        window.syncWaterBackdrop?.()
         return preset
       }
       window.setLauncherFontPreset = (value) => {
@@ -82,8 +84,8 @@
       })
     })()
   </script>
-  <link rel="stylesheet" href="/launcher.css?v=20261205" />
-  <link rel="stylesheet" href="/mascot.css?v=20261119" />
+  <link rel="stylesheet" href="/launcher.css?v=20261209b" />
+  <link rel="stylesheet" href="/mascot.css?v=20261209" />
   <link rel="stylesheet" href="/theme.css?v=20261205" />
   <link rel="stylesheet" href="/motion.css?v=20261205" />
   <link rel="stylesheet" href="/launcher-boot.css?v=20261205" />
@@ -115,6 +117,13 @@
         <span class="app-ver" id="appVer">__APP_VERSION__</span>
       </button>
       <button type="button" class="self-update" id="selfUpdate" hidden title="更新" aria-label="更新" data-i18n-title="更新" data-i18n-aria-label="更新"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-download"/></svg></button>
+      <!-- 远程访问专属主机与链路状态胶囊：仅经 /_dshx/app/ 远程打开时显示，本机桌面端隐藏 -->
+      <button type="button" class="remote-host-chip" id="remoteHostChip" hidden title="切换远程主机或链路" aria-label="切换远程主机或链路" data-i18n-title="切换远程主机或链路" data-i18n-aria-label="切换远程主机或链路">
+        <span class="remote-host-dot" id="remoteHostChipDot" aria-hidden="true"></span>
+        <span class="remote-host-name" id="remoteHostChipName"></span>
+        <span class="remote-host-meta" id="remoteHostChipMeta"></span>
+        <svg class="remote-host-caret" width="13" height="13" viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-chevron-down"/></svg>
+      </button>
     </div>
     <div class="internal-tabs-area" id="internalTabsArea" hidden>
       <div class="internal-tab-list" id="internalTabList" role="tablist" aria-label="DSH-X"></div>
@@ -123,6 +132,19 @@
       </button>
     </div>
     <div class="header-right">
+      <!-- 原生 App 壳专属：检测到移动 App 容器时开放主机切换与扫码入口，浏览器与 Electron 不显示 -->
+      <button type="button" class="gear-btn app-shell-hosts-btn" id="appShellHostsBtn" hidden title="切换主机" aria-label="切换主机" data-i18n-title="切换主机" data-i18n-aria-label="切换主机">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-server"/></svg>
+        <span data-i18n="主机">主机</span>
+      </button>
+      <!-- 远程访问一键安装 PWA 入口：仅在未安装为独立应用的远程浏览器中显示 -->
+      <button type="button" class="gear-btn" id="remoteInstallBtn" hidden title="安装应用" aria-label="安装应用" data-i18n-title="安装应用" data-i18n-aria-label="安装应用">
+        <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-download"/></svg>
+      </button>
+      <!-- 远程访问退出配对入口：仅在经由 /_dshx/app/ 远程网关打开时显示 -->
+      <button type="button" class="gear-btn" id="remoteLogoutBtn" hidden title="退出远程配对" aria-label="退出远程配对" data-i18n-title="退出远程配对" data-i18n-aria-label="退出远程配对">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+      </button>
       <!-- 设置入口：主页右上角的齿轮（原来那排 tab 已经并进设置页的左侧导航） -->
       <button type="button" class="gear-btn" id="settingsEntry" aria-label="设置" aria-pressed="false" title="设置">
         <svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-settings"/></svg>
@@ -204,7 +226,7 @@
              <!-- 控制面板就是主界面本身，不加标题：进来看到的就是这张卡片 -->
              <div class="card home">
         <div class="launch-presets" id="launchPresets"></div>
-        <button class="launch-add" id="launchAdd" type="button" title="添加实例" aria-label="添加实例" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-plus"/></svg><span class="sr-only" data-i18n="添加实例">添加实例</span></button>
+        <button class="launch-add" id="launchAdd" type="button" title="添加启动项" aria-label="添加启动项" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-plus"/></svg><span class="sr-only" data-i18n="添加启动项">添加启动项</span></button>
         <p class="hint" id="hint"></p>
         <div class="progress" id="progress" hidden>
           <div class="progress-bar" id="progress-bar"></div>
@@ -474,14 +496,14 @@
             <div class="pane-top remote-page-top">
               <div>
                 <h1 class="pane-title" data-i18n="远程">远程</h1>
-                <p class="pane-sub" data-i18n="管理远程设备连接，或从手机与公网访问本机。">管理远程设备连接，或从手机与公网访问本机。</p>
+                <p class="pane-sub" data-i18n="管理远程设备连接，或从其他电脑、手机与公网访问本机。">管理远程设备连接，或从其他电脑、手机与公网访问本机。</p>
               </div>
               <button class="primary remote-device-add" id="remoteDeviceAdd" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-plus"/></svg><span data-i18n="新建连接">新建连接</span></button>
             </div>
             <div class="remote-toolbar">
               <div class="launch-isolation-tabs remote-tabs" id="remoteTabs" role="tablist" aria-label="远程视图" data-i18n-aria-label="远程视图" data-active="devices">
                 <button type="button" class="launch-isolation-tab" role="tab" data-remote-tab="devices" aria-selected="true" aria-controls="remoteDevicesPanel" data-i18n="远程设备">远程设备</button>
-                <button type="button" class="launch-isolation-tab" role="tab" data-remote-tab="mobile" aria-selected="false" aria-controls="remoteMobilePanel" data-i18n="手机访问">手机访问</button>
+                <button type="button" class="launch-isolation-tab" role="tab" data-remote-tab="mobile" aria-selected="false" aria-controls="remoteMobilePanel" data-i18n="远程访问">远程访问</button>
               </div>
             </div>
             <div class="remote-tab-panel" id="remoteDevicesPanel" role="tabpanel">
@@ -491,15 +513,15 @@
               </section>
             </div>
             <div class="remote-tab-panel ra-panel" id="remoteMobilePanel" role="tabpanel" hidden>
-              <!-- 卡片 1：手机访问一键开关、开启后自动呈现的扫码配对与外网隧道开关 -->
+              <!-- 卡片 1：远程访问一键开关、开启后自动呈现的扫码/链接配对与外网隧道开关 -->
               <div class="set-group ra-card">
                 <label class="toggle set-row ra-master-row">
                   <span class="set-text">
                     <span class="ra-title-line">
-                      <span class="set-name" data-i18n="手机访问">手机访问</span>
+                      <span class="set-name" data-i18n="远程访问">远程访问</span>
                       <span class="ra-pill is-stopped" id="raGatewayPill"><span class="ra-dot" aria-hidden="true"></span><span id="raGatewayPillText" data-i18n="未启动">未启动</span></span>
                     </span>
-                    <span class="set-desc" data-i18n="开启后自动生成二维码，用手机扫码即可访问本机 DSH-X。">开启后自动生成二维码，用手机扫码即可访问本机 DSH-X。</span>
+                    <span class="set-desc" data-i18n="开启后生成二维码与配对链接，可在其他电脑浏览器或手机上访问本机 DSH-X。">开启后生成二维码与配对链接，可在其他电脑浏览器或手机上访问本机 DSH-X。</span>
                   </span>
                   <input id="raEnabled" type="checkbox" />
                 </label>
@@ -520,7 +542,7 @@
                       <button class="ghost ra-btn-sm" id="raGeneratePair" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-refresh-cw"/></svg><span data-i18n="刷新二维码">刷新二维码</span></button>
                     </div>
                     <div class="ra-qr-layout">
-                      <div class="ra-qr-frame" id="raQrFrame" aria-label="手机配对二维码" data-i18n-aria-label="手机配对二维码"></div>
+                      <div class="ra-qr-frame" id="raQrFrame" aria-label="远程配对二维码" data-i18n-aria-label="远程配对二维码"></div>
                       <div class="ra-qr-meta">
                         <div class="ra-copy-field">
                           <span class="ra-copy-label" data-i18n="配对码">配对码</span>
@@ -537,7 +559,7 @@
                             <button class="ghost icon-btn ra-icon-sm" id="raOpenPairUrl" type="button" title="在浏览器打开" aria-label="在浏览器打开" data-i18n-title="在浏览器打开" data-i18n-aria-label="在浏览器打开"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-external-link"/></svg></button>
                           </div>
                         </div>
-                        <p class="hint ra-qr-tip" data-i18n="打开手机相机或浏览器扫码即用，每个配对码仅限单次使用。">打开手机相机或浏览器扫码即用，每个配对码仅限单次使用。</p>
+                        <p class="hint ra-qr-tip" data-i18n="手机扫码或其他电脑浏览器打开配对链接即可接入，每个配对码仅限单次使用。">手机扫码或其他电脑浏览器打开配对链接即可接入，每个配对码仅限单次使用。</p>
                       </div>
                     </div>
                   </div>
@@ -549,7 +571,7 @@
                         <span class="ra-pill is-stopped" id="raTunnelPill"><span class="ra-dot" aria-hidden="true"></span><span id="raTunnelPillText" data-i18n="未开启">未开启</span></span>
                         <span class="ra-colo-list" id="raTunnelLocations" hidden></span>
                       </span>
-                      <span class="set-desc" id="raTunnelDesc" data-i18n="不在同一 Wi-Fi 时开启，自动通过 Cloudflare 隧道从公网访问。">不在同一 Wi-Fi 时开启，自动通过 Cloudflare 隧道从公网访问。</span>
+                      <span class="set-desc" id="raTunnelDesc" data-i18n="不在同一局域网时开启，自动通过 Cloudflare 隧道从公网访问。">不在同一局域网时开启，自动通过 Cloudflare 隧道从公网访问。</span>
                     </span>
                     <input id="raTunnelToggle" type="checkbox" />
                   </label>
@@ -563,7 +585,7 @@
                       <div class="ra-copy-box">
                         <code class="ra-url-value" id="raTunnelPublicUrlDisplay"></code>
                         <button class="ghost icon-btn ra-icon-sm" id="raCopyTunnelUrl" type="button" title="复制公网地址" aria-label="复制公网地址" data-i18n-title="复制公网地址" data-i18n-aria-label="复制公网地址"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-copy"/></svg></button>
-                        <button class="ghost icon-btn ra-icon-sm" id="raOpenTunnelUrl" type="button" title="打开手机版预览" aria-label="打开手机版预览" data-i18n-title="打开手机版预览" data-i18n-aria-label="打开手机版预览"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-external-link"/></svg></button>
+                        <button class="ghost icon-btn ra-icon-sm" id="raOpenTunnelUrl" type="button" title="打开远程访问页面" aria-label="打开远程访问页面" data-i18n-title="打开远程访问页面" data-i18n-aria-label="打开远程访问页面"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-external-link"/></svg></button>
                       </div>
                     </div>
                   </div>
@@ -596,7 +618,7 @@
                   <label class="toggle set-row">
                     <span class="set-text">
                       <span class="set-name" data-i18n="允许局域网直连">允许局域网直连</span>
-                      <span class="set-desc" data-i18n="同 Wi-Fi 下手机直连本机，无需外网隧道。">同 Wi-Fi 下手机直连本机，无需外网隧道。</span>
+                      <span class="set-desc" data-i18n="同局域网下其他电脑或手机直连本机，无需外网隧道。">同局域网下其他电脑或手机直连本机，无需外网隧道。</span>
                     </span>
                     <input id="raBindLan" type="checkbox" />
                   </label>
@@ -689,8 +711,8 @@
                   <div class="ra-probe-result" id="raEdgeProbeBox" hidden></div>
                   <label class="toggle set-row">
                     <span class="set-text">
-                      <span class="set-name" data-i18n="随手机访问自动启动外网隧道">随手机访问自动启动外网隧道</span>
-                      <span class="set-desc" data-i18n="开启手机访问或重启启动器时自动拉起隧道。">开启手机访问或重启启动器时自动拉起隧道。</span>
+                      <span class="set-name" data-i18n="随远程访问自动启动外网隧道">随远程访问自动启动外网隧道</span>
+                      <span class="set-desc" data-i18n="开启远程访问或重启启动器时自动拉起隧道。">开启远程访问或重启启动器时自动拉起隧道。</span>
                     </span>
                     <input id="raTunnelAutoStart" type="checkbox" />
                   </label>
@@ -953,18 +975,21 @@
               <div class="theme-options" role="radiogroup" aria-labelledby="appearanceModeTitle">
                 <label class="theme-option" data-motion-spotlight>
                   <input type="radio" name="theme" value="system" checked />
+                  <span class="choice-check" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M3.5 8.4 6.5 11.4 12.5 4.8"/></svg></span>
                   <span class="theme-preview system" aria-hidden="true"><span class="theme-mini"></span></span>
                   <span class="theme-option-name" data-i18n="跟随系统">跟随系统</span>
                   <span class="theme-option-desc" data-i18n="随系统外观自动切换">随系统外观自动切换</span>
                 </label>
                 <label class="theme-option" data-motion-spotlight>
                   <input type="radio" name="theme" value="light" />
+                  <span class="choice-check" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M3.5 8.4 6.5 11.4 12.5 4.8"/></svg></span>
                   <span class="theme-preview light" aria-hidden="true"><span class="theme-mini"></span></span>
                   <span class="theme-option-name" data-i18n="浅色">浅色</span>
                   <span class="theme-option-desc" data-i18n="始终使用浅色外观">始终使用浅色外观</span>
                 </label>
                 <label class="theme-option" data-motion-spotlight>
                   <input type="radio" name="theme" value="dark" />
+                  <span class="choice-check" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M3.5 8.4 6.5 11.4 12.5 4.8"/></svg></span>
                   <span class="theme-preview dark" aria-hidden="true"><span class="theme-mini"></span></span>
                   <span class="theme-option-name" data-i18n="深色">深色</span>
                   <span class="theme-option-desc" data-i18n="始终使用深色外观">始终使用深色外观</span>
@@ -977,6 +1002,7 @@
               <div class="palette-grid" id="themePresetGrid" role="radiogroup" aria-labelledby="appearancePaletteTitle">
                 <label class="palette-card" data-preset="ocean" data-motion-spotlight>
                   <input type="radio" name="themePreset" value="ocean" checked />
+                  <span class="choice-check" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M3.5 8.4 6.5 11.4 12.5 4.8"/></svg></span>
                   <span class="palette-preview" aria-hidden="true">
                     <span class="palette-mini-rail"><span></span><span></span><span></span></span>
                     <span class="palette-mini-canvas"><span class="palette-mini-card"><span class="palette-mini-line"></span><span class="palette-mini-line is-sub"></span><span class="palette-mini-foot"><span class="palette-mini-chip"></span><span class="palette-mini-dot"></span></span></span></span>
@@ -986,6 +1012,7 @@
                 </label>
                 <label class="palette-card" data-preset="graphite" data-motion-spotlight>
                   <input type="radio" name="themePreset" value="graphite" />
+                  <span class="choice-check" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M3.5 8.4 6.5 11.4 12.5 4.8"/></svg></span>
                   <span class="palette-preview" aria-hidden="true">
                     <span class="palette-mini-rail"><span></span><span></span><span></span></span>
                     <span class="palette-mini-canvas"><span class="palette-mini-card"><span class="palette-mini-line"></span><span class="palette-mini-line is-sub"></span><span class="palette-mini-foot"><span class="palette-mini-chip"></span><span class="palette-mini-dot"></span></span></span></span>
@@ -995,6 +1022,7 @@
                 </label>
                 <label class="palette-card" data-preset="sakura" data-motion-spotlight>
                   <input type="radio" name="themePreset" value="sakura" />
+                  <span class="choice-check" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M3.5 8.4 6.5 11.4 12.5 4.8"/></svg></span>
                   <span class="palette-preview" aria-hidden="true">
                     <span class="palette-mini-rail"><span></span><span></span><span></span></span>
                     <span class="palette-mini-canvas"><span class="palette-mini-card"><span class="palette-mini-line"></span><span class="palette-mini-line is-sub"></span><span class="palette-mini-foot"><span class="palette-mini-chip"></span><span class="palette-mini-dot"></span></span></span></span>
@@ -1004,6 +1032,7 @@
                 </label>
                 <label class="palette-card" data-preset="forest" data-motion-spotlight>
                   <input type="radio" name="themePreset" value="forest" />
+                  <span class="choice-check" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M3.5 8.4 6.5 11.4 12.5 4.8"/></svg></span>
                   <span class="palette-preview" aria-hidden="true">
                     <span class="palette-mini-rail"><span></span><span></span><span></span></span>
                     <span class="palette-mini-canvas"><span class="palette-mini-card"><span class="palette-mini-line"></span><span class="palette-mini-line is-sub"></span><span class="palette-mini-foot"><span class="palette-mini-chip"></span><span class="palette-mini-dot"></span></span></span></span>
@@ -1013,6 +1042,7 @@
                 </label>
                 <label class="palette-card" data-preset="amber" data-motion-spotlight>
                   <input type="radio" name="themePreset" value="amber" />
+                  <span class="choice-check" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M3.5 8.4 6.5 11.4 12.5 4.8"/></svg></span>
                   <span class="palette-preview" aria-hidden="true">
                     <span class="palette-mini-rail"><span></span><span></span><span></span></span>
                     <span class="palette-mini-canvas"><span class="palette-mini-card"><span class="palette-mini-line"></span><span class="palette-mini-line is-sub"></span><span class="palette-mini-foot"><span class="palette-mini-chip"></span><span class="palette-mini-dot"></span></span></span></span>
@@ -1022,6 +1052,7 @@
                 </label>
                 <label class="palette-card" data-preset="violet" data-motion-spotlight>
                   <input type="radio" name="themePreset" value="violet" />
+                  <span class="choice-check" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M3.5 8.4 6.5 11.4 12.5 4.8"/></svg></span>
                   <span class="palette-preview" aria-hidden="true">
                     <span class="palette-mini-rail"><span></span><span></span><span></span></span>
                     <span class="palette-mini-canvas"><span class="palette-mini-card"><span class="palette-mini-line"></span><span class="palette-mini-line is-sub"></span><span class="palette-mini-foot"><span class="palette-mini-chip"></span><span class="palette-mini-dot"></span></span></span></span>
@@ -1042,7 +1073,10 @@
                     <span class="font-specimen-sample">DSH-X 控制台 0123</span>
                   </span>
                   <span class="font-card-body">
-                    <span class="font-name" data-i18n="系统默认">系统默认</span>
+                    <span class="font-card-head">
+                      <span class="font-name" data-i18n="系统默认">系统默认</span>
+                      <span class="choice-check" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M3.5 8.4 6.5 11.4 12.5 4.8"/></svg></span>
+                    </span>
                     <span class="font-desc" data-i18n="贴合当前操作系统的原生无衬线字体">贴合当前操作系统的原生无衬线字体</span>
                   </span>
                 </label>
@@ -1053,7 +1087,10 @@
                     <span class="font-specimen-sample">DSH-X 控制台 0123</span>
                   </span>
                   <span class="font-card-body">
-                    <span class="font-name" data-i18n="人文衬线">人文衬线</span>
+                    <span class="font-card-head">
+                      <span class="font-name" data-i18n="人文衬线">人文衬线</span>
+                      <span class="choice-check" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M3.5 8.4 6.5 11.4 12.5 4.8"/></svg></span>
+                    </span>
                     <span class="font-desc" data-i18n="书刊级衬线标题与正文，控件保持利落">书刊级衬线标题与正文，控件保持利落</span>
                   </span>
                 </label>
@@ -1064,7 +1101,10 @@
                     <span class="font-specimen-sample">DSH-X 控制台 0123</span>
                   </span>
                   <span class="font-card-body">
-                    <span class="font-name" data-i18n="圆润亲和">圆润亲和</span>
+                    <span class="font-card-head">
+                      <span class="font-name" data-i18n="圆润亲和">圆润亲和</span>
+                      <span class="choice-check" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M3.5 8.4 6.5 11.4 12.5 4.8"/></svg></span>
+                    </span>
                     <span class="font-desc" data-i18n="柔和几何圆角字形，观感轻盈舒适">柔和几何圆角字形，观感轻盈舒适</span>
                   </span>
                 </label>
@@ -1075,7 +1115,10 @@
                     <span class="font-specimen-sample">DSH-X 控制台 0123</span>
                   </span>
                   <span class="font-card-body">
-                    <span class="font-name" data-i18n="极客等宽">极客等宽</span>
+                    <span class="font-card-head">
+                      <span class="font-name" data-i18n="极客等宽">极客等宽</span>
+                      <span class="choice-check" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M3.5 8.4 6.5 11.4 12.5 4.8"/></svg></span>
+                    </span>
                     <span class="font-desc" data-i18n="终端代码风等宽排版，数字严格对齐">终端代码风等宽排版，数字严格对齐</span>
                   </span>
                 </label>
@@ -1121,6 +1164,7 @@
               <div class="mascot-grid" id="mascotStyleGrid" role="radiogroup" aria-labelledby="appearanceMascotTitle">
                 <label class="mascot-card" data-mascot-option="classic" data-motion-spotlight>
                   <input type="radio" name="mascotStyle" value="classic" checked />
+                  <span class="choice-check" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M3.5 8.4 6.5 11.4 12.5 4.8"/></svg></span>
                   <span class="mascot-thumb" aria-hidden="true">
                     <img class="mascot-thumb-img mascot-thumb-light" src="/mascot/head-v8.webp" alt="" loading="lazy" decoding="async" />
                     <img class="mascot-thumb-img mascot-thumb-dark" src="/mascot/head-v9.webp" alt="" loading="lazy" decoding="async" />
@@ -1130,6 +1174,7 @@
                 </label>
                 <label class="mascot-card" data-mascot-option="big-fish" data-motion-spotlight>
                   <input type="radio" name="mascotStyle" value="big-fish" />
+                  <span class="choice-check" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M3.5 8.4 6.5 11.4 12.5 4.8"/></svg></span>
                   <span class="mascot-thumb" aria-hidden="true">
                     <img class="mascot-thumb-img" src="/mascot/style-big-fish.webp" alt="" loading="lazy" decoding="async" />
                   </span>
@@ -1138,6 +1183,7 @@
                 </label>
                 <label class="mascot-card" data-mascot-option="whale" data-motion-spotlight>
                   <input type="radio" name="mascotStyle" value="whale" />
+                  <span class="choice-check" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M3.5 8.4 6.5 11.4 12.5 4.8"/></svg></span>
                   <span class="mascot-thumb" aria-hidden="true">
                     <img class="mascot-thumb-img" src="/mascot/style-whale.webp" alt="" loading="lazy" decoding="async" />
                   </span>
@@ -1146,6 +1192,7 @@
                 </label>
                 <label class="mascot-card" data-mascot-option="sakura-cat" data-motion-spotlight>
                   <input type="radio" name="mascotStyle" value="sakura-cat" />
+                  <span class="choice-check" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M3.5 8.4 6.5 11.4 12.5 4.8"/></svg></span>
                   <span class="mascot-thumb" aria-hidden="true">
                     <img class="mascot-thumb-img" src="/mascot/style-sakura-cat.webp" alt="" loading="lazy" decoding="async" />
                   </span>
@@ -1154,6 +1201,7 @@
                 </label>
                 <label class="mascot-card" data-mascot-option="kitsune" data-motion-spotlight>
                   <input type="radio" name="mascotStyle" value="kitsune" />
+                  <span class="choice-check" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M3.5 8.4 6.5 11.4 12.5 4.8"/></svg></span>
                   <span class="mascot-thumb" aria-hidden="true">
                     <img class="mascot-thumb-img" src="/mascot/style-kitsune.webp" alt="" loading="lazy" decoding="async" />
                   </span>
@@ -1162,6 +1210,7 @@
                 </label>
                 <label class="mascot-card" data-mascot-option="cyber-fish" data-motion-spotlight>
                   <input type="radio" name="mascotStyle" value="cyber-fish" />
+                  <span class="choice-check" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M3.5 8.4 6.5 11.4 12.5 4.8"/></svg></span>
                   <span class="mascot-thumb" aria-hidden="true">
                     <img class="mascot-thumb-img" src="/mascot/style-cyber-fish.webp" alt="" loading="lazy" decoding="async" />
                   </span>
@@ -1374,6 +1423,44 @@
       </div>
     </div>
   </main>
+  <div class="ask" id="remoteHostDialog" hidden>
+    <div class="ask-card remote-host-card" role="dialog" aria-modal="true" aria-labelledby="remoteHostTitle">
+      <button type="button" class="ask-close" id="remoteHostClose" title="关闭" aria-label="关闭" data-i18n-title="关闭" data-i18n-aria-label="关闭">×</button>
+      <h2 class="ask-title" id="remoteHostTitle" data-i18n="远程主机与链路">远程主机与链路</h2>
+      <p class="remote-host-sub" id="remoteHostSubtitle"></p>
+      <div class="remote-shell-section">
+        <div class="remote-shell-section-head">
+          <span data-i18n="当前主机链路">当前主机链路</span>
+          <button type="button" class="ghost remote-shell-btn" id="remoteHostReprobe" data-i18n="重新测速">重新测速</button>
+        </div>
+        <div class="remote-shell-list" id="remoteRoutesList"></div>
+      </div>
+      <div class="remote-shell-section">
+        <div class="remote-shell-section-head">
+          <span data-i18n="已保存的远程主机">已保存的远程主机</span>
+          <button type="button" class="ghost remote-shell-btn" id="remoteAddHostBtn" data-i18n="配对新主机">配对新主机</button>
+        </div>
+        <div class="remote-shell-list" id="remoteSavedHostsList"></div>
+      </div>
+      <div class="remote-shell-footer">
+        <button type="button" class="ghost" id="remoteInstallPwaBtn" hidden data-i18n="安装应用">安装应用</button>
+        <button type="button" class="ghost danger" id="remoteDialogLogoutBtn" data-i18n="退出远程配对">退出远程配对</button>
+      </div>
+    </div>
+  </div>
+  <div class="ask" id="remotePwaDialog" hidden>
+    <div class="ask-card remote-host-card" role="dialog" aria-modal="true" aria-labelledby="remotePwaTitle">
+      <button type="button" class="ask-close" id="remotePwaClose" title="关闭" aria-label="关闭" data-i18n-title="关闭" data-i18n-aria-label="关闭">×</button>
+      <h2 class="ask-title" id="remotePwaTitle" data-i18n="安装 DSH-X 应用">安装 DSH-X 应用</h2>
+      <p class="remote-pwa-intro" id="remotePwaIntro"></p>
+      <ol class="remote-pwa-steps" id="remotePwaSteps"></ol>
+      <p class="remote-pwa-note" id="remotePwaNote" hidden></p>
+      <div class="remote-shell-footer">
+        <button type="button" class="primary" id="remotePwaActionBtn" hidden></button>
+        <button type="button" class="ghost" id="remotePwaOkBtn" data-i18n="知道了">知道了</button>
+      </div>
+    </div>
+  </div>
   <div class="ask" id="ask" hidden>
     <div class="ask-card" role="dialog" aria-modal="true" aria-labelledby="askTitle" data-dialog-size="large">
       <button type="button" class="ask-close" id="askClose" title="关闭" aria-label="关闭" data-i18n-title="关闭" data-i18n-aria-label="关闭">×</button>
@@ -1673,8 +1760,8 @@
     </div>
   </div>
   <div class="ask" id="launchDialog" hidden>
-    <form class="ask-card" id="launchForm" role="dialog" aria-modal="true" aria-labelledby="launchDialogTitle" data-dialog-size="medium">
-      <div class="dialog-heading launch-dialog-heading"><h2 class="ask-title" id="launchDialogTitle" data-i18n="编辑实例">编辑实例</h2><button class="ghost icon-btn dialog-close" id="launchDialogClose" type="button" title="关闭" aria-label="关闭" data-i18n-title="关闭" data-i18n-aria-label="关闭"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-x"/></svg></button></div>
+    <form class="ask-card" id="launchForm" role="dialog" aria-modal="true" aria-labelledby="launchDialogTitle" data-dialog-size="medium" tabindex="-1">
+      <div class="dialog-heading launch-dialog-heading"><h2 class="ask-title" id="launchDialogTitle" data-i18n="编辑启动项">编辑启动项</h2><button class="ghost icon-btn dialog-close" id="launchDialogClose" type="button" title="关闭" aria-label="关闭" data-i18n-title="关闭" data-i18n-aria-label="关闭"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-x"/></svg></button></div>
       <!-- 新建启动项先问「怎么隔离」：三档用 tab 切换。前两档什么都不用填（版本、名称、目录、Profile
            都由页面代算），直接保存就新建；想指定 Profile 名、或者照抄一份现成的，用后面那条两档 tab，
            留空还是自动取名。第三档「自定义」才是原来那张完整表单。编辑老启动项时引导整块藏起来、
@@ -1964,7 +2051,7 @@
       <div class="dialog-heading"><h2 class="ask-title" id="versionManageTitle" data-i18n="版本管理">版本管理</h2><div class="version-manage-heading-actions"><button class="ghost version-manage-check" id="versionManageCheck" type="button" title="检测版本" aria-label="检测版本" data-i18n-title="检测版本" data-i18n-aria-label="检测版本"><span class="spin" aria-hidden="true"></span><svg class="version-manage-check-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-rotate-cw"/></svg><span data-i18n="检测版本">检测版本</span></button><button class="ghost icon-btn dialog-close" id="versionManageClose" type="button" title="关闭" aria-label="关闭" data-i18n-title="关闭" data-i18n-aria-label="关闭"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-x"/></svg></button></div></div>
       <form class="version-manage-install" id="versionInstallForm">
         <label class="sr-only" for="versionInstallSelect" data-i18n="安装版本">安装版本</label>
-        <div class="version-manage-install-row"><select id="versionInstallSelect"></select><button class="primary" id="versionManageInstall" type="submit" title="安装" aria-label="安装" data-i18n-title="安装" data-i18n-aria-label="安装"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-download"/></svg></button></div>
+        <div class="version-manage-install-row"><select id="versionInstallSelect"></select><button class="primary" id="versionManageInstall" type="submit" title="安装" aria-label="安装" data-i18n-title="安装" data-i18n-aria-label="安装"><span class="spin" aria-hidden="true"></span><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-download"/></svg></button></div>
       </form>
       <p class="hint" id="versionManageHint" role="status" aria-live="polite"></p>
       <div class="progress" id="versionManageProgress" hidden><div class="progress-bar" id="versionManageProgressBar"></div></div>
@@ -2990,8 +3077,78 @@
     // macOS 的外壳留着系统的红绿灯（窗口左上角），页面只让出那块位置、不画自己的按钮
     const macWindow = inAppWindow && launchQuery.get('window') === 'mac'
     if (macWindow) document.documentElement.classList.add('mac-window')
-    // 清掉查询串时得留住 window=1，否则一刷新就退回浏览器模式的排版
-    const homePath = inAppWindow ? `/?window=${launchQuery.get('window')}` : '/'
+    // 清掉查询串时得留住 window=1 与远程反代子路径前缀，否则一刷新就退回浏览器模式或跳出 /_dshx/app/
+    const appBasePath = typeof window.__DSHX_APP_BASE__ === 'string' ? window.__DSHX_APP_BASE__.replace(/\/+$/, '') : ''
+    const homePath = inAppWindow ? `${appBasePath}/?window=${launchQuery.get('window')}` : `${appBasePath}/`
+    const isRemoteDesktopMode = () => Boolean(globalThis.__DSHX_REMOTE_DESKTOP__)
+    const remoteKeyByUrl = new Map()
+    // 运行壳能力探测：Electron 壳开放原生窗口/对话框能力；移动 App 壳开放切主机/扫码与原生返回；无壳则默认网页版
+    const isMobileAppShell = () => Boolean(window.DSHXAppShell || /DSHXNativeApp\//i.test(String(navigator.userAgent || '')))
+    if (isMobileAppShell()) document.documentElement.classList.add('mobile-app-shell')
+    const appShellHostsBtnEl = document.getElementById('appShellHostsBtn')
+    if (appShellHostsBtnEl && isMobileAppShell()) {
+      appShellHostsBtnEl.hidden = false
+      appShellHostsBtnEl.onclick = () => {
+        if (typeof window.DSHXAppShell?.openHosts === 'function') {
+          window.DSHXAppShell.openHosts()
+          return
+        }
+        location.replace('/_dshx/m/')
+      }
+    }
+    const isCompactRemoteViewport = () => {
+      // 原生 App 单 WebView 始终原地导航，由原生顶栏切回；浏览器/PWA 则按视口宽度自适应（平板 >=768px 与电脑同走新标签页，手机 <768px 走单页+胶囊）
+      if (isMobileAppShell()) return true
+      const ua = typeof navigator !== 'undefined' ? String(navigator.userAgent || '') : ''
+      const vw = typeof window.innerWidth === 'number' ? window.innerWidth : 0
+      const vh = typeof window.innerHeight === 'number' ? window.innerHeight : 0
+      const isPhoneUa = /iPhone|iPod|Android.*Mobile|Mobile Safari/i.test(ua)
+      if (isPhoneUa && vh > 0 && vh < 560) return true
+      return vw < 768 || (vh > 0 && vh < 520)
+    }
+    function remoteOpenUrlForKey(remoteKey) {
+      const clean = String(remoteKey || '').trim()
+      return clean ? `${location.origin}/_dshx/open/${encodeURIComponent(clean)}` : ''
+    }
+    function remoteOpenUrlForInstance(live, fallbackUrl = '') {
+      if (!isRemoteDesktopMode()) return ''
+      if (live?.remoteKey) return remoteOpenUrlForKey(live.remoteKey)
+      const targetUrl = String(live?.url || fallbackUrl || '').trim()
+      if (targetUrl) {
+        const cachedKey = remoteKeyByUrl.get(targetUrl)
+        if (cachedKey) return remoteOpenUrlForKey(cachedKey)
+        const matched = (state.instances || []).find((item) => item && item.url === targetUrl && item.remoteKey)
+        if (matched) return remoteOpenUrlForKey(matched.remoteKey)
+      }
+      return ''
+    }
+    const reloadRemoteEntry = () => {
+      if (location.pathname === '/_dshx/app/' && !location.search && !location.hash) location.reload()
+      else location.replace('/_dshx/app/')
+    }
+    const remoteLogoutBtnEl = document.getElementById('remoteLogoutBtn')
+    if (remoteLogoutBtnEl && isRemoteDesktopMode()) {
+      remoteLogoutBtnEl.hidden = false
+      remoteLogoutBtnEl.onclick = async () => {
+        const ok = await appConfirm(
+          t('退出当前设备的远程配对？下次访问需要重新扫码或输入配对码。'),
+          { title: t('退出远程配对'), okText: t('退出'), cancelText: t('取消') },
+        )
+        if (!ok) return
+        remoteLogoutBtnEl.disabled = true
+        try {
+          await fetch('/_dshx/api/logout', { method: 'POST', credentials: 'same-origin' })
+        } catch {
+          // 忽略网络异常，强制回到配对页
+        }
+        reloadRemoteEntry()
+      }
+      // 仅在远程模式下按需挂载主机切换与链路测速脚本，本机桌面端零额外请求
+      const remoteShellScript = document.createElement('script')
+      remoteShellScript.src = '/remote-shell.js?v=20261209c'
+      remoteShellScript.defer = true
+      document.body.append(remoteShellScript)
+    }
     let launchFollowed = false
     let launchRequested = false
 
@@ -3554,6 +3711,22 @@
       }
     }
     navItems.forEach((item) => { item.onclick = () => showPane(item.dataset.pane, item.dataset.category) })
+    // 供移动 App 壳物理返回键调用：优先关闭最顶层弹窗，再从设置/子页回主启动页，返回 false 时交给原生壳处理
+    window.__dshxHandleAppBack = () => {
+      const openDialog = [...document.querySelectorAll('.ask:not([hidden])')].pop()
+      if (openDialog) {
+        const closeBtn = openDialog.querySelector('.ask-close, [data-dialog-close]')
+        if (closeBtn) {
+          closeBtn.click()
+          return true
+        }
+      }
+      if (currentPane !== 'control') {
+        void showPane('control')
+        return true
+      }
+      return false
+    }
     // 齿轮按它显示的状态行事：按下（设置在前台）= 返回主页；没按下（含设置页被 dsh 标签盖着）= 打开设置。
     // 先定去哪儿再请外壳切回管理页：切回会立刻改掉 covering，顺序反了就会把「打开设置」读成「返回」。
     gearEl.onclick = () => {
@@ -4466,8 +4639,45 @@
       return t('局域网访问没能开启（{address}），详见日志。', { address: error.address })
     }
 
-    async function openInstance(url, presentation) {
-      if (!url) return
+    async function openInstance(url, presentation, remoteKey = '') {
+      if (!url && !remoteKey) return
+      if (typeof isRemoteDesktopMode === 'function' && isRemoteDesktopMode()) {
+        let target = ''
+        if (remoteKey) {
+          target = remoteOpenUrlForKey(remoteKey)
+        } else if (typeof url === 'string' && (url.startsWith('/_dshx/') || url.startsWith(`${location.origin}/_dshx/`))) {
+          target = url
+        } else {
+          target = remoteOpenUrlForInstance(null, url)
+          if (!target && url) {
+            try {
+              const parsed = new URL(String(url), location.href)
+              const host = parsed.hostname.toLowerCase()
+              const isLoopback = host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]' || host === '0.0.0.0'
+              if (!isLoopback && (parsed.protocol === 'http:' || parsed.protocol === 'https:')) {
+                target = parsed.href
+              }
+            } catch { /* ignore */ }
+          }
+        }
+        if (!target) {
+          notify(t('当前实例尚未就绪，请稍后重试'))
+          return
+        }
+        const isSameOriginGateway = target.startsWith('/') || target.startsWith(`${location.origin}/_dshx/`)
+        // 手机窄屏在当前页进入实例并靠悬浮胶囊返回；电脑宽屏直接新开标签页
+        if (isSameOriginGateway && isCompactRemoteViewport()) {
+          location.href = target
+          return
+        }
+        const opened = window.open(target, '_blank')
+        if (opened) {
+          try { opened.opener = null } catch {}
+        } else if (isSameOriginGateway) {
+          location.href = target
+        }
+        return
+      }
       try {
         await post('/api/open', { url, ...(presentation ? { presentation } : {}) })
       } catch (error) {
@@ -4506,11 +4716,22 @@
       if (home) params.set('home', home)
       if (launchId) params.set('launch', launchId)
       if (entry?.name) params.set('name', entry.name)
-      return `${location.origin}/booting?${params}`
+      const base = typeof appBasePath === 'string' ? appBasePath : ''
+      return `${location.origin}${base}/booting?${params}`
     }
 
     /** 打开进度页；打不开也不算失败——启动照发，完成后还有 openInstance 兜底。 */
     async function openBootPage(version, profile, launchId) {
+      if (typeof isRemoteDesktopMode === 'function' && isRemoteDesktopMode()) {
+        // 手机端单页跳转：先留在启动卡片看实时进度，等 /api/start 完成后直接进实例，避免提前跳转掐断启动请求
+        if (isCompactRemoteViewport()) return false
+        const opened = window.open(bootPageUrl(version, profile, launchId), '_blank')
+        if (opened) {
+          try { opened.opener = null } catch {}
+          return true
+        }
+        return false
+      }
       try {
         await post('/api/open', { url: bootPageUrl(version, profile, launchId) })
         return true
@@ -4669,6 +4890,7 @@
       if (!launchDialogEl.hidden && (launchSaveEl.disabled || launchDeleteEl.disabled || launchDialogClosing)) return
       // 有启动项认领的实例；剩下的（删了入口、或入口改了版本留下的）在列表末尾单独列出来
       const claimed = new Set()
+      let hasActiveUpgrade = false
       const markup = launchEntries().map((rawEntry) => {
         // 远端启动项的 home 是合成键：复制一份带上，让下面这条 runningInfo 也能按它找到实例。
         const entry = rawEntry.backend === 'wsl' || rawEntry.backend === 'ssh' ? { ...rawEntry, dshHome: launchHomeOf(rawEntry) } : rawEntry
@@ -4722,10 +4944,11 @@
           (typeof updatingLaunchId !== 'undefined' && updatingLaunchId === entry.id)
           || (hasNewVersion && Boolean(state.installing) && latest === state.installing),
         )
+        if (activeUpgrade) hasActiveUpgrade = true
         const showUpgrade = hasNewVersion || activeUpgrade
-        const upgradeLabel = activeUpgrade
-          ? (typeof progressHint === 'function' && (Boolean(state.installing) || action === 'install' || action === 'update') ? progressHint(t('正在安装')) : t('正在安装…'))
-          : t('新版本 {version}', { version: latest })
+        // 安装中的实时进度文案由 paintLaunchUpgradeProgress 就地更新，不写进 markup，
+        // 避免每次进度推送触发整行 innerHTML 重建导致图标动效抽动或重置。
+        const upgradeLabel = activeUpgrade ? t('正在安装…') : t('新版本 {version}', { version: latest })
         const installNote = !remote && !installedList().includes(version) && !live ? t('首次启动会自动安装') : ''
         // 启动中的阶段（启动进程 → 加载插件）显示在说明行，按钮上的秒表每秒走一格
         const startupNote = live?.status === 'starting' ? startupPhaseText(live.startupPhase) : ''
@@ -4744,16 +4967,22 @@
         const metaHtml = metaParts.join('<span class="launch-meta-sep" aria-hidden="true">·</span>')
         const metaTitle = [!remote && entry.dshHome ? entry.dshHome : '', automaticHint].filter(Boolean).join('\n')
         const iconTitle = entryFailed ? `${t('上次启动失败')} · ${t('拖动或用方向键排序')}` : t('拖动或用方向键排序')
-        // 仅放行 http(s) 访问地址，避免异常实例数据把非安全协议写进 href
+        // 仅放行 http(s) 访问地址，避免异常实例数据把非安全协议写进 href；远程模式改为当前网关的 /_dshx/open/<key>
+        const inRemoteDesktop = typeof isRemoteDesktopMode === 'function' && isRemoteDesktopMode()
+        const remoteLiveUrl = inRemoteDesktop && live?.status === 'running' && typeof remoteOpenUrlForInstance === 'function'
+          ? remoteOpenUrlForInstance(live)
+          : ''
         const safeLiveUrl = live?.status === 'running'
-          ? (typeof safeExternalHref === 'function' ? safeExternalHref(live.url) : (/^https?:\/\//i.test(String(live.url || '').trim()) ? String(live.url).trim() : ''))
+          ? (inRemoteDesktop
+            ? remoteLiveUrl
+            : (typeof safeExternalHref === 'function' ? safeExternalHref(live.url) : (/^https?:\/\//i.test(String(live.url || '').trim()) ? String(live.url).trim() : '')))
           : ''
         return `<div class="launch-preset"${iconStatus ? ` data-status="${iconStatus}"` : ''} data-launch-key="${escapeHtml(entry.id)}">
           <button class="launch-app-icon" type="button" data-launch-drag-handle title="${escapeHtml(iconTitle)}" aria-label="${escapeHtml(t('调整 {name} 的顺序', { name }))}">${launchIconMarkup(entry.icon)}${iconStatus ? '<span class="launch-status-dot" aria-hidden="true"></span>' : ''}</button>
           <span class="launch-preset-copy"><span class="launch-preset-heading">
             <span class="launch-preset-name">${escapeHtml(name)}</span>${wsl ? `<span class="launch-tag launch-tag-wsl" title="${escapeHtml(entry.wslDistro || launchWslDistroOf(entry))}">WSL</span>` : entry.backend === 'ssh' ? `<span class="launch-tag launch-tag-ssh" title="${escapeHtml(launchTargetLabel(entry))}">SSH</span>` : ''}${builtin ? `<span class="launch-builtin">${escapeHtml(t('内置'))}</span>` : ''}</span>
             <span class="launch-preset-meta" title="${escapeHtml(metaTitle)}">${metaHtml}</span></span>
-          <span class="launch-actions">${showUpgrade ? `<button class="launch-edit launch-new-version${activeUpgrade ? ' is-installing' : ' has-update'}" type="button" data-version-id="${escapeHtml(entry.id)}" title="${escapeHtml(upgradeLabel)}" aria-label="${escapeHtml(upgradeLabel)}" ${activeUpgrade || action || state.installing ? 'disabled' : ''}><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-${activeUpgrade ? 'refresh-cw' : 'arrow-up-to-line'}"/></svg></button>` : ''}<button class="launch-edit launch-plugins"${wsl ? ' hidden' : ''} type="button" data-plugins-id="${escapeHtml(entry.id)}" title="${escapeHtml(t('管理实例'))}" aria-label="${escapeHtml(t('管理实例'))}" ${action || state.installing || ownAction || busy ? 'disabled' : ''}><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-package"/></svg></button><button class="launch-edit launch-log${issue ? ' has-issue' : ''}" type="button" data-log-id="${escapeHtml(entry.id)}" title="${escapeHtml(issue ? `${t('查看 {name} 的日志', { name })} · ${t('有插件警告')}` : t('查看 {name} 的日志', { name }))}" aria-label="${escapeHtml(t('查看 {name} 的日志', { name }))}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-file-text"/></svg></button><button class="launch-edit" type="button" data-edit-id="${escapeHtml(entry.id)}" title="${escapeHtml(t('编辑 {name}', { name }))}" aria-label="${escapeHtml(t('编辑 {name}', { name }))}" ${action || state.installing || ownAction || busy ? 'disabled' : ''}><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-pencil"/></svg></button>
+          <span class="launch-actions">${showUpgrade ? `<button class="launch-edit launch-new-version${activeUpgrade ? ' is-installing is-indeterminate' : ' has-update'}" type="button" data-version-id="${escapeHtml(entry.id)}" title="${escapeHtml(upgradeLabel)}" aria-label="${escapeHtml(upgradeLabel)}" ${activeUpgrade || action || state.installing ? 'disabled' : ''}>${activeUpgrade ? '<svg class="launch-progress-svg" viewBox="0 0 24 24" aria-hidden="true"><circle class="launch-progress-track" cx="12" cy="12" r="9.5"/><circle class="launch-progress-pie" cx="12" cy="12" r="3.2" pathLength="100"/><circle class="launch-progress-arc" cx="12" cy="12" r="9.5" pathLength="100"/><circle class="launch-progress-orbit" cx="12" cy="12" r="9.5" pathLength="100"/></svg>' : '<svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-arrow-up-to-line"/></svg>'}</button>` : ''}<button class="launch-edit launch-plugins"${wsl ? ' hidden' : ''} type="button" data-plugins-id="${escapeHtml(entry.id)}" title="${escapeHtml(t('管理实例'))}" aria-label="${escapeHtml(t('管理实例'))}" ${action || state.installing || ownAction || busy ? 'disabled' : ''}><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-package"/></svg></button><button class="launch-edit launch-log${issue ? ' has-issue' : ''}" type="button" data-log-id="${escapeHtml(entry.id)}" title="${escapeHtml(issue ? `${t('查看 {name} 的日志', { name })} · ${t('有插件警告')}` : t('查看 {name} 的日志', { name }))}" aria-label="${escapeHtml(t('查看 {name} 的日志', { name }))}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-file-text"/></svg></button><button class="launch-edit" type="button" data-edit-id="${escapeHtml(entry.id)}" title="${escapeHtml(t('编辑 {name}', { name }))}" aria-label="${escapeHtml(t('编辑 {name}', { name }))}" ${action || state.installing || ownAction || busy ? 'disabled' : ''}><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-pencil"/></svg></button>
           ${live ? `<button class="icon-btn launch-action" type="button" data-restart-id="${escapeHtml(entry.id)}" title="${escapeHtml(t('重启'))}" aria-label="${escapeHtml(t('重启'))}" ${action || ownAction || busy ? 'disabled' : ''}>
             <svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-rotate-cw"/></svg></button>
           <button class="icon-btn launch-action launch-stop" type="button" data-stop-id="${escapeHtml(entry.id)}" title="${escapeHtml(t('停止'))}" aria-label="${escapeHtml(t('停止'))}" ${action || ownAction || busy ? 'disabled' : ''}>
@@ -4762,7 +4991,7 @@
             <span class="spin" aria-hidden="true"></span>${live?.status === 'running'
               ? '<svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-external-link"/></svg>'
               : '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.5a1 1 0 0 1 1.5-.86l10 6.5a1 1 0 0 1 0 1.72l-10 6.5A1 1 0 0 1 8 18.5Z"/></svg>'}</button>
-          ${safeLiveUrl ? `<span class="launch-link-popover" role="group" aria-label="${escapeHtml(t('访问链接'))}"><span class="launch-link-head"><span>${escapeHtml(t('访问链接'))}</span><button class="launch-link-copy" type="button" data-copy-launch-link title="${escapeHtml(t('复制链接'))}" aria-label="${escapeHtml(t('复制链接'))}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-copy"/></svg></button></span><a class="launch-link-value" href="${escapeHtml(live.url)}" data-copy-url="${escapeHtml(live.lanUrl || live.url)}" target="_blank" rel="noopener">${escapeHtml(live.lanUrl || live.url)}</a>${live.lanError ? `<span class="launch-link-note">${escapeHtml(lanErrorText(live.lanError))}</span>` : ''}</span>` : ''}</span></span>
+          ${safeLiveUrl ? `<span class="launch-link-popover" role="group" aria-label="${escapeHtml(t('访问链接'))}"><span class="launch-link-head"><span>${escapeHtml(t('访问链接'))}</span><button class="launch-link-copy" type="button" data-copy-launch-link title="${escapeHtml(t('复制链接'))}" aria-label="${escapeHtml(t('复制链接'))}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-copy"/></svg></button></span>${inRemoteDesktop ? `<a class="launch-link-value" href="${escapeHtml(safeLiveUrl)}" data-copy-url="${escapeHtml(safeLiveUrl)}" target="_blank" rel="noopener">${escapeHtml(safeLiveUrl)}</a>` : `<a class="launch-link-value" href="${escapeHtml(live.url)}" data-copy-url="${escapeHtml(live.lanUrl || live.url)}" target="_blank" rel="noopener">${escapeHtml(live.lanUrl || live.url)}</a>${live.lanError ? `<span class="launch-link-note">${escapeHtml(lanErrorText(live.lanError))}</span>` : ''}`}</span>` : ''}</span></span>
         </div>`
       }).join('') + orphanInstanceRows(claimed)
       // 状态推送很频繁；内容没变就保留节点并跳过重绑事件，避免悬停动效、焦点和主线程被反复折腾。
@@ -4788,7 +5017,7 @@
               const targetUrl = typeof safeExternalHref === 'function'
                 ? safeExternalHref(live.url)
                 : (/^https?:\/\//i.test(String(live.url || '').trim()) ? String(live.url).trim() : '')
-              if (targetUrl) await openInstance(targetUrl)
+              if (targetUrl || live.remoteKey) await openInstance(targetUrl, undefined, live.remoteKey || '')
               return
             }
             if (!remote && state.installing && !installedList().includes(version) && !versionInstalls.has(version)) return
@@ -4865,11 +5094,132 @@
           }
         })
         launchPresetsEl.querySelectorAll('[data-orphan-open]').forEach((button) => {
-          button.onclick = () => { void openInstance(button.dataset.orphanOpen) }
+          button.onclick = () => { void openInstance(button.dataset.orphanOpen, undefined, button.dataset.orphanRemoteKey || '') }
         })
       }
+      if (hasActiveUpgrade) paintLaunchUpgradeProgress()
+      else computeLaunchUpgradeProgress(null, '')
       launchAddEl.disabled = Boolean(action) || Boolean(state.installing)
-      launchAddEl.title = launchAddEl.ariaLabel = t('添加实例')
+      launchAddEl.title = launchAddEl.ariaLabel = t('添加启动项')
+    }
+
+    // 首页升级按钮的苹果风格环形进度状态：跨 resolve → download → 收尾保持单调递增，
+    // 仅就地写 CSS 变量、类名与提示，不触发行 DOM 重建，彻底消除转圈抽动；
+    // npm 解包/后置脚本期间常有十几秒无新进度日志，静默超过 1.8s 后在 95% 以内温和推进，避免视觉像卡住。
+    const launchUpgradeProgress = { key: '', resolvePeak: 0, realPct: 0, maxPct: 0, lastAdvanceAt: 0, timer: null }
+    function stopLaunchUpgradeCreep() {
+      if (launchUpgradeProgress.timer != null && typeof clearInterval === 'function') {
+        clearInterval(launchUpgradeProgress.timer)
+      }
+      launchUpgradeProgress.timer = null
+    }
+    function computeLaunchUpgradeProgress(progress, sessionKey, now = Date.now()) {
+      if (!sessionKey) {
+        stopLaunchUpgradeCreep()
+        launchUpgradeProgress.key = ''
+        launchUpgradeProgress.resolvePeak = 0
+        launchUpgradeProgress.realPct = 0
+        launchUpgradeProgress.maxPct = 0
+        launchUpgradeProgress.lastAdvanceAt = 0
+        return { indeterminate: true, finalizing: false, pct: 0 }
+      }
+      if (launchUpgradeProgress.key !== sessionKey) {
+        launchUpgradeProgress.key = sessionKey
+        launchUpgradeProgress.resolvePeak = 0
+        launchUpgradeProgress.realPct = 0
+        launchUpgradeProgress.maxPct = 0
+        launchUpgradeProgress.lastAdvanceAt = now
+      }
+      const advance = (pct) => {
+        if (pct > launchUpgradeProgress.realPct) {
+          launchUpgradeProgress.realPct = pct
+          launchUpgradeProgress.lastAdvanceAt = now
+        }
+        launchUpgradeProgress.maxPct = Math.max(launchUpgradeProgress.maxPct, pct)
+      }
+      const creep = () => {
+        if (launchUpgradeProgress.maxPct <= 0 || launchUpgradeProgress.maxPct >= 95) return launchUpgradeProgress.maxPct
+        const elapsed = Math.max(0, now - launchUpgradeProgress.lastAdvanceAt)
+        if (elapsed < 1800) return launchUpgradeProgress.maxPct
+        const base = launchUpgradeProgress.realPct
+        const target = Math.min(95, base + Math.round((95 - base) * (1 - Math.exp(-(elapsed - 1800) / 18000))))
+        launchUpgradeProgress.maxPct = Math.max(launchUpgradeProgress.maxPct, target)
+        return launchUpgradeProgress.maxPct
+      }
+      const phase = progress?.phase || ''
+      const done = Math.max(0, Number(progress?.done) || 0)
+      const total = Math.max(0, Number(progress?.total) || 0)
+      if (!phase || phase === 'optimize') {
+        return { indeterminate: launchUpgradeProgress.maxPct <= 0, finalizing: false, pct: creep() }
+      }
+      if (phase === 'resolve') {
+        if (!done) {
+          return { indeterminate: launchUpgradeProgress.maxPct <= 0, finalizing: false, pct: creep() }
+        }
+        const pct = Math.max(3, Math.min(25, Math.round(25 * (1 - Math.exp(-done / 90)))))
+        launchUpgradeProgress.resolvePeak = Math.max(launchUpgradeProgress.resolvePeak, pct)
+        advance(pct)
+        return { indeterminate: false, finalizing: false, pct: creep() }
+      }
+      if (phase === 'download') {
+        const base = launchUpgradeProgress.resolvePeak
+        if (total > 0) {
+          if (done >= total) {
+            advance(98)
+            return { indeterminate: false, finalizing: true, pct: launchUpgradeProgress.maxPct }
+          }
+          const raw = base + Math.round((96 - base) * Math.min(1, done / total))
+          const pct = Math.max(4, Math.min(96, raw))
+          advance(pct)
+          return { indeterminate: false, finalizing: false, pct: creep() }
+        }
+        if (done > 0) {
+          const raw = base + Math.round((92 - base) * (1 - Math.exp(-done / 80)))
+          const pct = Math.max(4, Math.min(92, raw))
+          advance(pct)
+          return { indeterminate: false, finalizing: false, pct: creep() }
+        }
+      }
+      return { indeterminate: launchUpgradeProgress.maxPct <= 0, finalizing: false, pct: creep() }
+    }
+
+    function paintLaunchUpgradeProgress(now) {
+      const buttons = typeof launchPresetsEl?.querySelectorAll === 'function'
+        ? [...launchPresetsEl.querySelectorAll('.launch-new-version.is-installing')]
+        : []
+      if (!buttons.length) {
+        computeLaunchUpgradeProgress(null, '')
+        return
+      }
+      const sessionKey = String(
+        (typeof updatingLaunchId !== 'undefined' && updatingLaunchId)
+        || state.installing
+        || buttons[0]?.dataset?.versionId
+        || '',
+      )
+      const progress = typeof installProgress !== 'undefined' ? installProgress : null
+      const { indeterminate, finalizing, pct } = computeLaunchUpgradeProgress(progress, sessionKey, now)
+      const label = typeof progressHint === 'function' && (Boolean(state.installing) || action === 'install' || action === 'update')
+        ? progressHint(t('正在安装'))
+        : t('正在安装…')
+      for (const button of buttons) {
+        button.classList?.toggle?.('is-indeterminate', indeterminate)
+        button.classList?.toggle?.('is-finalizing', finalizing)
+        button.style?.setProperty?.('--upgrade-progress', String(pct))
+        if (button.dataset) button.dataset.progress = String(pct)
+        if (button.title !== label) button.title = label
+        if (button.getAttribute?.('aria-label') !== label) button.setAttribute?.('aria-label', label)
+      }
+      if (!indeterminate && !finalizing && pct < 95 && typeof setInterval === 'function') {
+        if (launchUpgradeProgress.timer == null) {
+          launchUpgradeProgress.timer = setInterval(() => {
+            if (typeof isStateRenderHidden === 'function' && isStateRenderHidden()) return
+            paintLaunchUpgradeProgress()
+          }, 900)
+        }
+      } else {
+        stopLaunchUpgradeCreep()
+      }
     }
 
     /**
@@ -4896,7 +5246,7 @@
           <span class="launch-actions">
             <button class="icon-btn launch-action launch-stop" type="button" data-orphan-stop data-version="${escapeHtml(item.version)}" data-profile="${escapeHtml(item.profile)}" data-home="${escapeHtml(home)}" title="${escapeHtml(t('停止'))}" aria-label="${escapeHtml(t('停止'))}" ${action || busy ? 'disabled' : ''}>
               <svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-square"/></svg></button>
-            ${item.url ? `<button class="primary icon-btn launch-primary" type="button" data-orphan-open="${escapeHtml(item.url)}" title="${escapeHtml(t('打开'))}" aria-label="${escapeHtml(t('打开'))}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-external-link"/></svg></button>` : ''}
+            ${item.url ? `<button class="primary icon-btn launch-primary" type="button" data-orphan-open="${escapeHtml(item.url)}" data-orphan-remote-key="${escapeHtml(item.remoteKey || '')}" title="${escapeHtml(t('打开'))}" aria-label="${escapeHtml(t('打开'))}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-external-link"/></svg></button>` : ''}
           </span>
         </div>`
       }).join('')
@@ -5093,8 +5443,10 @@
       task.phase = 'start'
       render()
       const data = await post('/api/start', { version, profile }, { launchId })
-      // 进度页会自己跳进 dsh；只有它没能打开（弹窗拦截、外部浏览器不可用）时才在这里兜底。
+      if (data.url && data.remoteKey) remoteKeyByUrl.set(data.url, data.remoteKey)
+      // 进度页会自己跳进 dsh；只有它没能打开（弹窗拦截、手机单页模式、外部浏览器不可用）时才在这里兜底。
       if (data.url && !(await bootPage)) await openInstance(data.url)
+      else if (data.remoteKey && !(await bootPage)) await openInstance('', undefined, data.remoteKey)
     }
 
     async function startVersion(version, profile = launchProfile, presetPort = null, launchId = '') {
@@ -5202,9 +5554,7 @@
     function followLaunch(url) {
       if (!fromLauncher || launchFollowed || !url) return
       launchFollowed = true
-      post('/api/open', { url }).catch(() => {
-        window.open(url, '_blank', 'noopener')
-      })
+      void openInstance(url)
       history.replaceState({}, '', homePath)
     }
 
@@ -5595,9 +5945,15 @@
       events.addEventListener('shellUpdate', (event) => {
         let state
         try { state = JSON.parse(event.data) } catch { return }
+        const prevStatus = selfState.shell?.status || ''
         selfState.shell = state
         const aboutShellVersion = document.getElementById('aboutShellVersion')
         if (aboutShellVersion && state.current) aboutShellVersion.textContent = state.current
+        if (shellActive()) {
+          // 外壳有更新时立刻压制任何残留的核心更新状态，杜绝先更核心再更外壳
+          if (selfState.app?.available) selfState.app = { available: false, reason: 'shell', latest: state.latest || '' }
+          selfState.appStaged = ''
+        }
         if (selfUpdateEl) {
           if (shellActive()) selfUpdateEl.hidden = false
           else if (!selfState.update && !selfState.app?.available) selfUpdateEl.hidden = true
@@ -5618,7 +5974,15 @@
           askNoteEl.hidden = false
           askNoteEl.textContent = t('外壳更新已下载，安装后启动器会重启。')
         }
+        if (state.status === 'manual' && state.fallback) {
+          if (wrap) wrap.hidden = true
+          askNoteEl.hidden = false
+          askNoteEl.textContent = state.mirror
+            ? t('外壳自动更新下载失败，已切换为镜像加速下载（{latest}），点按钮即可下载。', { latest: state.latest || '' })
+            : t('外壳更新失败：{message}', { message: state.updaterError || state.error || '' })
+        }
         if (state.status === 'error') {
+          if (wrap) wrap.hidden = true
           askNoteEl.hidden = false
           askNoteEl.textContent = t('外壳更新失败：{message}', { message: state.error || '' })
         }
@@ -5629,7 +5993,16 @@
             ? t('安装并重启')
             : state.status === 'downloading'
               ? t('正在下载…')
-              : t('更新外壳到 {latest}', { latest: state.latest || '' })
+              : state.status === 'manual' && state.fallback && state.mirror
+                ? t('通过镜像下载 {latest}', { latest: state.latest || '' })
+                : t('更新外壳到 {latest}', { latest: state.latest || '' })
+          if (state.status === 'manual') {
+            askShellButton.onclick = () => openExternalShellUrl(state.url || state.releaseUrl)
+          }
+        }
+        // 外壳检查从 checking 落回 current（此前暂缓了核心检查）或首次转入 error（触发国内镜像回退）时，补拉一次 /api/self
+        if ((state.status === 'current' && selfState.app?.reason === 'shell-checking') || (state.status === 'error' && prevStatus !== 'error')) {
+          getJson('/api/self').then(applySelfUpdate).catch(() => {})
         }
       })
       events.addEventListener('bye', () => { closeEventSource(); launcherExited() })
@@ -5645,6 +6018,11 @@
             if (launcherGone) return
             try {
               const res = await fetch('/api/state', { cache: 'no-store' })
+              if (res.status === 401 && isRemoteDesktopMode()) {
+                closeEventSource()
+                reloadRemoteEntry()
+                return
+              }
               if (res.ok) return
             } catch { /* 还没回来，继续确认 */ }
           }
@@ -5673,6 +6051,9 @@
      * 返回 { canceled, path, error }：取消时 path 为空串，error 只有服务端那条会给。
      */
     async function pickPath(request, fallback) {
+      if (isRemoteDesktopMode()) {
+        return { canceled: true, path: '', error: t('远端访问不支持打开宿主机文件选择器，请手动输入路径') }
+      }
       try {
         const data = await post('/api/desktop/dialog', request)
         if (data && typeof data === 'object') {
@@ -5753,8 +6134,15 @@
     let askSelfButton = null
     let askShellButton = null
 
-    // manual：外壳不能自更新（mac / deb），服务端在发布页找到了更新的安装包，按钮改成打开下载地址
+    // manual：外壳不能自更新（mac / deb）或国内直连 GitHub 失败后切到镜像下载，按钮改为打开下载地址
     const shellActive = () => Boolean(selfState.shell && ['available', 'downloading', 'ready', 'manual'].includes(selfState.shell.status))
+    const safeShellHref = (href) => typeof safeExternalHref === 'function'
+      ? safeExternalHref(href)
+      : (/^https?:\/\//i.test(String(href || '').trim()) ? String(href).trim() : '')
+    const openExternalShellUrl = (href) => {
+      const safe = safeShellHref(href)
+      if (safe) window.open(safe, '_blank', 'noopener')
+    }
 
     function paintSelfPill() {
       if (!selfUpdateEl || selfUpdateEl.hidden) return
@@ -5799,8 +6187,18 @@
       selfState.downloading = data.downloading === true
       selfState.ready = data.staged || selfState.ready
       selfState.app = data.app || selfState.app
-      selfState.appStaged = data.appStaged || selfState.appStaged
+      if (data.appStaged !== undefined) selfState.appStaged = data.appStaged
       if (data.shell !== undefined) selfState.shell = data.shell
+      if (shellActive()) {
+        selfState.appStaged = ''
+        if (askShellButton && !askEl.hidden && selfState.shell?.status === 'manual' && selfState.shell.fallback) {
+          askShellButton.disabled = false
+          askShellButton.textContent = selfState.shell.mirror
+            ? t('通过镜像下载 {latest}', { latest: selfState.shell.latest || '' })
+            : t('更新外壳到 {latest}', { latest: selfState.shell.latest || '' })
+          askShellButton.onclick = () => openExternalShellUrl(selfState.shell.url || selfState.shell.releaseUrl)
+        }
+      }
       if (!selfState.update && !selfState.app?.available && !shellActive()) { selfUpdateEl.hidden = true; return }
       selfUpdateEl.hidden = false
       paintSelfPill()
@@ -5901,11 +6299,31 @@
       const bar = document.getElementById('askProgressBar')
       if (wrap && bar) { wrap.hidden = false; wrap.classList.remove('indeterminate') }
       try {
-        await post('/api/shell-update/download')
+        const result = await post('/api/shell-update/download')
+        if (result?.status === 'error') {
+          throw new Error(result.error || '')
+        }
       } catch (error) {
-        if (btn) { btn.disabled = false; btn.textContent = t('重试') }
-        askNoteEl.textContent = t('外壳更新下载失败：{message}', { message: error.message })
         if (wrap) wrap.hidden = true
+        // 国内直连 GitHub 下载失败时，立即向 /api/self 取加速镜像兜底链接，弹窗内直接可点下载
+        const fallbackData = await getJson('/api/self').catch(() => null)
+        if (fallbackData) applySelfUpdate(fallbackData)
+        const fallbackShell = fallbackData?.shell
+        if (fallbackShell?.status === 'manual' && (fallbackShell.url || fallbackShell.releaseUrl)) {
+          if (btn) {
+            btn.disabled = false
+            btn.textContent = fallbackShell.mirror
+              ? t('通过镜像下载 {latest}', { latest: fallbackShell.latest || '' })
+              : t('更新外壳到 {latest}', { latest: fallbackShell.latest || '' })
+            btn.onclick = () => openExternalShellUrl(fallbackShell.url || fallbackShell.releaseUrl)
+          }
+          askNoteEl.textContent = fallbackShell.mirror
+            ? t('外壳自动更新下载失败，已切换为镜像加速下载（{latest}），点按钮即可下载。', { latest: fallbackShell.latest || '' })
+            : t('外壳更新下载失败：{message}', { message: error.message })
+        } else {
+          if (btn) { btn.disabled = false; btn.textContent = t('重试') }
+          askNoteEl.textContent = t('外壳更新下载失败：{message}', { message: error.message })
+        }
       }
     }
 
@@ -5967,10 +6385,10 @@
         aboutCheckUpdateEl.textContent = t('正在检查…')
         aboutUpdateHintEl.textContent = ''
         try {
-          const data = await getJson('/api/self?refresh=1')
+          // 先检查外壳，再调 /api/self?refresh=1：保证外壳优先，且直连失败时 /api/self 可立刻补出镜像回退链接
           const shell = await post('/api/shell-update/check').catch(() => null)
-          // macOS / deb 下 /api/shell-update/check 返回 disabled，不能覆盖 /api/self 查出的 manual 外壳更新
-          const shellState = shell && shell.status !== 'disabled' ? shell : (data.shell || shell || null)
+          const data = await getJson('/api/self?refresh=1')
+          const shellState = data.shell || shell || null
           applySelfUpdate({ ...data, shell: shellState })
           const shellReady = Boolean(shellState && ['available', 'downloading', 'ready', 'manual'].includes(shellState.status))
           const coreReady = !shellReady && Boolean(data.app?.available)
@@ -5980,6 +6398,10 @@
           } else if (coreReady) {
             aboutUpdateHintEl.textContent = t('发现新版本 {latest}，正在打开更新窗口…', { latest: data.app?.latest || data.latest })
             showAsk({ dsh: null, self: { current: data.current, latest: data.app?.latest || data.latest, url: data.url } })
+          } else if (data.app?.reason === 'shell') {
+            aboutUpdateHintEl.textContent = t('发现外壳新版本 {latest}（已内置最新核心），请到发布页下载安装包。', { latest: data.app.requiredShell || data.app.latest || '' })
+          } else if (data.app?.reason === 'shell-unknown') {
+            aboutUpdateHintEl.textContent = t('外壳更新检查失败：{message}', { message: shellState?.error || '' })
           } else if (data.app?.reason === 'electron') {
             aboutUpdateHintEl.textContent = t('核心 {latest} 需要新版外壳（Electron {electron}）后才能安装。', { latest: data.app.latest || '', electron: data.app.electron || '' })
           } else if (shellState?.status === 'error') {
@@ -6107,6 +6529,8 @@
     function showAsk(update) {
       askBlocking = true
       askPending = update
+      askShellButton = null
+      askSelfButton = null
       askItemsEl.textContent = ''
       askNoteEl.hidden = true
       const rows = []
@@ -6132,20 +6556,43 @@
       if (shell) {
         const ready = shell.status === 'ready'
         const downloading = shell.status === 'downloading'
+        const shellButtonText = ready
+          ? t('安装并重启')
+          : downloading
+            ? t('正在下载…')
+            : shell.status === 'manual' && shell.fallback && shell.mirror
+              ? t('通过镜像下载 {latest}', { latest: shell.latest || '' })
+              : t('更新外壳到 {latest}', { latest: shell.latest || '' })
+        const shellRiskText = shell.status === 'manual'
+          ? (shell.fallback
+            ? (shell.mirror
+              ? t('外壳自动更新连接 GitHub 失败，已切换为镜像加速下载（安装包已内置最新核心），下载后退出 DSH-X 安装即可，数据和设置都会保留。')
+              : t('外壳自动更新暂不可用，请手动下载安装包（安装包已内置最新核心），下载后退出 DSH-X 安装即可，数据和设置都会保留。'))
+            : t('这个安装形态（macOS / deb）不能自动换外壳：点按钮下载新的安装包，退出 DSH-X 后安装即可。安装包已内置最新核心，数据和设置都会保留。'))
+          : t('外壳更新会替换整个安装包（已内置最新核心与 Electron），安装完成后会自动打开。')
         const shellRow = askRow(
           'self',
           t('DSH-X 外壳'),
           shell.current,
           shell.latest || t('最新'),
-          ready ? t('安装并重启') : downloading ? t('正在下载…') : t('更新外壳到 {latest}', { latest: shell.latest || '' }),
+          shellButtonText,
           (event) => {
-            if (shell.status === 'manual') { window.open(shell.url || shell.releaseUrl, '_blank', 'noopener'); return }
+            if (shell.status === 'manual') { openExternalShellUrl(shell.url || shell.releaseUrl); return }
             void startShellUpdate(event.currentTarget)
           },
-          shell.status === 'manual'
-            ? t('这个安装形态（macOS / deb）不能自动换外壳：点按钮下载新的安装包，退出 DSH-X 后安装即可。安装包已内置最新核心，数据和设置都会保留。')
-            : t('外壳更新会替换整个安装包（已内置最新核心与 Electron），安装完成后会自动打开。'),
+          shellRiskText,
         )
+        const fallbackReleaseHref = safeShellHref(shell.releaseUrl || shell.directUrl)
+        if (shell.status === 'manual' && shell.fallback && fallbackReleaseHref) {
+          const manual = document.createElement('a')
+          manual.className = 'ghost'
+          manual.href = fallbackReleaseHref
+          manual.target = '_blank'
+          manual.rel = 'noreferrer'
+          manual.textContent = t('手动下载')
+          manual.title = t('到 GitHub 发布页自己挑安装包下载（自动更新不管用时用这个）')
+          shellRow.manual = manual
+        }
         askShellButton = shellRow.action
         askShellButton.disabled = downloading
         rows.push(shellRow)
@@ -7383,11 +7830,16 @@
       control.indeterminate = false
       control.checked = enabled
       control.disabled = true
-      control.classList.add('is-switching')
-      control.setAttribute('aria-busy', 'true')
+      control.classList?.add?.('is-switching')
+      control.setAttribute?.('aria-busy', 'true')
     }
-    // 等滑块走完再接收重画；网络请求同时进行，不会把点击动画截断。
-    const switchMotionFinished = () => new Promise((resolve) => setTimeout(resolve, 220))
+    // 等滑块弹簧走完再接收重画；网络请求同时进行，不会把点击动画截断；减少动态时不额外等待。
+    const switchMotionFinished = () => {
+      if (globalThis.launcherMotion?.reduced?.() || document.documentElement?.classList?.contains?.('reduce-motion')) {
+        return Promise.resolve()
+      }
+      return new Promise((resolve) => setTimeout(resolve, 240))
+    }
     function escapeHtml(value) {
       return String(value ?? '').replace(/[&<>"']/g, (ch) => ({
         '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
@@ -7692,9 +8144,9 @@
           <div class="pack-card-body">
             <div class="pack-card-head">
               <span class="pack-card-name">${escapeHtml(name)}</span>
+              ${tags.length ? `<div class="pack-card-tags">${tags.map((tag) => `<span class="pack-tag">${escapeHtml(tag)}</span>`).join('')}</div>` : ''}
             </div>
             <div class="pack-card-meta">${escapeHtml(meta)}</div>
-            ${tags.length ? `<div class="pack-card-tags">${tags.map((tag) => `<span class="pack-tag">${escapeHtml(tag)}</span>`).join('')}</div>` : ''}
           </div>
           <span class="pack-card-arrow" aria-hidden="true">›</span>
         </button>${more}</div>`

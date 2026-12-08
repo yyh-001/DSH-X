@@ -154,8 +154,10 @@ test('设置页有「关于」：核心/外壳版本，按钮主动检查更新'
   assert.match(html, /data\.app\?\.reason === 'manifest'/, 'npm 元数据取不到时也如实报错')
   assert.match(html, /data\.app\?\.reason === 'electron'/, '核心需要新版 Electron 时提示先更新外壳')
   const server = readFileSync(fileURLToPath(new URL('../src/server.js', import.meta.url)), 'utf8')
+  const selfUpdateService = readFileSync(fileURLToPath(new URL('../src/services/self-update.js', import.meta.url)), 'utf8')
   assert.match(server, /const refresh = url\.searchParams\.get\('refresh'\) === '1'/, 'refresh=1 解析成布尔')
-  assert.match(server, /checkAppUpdate\(\{ force: refresh \}\)/, '核心清单也绕缓存')
+  assert.match(server, /resolveSelfUpdate\(\{ refresh,/, '/api/self 把 refresh 传给统一更新协调')
+  assert.match(selfUpdateService, /checkAppUpdate\(\{ force: refresh \}\)/, '核心清单也绕缓存')
   const dict = readEnDict()
   for (const key of ['关于', '关于 DSH-X', '当前版本', '外壳版本', 'DSH-X 核心', '检查更新', '正在检查…', '发现新版本 {latest}，正在打开更新窗口…', '检查更新失败：{message}', '核心已是最新；外壳更新检查失败：{message}', '查看当前版本并检查更新。']) {
     assert.ok(dict[key], `「${key.slice(0, 12)}…」有英文`)

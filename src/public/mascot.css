@@ -13,7 +13,7 @@
   100% { opacity: 1; transform: none; }
 }
 .mascot-puppet {
-  position: relative; display: block; width: 100%; height: 100%; padding: 0; border: 0;
+  position: relative; z-index: 2; display: block; width: 100%; height: 100%; padding: 0; border: 0;
   background: none; color: inherit; pointer-events: auto; cursor: pointer;
   -webkit-tap-highlight-color: transparent;
 }
@@ -25,6 +25,16 @@
   opacity: .9; pointer-events: none;
 }
 .mascot[data-mascot-kind="portrait"] .mascot-stage { opacity: .96; }
+.mascot-stage-leaving {
+  position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+  z-index: 1; pointer-events: none;
+  will-change: transform, opacity;
+  animation: mascot-stage-out 260ms cubic-bezier(.4, 0, .2, 1) forwards;
+}
+@keyframes mascot-stage-out {
+  0% { opacity: var(--stage-out-opacity, .96); transform: translate3d(0, 0, 0) scale(1); }
+  100% { opacity: 0; transform: translate3d(0, 1.8%, 0) scale(.972); }
+}
 .mascot-head,
 .mascot-layer,
 .mascot-blush,
@@ -34,6 +44,7 @@
   backface-visibility: hidden;
   pointer-events: none;
 }
+.mascot-head { will-change: transform, opacity; }
 .mascot-blush { will-change: opacity; }
 .mascot-blush-spot {
   position: absolute; border-radius: 50%;
@@ -46,7 +57,7 @@
   pointer-events: none;
   backface-visibility: hidden;
 }
-/* 极简深墨胶囊眼与零 Layout 几何上睑裁切层 */
+/* 极简深墨胶囊眼、柔和上眼睑弧与静态闭眼/笑眼矢量容器（全 GPU 零 Layout） */
 .mascot-socket {
   position: absolute;
   pointer-events: none;
@@ -57,22 +68,13 @@
   backface-visibility: hidden;
   pointer-events: none;
 }
-.mascot-lid-clip {
-  position: absolute; left: -100%; top: 0; width: 300%; height: 200%;
-  transform-origin: 50% 0%;
-  pointer-events: none;
-}
-.mascot-lid-unclip {
-  position: absolute; left: 33.3333%; top: 0; width: 33.3333%; height: 50%;
-  transform-origin: 50% 0%;
-  pointer-events: none;
-}
 .mascot-pill {
   width: 100%; height: 100%;
   border-radius: 9999px;
   pointer-events: none;
 }
-.mascot-lid {
+.mascot-lid,
+.mascot-droop-lid {
   position: absolute; left: 50%; top: 50%;
   transform: translate(-50%, -50%);
   will-change: transform, opacity;
@@ -125,3 +127,6 @@ html.reduce-motion .mascot { animation: none; }
 .backdrop::before, .backdrop::after { display: none; }
 .water-surface { display: block; width: 100%; height: 100%; pointer-events: none; opacity: .78; }
 .water-surface[hidden] { display: none; }
+@media (max-width: 640px) {
+  .mascot { width: min(44vh, 72vw); left: -4vw; bottom: -2vh; opacity: .82; }
+}

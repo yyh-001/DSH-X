@@ -420,21 +420,16 @@ jobs:
             echo "还没有 $tag 的 Release，AppImage 和 deb 先留在 workflow artifacts 里"
           fi
 
-  # 核心 npm 包：和安装包构建解耦。纯核心发版时三个平台的 dist 打包跳过，这里照发 dsh-x-core 供老用户在线轻量更新；
-  # 外壳发版时安装包已内置 resources/core，这里仍同步发布 dsh-x-core（供存量外壳热更新与 npx dsh-x-core）。
-  # 等 Windows 的整套测试过了再发，Linux 那份测试在本 job 里自己跑：测试没过的 tag 一旦发出去，
-  # 在线更新和 npx 用户会同时拿到它。
-  # 不再 needs 整个 linux 矩阵：Actions 没法只依赖矩阵里的一格，arm64 runner 排队或抽风
-  # 就会把每一次核心发版都卡住，而核心包本身只在 ubuntu x64 上组装，跟 arm64 无关。
+  # 核心 npm 包构建与验证：和安装包构建并行跑，先出 tarball 上传为 artifact；
+  # 真正的 `npm publish` 放到 publish-release 把 GitHub Release 正式公开之后（见 publish-core），
+  # 彻底消除「npm 已发新核心、GitHub 仍是 Draft 导致在线用户先更核心再更外壳」的时间窗口，
+  # 同时也避免任一平台打包失败时把半成品核心先发到 npm。
   core-package:
     needs: [prepare, windows]
     runs-on: ubuntu-latest
     timeout-minutes: 40
-    # npm trusted publishing：用 OIDC 换一次性发布凭据，不再依赖 NPM_TOKEN。
-    # job 级 permissions 会覆盖顶层的 contents: write，checkout 需要显式给 contents: read。
     permissions:
       contents: read
-      id-token: write
     steps:
       - uses: actions/checkout@v4
 
@@ -443,18 +438,12 @@ jobs:
           node-version: '22'
           registry-url: 'https://registry.npmjs.org'
 
-      # trusted publishing 要 npm 11.5.1+，Node 22 自带的 npm 10 不够。
-      # 锁 11 不跟 latest：npm 12 默认拒收 lockfile 里指向非 npmjs 的 tarball
-      # （EALLOWREMOTE），和镜像源生成的 lockfile 直接冲突。
-      - name: 升级 npm（OIDC 发布要求 11.5.1+）
-        run: npm install -g npm@11
-
       # 只要 node_modules/electron/package.json 里的版本号（写进核心包的 dshX.electron），
       # 不需要 Electron 本体，跳过它的下载脚本
       - name: 安装打包依赖（跳过 Electron 下载）
         run: npm ci --ignore-scripts
 
-      # 代替原来对 linux 矩阵的依赖：同一套用例在 ubuntu x64 上过一遍再发（npm test 用不到 Electron 本体）
+      # 代替原来对 linux 矩阵的依赖：同一套用例在 ubuntu x64 上过一遍再打包（npm test 用不到 Electron 本体）
       - name: 跑测试
         run: |
           for attempt in 1 2 3; do
@@ -471,18 +460,6 @@ jobs:
 
       - name: 打包核心 npm 包
         run: node scripts/pack-core.mjs
-
-      - name: 发布核心到 npm
-        if: startsWith(github.ref, 'refs/tags/v')
-        shell: bash
-        run: |
-          # 不要设 NODE_AUTH_TOKEN：只要它在，npm 就走 token 认证，trusted publishing 的 OIDC 不会生效
-          VERSION="$(node -p "require('./package.json').version")"
-          # version.js 已随运行时源码收进 src/，别再 import 根目录。
-          TAG="$(node --input-type=module -e "import { versionChannel } from './src/version.js'; import { readFileSync } from 'node:fs'; const v=JSON.parse(readFileSync('package.json','utf8')).version; console.log({official:'latest',rc:'rc',alpha:'alpha'}[versionChannel(v)] || 'latest')")"
-          if npm view "dsh-x-core@$VERSION" version >/dev/null 2>&1; then echo "dsh-x-core@$VERSION 已发布，跳过"; exit 0; fi
-          # 必须带 ./：npm 会把 `release/xxx.tgz` 当成 GitHub 的 owner/repo 简写去 ls-remote。
-          npm publish "./release/dsh-x-core-$VERSION.tgz" --tag "$TAG" --access public
 
       - uses: actions/upload-artifact@v4
         with:
@@ -537,3 +514,45 @@ jobs:
           esac
           gh release edit "$tag" "${args[@]}"
           echo "已正式发布 $tag"
+
+  # 在 GitHub Release 正式公开之后再发 dsh-x-core 到 npm，确保 electron-updater 能先看到新外壳（含最新 latest*.yml），
+  # 避免出现「npm 已有新核心、GitHub 尚未转正」的竞态窗口。
+  publish-core:
+    needs: [core-package, publish-release]
+    if: startsWith(github.ref, 'refs/tags/v') && needs.publish-release.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # npm trusted publishing：用 OIDC 换一次性发布凭据，不再依赖 NPM_TOKEN。
+    # job 级 permissions 会覆盖顶层的 contents: write，checkout 需要显式给 contents: read。
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          registry-url: 'https://registry.npmjs.org'
+
+      # trusted publishing 要 npm 11.5.1+，Node 22 自带的 npm 10 不够。
+      # 锁 11 不跟 latest：npm 12 默认拒收 lockfile 里指向非 npmjs 的 tarball
+      # （EALLOWREMOTE），和镜像源生成的 lockfile 直接冲突。
+      - name: 升级 npm（OIDC 发布要求 11.5.1+）
+        run: npm install -g npm@11
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: dsh-x-core-npm
+          path: release
+
+      - name: 发布核心到 npm
+        shell: bash
+        run: |
+          # 不要设 NODE_AUTH_TOKEN：只要它在，npm 就走 token 认证，trusted publishing 的 OIDC 不会生效
+          VERSION="$(node -p "require('./package.json').version")"
+          # version.js 已随运行时源码收进 src/，别再 import 根目录。
+          TAG="$(node --input-type=module -e "import { versionChannel } from './src/version.js'; import { readFileSync } from 'node:fs'; const v=JSON.parse(readFileSync('package.json','utf8')).version; console.log({official:'latest',rc:'rc',alpha:'alpha'}[versionChannel(v)] || 'latest')")"
+          if npm view "dsh-x-core@$VERSION" version >/dev/null 2>&1; then echo "dsh-x-core@$VERSION 已发布，跳过"; exit 0; fi
+          # 必须带 ./：npm 会把 `release/xxx.tgz` 当成 GitHub 的 owner/repo 简写去 ls-remote。
+          npm publish "./release/dsh-x-core-$VERSION.tgz" --tag "$TAG" --access public

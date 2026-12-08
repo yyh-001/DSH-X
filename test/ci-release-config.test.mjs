@@ -248,5 +248,14 @@ test('publish.yml 保持纯核心发版跳过桌面安装包，有外壳改动�
   }
   const coreSteps = stepsOf(core).map(stripComments)
   assert.ok(coreSteps.some((s) => /node scripts\/pack\.mjs --stage-only/.test(s)), 'core-package 仍应通过 --stage-only 单独组装核心层')
-  assert.ok(coreSteps.some((s) => /node scripts\/pack-core\.mjs/.test(s)), 'core-package 仍应独立打包并发布 dsh-x-core')
+  assert.ok(coreSteps.some((s) => /node scripts\/pack-core\.mjs/.test(s)), 'core-package 仍应独立打包 dsh-x-core')
+  assert.ok(!coreSteps.some((s) => /\bnpm publish\b/.test(s)), 'core-package 不应在 GitHub Release 公开前提前 npm publish')
+
+  const publishCore = jobBlock(workflow, 'publish-core')
+  const cleanPublishCore = stripComments(publishCore)
+  assert.match(cleanPublishCore, /needs:\s*\[core-package,\s*publish-release\]/, 'publish-core 必须等待 publish-release 正式公开后再发 npm')
+  assert.match(cleanPublishCore, /id-token:\s*write/, 'publish-core 需保留 OIDC trusted publishing 权限')
+  const publishCoreSteps = stepsOf(publishCore).map(stripComments)
+  assert.ok(publishCoreSteps.some((s) => /uses:\s*actions\/download-artifact/.test(s)), 'publish-core 应复用 core-package 产物')
+  assert.ok(publishCoreSteps.some((s) => /\bnpm publish\b/.test(s)), 'publish-core 负责在 Release 公开后执行 npm publish')
 })

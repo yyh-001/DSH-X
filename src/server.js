@@ -667,6 +667,12 @@ async function ensureRemoteAccess() {
                 fontPreset: safeFontPreset(stored.fontPreset),
                 fontScale: safeFontScale(stored.fontScale),
               },
+              visual: {
+                theme: THEME,
+                mascotStyle: MASCOT_STYLE,
+                hideBigFish: Boolean(HIDE_BIG_FISH),
+                hideBackground: Boolean(HIDE_BACKGROUND),
+              },
             }
           },
           getInstances: () => instanceList().map((proc) => {
@@ -937,6 +943,7 @@ async function ensureRemoteAccess() {
             return logs.slice(-limit)
           },
           getMirrorPrefix: () => UPDATE_SOURCES[safeUpdateSource(UPDATE_SOURCE)] || [],
+          getManagerTarget: () => ({ port: PORT, token: managerAuth?.launchToken || '' }),
           onLog: (msg) => pushLog(`[远程访问] ${msg}`),
           onChange: () => { void emitState() },
         })
@@ -950,9 +957,17 @@ async function ensureRemoteAccess() {
   return remoteAccessPromise
 }
 
+const REMOTE_HOST_ONLY_ERROR = '该操作仅支持在宿主机本机桌面执行'
+
+/** 判断当前管理接口请求是否经由远程网关 `/_dshx/app/` 反代而来（用于防锁死与屏蔽宿主机弹窗）。 */
+function isRemoteDesktopAppRequest(req) {
+  return String(req?.headers?.['x-dshx-remote-app'] || '') === '1'
+}
+
 async function handleRemoteAccessApi(req, res, url) {
   const ctrl = await ensureRemoteAccess()
   const path = url.pathname
+  const fromRemoteApp = isRemoteDesktopAppRequest(req)
   try {
     if (req.method === 'GET' && path === '/api/remote-access/status') {
       send(res, 200, ctrl.getStatus())
@@ -960,6 +975,10 @@ async function handleRemoteAccessApi(req, res, url) {
     }
     if (req.method === 'POST' && path === '/api/remote-access/config') {
       const body = await readJson(req)
+      if (fromRemoteApp && (body?.enabled === false || body?.tunnel?.enabled === false)) {
+        send(res, 403, { error: '为防止远端断连锁死，请在宿主机本机关闭远程访问或公网隧道' })
+        return
+      }
       send(res, 200, await ctrl.applyConfig(body))
       return
     }
@@ -992,6 +1011,10 @@ async function handleRemoteAccessApi(req, res, url) {
       return
     }
     if (req.method === 'POST' && path === '/api/remote-access/tunnel/stop') {
+      if (fromRemoteApp) {
+        send(res, 403, { error: '为防止远端断连锁死，请在宿主机本机停止公网隧道' })
+        return
+      }
       send(res, 200, await ctrl.stopTunnel())
       return
     }
@@ -2068,6 +2091,7 @@ function instanceInfo(proc) {
     version: proc.version,
     profile: proc.profile,
     home: proc.home,
+    remoteKey: remoteInstanceKey(proc),
     status: proc.status,
     url: proc.url,
     // 局域网模式：复制给别的设备用的地址（只换主机，token 不变）；代理没起来时给原因
@@ -4310,6 +4334,7 @@ const {
   fetchRemote,
   checkSelfUpdate,
   checkManualShellUpdate,
+  resolveSelfUpdate,
   downloadSelfUpdate,
   installSelfUpdate,
   checkAppUpdate,
@@ -6899,22 +6924,9 @@ async function handleApi(req, res, url) {
     return
   }
   if (req.method === 'GET' && url.pathname === '/api/self') {
-    // refresh=1 是用户在「关于」里主动点检查更新：绕开两份缓存，重新问发布页
+    // refresh=1 是用户在「关于」里主动点检查更新：先刷外壳再决定核心，避免两层竞态
     const refresh = url.searchParams.get('refresh') === '1'
-    const info = await checkSelfUpdate({ force: refresh })
-    let shell = host.shellUpdate?.state() || null
-    // 外壳自更新关着（mac / deb）：发布页有更新的安装包时报成 manual，页面给下载链接（见 checkManualShellUpdate）
-    if (shell?.status === 'disabled') {
-      const manual = await checkManualShellUpdate({ force: refresh }).catch(() => null)
-      if (manual) shell = { ...shell, status: 'manual', latest: manual.latest, url: manual.asset || manual.url, releaseUrl: manual.url }
-    }
-    const shellHasUpdate = Boolean(shell && ['available', 'downloading', 'ready', 'manual'].includes(shell.status))
-    // 安装包已内置最新核心：外壳有更新时只需安装新版安装包，不再同时检查或提示核心 npm 更新
-    const app = shellHasUpdate
-      ? { available: false, reason: 'shell', latest: shell.latest || '' }
-      : await checkAppUpdate({ force: refresh }).catch((error) => ({ available: false, reason: 'error', error: error?.message || String(error) }))
-    // staged / downloading 让页面重载后也能知道下载进度：下载在服务端跑，和弹窗开不开无关
-    send(res, 200, { ...info, shell, ...selfUpdateStatusSummary(), app })
+    send(res, 200, await resolveSelfUpdate({ refresh, shellUpdate: host.shellUpdate || null }))
     return
   }
   if (req.method === 'GET' && url.pathname === '/api/shell-update') {
@@ -7509,6 +7521,10 @@ async function handleApi(req, res, url) {
     return
   }
   if (req.method === 'POST' && url.pathname === '/api/wsl/open') {
+    if (isRemoteDesktopAppRequest(req)) {
+      send(res, 400, { error: REMOTE_HOST_ONLY_ERROR })
+      return
+    }
     // 在资源管理器里打开 WSL 里的目录：先用 wslpath 换成 Windows 路径（顺带把发行版拉起来），
     // 再交给系统文件管理器。`~` 由 wslpath 那一步用 $HOME 展开。
     try {
@@ -7550,6 +7566,10 @@ async function handleApi(req, res, url) {
     }
     if (req.method !== 'POST') {
       send(res, 405, { error: '桌面能力只支持 POST' })
+      return
+    }
+    if (isRemoteDesktopAppRequest(req)) {
+      send(res, 400, { available: false, error: REMOTE_HOST_ONLY_ERROR })
       return
     }
     if (!host.desktop) {
@@ -7870,9 +7890,11 @@ async function handleApi(req, res, url) {
       else if (environmentStore().get(targetEnvId)) pushLog(`[实例] 启动请求附带实例 ${targetEnvId}`)
     }
     const run = () => start(body.version, body.profile)
-    send(res, 200, (oneShotPort || extraScope)
+    const started = (oneShotPort || extraScope)
       ? await launchScope.run({ ...currentStore, ...(extraScope || {}), ...(oneShotPort ? { oneShotPort } : {}) }, run)
-      : await run())
+      : await run()
+    const startedProc = started?.url ? instanceList().find((proc) => proc.url === started.url) : null
+    send(res, 200, startedProc ? { ...started, remoteKey: remoteInstanceKey(startedProc) } : started)
     return
   }
   if (req.method === 'POST' && url.pathname === '/api/profiles/rename') {
@@ -7881,6 +7903,10 @@ async function handleApi(req, res, url) {
     return
   }
   if (req.method === 'POST' && url.pathname === '/api/dsh-homes/open') {
+    if (isRemoteDesktopAppRequest(req)) {
+      send(res, 400, { error: REMOTE_HOST_ONLY_ERROR })
+      return
+    }
     const dir = safeDshHome(body.home) || defaultHome()
     const stored = await loadSettings()
     const same = (home) => fileManager.samePath(home, dir)
@@ -8607,6 +8633,10 @@ async function handleApi(req, res, url) {
     return
   }
   if (req.method === 'POST' && url.pathname === '/api/packs/pick-file') {
+    if (isRemoteDesktopAppRequest(req)) {
+      send(res, 400, { path: '', error: REMOTE_HOST_ONLY_ERROR })
+      return
+    }
     try {
       const path = await pickPackFile({ save: false })
       send(res, 200, { path })
@@ -8616,6 +8646,10 @@ async function handleApi(req, res, url) {
     return
   }
   if (req.method === 'POST' && url.pathname === '/api/packs/reveal') {
+    if (isRemoteDesktopAppRequest(req)) {
+      send(res, 400, { error: REMOTE_HOST_ONLY_ERROR })
+      return
+    }
     try {
       // 要 await：定位交给实现类之后是异步的，不等它的话失败会变成未处理的 Promise 拒绝
       await revealPath(String(body.path || ''))
@@ -8817,6 +8851,10 @@ async function handleApi(req, res, url) {
     return
   }
   if (req.method === 'POST' && url.pathname === '/api/skills/open-folder') {
+    if (isRemoteDesktopAppRequest(req)) {
+      send(res, 400, { error: REMOTE_HOST_ONLY_ERROR })
+      return
+    }
     // 在资源管理器里打开技能根目录（默认 ~/.dsh/skills 或实例自己的技能目录）；目录不存在就顺手建好
     const skillProfile = targetSkillsProfile(url, body)
     const dir = rootDirOf(skillRoots(homeDir(), skillProfile), body.root || 'dsh')
@@ -8903,6 +8941,10 @@ async function handleApi(req, res, url) {
   // 设置 → 关于「在浏览器中打开」：把带一次性令牌的地址交给系统浏览器。
   // 不走 openLocalUrl —— 那会按「打开 dsh 的方式」塞进外壳的内嵌标签，这里要的是外部浏览器。
   if (req.method === 'POST' && url.pathname === '/api/open-manager') {
+    if (isRemoteDesktopAppRequest(req)) {
+      send(res, 400, { error: REMOTE_HOST_ONLY_ERROR })
+      return
+    }
     const target = managerUrlWithToken()
     if (!target) {
       send(res, 503, { error: '管理服务还没就绪，稍后再试' })
@@ -8919,6 +8961,10 @@ async function handleApi(req, res, url) {
     return
   }
   if (req.method === 'POST' && url.pathname === '/api/pick-dir') {
+    if (isRemoteDesktopAppRequest(req)) {
+      send(res, 400, { path: '', error: REMOTE_HOST_ONLY_ERROR })
+      return
+    }
     try {
       let initialPath = ''
       try { initialPath = safeDshHome(body.initialPath) } catch { initialPath = '' }
@@ -8930,6 +8976,10 @@ async function handleApi(req, res, url) {
     return
   }
   if (req.method === 'POST' && url.pathname === '/api/pick-file') {
+    if (isRemoteDesktopAppRequest(req)) {
+      send(res, 400, { path: '', error: REMOTE_HOST_ONLY_ERROR })
+      return
+    }
     try {
       send(res, 200, { path: await pickFile({ save: body.save === true, name: String(body.name || '') }) })
     } catch (error) {
@@ -8939,6 +8989,11 @@ async function handleApi(req, res, url) {
     return
   }
   if (req.method === 'POST' && url.pathname === '/api/open') {
+    if (isRemoteDesktopAppRequest(req)) {
+      // 远端浏览器会在客户端自己打开 /_dshx/open/<key>，绝不在宿主机弹出浏览器窗口
+      send(res, 200, { ok: true, remote: true })
+      return
+    }
     try {
       await openLocalUrl(body.url, body.presentation)
       send(res, 200, { ok: true })

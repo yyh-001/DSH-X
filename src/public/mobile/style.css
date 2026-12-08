@@ -532,6 +532,24 @@ a {
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 1px 2px rgba(15, 23, 42, 0.12);
 }
 
+.brand-title,
+.desktop-pane-head,
+.sidebar-section-label {
+  display: none;
+}
+
+.layout-toggle-btn .layout-icon-mobile {
+  display: none;
+}
+
+html[data-layout="desktop"] .layout-toggle-btn .layout-icon-mobile {
+  display: inline-block;
+}
+
+html[data-layout="desktop"] .layout-toggle-btn .layout-icon-desktop {
+  display: none;
+}
+
 .host-select-wrap {
   position: relative;
   min-width: 0;
@@ -1812,6 +1830,26 @@ html[data-theme="dark"] .select-input {
   align-items: center;
 }
 
+.manage-section-head {
+  padding: 0;
+  gap: 8px 10px;
+}
+
+.manage-section-head > .section-title {
+  order: 1;
+  margin-right: auto;
+  padding-left: 4px;
+}
+
+.manage-section-head > .manage-head-action {
+  order: 2;
+}
+
+.manage-section-head > .manage-filter-row {
+  order: 3;
+  flex: 1 0 100%;
+}
+
 .manage-filter-icon {
   position: absolute;
   left: 11px;
@@ -2935,6 +2973,635 @@ html[data-theme="dark"] .toast {
 
   #launchesList .list-row .row-actions {
     justify-content: flex-end;
+  }
+}
+
+/* ===== 电脑端 DSH-X 桌面控制台布局（html[data-layout="desktop"]） ===== */
+html[data-layout="desktop"],
+html[data-layout="desktop"] body {
+  background:
+    radial-gradient(64vmax 64vmax at 96% -8%, var(--accent-soft), transparent 65%),
+    var(--bg);
+}
+
+html[data-layout="desktop"] #consoleShell {
+  display: grid;
+  grid-template-columns: 232px minmax(0, 1fr);
+  grid-template-rows: auto auto auto auto minmax(0, 1fr);
+  grid-template-areas:
+    "header header"
+    "nav    route"
+    "nav    update"
+    "nav    pwa"
+    "nav    main";
+  height: 100dvh;
+  min-height: 100dvh;
+  overflow: hidden;
+}
+
+html[data-layout="desktop"] .app-header {
+  grid-area: header;
+  position: relative;
+  top: auto;
+  padding: 9px 20px;
+}
+
+html[data-layout="desktop"] .header-inner {
+  max-width: none;
+  margin: 0;
+  gap: 12px;
+}
+
+html[data-layout="desktop"] .brand-title {
+  display: inline-block;
+  font-family: var(--font-display);
+  font-weight: 750;
+  font-size: calc(15px * var(--font-scale, 1));
+  letter-spacing: -0.02em;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+html[data-layout="desktop"] .host-select-wrap {
+  max-width: 280px;
+  margin-left: 6px;
+  padding-left: 12px;
+  border-left: 1px solid var(--line);
+}
+
+html[data-layout="desktop"] .conn-chip {
+  max-width: 220px;
+  height: 30px;
+  padding: 0 12px;
+  font-size: 12px;
+}
+
+html[data-layout="desktop"] .tab-bar {
+  grid-area: nav;
+  position: static;
+  left: auto;
+  right: auto;
+  bottom: auto;
+  z-index: 10;
+  border-top: 0;
+  border-right: 1px solid var(--line);
+  background: var(--card-subtle);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  padding: 18px 12px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow-y: auto;
+}
+
+html[data-layout="desktop"] .sidebar-section-label {
+  display: block;
+  padding: 0 12px 4px;
+  font-size: 11.5px;
+  font-weight: 650;
+  color: var(--muted);
+  letter-spacing: 0.04em;
+}
+
+html[data-layout="desktop"] .tab-bar-inner {
+  max-width: none;
+  margin: 0;
+  width: 100%;
+  grid-template-columns: 1fr;
+  grid-template-rows: repeat(4, 44px);
+  gap: 0;
+}
+
+html[data-layout="desktop"] .tab-bar-pill {
+  top: 0;
+  bottom: auto;
+  left: 0;
+  right: 0;
+  width: 100%;
+  height: 25%;
+  padding: 3px 0;
+  border-radius: 0;
+  background: transparent;
+  transform: translateY(calc(var(--active-tab-idx, 0) * 100%));
+}
+
+html[data-layout="desktop"] .tab-bar-pill::before {
+  content: "";
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 10px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-sm);
+}
+
+html[data-layout="desktop"] .tab-btn {
+  flex-direction: row;
+  justify-content: flex-start;
+  gap: 10px;
+  min-height: 44px;
+  padding: 0 13px;
+  border-radius: 10px;
+  font-size: calc(13.5px * var(--font-scale, 1));
+  font-weight: 550;
+}
+
+html[data-layout="desktop"] .tab-btn .icon-lg {
+  width: 18px;
+  height: 18px;
+}
+
+html[data-layout="desktop"] .tab-btn:hover {
+  color: var(--text);
+}
+
+html[data-layout="desktop"] .tab-btn[aria-selected="true"] {
+  color: var(--text);
+  font-weight: 650;
+}
+
+html[data-layout="desktop"] .tab-btn[aria-selected="true"] .icon {
+  color: var(--accent);
+  transform: none;
+}
+
+html[data-layout="desktop"] #routeBanner {
+  grid-area: route;
+}
+
+html[data-layout="desktop"] #appUpdateBanner {
+  grid-area: update;
+}
+
+html[data-layout="desktop"] #pwaBanner {
+  grid-area: pwa;
+}
+
+html[data-layout="desktop"] #consoleShell > .route-banner,
+html[data-layout="desktop"] #consoleShell > .pwa-banner {
+  max-width: 1120px;
+  width: calc(100% - 72px);
+  margin: 14px 36px 0;
+}
+
+html[data-layout="desktop"] .app-main {
+  grid-area: main;
+  max-width: none;
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  overflow-y: auto;
+  padding: 28px 36px 48px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+}
+
+html[data-layout="desktop"] #ptrIndicator {
+  display: none !important;
+}
+
+html[data-layout="desktop"] .tab-panel {
+  max-width: 1120px;
+  margin: 0;
+  width: 100%;
+  gap: 22px;
+}
+
+html[data-layout="desktop"] .desktop-pane-head {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 0 2px 2px;
+}
+
+html[data-layout="desktop"] .desktop-pane-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: calc(23px * var(--font-scale, 1));
+  font-weight: 750;
+  letter-spacing: -0.025em;
+  line-height: 1.25;
+  color: var(--text);
+}
+
+html[data-layout="desktop"] .desktop-pane-sub {
+  margin: 0;
+  font-size: calc(13px * var(--font-scale, 1));
+  color: var(--muted);
+}
+
+/* 电脑端实例与启动项统一 2 列卡片网格；单张卡自动通栏铺满，消除半宽与通栏并排的错落感 */
+html[data-layout="desktop"] #runningList,
+html[data-layout="desktop"] #launchesList {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+html[data-layout="desktop"] #launchesList {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  overflow: visible;
+  padding: 0;
+}
+
+html[data-layout="desktop"] #runningList > .empty-state,
+html[data-layout="desktop"] #launchesList > .empty-state {
+  grid-column: 1 / -1;
+  padding: 36px 24px;
+}
+
+html[data-layout="desktop"] #runningList:has(> .instance-card:only-child) > .instance-card,
+html[data-layout="desktop"] #launchesList:has(> .list-row:only-child) > .list-row {
+  grid-column: 1 / -1;
+}
+
+html[data-layout="desktop"] .instance-card {
+  min-height: 76px;
+  padding: 16px 20px;
+}
+
+html[data-layout="desktop"] .instance-card.clickable:hover {
+  border-color: var(--line-strong);
+  box-shadow: var(--shadow-md);
+  transform: translateY(-1px);
+}
+
+html[data-layout="desktop"] #launchesList > .list-row {
+  min-height: 76px;
+  padding: 16px 20px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+  transition: border-color 140ms var(--ease-out), box-shadow 140ms var(--ease-out), transform 140ms var(--ease-out);
+}
+
+html[data-layout="desktop"] #launchesList > .list-row + .list-row {
+  border-top: 1px solid var(--line);
+}
+
+html[data-layout="desktop"] #launchesList > .list-row:hover {
+  background: var(--card);
+  border-color: var(--line-strong);
+  box-shadow: var(--shadow-md);
+  transform: translateY(-1px);
+}
+
+/* 电脑端实例配置：顶栏收进统一工具卡，筛选框与分组操作并作单行，2 列卡片保持齐整高度 */
+html[data-layout="desktop"] .manage-header-stack {
+  top: 0;
+  margin: 0;
+  padding: 10px 14px;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+}
+
+html[data-layout="desktop"] .manage-profile-bar {
+  flex: 0 1 320px;
+  min-width: 220px;
+}
+
+html[data-layout="desktop"] .manage-profile-bar .instance-picker-trigger {
+  padding: 7px 12px;
+  min-height: 44px;
+  border-radius: 11px;
+  background: var(--card-subtle);
+  box-shadow: none;
+}
+
+html[data-layout="desktop"] .manage-profile-bar .instance-picker-trigger:hover {
+  background: var(--accent-soft);
+}
+
+html[data-layout="desktop"] .manage-subnav {
+  flex: 0 0 auto;
+  min-width: 390px;
+  max-width: 460px;
+  margin-left: auto;
+}
+
+html[data-layout="desktop"] .manage-subnav .manage-pill {
+  min-height: 36px;
+}
+
+html[data-layout="desktop"] .manage-section-head {
+  flex-wrap: nowrap;
+  gap: 10px;
+}
+
+html[data-layout="desktop"] .manage-section-head > .section-title {
+  padding-left: 2px;
+}
+
+html[data-layout="desktop"] .manage-section-head > .manage-filter-row {
+  order: 2;
+  flex: 0 1 260px;
+  min-width: 190px;
+  max-width: 280px;
+}
+
+html[data-layout="desktop"] .manage-section-head > .manage-head-action {
+  order: 3;
+  min-height: 34px;
+  padding: 0 12px;
+}
+
+html[data-layout="desktop"] .manage-filter-input {
+  min-height: 34px;
+  background: var(--card);
+}
+
+html[data-layout="desktop"] .manage-kv-grid {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+html[data-layout="desktop"] #panel-manage .manage-list-slot > .list-card,
+html[data-layout="desktop"] #panel-manage .section > .list-card {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  overflow: visible;
+  padding: 0;
+}
+
+html[data-layout="desktop"] #panel-manage .manage-list-slot > .list-card > .list-row,
+html[data-layout="desktop"] #panel-manage .section > .list-card > .list-row {
+  align-items: center;
+  min-height: 82px;
+  gap: 16px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 15px 18px;
+  box-shadow: var(--shadow-sm);
+  transition: border-color 140ms var(--ease-out), box-shadow 140ms var(--ease-out), transform 140ms var(--ease-out);
+}
+
+html[data-layout="desktop"] #panel-manage .manage-list-slot > .list-card > .list-row .row-sub,
+html[data-layout="desktop"] #panel-manage .section > .list-card > .list-row .row-sub {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  line-height: 1.5;
+}
+
+html[data-layout="desktop"] #panel-manage .manage-list-slot > .list-card > .list-row:hover,
+html[data-layout="desktop"] #panel-manage .section > .list-card > .list-row:hover {
+  border-color: var(--line-strong);
+  box-shadow: var(--shadow-md);
+  transform: translateY(-1px);
+}
+
+/* 电脑端日志单行工具栏与全高日志视口 */
+html[data-layout="desktop"] .log-toolbar {
+  flex-direction: row;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+html[data-layout="desktop"] .log-select-row {
+  flex: 0 1 250px;
+  min-width: 200px;
+}
+
+html[data-layout="desktop"] .log-search-row {
+  flex: 1 1 220px;
+  min-width: 180px;
+}
+
+html[data-layout="desktop"] .log-controls {
+  flex: 0 0 auto;
+  gap: 8px;
+}
+
+html[data-layout="desktop"] .log-output {
+  height: calc(100dvh - 280px);
+  min-height: 360px;
+  padding: 14px 16px;
+}
+
+/* 电脑端设置页（对齐 DSH-X 桌面设置视觉比例） */
+html[data-layout="desktop"] #panel-settings {
+  max-width: 840px;
+}
+
+html[data-layout="desktop"] #panel-settings .list-row {
+  padding: 15px 18px;
+}
+
+html[data-layout="desktop"] .theme-swatch-grid {
+  gap: 12px;
+}
+
+html[data-layout="desktop"] .theme-swatch-card {
+  padding: 10px;
+  gap: 8px;
+  border-radius: 14px;
+}
+
+html[data-layout="desktop"] .theme-swatch-card:hover {
+  border-color: var(--line-strong);
+}
+
+html[data-layout="desktop"] .theme-swatch-preview {
+  padding: 10px;
+  gap: 6px;
+}
+
+html[data-layout="desktop"] .swatch-card-mini {
+  height: 18px;
+}
+
+html[data-layout="desktop"] .unpair-full-btn {
+  width: auto;
+  align-self: flex-start;
+  min-width: 180px;
+  padding: 0 20px;
+}
+
+html[data-layout="desktop"] .footer-note {
+  text-align: left;
+  padding-left: 2px;
+}
+
+/* 电脑端弹窗、实例选择器居中模态框与配对页 */
+html[data-layout="desktop"] .sheet-backdrop {
+  align-items: center;
+  padding: 24px;
+}
+
+html[data-layout="desktop"] .sheet-panel {
+  max-width: 460px;
+  max-height: min(640px, 82dvh);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  padding: 0 0 14px;
+}
+
+html[data-layout="desktop"] .sheet-handle {
+  display: none;
+}
+
+html[data-layout="desktop"] .sheet-header {
+  padding: 16px 18px 14px;
+}
+
+html[data-layout="desktop"] .sheet-backdrop:not([hidden]) .sheet-panel {
+  animation: dialogCardIn 200ms var(--ease-out);
+}
+
+html[data-layout="desktop"] .sheet-backdrop.is-closing .sheet-panel {
+  animation: backdropFadeOut 150ms var(--ease-out) forwards;
+}
+
+html[data-layout="desktop"] .dialog-card {
+  max-width: 440px;
+  padding: 22px;
+}
+
+html[data-layout="desktop"] .pair-view {
+  max-width: 500px;
+  padding: 32px 24px;
+}
+
+html[data-layout="desktop"] .pair-card {
+  padding: 28px 26px;
+  gap: 18px;
+}
+
+html[data-layout="desktop"] .toast-container {
+  bottom: 24px;
+}
+
+@media (max-width: 1080px) {
+  html[data-layout="desktop"] #panel-manage .manage-list-slot > .list-card,
+  html[data-layout="desktop"] #panel-manage .section > .list-card {
+    grid-template-columns: 1fr;
+  }
+
+  html[data-layout="desktop"] .manage-kv-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 820px) {
+  html[data-layout="desktop"] #consoleShell {
+    grid-template-columns: 184px minmax(0, 1fr);
+  }
+
+  html[data-layout="desktop"] #consoleShell > .route-banner,
+  html[data-layout="desktop"] #consoleShell > .pwa-banner {
+    width: calc(100% - 36px);
+    margin: 12px 18px 0;
+  }
+
+  html[data-layout="desktop"] .app-main {
+    padding: 18px 18px 32px;
+  }
+
+  html[data-layout="desktop"] .manage-header-stack {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  html[data-layout="desktop"] .manage-subnav {
+    min-width: 0;
+    max-width: none;
+    margin-left: 0;
+  }
+
+  html[data-layout="desktop"] .manage-section-head {
+    flex-wrap: wrap;
+  }
+
+  html[data-layout="desktop"] .manage-section-head > .manage-filter-row {
+    order: 3;
+    flex: 1 0 100%;
+    max-width: none;
+  }
+
+  html[data-layout="desktop"] .manage-section-head > .manage-head-action {
+    order: 2;
+  }
+
+  html[data-layout="desktop"] #runningList,
+  html[data-layout="desktop"] #launchesList {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* 配对界面复用原版 DSH-X 视觉背景（浅色水波 / 深色星夜 + 看板娘 + 磨砂悬浮主卡片） */
+.dshx-pair-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  overflow: hidden;
+  background: radial-gradient(ellipse at 25% 10%, #f1fbff, #d9eaf7 65%, #d2e3f5);
+}
+html[data-color-scheme="dark"] .dshx-pair-backdrop {
+  background: radial-gradient(ellipse at 28% 12%, #1d222b, #14171e 58%, #0f1117);
+}
+.dshx-pair-backdrop .water-surface {
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  opacity: 0.78;
+}
+.dshx-pair-backdrop .water-surface[hidden] { display: none; }
+/* 控制台壳显示时隐藏配对背景与看板娘，避免干扰原生 App 多主机页面 */
+body:has(#consoleShell:not([hidden])) .dshx-pair-backdrop,
+body:has(#consoleShell:not([hidden])) .mascot {
+  display: none;
+}
+.pair-view {
+  position: relative;
+  z-index: 3;
+}
+.pair-view .pair-card {
+  border-radius: 22px;
+  background: color-mix(in srgb, var(--surface) 82%, transparent);
+  border: 1px solid color-mix(in srgb, var(--border-strong) 78%, transparent);
+  box-shadow: 0 22px 54px rgba(15, 23, 42, 0.14), 0 2px 10px rgba(15, 23, 42, 0.06);
+  backdrop-filter: blur(12px) saturate(1.25);
+  -webkit-backdrop-filter: blur(12px) saturate(1.25);
+}
+html[data-color-scheme="dark"] .pair-view .pair-card {
+  background: color-mix(in srgb, var(--surface) 80%, transparent);
+  box-shadow: 0 26px 64px rgba(0, 0, 0, 0.48), 0 2px 12px rgba(0, 0, 0, 0.28);
+}
+.pair-view .pair-brand h1 {
+  letter-spacing: 0.04em;
+  font-weight: 760;
+}
+.pair-view .saved-hosts-box .list-card {
+  border-radius: 18px;
+  background: color-mix(in srgb, var(--surface) 82%, transparent);
+  backdrop-filter: blur(12px) saturate(1.2);
+  -webkit-backdrop-filter: blur(12px) saturate(1.2);
+}
+@media (max-width: 640px) {
+  body:has(#pairView:not([hidden])) .mascot {
+    width: min(44vh, 72vw);
+    left: -4vw;
+    bottom: -2vh;
+    opacity: 0.84;
   }
 }
 

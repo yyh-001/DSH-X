@@ -157,8 +157,8 @@ async function buildCoreStage() {
     private: true,
     type: 'module',
     main: 'server.js',
-    // 核心按哪个 Electron 版本构建；外壳发现不一致就让用户更新外壳
-    dshX: { electron: ELECTRON_VERSION },
+    // 核心按哪个 Electron 与外壳版本构建；外壳低于配套版本或 Electron 不一致时，直接走外壳安装包更新
+    dshX: { electron: ELECTRON_VERSION, shell: SHELL_PKG.version },
     // SSH transport 的纯 JS 依赖；crypto 原生加速是可选的，不装也能跑
     dependencies: { ssh2: PKG.dependencies.ssh2 },
   }, null, 2)}\n`)

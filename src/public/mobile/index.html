@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-theme="auto" data-color-scheme="light" data-theme-preset="ocean" data-font-preset="system" data-font-scale="default">
+<html lang="zh-CN" data-theme="auto" data-color-scheme="light" data-theme-preset="ocean" data-font-preset="system" data-font-scale="default" data-layout-mode="auto" data-layout="mobile">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
@@ -7,10 +7,10 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="DSH-X" />
-  <title>DSH-X Mobile</title>
-  <link rel="manifest" href="/_dshx/m/manifest.json" />
-  <link rel="icon" type="image/png" href="/_dshx/m/icon.png" />
-  <link rel="apple-touch-icon" href="/_dshx/m/icon.png" />
+  <title>DSH-X</title>
+  <link rel="manifest" href="/_dshx/m/manifest.json?v=3" />
+  <link rel="icon" type="image/png" href="/_dshx/m/icon-rounded-512.png" />
+  <link rel="apple-touch-icon" href="/_dshx/m/icon-maskable.png" />
   <script>
     // 首屏防闪烁：在样式绘制前按本地偏好确定亮暗色、6 套色彩主题、字体预设、字号密度与状态栏底色
     (() => {
@@ -47,11 +47,23 @@
         violet: '#121020',
       }
       const bg = (dark ? BG_DARK : BG_LIGHT)[themePreset] || (dark ? '#0f1624' : '#eef3fd')
+      const rawLayout = String(ls('dshx_mobile_layout') || '').trim().toLowerCase()
+      const layoutMode = rawLayout === 'desktop' || rawLayout === 'mobile' ? rawLayout : 'auto'
+      const isNative = Boolean(window.DSHXNative && window.DSHXNative.isNative) || Boolean(window.Capacitor && typeof window.Capacitor.isNativePlatform === 'function' && window.Capacitor.isNativePlatform())
+      const ua = typeof navigator !== 'undefined' ? String(navigator.userAgent || '') : ''
+      const vw = typeof window.innerWidth === 'number' ? window.innerWidth : 0
+      const vh = typeof window.innerHeight === 'number' ? window.innerHeight : 0
+      const isPhoneUa = /iPhone|iPod|Android.*Mobile|Mobile Safari/i.test(ua)
+      const effectiveLayout = layoutMode === 'desktop' || layoutMode === 'mobile'
+        ? layoutMode
+        : (!isNative && !(isPhoneUa && vh > 0 && vh < 560) && vw >= 900 && (vh === 0 || vh >= 520) ? 'desktop' : 'mobile')
       root.dataset.theme = mode
       root.dataset.colorScheme = dark ? 'dark' : 'light'
       root.dataset.themePreset = themePreset
       root.dataset.fontPreset = fontPreset
       root.dataset.fontScale = fontScale
+      root.dataset.layoutMode = layoutMode
+      root.dataset.layout = effectiveLayout
       root.style.backgroundColor = bg
       const meta = document.getElementById('metaThemeColor')
       if (meta) meta.setAttribute('content', bg)
@@ -60,12 +72,18 @@
   <link rel="stylesheet" href="/_dshx/m/style.css" />
 </head>
 <body>
+  <!-- 原版桌面端同款视觉背景层（水波画布 + 看板娘容器）：配对界面直接叠在其上，彻底消除出戏感 -->
+  <div class="backdrop dshx-pair-backdrop" aria-hidden="true">
+    <canvas class="water-surface" aria-hidden="true"></canvas>
+    <div class="backdrop-character"></div>
+  </div>
   <!-- ===== 已配对控制台外壳 ===== -->
   <div id="consoleShell" hidden>
     <header class="app-header">
       <div class="header-inner">
         <div class="header-left">
           <span class="brand-mark" aria-hidden="true">DX</span>
+          <span class="brand-title">DSH-X</span>
           <div class="host-select-wrap">
             <select id="hostSelect" class="host-select" aria-label="切换主机"></select>
             <svg class="icon host-select-caret" viewBox="0 0 24 24" aria-hidden="true">
@@ -78,6 +96,17 @@
             <span id="connDot" class="conn-dot probing" aria-hidden="true"></span>
             <span id="connLabel">连接中</span>
             <span id="connRtt" class="conn-rtt"></span>
+          </button>
+          <button type="button" id="layoutToggleBtn" class="icon-btn layout-toggle-btn" hidden aria-label="切换为手机端布局" title="切换为手机端布局">
+            <svg class="icon layout-icon-mobile" viewBox="0 0 24 24" aria-hidden="true">
+              <rect width="14" height="20" x="5" y="2" rx="2" ry="2" />
+              <path d="M12 18h.01" />
+            </svg>
+            <svg class="icon layout-icon-desktop" viewBox="0 0 24 24" aria-hidden="true">
+              <rect width="20" height="14" x="2" y="3" rx="2" />
+              <line x1="8" x2="16" y1="21" y2="21" />
+              <line x1="12" x2="12" y1="17" y2="21" />
+            </svg>
           </button>
           <button type="button" id="refreshBtn" class="icon-btn" aria-label="刷新" title="刷新">
             <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
@@ -138,6 +167,10 @@
 
       <!-- Tab 1: 实例 -->
       <section id="panel-instances" class="tab-panel" role="tabpanel" aria-labelledby="tab-instances">
+        <div class="desktop-pane-head">
+          <h1 class="desktop-pane-title" data-i18n="tabInstances">实例</h1>
+          <p class="desktop-pane-sub" data-i18n="desktopInstancesSub">管理主机上正在运行与可启动的 DSH 实例</p>
+        </div>
         <!-- 多运行中实例时展示横向快速切换胶囊条 -->
         <div id="quickSwitchStrip" class="quick-switch-strip" hidden></div>
 
@@ -171,6 +204,10 @@
 
       <!-- Tab 2: 实例配置 -->
       <section id="panel-manage" class="tab-panel" role="tabpanel" aria-labelledby="tab-manage" hidden>
+        <div class="desktop-pane-head">
+          <h1 class="desktop-pane-title" data-i18n="tabManage">实例配置</h1>
+          <p class="desktop-pane-sub" data-i18n="desktopManageSub">配置实例的插件、MCP、技能、版本与云同步</p>
+        </div>
         <div class="manage-header-stack">
           <div id="manageProfileBar" class="manage-profile-bar" hidden>
             <button
@@ -212,6 +249,10 @@
 
       <!-- Tab 3: 日志 -->
       <section id="panel-logs" class="tab-panel" role="tabpanel" aria-labelledby="tab-logs" hidden>
+        <div class="desktop-pane-head">
+          <h1 class="desktop-pane-title" data-i18n="tabLogs">日志</h1>
+          <p class="desktop-pane-sub" data-i18n="desktopLogsSub">实时查看并检索实例与启动器日志</p>
+        </div>
         <div class="log-toolbar">
           <div class="log-select-row">
             <select id="logInstanceSelect" class="select-input" aria-label="选择实例"></select>
@@ -290,6 +331,10 @@
 
       <!-- Tab 4: 设置 -->
       <section id="panel-settings" class="tab-panel" role="tabpanel" aria-labelledby="tab-settings" hidden>
+        <div class="desktop-pane-head">
+          <h1 class="desktop-pane-title" data-i18n="tabSettings">设置</h1>
+          <p class="desktop-pane-sub" data-i18n="desktopSettingsSub">调整外观、页面布局、连接链路与配对设备</p>
+        </div>
         <!-- 外观与主题 -->
         <div class="section">
           <div class="section-head">
@@ -381,6 +426,16 @@
                 <button type="button" class="seg-btn" data-font-scale="comfortable" aria-pressed="false" data-i18n="scaleComfortable">宽松</button>
               </div>
             </div>
+            <div id="layoutModeRow" class="list-row">
+              <div class="row-info">
+                <div class="row-title" data-i18n="layoutModeLabel">页面布局</div>
+              </div>
+              <div class="segmented" role="group" aria-label="Layout Mode">
+                <button type="button" class="seg-btn" data-layout-opt="auto" aria-pressed="true" data-i18n="layoutAuto">自动</button>
+                <button type="button" class="seg-btn" data-layout-opt="desktop" aria-pressed="false" data-i18n="layoutDesktop">电脑端</button>
+                <button type="button" class="seg-btn" data-layout-opt="mobile" aria-pressed="false" data-i18n="layoutMobile">手机端</button>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -423,7 +478,7 @@
             </div>
             <div id="pwaSettingsRow" class="list-row" hidden>
               <div class="row-info">
-                <div class="row-title" data-i18n="pwaInstallTitle">安装为手机 App（PWA）</div>
+                <div class="row-title" data-i18n="pwaInstallTitle">安装为独立应用（PWA）</div>
                 <div id="pwaSettingsDesc" class="row-sub"></div>
               </div>
               <button type="button" id="pwaSettingsBtn" class="btn btn-sm btn-primary"></button>
@@ -541,8 +596,9 @@
       </section>
     </main>
 
-    <!-- 底部导航栏（4 Tab：实例 / 实例配置 / 日志 / 设置） -->
+    <!-- 导航栏（手机端为底部 4 Tab 栏，电脑端自动切换为 DSH-X 左侧导航栏） -->
     <nav class="tab-bar" role="tablist" aria-label="主导航">
+      <div class="sidebar-section-label" data-i18n="desktopNavLabel">远程控制台</div>
       <div class="tab-bar-inner" style="--active-tab-idx: 0">
         <span id="tabBarPill" class="tab-bar-pill" aria-hidden="true"></span>
         <button type="button" id="tab-instances" class="tab-btn" role="tab" aria-selected="true" aria-controls="panel-instances" data-tab="instances">
@@ -610,8 +666,8 @@
       <div class="card pair-card">
         <div class="pair-heading">
           <div>
-            <h2 id="pairTitle" data-i18n="pairTitle">连接电脑端 DSH-X</h2>
-            <p id="pairSubtitle" data-i18n="pairSubtitle">在电脑端「远程 → 手机访问」扫描二维码</p>
+            <h2 id="pairTitle" data-i18n="pairTitle">连接 DSH-X 主机</h2>
+            <p id="pairSubtitle" data-i18n="pairSubtitle">在主机端「远程 → 远程访问」扫码或打开配对链接</p>
           </div>
           <button type="button" id="pairCloseBtn" class="icon-btn" hidden aria-label="关闭">
             <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
@@ -760,16 +816,17 @@
         const hashParams = new URLSearchParams(String(window.location.hash || '').replace(/^#/, ''))
         const searchParams = new URLSearchParams(String(window.location.search || ''))
         const hasUrlPair = Boolean(
-          hashParams.get('pair') || hashParams.get('code') || searchParams.get('pair') || searchParams.get('code')
+          hashParams.get('pair') || hashParams.get('code') || searchParams.get('pair') || searchParams.get('code') || searchParams.get('add') === '1'
         )
         const isNative = Boolean(
           window.Capacitor && typeof window.Capacitor.isNativePlatform === 'function' && window.Capacitor.isNativePlatform()
         )
 
+        const isAppEntry = window.location.pathname === '/_dshx/app/'
         let activeHost = null
         if (isNative && hosts.length > 0) {
           activeHost = hosts.find((h) => activeHostId && h.hostId === activeHostId) || hosts[0]
-        } else if (!isNative && !hasUrlPair && hosts.length > 0) {
+        } else if (!isNative && !hasUrlPair && !isAppEntry && hosts.length > 0) {
           const curOrigin = normOrigin(window.location.origin)
           activeHost = hosts.find((h) => hostMatchesOrigin(h, curOrigin)) || null
         }

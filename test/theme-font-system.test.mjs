@@ -210,12 +210,16 @@ test('theme.css & launcher.css：4 套字体栈、3 档字号比例、语义令�
   }
 
   for (const selector of [
-    '.palette-grid', '.palette-card', '.font-grid', '.font-card', '.font-scale-seg',
-    '.mascot-grid', '.mascot-card', '.mascot-thumb', '.mascot-hidden-hint',
+    '.palette-grid', '.palette-card', '.font-grid', '.font-card', '.font-card-head', '.font-scale-seg',
+    '.choice-check', '.mascot-grid', '.mascot-card', '.mascot-thumb', '.mascot-hidden-hint',
     '.env-device-bar', '.env-remote-banner', '.conn-quick-actions',
   ]) {
     assert.ok(launcherCss.includes(selector), `launcher.css 应提供 ${selector} 样式`)
   }
+  assert.equal(/content:\s*['"]✓['"]/.test(launcherCss), false, 'launcher.css 不应再用易受字体影响的文本对勾 ✓')
+  const checkBadges = indexHtml.match(/class="choice-check"/g) || []
+  assert.equal(checkBadges.length, 19, '外观页 3 模式 + 6 色彩 + 4 字体 + 6 看板娘卡片均应使用矢量 .choice-check')
+  assert.equal((indexHtml.match(/class="font-card-head"/g) || []).length, 4, '字体卡标题行应并排容纳 .choice-check 避让样例文本')
 })
 
 test('index.html：引入 motion.css、提供完整外观控件并在首帧无闪烁恢复缓存预设', () => {
@@ -418,4 +422,40 @@ test('server.js：/api/settings、/api/state 与首页占位符完整往返 masc
   })
   assert.equal(dirtyRes.status, 200)
   assert.equal((await dirtyRes.json()).mascotStyle, 'classic')
+})
+
+test('launcher.css & theme.css：内部标签悬停使用不透明底色且外扩圆角与主体无接缝', () => {
+  // 1. .internal-tab 不再保留 1px 透明边框（否则 absolute 伪元素相对 padding-box 偏移 1px 并裁掉切线）
+  const tabRule = launcherCss.match(/\.internal-tab\s*\{[^}]+\}/)?.[0] || ''
+  assert.match(tabRule, /\bborder:\s*0\b/, '.internal-tab 应为 border: 0，避免 border-box 与 padding-box 错位')
+  assert.doesNotMatch(tabRule, /border:\s*1px solid transparent/, '.internal-tab 不应保留 1px 透明边框')
+
+  // 2. 外扩圆角贴底且向内探入 1px，左右各自用原位路径（无 scaleX(-1) 变换层误差）
+  assert.match(
+    launcherCss,
+    /\.internal-tab::before,\s*\.internal-tab::after\s*\{[^}]*bottom:\s*0;[^}]*width:\s*calc\(var\(--tab-flare\)\s*\+\s*1px\)/,
+    '外扩圆角应贴底并向内延伸 1px 防止高 DPI 子像素裂隙',
+  )
+  assert.match(launcherCss, /\.internal-tab::before\s*\{[^}]*clip-path:\s*path\("M12 0A12 12 0 0 1 0 12L13 12L13 0Z"\)/)
+  assert.match(launcherCss, /\.internal-tab::after\s*\{[^}]*clip-path:\s*path\("M0 0L1 0A12 12 0 0 0 13 12L0 12Z"\)/)
+
+  // 3. 悬停优先使用 --tab-hover，且暗色基座/石墨主题预混为不透明色，避免半透明 rgba 在搭接处叠出双竖线
+  assert.match(launcherCss, /\.internal-tab:hover\s*\{[^}]*background:\s*var\(--tab-hover,\s*var\(--accent-soft\)\)/)
+  const darkBase = parseCssBlock(themeCss, 'html[data-color-scheme="dark"],')
+  assert.match(
+    darkBase['--tab-hover'] || '',
+    /^color-mix\(in srgb,\s*var\(--accent\)\s+\d+%,\s*var\(--chrome-strip\)\)$/,
+    '暗色基座应把 --tab-hover 预混到不透明的 --chrome-strip 上',
+  )
+  const darkGraphite = parseCssBlock(themeCss, 'html[data-color-scheme="dark"][data-theme-preset="graphite"]')
+  assert.match(
+    darkGraphite['--tab-hover'] || '',
+    /^color-mix\(in srgb,\s*var\(--accent\)\s+\d+%,\s*var\(--chrome-strip\)\)$/,
+    '暗色石墨主题也应使用不透明预混的 --tab-hover',
+  )
+  // 浅色 6 套主题直接回退的 --accent-soft 必须都是不透明色值（非 rgba）
+  for (const preset of THEME_PRESETS) {
+    const lightVars = parseCssBlock(themeCss, `html[data-theme-preset="${preset}"]`)
+    assert.match(lightVars['--accent-soft'] || '', /^#[0-9a-f]{3,6}$/i, `${preset} 浅色 --accent-soft 应为不透明 hex`)
+  }
 })

@@ -1641,3 +1641,56 @@ test('Wave 12 sync-web.mjs 词法压缩器：CSS/JS 边界语法安全、体积�
     rmSync(wwwDir, { recursive: true, force: true })
   }
 })
+
+test('统一原版控制台接入：Android App WebView 直开 /_dshx/app/、壳能力桥接 DSHXAppShell 与安全域校验', async () => {
+  const javaDir = join(MOBILE_DIR, 'native', 'android', 'java', 'com', 'dshx', 'mobile')
+  const webViewJava = readFileSync(join(javaDir, 'DshWebViewActivity.java'), 'utf8')
+  const pluginJava = readFileSync(join(javaDir, 'DshxNativePlugin.java'), 'utf8')
+  const bridgeSrc = readFileSync(join(MOBILE_DIR, 'web-overlay', 'native-bridge.js'), 'utf8')
+  const appJs = readFileSync(join(REPO_ROOT, 'src', 'public', 'mobile', 'app.js'), 'utf8')
+
+  // 1. DshWebViewActivity 支持 targetPath=/_dshx/app/ 统一控制台模式、自动隐藏冗余顶栏、安全同源 JS 桥接与物理返回键协同
+  assert.ok(webViewJava.includes('EXTRA_TARGET_PATH = "targetPath"'))
+  assert.ok(webViewJava.includes('CONSOLE_APP_PATH = "/_dshx/app/"'))
+  assert.ok(webViewJava.includes('addJavascriptInterface(new AppShellBridge(), "DSHXAppShell")'))
+  assert.ok(webViewJava.includes('if (!isConsoleAppUrl(currentUrl))'))
+  assert.ok(webViewJava.includes('window.__dshxHandleAppBack'))
+  assert.ok(webViewJava.includes('syncConsoleChrome()'))
+  assert.ok(webViewJava.includes('openUnifiedConsolePage()'))
+
+  // 2. DshxNativePlugin 透传 targetPath，native-bridge.js 暴露 openUnifiedConsole
+  assert.ok(pluginJava.includes('DshWebViewActivity.EXTRA_TARGET_PATH'))
+  assert.ok(bridgeSrc.includes('async openUnifiedConsole('))
+  assert.ok(appJs.includes('async function openNativeUnifiedConsole('))
+
+  const calls = []
+  const sandbox = {
+    window: {
+      Capacitor: {
+        isNativePlatform: () => true,
+        getPlatform: () => 'android',
+        Plugins: {
+          DshxNative: {
+            async openDshInstance(payload) {
+              calls.push(payload)
+              return { closed: true }
+            },
+          },
+        },
+      },
+    },
+    performance: { now: () => 0 },
+  }
+  sandbox.globalThis = sandbox
+  vm.runInNewContext(bridgeSrc, sandbox)
+  await sandbox.window.DSHXNative.openUnifiedConsole({
+    origin: 'https://dsh.example.com',
+    token: 'tok-1',
+    hostId: 'host-a',
+    hostName: 'Home PC',
+  })
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].targetPath, '/_dshx/app/')
+  assert.equal(calls[0].instanceKey, '__console__')
+  assert.equal(calls[0].origin, 'https://dsh.example.com')
+})

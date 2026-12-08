@@ -8,10 +8,15 @@
 
 export const AUTO_UPDATE_INTERVAL_MS = 60 * 1000
 export const AUTO_UPDATE_INITIAL_DELAY_MS = 15_000
+/** 常驻托盘时定期复查外壳的间隔（与核心缓存 30 分钟对齐），避免外壳停在启动时的旧状态导致核心先跑。 */
+export const SHELL_RECHECK_INTERVAL_MS = 30 * 60 * 1000
 
 /** 有外壳更新的状态：安装包已内置最新核心，此时不再重复自动下载核心 npm 包。 */
 const SHELL_UPDATE_ACTIVE = new Set(['available', 'downloading', 'ready', 'manual'])
 const isShellUpdateActive = (shell) => Boolean(shell && SHELL_UPDATE_ACTIVE.has(shell.status))
+
+/** 核心不可在此时下载的原因（外壳已有更新、仍在检查或无法确认外壳已最新）。 */
+const CORE_BLOCKED_REASONS = new Set(['shell', 'shell-checking', 'shell-unknown'])
 
 export function createAutoUpdateController({
   getPrefs,
@@ -28,6 +33,7 @@ export function createAutoUpdateController({
   clearIntervalImpl = clearInterval,
   initialDelayMs = AUTO_UPDATE_INITIAL_DELAY_MS,
   intervalMs = AUTO_UPDATE_INTERVAL_MS,
+  shellRecheckIntervalMs = SHELL_RECHECK_INTERVAL_MS,
   now = () => Date.now(),
   log = console.log,
 }) {
@@ -35,6 +41,7 @@ export function createAutoUpdateController({
   const notified = new Set()
   let coreAutoBusy = false
   let coreAutoLastAt = 0
+  let shellCheckLastAt = 0
   let shellAutoDownloading = false
   let delayTimer = null
   let intervalTimer = null
@@ -64,20 +71,39 @@ export function createAutoUpdateController({
     return data
   }
 
-  /** 核心（npm）自动更新：仅当外壳已是最新时才下载（下载不打扰用户）；外壳有更新时直接走安装包。 */
+  /** 核心（npm）自动更新：先确保外壳检查未过期且无外壳更新，仅当外壳已是最新时才下载核心包。 */
   async function autoUpdateTick() {
     if (!getPrefs().autoUpdate || !getServer() || isQuitting() || stopped || coreAutoBusy) return
     if (!getManagerUrl()) return
     // 外壳检查中先让路，避免抢先下载核心包；外壳已有更新时安装包已自带核心，不再重复下核心 npm 包
-    const updaterState = getUpdater()?.state?.()
+    const updater = getUpdater()
+    let updaterState = updater?.state?.()
     if (updaterState?.status === 'checking' || isShellUpdateActive(updaterState)) return
     const currentNow = now()
     if (coreAutoLastAt > 0 && currentNow - coreAutoLastAt < intervalMs - 5000) return
     coreAutoLastAt = currentNow
     coreAutoBusy = true
     try {
+      // 常驻托盘超过 shellRecheckIntervalMs 后先复查外壳，防止旧 current/error 状态放行核心更新
+      if (updater && typeof updater.check === 'function' && updaterState?.status !== 'disabled') {
+        const lastShellAt = Math.max(shellCheckLastAt, Number(updaterState?.checkedAt) || 0)
+        if (lastShellAt === 0 && updaterState?.status === 'current') {
+          // 首次见到没有时间戳的 current 时锚定计时起点，满一轮周期后再复查
+          shellCheckLastAt = currentNow
+        } else {
+          const needShellCheck = updaterState?.status === 'idle'
+            || (lastShellAt > 0 && currentNow - lastShellAt >= shellRecheckIntervalMs)
+            || (lastShellAt === 0 && updaterState?.status === 'error')
+          if (needShellCheck) {
+            shellCheckLastAt = currentNow
+            updaterState = await updater.check({ maxAgeMs: shellRecheckIntervalMs }).catch(() => updater.state?.())
+            if (updaterState?.status === 'checking' || isShellUpdateActive(updaterState)) return
+          }
+        }
+      }
       const self = await managerRequest('api/self')
       if (isShellUpdateActive(self.shell) || isShellUpdateActive(getUpdater()?.state?.())) return
+      if (CORE_BLOCKED_REASONS.has(self.app?.reason)) return
       const target = self.appStaged || (self.app?.available ? self.app.latest : '')
       if (!target) return
       if (!self.appStaged) await managerRequest('api/self/app-download', { method: 'POST', timeout: 180_000 })

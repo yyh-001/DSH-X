@@ -188,13 +188,42 @@ export class BrowserTabs {
       const x = Math.max(4, Math.round(Number(centerX) || 8))
       const color = await contents.executeJavaScript(
         `(() => {
-          const opaque = (value) => !!value && value !== 'transparent' && !/rgba\\([^)]*,\\s*0(\\.0+)?\\s*\\)$/.test(value)
+          const parse = (v) => {
+            const m = /^rgba?\\(\\s*([\\d.]+)[ ,]+([\\d.]+)[ ,]+([\\d.]+)(?:\\s*[,/]\\s*([\\d.]+))?\\s*\\)$/i.exec(v || '')
+            return m ? [Number(m[1]), Number(m[2]), Number(m[3]), m[4] === undefined ? 1 : Number(m[4])] : null
+          }
+          const visible = (v) => !!v && v !== 'transparent' && !/rgba\\([^)]*,\\s*0(\\.0+)?\\s*\\)$/.test(v)
+          const layers = []
+          let fallback = ''
           for (let el = document.elementFromPoint(${x}, 8); el; el = el.parentElement) {
             const value = getComputedStyle(el).backgroundColor
-            if (opaque(value)) return value
+            const c = parse(value)
+            if (c) {
+              if (c[3] <= 0) continue
+              layers.push(c)
+              if (c[3] >= 0.999) break
+            } else if (!fallback && visible(value)) {
+              fallback = value
+            }
           }
-          const body = getComputedStyle(document.body).backgroundColor
-          return opaque(body) ? body : ''
+          if (!layers.length) {
+            const body = getComputedStyle(document.body).backgroundColor
+            const c = parse(body)
+            if (c && c[3] > 0) layers.push(c)
+            else return fallback || (visible(body) ? body : '')
+          }
+          // 若页面顶栏是半透明底色，按从底到顶合成实色 rgb，避免选中标签在圆角搭接处出现双层竖线
+          let [r, g, b, a] = layers[layers.length - 1]
+          if (a < 0.999) {
+            const root = parse(getComputedStyle(document.documentElement).backgroundColor)
+            const [br, bg, bb] = root && root[3] >= 0.999 ? root : (matchMedia('(prefers-color-scheme: dark)').matches ? [24, 24, 27] : [255, 255, 255])
+            r = r * a + br * (1 - a); g = g * a + bg * (1 - a); b = b * a + bb * (1 - a)
+          }
+          for (let i = layers.length - 2; i >= 0; i--) {
+            const [lr, lg, lb, la] = layers[i]
+            r = lr * la + r * (1 - la); g = lg * la + g * (1 - la); b = lb * la + b * (1 - la)
+          }
+          return 'rgb(' + Math.round(r) + ', ' + Math.round(g) + ', ' + Math.round(b) + ')'
         })()`,
         true,
       )

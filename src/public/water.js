@@ -132,13 +132,14 @@
     palette.deep = read('--water-deep', dark ? [0.04, 0.07, 0.14] : [0.68, 0.80, 0.91]);
     palette.foam = read('--water-foam', dark ? [0.55, 0.74, 1.0] : [0.95, 0.98, 1.0]);
   }
-  const isSubpageOpen=()=>Boolean(document.body?.classList?.contains('subpage-open'));
-  const active=()=>!lost&&!document.hidden
+  // 设置/子页采用半透明毛玻璃外壳，水面在页面四周和玻璃背后仍可见，因此不再因 subpage-open 冻结；
+  // 仅在真正被遮挡/不可见（隐藏背景、内部 DSH 标签覆盖、窗口最小化、失焦空闲或减少动态）时停循环。
+  const isObscured=()=>lost||document.hidden
+    ||document.documentElement.classList.contains('background-hidden')
+    ||document.documentElement.classList.contains('internal-dsh-active');
+  const active=()=>!isObscured()
     &&(shared?.reduced?!shared.reduced():(!reduced.matches&&!document.documentElement.classList.contains('reduce-motion')&&document.documentElement.dataset.reduceMotion!=='true'))
-    &&!document.documentElement.classList.contains('launcher-idle')
-    &&!document.documentElement.classList.contains('background-hidden')
-    &&!document.documentElement.classList.contains('internal-dsh-active')
-    &&!isSubpageOpen();
+    &&!document.documentElement.classList.contains('launcher-idle');
   function draw(){
     let activeRipples=0;
     for(let i=0;i<6;i++){
@@ -163,7 +164,7 @@
   }
   function resize(){
     sizeCanvas();
-    if(!lost&&!document.hidden&&!isSubpageOpen())draw();
+    if(!isObscured())draw();
   }
   function tick(now){
     if(!active()){frame=0;return;}
@@ -174,27 +175,18 @@
   function sync(){
     readPalette();
     cancelAnimationFrame(frame);frame=0;last=0;
-    if(!lost&&!document.hidden&&!isSubpageOpen())draw();
+    if(!isObscured())draw();
     if(active())frame=requestAnimationFrame(tick);
   }
   const onPointerDown = e => {
-    if(!active()||e.button!==0||time-lastRipple<.08||e.target?.closest?.('button,a,input,select,textarea,.card,nav'))return;
+    if(!active()||e.button!==0||time-lastRipple<.08||e.target?.closest?.('button,a,input,select,textarea,.card,.shell,nav'))return;
     const size=Math.min(innerWidth,innerHeight);
     ripples[slot*3]=e.clientX/size;ripples[slot*3+1]=(innerHeight-e.clientY)/size;ripples[slot*3+2]=time;
     slot=(slot+1)%6;lastRipple=time;
   };
-  let lastSubpage=isSubpageOpen();
-  const onBodyMutation=()=>{
-    const nextSubpage=isSubpageOpen();
-    if(nextSubpage===lastSubpage)return;
-    lastSubpage=nextSubpage;
-    sync();
-  };
   window.addEventListener('pointerdown',onPointerDown,{passive:true});
   const obs = new MutationObserver(sync);
   obs.observe(document.documentElement,{attributes:true,attributeFilter:['class','data-color-scheme','data-theme','data-theme-preset']});
-  const bodyObs = document.body ? new MutationObserver(onBodyMutation) : null;
-  bodyObs?.observe(document.body,{attributes:true,attributeFilter:['class']});
   document.addEventListener('visibilitychange',sync);
   let unsubReduce = null;
   if(shared?.onReduceChange) unsubReduce = shared.onReduceChange(sync);
@@ -203,10 +195,12 @@
     unsubReduce = () => reduced.removeEventListener?.('change',sync);
   }
   window.addEventListener('resize',resize);
+  // 供主题/明暗切换回调在 View Transitions 截帧前同步重绘水面，保证背景与界面同一帧切换配色。
+  window.syncWaterBackdrop = sync;
   canvas.addEventListener('webglcontextlost',()=>{
     lost=true;canvas.hidden=true;sync();
+    if(window.syncWaterBackdrop===sync) delete window.syncWaterBackdrop;
     obs.disconnect();
-    bodyObs?.disconnect();
     unsubReduce?.();
     window.removeEventListener('pointerdown',onPointerDown);
     window.removeEventListener('resize',resize);

@@ -474,6 +474,21 @@ test('shell/tabs.mjs：首次采色为空串时不缓存，下次 present 自动
   assert.equal(tabA.surface, 'rgb(24, 24, 27)')
   assert.equal(tabA.surfaceDark, true)
   assert.equal(tabA.contentScripts.length, 3)
+
+  // 验证注入页面的采色脚本会把半透明顶栏合成到下层实色背景上，输出不透明 rgb(...)
+  const script = tabA.contentScripts.at(-1)
+  const bodyEl = { backgroundColor: 'rgb(20, 20, 30)', parentElement: null }
+  const headerEl = { backgroundColor: 'rgba(240, 120, 160, 0.5)', parentElement: bodyEl }
+  const sampled = vm.runInContext(script, vm.createContext({
+    document: {
+      elementFromPoint: () => headerEl,
+      body: bodyEl,
+      documentElement: { backgroundColor: 'rgba(0, 0, 0, 0)' },
+    },
+    getComputedStyle: (el) => ({ backgroundColor: el.backgroundColor }),
+    matchMedia: () => ({ matches: true }),
+  }))
+  assert.equal(sampled, 'rgb(130, 70, 95)', '半透明顶栏应按 source-over 合成实色 rgb，避免标签接缝叠色')
 })
 
 /* ------------------------------------------------------------------ */

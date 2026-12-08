@@ -7,6 +7,7 @@ import { I18N, detectInitialLang, linkTypeLabel, translate } from '../src/public
 import {
   FONT_PRESETS,
   FONT_SCALES,
+  LAYOUT_MODES,
   MAX_SNAPSHOT_HOSTS,
   PROBE_LAN_TIMEOUT_MS,
   PROBE_REMOTE_TIMEOUT_MS,
@@ -34,6 +35,7 @@ import {
   loadHostSnapshot,
   normalizeFontPreset,
   normalizeFontScale,
+  normalizeLayoutMode,
   normalizeOrigin,
   normalizeThemeMode,
   normalizeThemePreset,
@@ -45,6 +47,7 @@ import {
   probeSingleEndpoint,
   raceEndpointProbes,
   rankProbeResults,
+  resolveEffectiveLayout,
   saveHostSnapshot,
   selectSmartRoute,
   upsertSavedHost,
@@ -326,7 +329,7 @@ test('mobile/pwa-guide.js：场景判定、稳定 HTTPS 查找与 hash 切换链
 
 test('mobile/sw.js：SHELL_CORE_URLS 预缓存全部拆分出的移动端 ES 模块且已升级缓存版本', () => {
   const sw = readFileSync(new URL('../src/public/mobile/sw.js', import.meta.url), 'utf8')
-  assert.match(sw, /SHELL_CACHE = 'dshx-mobile-shell-v3'/)
+  assert.match(sw, /SHELL_CACHE = 'dshx-mobile-shell-v11'/)
   for (const url of ['/_dshx/m/app.js', '/_dshx/m/manage.js', '/_dshx/m/i18n.js', '/_dshx/m/routes.js', '/_dshx/m/pwa-guide.js']) {
     assert.ok(sw.includes(`'${url}'`), `SW 必须预缓存 ${url}`)
   }
@@ -720,7 +723,7 @@ test('mobile/sw.js：/_dshx/m/* 采用 Stale-While-Revalidate，/_dshx/api/* 保
   assert.equal(typeof onFetch, 'function')
 
   // 预置旧缓存
-  const shellCache = await sandbox.caches.open('dshx-mobile-shell-v3')
+  const shellCache = await sandbox.caches.open('dshx-mobile-shell-v11')
   await shellCache.put('https://box.example.com/_dshx/m/app.js', new Response('console.log("v1")', { status: 200 }))
   await shellCache.put('https://box.example.com/_dshx/m/', new Response('<html>v1</html>', { status: 200 }))
 
@@ -753,8 +756,18 @@ test('mobile/sw.js：/_dshx/m/* 采用 Stale-While-Revalidate，/_dshx/api/* 保
   const pairNavRes = await pairResp
   assert.equal(await pairNavRes.text(), '<html>v1</html>')
   await Promise.all(pairWait)
-  const shellKeys = [...store.get('dshx-mobile-shell-v3').keys()]
+  const shellKeys = [...store.get('dshx-mobile-shell-v11').keys()]
   assert.equal(shellKeys.some((k) => k.includes('SECRET_ONE_TIME')), false, '绝不能将 ?pair= 参数写入静态缓存')
+
+  // 2b. 浏览器顶层导航（mode === 'navigate'）到旧 /_dshx/m/ 时采用网络优先，确保已配对服务端 302 直达 /_dshx/app/ 不被旧缓存吞掉
+  let navResp = null
+  onFetch({
+    request: { url: 'https://box.example.com/_dshx/m/', method: 'GET', mode: 'navigate' },
+    respondWith(p) { navResp = p },
+    waitUntil() {},
+  })
+  const liveNavRes = await navResp
+  assert.equal(await liveNavRes.text(), '<html>v2</html>', 'navigate 请求必须网络优先返回实时服务端响应')
 
   // 3. /_dshx/api/instances 保持网络优先
   const apiCache = await sandbox.caches.open('dshx-mobile-api-v1')
@@ -768,9 +781,10 @@ test('mobile/sw.js：/_dshx/m/* 采用 Stale-While-Revalidate，/_dshx/api/* 保
   const apiData = await (await apiResp).json()
   assert.equal(apiData.live, true, '/_dshx/api/* 必须保持网络优先')
 
-  // 4. 根路径 /、/_dshx/open/* 与 SSE /_dshx/api/events 绝不拦截
+  // 4. 根路径 /、/_dshx/app/*、/_dshx/open/* 与 SSE /_dshx/api/events 绝不拦截
   for (const passthroughUrl of [
     'https://box.example.com/',
+    'https://box.example.com/_dshx/app/',
     'https://box.example.com/_dshx/open/0.2.1%40dev',
     'https://box.example.com/_dshx/api/events',
   ]) {
@@ -3017,4 +3031,253 @@ test('Wave 17：自定义主题实例选择器底部抽屉、滑块动效、硬�
   ]) {
     assert.ok(reducedMotionBlock.includes(selector), `prefers-reduced-motion 必须禁用 ${selector} 动效`)
   }
+})
+
+test('远程访问桌面端/手机端自适应布局：路由判定、Frame-0 零闪烁水合、切换控件与独立桌面样式', () => {
+  const html = readFileSync(new URL('../src/public/mobile/index.html', import.meta.url), 'utf8')
+  const css = readFileSync(new URL('../src/public/mobile/style.css', import.meta.url), 'utf8')
+  const appJs = readFileSync(new URL('../src/public/mobile/app.js', import.meta.url), 'utf8')
+
+  // 1. 纯函数布局模式规范化与自动判定
+  assert.deepEqual(LAYOUT_MODES, ['auto', 'desktop', 'mobile'])
+  assert.equal(normalizeLayoutMode('DESKTOP'), 'desktop')
+  assert.equal(normalizeLayoutMode('mobile'), 'mobile')
+  assert.equal(normalizeLayoutMode('invalid'), 'auto')
+
+  // 电脑端宽屏浏览器自动进入 desktop 布局
+  assert.equal(
+    resolveEffectiveLayout('auto', {
+      isNative: false,
+      width: 1440,
+      height: 900,
+      coarsePointer: false,
+      userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/130.0.0.0',
+    }),
+    'desktop'
+  )
+  // 电脑端窄窗口自动回落 mobile 布局
+  assert.equal(
+    resolveEffectiveLayout('auto', {
+      isNative: false,
+      width: 640,
+      height: 800,
+      coarsePointer: false,
+      userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/130.0.0.0',
+    }),
+    'mobile'
+  )
+  // 手机竖屏 / 横屏（即使宽 >= 900）保持 mobile 布局
+  assert.equal(
+    resolveEffectiveLayout('auto', {
+      isNative: false,
+      width: 390,
+      height: 844,
+      coarsePointer: true,
+      userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0) Mobile Safari/604.1',
+    }),
+    'mobile'
+  )
+  assert.equal(
+    resolveEffectiveLayout('auto', {
+      isNative: false,
+      width: 932,
+      height: 430,
+      coarsePointer: true,
+      userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0) Mobile Safari/604.1',
+    }),
+    'mobile'
+  )
+  // 原生移动 App 自动模式固定 mobile
+  assert.equal(
+    resolveEffectiveLayout('auto', { isNative: true, width: 1200, height: 800 }),
+    'mobile'
+  )
+  // 手动覆盖模式优先于自动检测
+  assert.equal(resolveEffectiveLayout('desktop', { width: 420, height: 800 }), 'desktop')
+  assert.equal(resolveEffectiveLayout('mobile', { width: 1920, height: 1080 }), 'mobile')
+
+  // 2. Frame-0 <head> 脚本同步写入 data-layout 与 data-layout-mode（无闪烁）
+  const [themeScript] = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1])
+  const runHeadLayout = ({ ls = {}, width = 1440, height = 900, ua = 'Windows NT 10.0 Chrome', isNative = false } = {}) => {
+    const docEl = { dataset: {}, style: {} }
+    const sandbox = {
+      navigator: { userAgent: ua },
+      localStorage: {
+        getItem: (k) => (Object.prototype.hasOwnProperty.call(ls, k) ? ls[k] : null),
+      },
+      document: {
+        documentElement: docEl,
+        getElementById: () => ({ setAttribute() {} }),
+      },
+      window: {
+        innerWidth: width,
+        innerHeight: height,
+        matchMedia: () => ({ matches: false }),
+        Capacitor: isNative ? { isNativePlatform: () => true } : undefined,
+      },
+    }
+    sandbox.globalThis = sandbox
+    vm.runInNewContext(themeScript, sandbox)
+    return docEl.dataset
+  }
+
+  assert.equal(runHeadLayout({ width: 1440, height: 900 }).layout, 'desktop')
+  assert.equal(runHeadLayout({ width: 1440, height: 900 }).layoutMode, 'auto')
+  assert.equal(runHeadLayout({ width: 390, height: 844 }).layout, 'mobile')
+  assert.equal(runHeadLayout({ width: 1440, height: 900, ls: { dshx_mobile_layout: 'mobile' } }).layout, 'mobile')
+  assert.equal(runHeadLayout({ width: 400, height: 800, ls: { dshx_mobile_layout: 'desktop' } }).layout, 'desktop')
+  assert.equal(runHeadLayout({ width: 1200, height: 800, isNative: true }).layout, 'mobile')
+
+  // 3. HTML / JS / CSS 接线完整性
+  assert.ok(html.includes('<title>DSH-X</title>'))
+  assert.ok(html.includes('id="layoutToggleBtn"'))
+  assert.ok(html.includes('id="layoutModeRow"'))
+  assert.ok(html.includes('data-layout-opt="auto"'))
+  assert.ok(html.includes('data-layout-opt="desktop"'))
+  assert.ok(html.includes('data-layout-opt="mobile"'))
+  assert.ok(html.includes('class="desktop-pane-head"'))
+  assert.ok(html.includes('class="sidebar-section-label"'))
+  assert.ok(appJs.includes("layoutMode: 'dshx_mobile_layout'"))
+  assert.ok(appJs.includes('applyLayoutMode('))
+  assert.ok(css.includes('html[data-layout="desktop"] #consoleShell'))
+  assert.ok(css.includes('html[data-layout="desktop"] .tab-bar'))
+  assert.ok(css.includes('transform: translateY(calc(var(--active-tab-idx, 0) * 100%));'))
+  assert.ok(css.includes('html[data-layout="desktop"] #runningList'))
+  assert.ok(css.includes('html[data-layout="desktop"] #launchesList'))
+  assert.ok(css.includes('#runningList:has(> .instance-card:only-child) > .instance-card'))
+  assert.ok(css.includes('#launchesList:has(> .list-row:only-child) > .list-row'))
+  assert.ok(css.includes('html[data-layout="desktop"] .manage-section-head'))
+  assert.ok(css.includes('html[data-layout="desktop"] .sheet-backdrop'))
+
+  // 4. PWA 图标拆分：any 用带透明圆角的 192/512 RGBA PNG（独立新路径穿透 CDN 旧缓存），maskable 与 apple-touch-icon 用满幅方图
+  const manifest = JSON.parse(readFileSync(new URL('../src/public/mobile/manifest.json', import.meta.url), 'utf8'))
+  const anyIcon512 = manifest.icons.find((i) => i.purpose === 'any' && i.sizes === '512x512')
+  const anyIcon192 = manifest.icons.find((i) => i.purpose === 'any' && i.sizes === '192x192')
+  const maskableIcon = manifest.icons.find((i) => i.purpose === 'maskable')
+  assert.equal(anyIcon512?.src, '/_dshx/m/icon-rounded-512.png')
+  assert.equal(anyIcon192?.src, '/_dshx/m/icon-rounded-192.png')
+  assert.equal(maskableIcon?.src, '/_dshx/m/icon-maskable.png')
+  assert.ok(html.includes('rel="apple-touch-icon" href="/_dshx/m/icon-maskable.png"'))
+  const roundedPng = readFileSync(new URL('../src/public/mobile/icon.png', import.meta.url))
+  assert.equal(roundedPng.readUInt32BE(16), 512, 'mobile/icon.png 宽度应为 512')
+  assert.equal(roundedPng.readUInt32BE(20), 512, 'mobile/icon.png 高度应为 512')
+  assert.equal(roundedPng[25], 6, 'mobile/icon.png 必须为带透明圆角通道的 RGBA (colorType=6) PNG')
+  const roundedPng192 = readFileSync(new URL('../src/public/mobile/icon-192.png', import.meta.url))
+  assert.equal(roundedPng192.readUInt32BE(16), 192, 'mobile/icon-192.png 宽度应为 192')
+  assert.equal(roundedPng192.readUInt32BE(20), 192, 'mobile/icon-192.png 高度应为 192')
+  assert.equal(roundedPng192[25], 6, 'mobile/icon-192.png 必须为带透明圆角通道的 RGBA (colorType=6) PNG')
+})
+
+test('电脑端远程访问：新开标签页进入实例且不挂载悬浮返回胶囊；手机端照常挂载', () => {
+  const pillCode = readFileSync(new URL('../src/public/mobile/pill.js', import.meta.url), 'utf8')
+  const appJs = readFileSync(new URL('../src/public/mobile/app.js', import.meta.url), 'utf8')
+
+  function runPill({ width, height, ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)', layout = '' }) {
+    const appended = []
+    const listeners = new Map()
+    const makeEl = (tag) => {
+      const el = {
+        tagName: tag.toUpperCase(),
+        style: {},
+        attrs: {},
+        hidden: false,
+        children: [],
+        offsetWidth: 72,
+        offsetHeight: 36,
+        classList: { add() {}, remove() {} },
+        setAttribute(k, v) { this.attrs[k] = String(v) },
+        attachShadow() { return { append(...nodes) { el.shadowChildren = nodes } } },
+        append(...nodes) { this.children.push(...nodes) },
+        appendChild(node) { this.children.push(node); return node },
+        replaceChildren(...nodes) { this.children = nodes },
+        addEventListener() {},
+      }
+      return el
+    }
+    const win = {
+      innerWidth: width,
+      innerHeight: height,
+      location: { pathname: '/' },
+      matchMedia: () => ({ matches: false }),
+      addEventListener(type, fn) { listeners.set(type, fn) },
+    }
+    win.self = win
+    win.top = win
+    const sandbox = {
+      window: win,
+      navigator: { userAgent: ua, language: 'zh-CN' },
+      localStorage: { getItem: () => null, setItem() {} },
+      document: {
+        readyState: 'complete',
+        body: { appendChild(node) { appended.push(node); return node } },
+        createElement: makeEl,
+        addEventListener() {},
+        removeEventListener() {},
+      },
+      fetch: async () => ({ ok: false }),
+      requestAnimationFrame: () => 0,
+      setTimeout,
+    }
+    sandbox.globalThis = sandbox
+    vm.runInNewContext(pillCode, sandbox)
+    return { appended, win, listeners }
+  }
+
+  // 1. 电脑与平板宽屏（>=768px）：不挂载悬浮返回胶囊，自动走桌面/平板自适应体验
+  assert.equal(runPill({ width: 1440, height: 900 }).appended.length, 0, '电脑宽屏不挂载悬浮窗')
+  assert.equal(runPill({ width: 768, height: 1024 }).appended.length, 0, '平板竖屏(768px)自适应不挂载手机悬浮窗')
+
+  // 2. 手机窄屏：正常挂载悬浮窗、返回链接指向统一原版 /_dshx/app/，拉伸到电脑宽屏时自动隐藏
+  const mobileRun = runPill({ width: 390, height: 844, ua: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)' })
+  assert.equal(mobileRun.appended.length, 1, '手机端正常挂载悬浮返回胶囊')
+  assert.equal(mobileRun.appended[0].hidden, false)
+  assert.ok(pillCode.includes("backLink.href = '/_dshx/app/'"), '返回控制台按钮应指向统一原版 /_dshx/app/')
+  assert.ok(pillCode.includes("window.location.pathname.startsWith('/_dshx/app')"), '原版控制台自身不挂载悬浮窗')
+  mobileRun.win.innerWidth = 1280
+  mobileRun.win.innerHeight = 800
+  mobileRun.listeners.get('resize')?.()
+  assert.equal(mobileRun.appended[0].hidden, true, '拉伸为桌面宽屏时隐藏悬浮窗')
+  assert.equal(mobileRun.appended[0].style.display, 'none')
+
+  // 3. 浏览器配对完成后统一跳转 /_dshx/app/，再次点击同主机配对链接时跳过重复提交一次性码直达控制台
+  assert.ok(appJs.includes('function shouldRedirectToUnifiedApp('))
+  assert.ok(appJs.includes("window.location.replace('/_dshx/app/')"))
+  assert.ok(appJs.includes('if (!isDifferentHost) {'))
+  assert.ok(appJs.includes('function shouldOpenInstanceInNewTab()'))
+  assert.match(appJs, /shouldOpenInstanceInNewTab\(\)[\s\S]*window\.open\(url, '_blank'\)/)
+  assert.match(appJs, /addEventListener\?\.\('controllerchange'[\s\S]*window\.location\.reload\(\)/)
+})
+
+test('统一原版桌面 UI：手机/平板/桌面纯响应式自适应、远程专属主机链路切换与原版配对背景', () => {
+  const indexHtml = readFileSync(new URL('../src/public/index.html', import.meta.url), 'utf8')
+  const launcherCss = readFileSync(new URL('../src/public/launcher.css', import.meta.url), 'utf8')
+  const remoteShellJs = readFileSync(new URL('../src/public/remote-shell.js', import.meta.url), 'utf8')
+  const mobileHtml = readFileSync(new URL('../src/public/mobile/index.html', import.meta.url), 'utf8')
+  const mobileCss = readFileSync(new URL('../src/public/mobile/style.css', import.meta.url), 'utf8')
+
+  // 1. 保持原版极简无底栏画布，同时提供移动 App 返回协同
+  assert.equal(indexHtml.includes('id="mobileTabbar"'), false, '保持原版干净画布，不额外挂手机底栏')
+  assert.ok(indexHtml.includes('window.__dshxHandleAppBack ='))
+
+  // 2. 壳能力探测与远程专属功能：仅远程打开才挂载 remote-shell.js（多主机切换 / 多链路测速 / PWA 安装），本机桌面零干扰
+  assert.ok(indexHtml.includes('id="appShellHostsBtn"'))
+  assert.ok(indexHtml.includes('id="remoteHostChip"'))
+  assert.ok(indexHtml.includes('id="remoteHostDialog"'))
+  assert.ok(indexHtml.includes('id="remoteInstallBtn"'))
+  assert.ok(indexHtml.includes('id="remotePwaDialog"'))
+  assert.ok(indexHtml.includes('/remote-shell.js'))
+  assert.ok(remoteShellJs.includes('dshx_mobile_hosts_v1'))
+  assert.ok(remoteShellJs.includes('/_dshx/api/health'))
+  assert.ok(remoteShellJs.includes('beforeinstallprompt'))
+  assert.ok(remoteShellJs.includes("serviceWorker.register('/_dshx/m/sw.js', { scope: '/_dshx/' })"))
+  assert.ok(indexHtml.includes('const isMobileAppShell ='))
+  assert.ok(indexHtml.includes('window.DSHXAppShell?.openHosts'))
+  assert.ok(launcherCss.includes('.remote-host-chip'))
+  assert.ok(launcherCss.includes('overflow-x: auto'))
+
+  // 3. 配对页复用原版视觉背景与磨砂悬浮卡片
+  assert.ok(mobileHtml.includes('class="backdrop dshx-pair-backdrop"'))
+  assert.ok(mobileHtml.includes('class="water-surface"'))
+  assert.ok(mobileCss.includes('.dshx-pair-backdrop'))
+  assert.ok(mobileCss.includes('backdrop-filter: blur(12px)'))
 })

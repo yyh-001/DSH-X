@@ -107,3 +107,78 @@ test('插件行：配置页和实例页的第三方插件都用拨动开关；�
   assert.match(instanceRow, /<input type="checkbox" data-toggle-plugin="\$\{escapeHtml\(plugin\.name\)\}"/, '实例页的插件行使用拨动开关')
   assert.match(instanceRow, /plugin\.official \? '' : `<button class="ghost icon-btn" type="button" data-remove-plugin="\$\{escapeHtml\(plugin\.name\)\}"/, '第三方插件带「移除」，官方组件没有')
 })
+
+test('实例页插件 / MCP / 技能开关：切换时就地保留 DOM 播完动效，不立刻重绘打断过渡，且样式不闪暗', async () => {
+  const css = readFileSync(fileURLToPath(new URL('../src/public/launcher.css', import.meta.url)), 'utf8')
+  const mcpSkills = readFileSync(fileURLToPath(new URL('../src/public/mcp-skills-page.js', import.meta.url)), 'utf8')
+
+  // 1. CSS：切换中不因 :disabled 闪暗，卡片禁用淡入淡出和按压弹性反馈齐全
+  assert.match(css, /\.plugin-row input:disabled:not\(\.is-switching\)\s*\{[^}]*opacity:\s*0\.4/, '切换中的开关不应被 :disabled 降暗')
+  assert.match(css, /\.plugin-installed-card \.plugin-market-icon\s*\{[^}]*transition:[^}]*opacity[^}]*filter/, '插件卡片图标应平滑过渡禁用态')
+  assert.match(css, /\.plugin-installed-card input\[type="checkbox"\]:checked:active:not\(:disabled\)::after/, '紧凑卡片开关具备按压弹性反馈')
+
+  // 2. MCP 与技能开关：等待动效结束再重绘列表，避免本地 10ms 响应截断滑轨过渡
+  assert.match(mcpSkills, /api\/mcp\/toggle[\s\S]{0,160}waitMotion\(\)/, 'MCP 开关应等待过渡完成后再 renderMcp')
+  assert.match(mcpSkills, /api\/skills\/toggle[\s\S]{0,160}waitMotion\(\)/, '技能开关应等待过渡完成后再 renderSkills')
+
+  // 3. 实例页插件开关行为验证：点击当帧不重建 innerHTML、就地切 card.off、等动效与请求并行完成后再 load
+  const toggleFn = slice(envPage, '  async function togglePluginSwitch(', '  /** 一次只做一件事：')
+  const events = []
+  let finishMotion = null
+  const cardClasses = new Set(['plugin-installed-card'])
+  const inputClasses = new Set()
+  const attrs = {}
+  const otherControl = { disabled: false }
+  const input = {
+    checked: false,
+    disabled: false,
+    classList: { add: (c) => inputClasses.add(c), remove: (c) => inputClasses.delete(c) },
+    setAttribute: (k, v) => { attrs[k] = String(v) },
+    closest: (sel) => (sel === '.plugin-installed-card' ? {
+      classList: {
+        toggle: (c, force) => { if (force) cardClasses.add(c); else cardClasses.delete(c) },
+      },
+    } : null),
+  }
+  const { default: vm } = await import('node:vm')
+  const ctx = vm.createContext({
+    busy: false,
+    environmentState: { busy: false },
+    el: { plugins: { querySelectorAll: () => [input, otherControl] } },
+    markSwitchPending(control, enabled) {
+      control.checked = enabled
+      control.disabled = true
+      control.classList.add('is-switching')
+      control.setAttribute('aria-busy', 'true')
+      events.push('markPending')
+    },
+    switchMotionFinished() {
+      events.push('waitMotion')
+      return new Promise((resolve) => { finishMotion = resolve })
+    },
+    async post(path, body) {
+      events.push(`post:${path}:${body.name}:${body.enabled}`)
+      return { ok: true }
+    },
+    notify(msg) { events.push(`notify:${msg}`) },
+    async load() { events.push('load') },
+    Promise,
+  })
+  vm.runInContext(toggleFn, ctx)
+
+  const pending = ctx.togglePluginSwitch('env-1', 'ds-bot', false, input)
+  // 请求虽然立刻完成，但动效还没结束：此时绝不能提前触发 load() 重建列表
+  await Promise.resolve()
+  await Promise.resolve()
+  assert.equal(inputClasses.has('is-switching'), true, '切换中的开关应带 is-switching 保持高亮不闪暗')
+  assert.equal(attrs['aria-busy'], 'true')
+  assert.equal(cardClasses.has('off'), true, '卡片应立即就地切换 .off 同步播放淡暗过渡')
+  assert.equal(otherControl.disabled, true, '同列表其它按钮在请求期间应被锁定')
+  assert.equal(events.includes('load'), false, '开关动效完成前不能调用 load() 打断过渡')
+
+  finishMotion()
+  await pending
+  assert.deepEqual(events, ['markPending', 'post:/api/environments/plugins/toggle:ds-bot:false', 'waitMotion', 'load'])
+  assert.equal(ctx.busy, false)
+  assert.equal(ctx.environmentState.busy, false)
+})

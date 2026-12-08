@@ -49,6 +49,7 @@ const HTTP_SERVICE_UNAVAILABLE = 503
 /** 网关保留命名空间：任何以此开头的路径绝不转发到上游 dsh。 */
 export const GATEWAY_PREFIX = '/_dshx/'
 export const MOBILE_ROOT_PATH = '/_dshx/m/'
+export const DESKTOP_APP_ROOT_PATH = '/_dshx/app/'
 export const HEALTH_PATH = '/_dshx/api/health'
 export const PAIR_COMPLETE_PATH = '/_dshx/api/pair/complete'
 export const OPEN_INSTANCE_PREFIX = '/_dshx/open/'
@@ -59,8 +60,8 @@ export const INSTANCE_COOKIE_NAME = 'dsh-x-instance'
 export const GATEWAY_COOKIE_PREFIX = 'dsh-x-'
 export const DSH_AUTH_COOKIE_PREFIX = 'dsh-auth-'
 
-/** 注入到代理 HTML 文档末尾的轻量悬浮返回胶囊脚本（同源外链，不触碰内联脚本策略）。 */
-export const PILL_SCRIPT_TAG = '<script src="/_dshx/m/pill.js" defer></script>'
+/** 注入到代理 HTML 文档末尾的轻量悬浮返回胶囊脚本（同源外链带版本号破除 CDN/浏览器旧缓存，不触碰内联脚本策略）。 */
+export const PILL_SCRIPT_TAG = '<script src="/_dshx/m/pill.js?v=2" defer></script>'
 
 const URL_BASE = 'http://remote-gateway.invalid'
 const SAFE_HTTP_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
@@ -534,7 +535,9 @@ function isPublicMobileAsset(pathname) {
 
 /** API 路径未鉴权时一律返回 401 JSON，不走浏览器 302 跳转。 */
 function isApiPath(pathname) {
-  return pathname.startsWith('/_dshx/api/') || pathname.startsWith('/api/')
+  return pathname.startsWith('/_dshx/api/')
+    || pathname.startsWith('/_dshx/app/api/')
+    || pathname.startsWith('/api/')
 }
 
 /** 判断未鉴权请求是否浏览器顶层页面导航：是则 302 到 `/_dshx/m/`，否则返回 401。 */
@@ -680,6 +683,7 @@ function resolveAuthSource(auth, req) {
  *   返回当前所有运行中实例列表，用于在未设置 `dsh-x-instance` 且恰好仅有 1 个实例运行时自动回落
  * @param {boolean} [options.injectReturnPill=true] 是否向代理的 200 HTML 文档注入悬浮返回胶囊
  * @param {string} [options.pillScriptTag] 自定义注入标签
+ * @param {string} [options.entryPath] 未鉴权/无活跃实例浏览器导航的默认入口路径（默认 `/_dshx/m/`，生产控制器传入 `/_dshx/app/`）
  * @param {(message: string) => void} [options.onError] 异步/代理错误日志回调
  */
 export function startRemoteGateway(options = {}) {
@@ -697,8 +701,10 @@ export function startRemoteGateway(options = {}) {
     listRunningInstances = () => [],
     injectReturnPill = true,
     pillScriptTag = PILL_SCRIPT_TAG,
+    entryPath = MOBILE_ROOT_PATH,
     onError = () => {},
   } = options
+  const resolvedEntryPath = entryPath || MOBILE_ROOT_PATH
 
   /**
    * 网关内部托管的上游 dsh 认证 Cookie：`${deviceId}\0${instanceKey}` -> Map<cookieName, cookieValue>。
@@ -1485,7 +1491,13 @@ export function startRemoteGateway(options = {}) {
     // 1. 保留命名空间 `/_dshx/*`：绝不转发到上游 dsh
     if (isControlNamespace(pathname)) {
       if (pathname === '/_dshx') {
-        sendRedirect(res, HTTP_FOUND, MOBILE_ROOT_PATH)
+        sendRedirect(res, HTTP_FOUND, resolvedEntryPath)
+        return
+      }
+      // 补齐 `/_dshx/app` 尾斜杠，确保未配对和已配对导航都能直接命中统一入口 `/_dshx/app/`
+      if (resolvedEntryPath === DESKTOP_APP_ROOT_PATH && pathname === '/_dshx/app') {
+        const target = url.search ? `${DESKTOP_APP_ROOT_PATH}${url.search}` : DESKTOP_APP_ROOT_PATH
+        sendRedirect(res, HTTP_FOUND, target)
         return
       }
 
@@ -1569,8 +1581,29 @@ export function startRemoteGateway(options = {}) {
       // 1d. 其余所有 `/_dshx/*`（含 `/_dshx/open/:key` 与 `/_dshx/api/*`）均强制设备鉴权
       const auth = await authenticateRequest(req)
       if (!auth || !auth.deviceId) {
+        // 统一入口 `/_dshx/app/` 的未配对浏览器导航：交由控制面在原地渲染配对页，
+        // 既不把地址栏跳到旧 `/_dshx/m/`，也避免部分内置浏览器 302 丢失 `#pair=` 片段
+        if (
+          resolvedEntryPath === DESKTOP_APP_ROOT_PATH
+          && pathname === DESKTOP_APP_ROOT_PATH
+          && isBrowserHtmlNavigation(req, pathname)
+          && handleControlRequest
+        ) {
+          const ctx = {
+            url,
+            pathname,
+            auth: null,
+            clientIP,
+            isLoopbackPeer,
+            isSecure,
+            publicOrigin: publicInfo.origin,
+            activeInstanceKey,
+          }
+          const handled = await handleControlRequest(req, res, ctx)
+          if (handled !== false || res.writableEnded || res.headersSent) return
+        }
         if (isBrowserHtmlNavigation(req, pathname)) {
-          sendRedirect(res, HTTP_FOUND, MOBILE_ROOT_PATH)
+          sendRedirect(res, HTTP_FOUND, resolvedEntryPath)
         } else {
           sendJson(res, HTTP_UNAUTHORIZED, { ok: false, error: 'unauthorized' })
         }
@@ -1612,7 +1645,7 @@ export function startRemoteGateway(options = {}) {
     const auth = await authenticateRequest(req)
     if (!auth || !auth.deviceId) {
       if (isBrowserHtmlNavigation(req, pathname)) {
-        sendRedirect(res, HTTP_FOUND, MOBILE_ROOT_PATH)
+        sendRedirect(res, HTTP_FOUND, resolvedEntryPath)
       } else {
         sendJson(res, HTTP_UNAUTHORIZED, { ok: false, error: 'unauthorized' })
       }
@@ -1633,7 +1666,7 @@ export function startRemoteGateway(options = {}) {
         ? { 'set-cookie': buildInstanceCookie('', { secure: isSecure, clear: true }) }
         : {}
       if (req.method === 'GET' && !isApiPath(pathname)) {
-        sendRedirect(res, HTTP_FOUND, MOBILE_ROOT_PATH, clearHeaders)
+        sendRedirect(res, HTTP_FOUND, resolvedEntryPath, clearHeaders)
       } else {
         sendJson(res, HTTP_SERVICE_UNAVAILABLE, { ok: false, error: 'no_active_instance' }, clearHeaders)
       }

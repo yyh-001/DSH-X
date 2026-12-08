@@ -1150,7 +1150,9 @@
       remoteEnvState.error = ''
       currentEnvObj = null
       if (dialogEl) {
-        if (typeof showPackDialog === 'function') showPackDialog(dialogEl, nameEl)
+        // 编辑启动项不自动聚焦名称输入框；把焦点放到对话框容器上以保留 Esc / Tab 键盘导航
+        const card = dialogEl.querySelector?.('.ask-card') || null
+        if (typeof showPackDialog === 'function') showPackDialog(dialogEl, card)
         else dialogEl.hidden = false
       }
       globalThis.syncEnvLaunchConfig(null)
@@ -1159,7 +1161,8 @@
     }
     currentEnvObj = resolveEntryEnv(entry)
     if (dialogEl) {
-      if (typeof showPackDialog === 'function') showPackDialog(dialogEl, nameEl)
+      const card = dialogEl.querySelector?.('.ask-card') || null
+      if (typeof showPackDialog === 'function') showPackDialog(dialogEl, card)
       else dialogEl.hidden = false
     }
     globalThis.syncEnvLaunchConfig(currentEnvObj)

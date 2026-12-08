@@ -355,15 +355,20 @@ test('抄清单只在「预发布 tag 且 shell_changed == 0」时做，且在 p
   assert.match(stripComments(SHELL_FEED), /^\s{4}needs:\s*\[?\s*prepare/m, 'prepare 建好 Release 之后才往上抄')
 })
 
-test('核心发布不等 Linux 矩阵（arm64 runner 抽风不该卡住核心），但自己跑一遍测试', () => {
+test('核心打包与测试不等 Linux 矩阵（arm64 runner 抽风不该卡住核心构建），发布前先过测试且等 Release 公开', () => {
   const core = jobBlock('core-package')
   const needs = stripComments(core).match(/^\s{4}needs:\s*(.+)$/m)?.[1] ?? ''
   assert.doesNotMatch(needs, /\blinux\b/, `core-package 不能 needs linux，实际：${needs}`)
   assert.match(needs, /\bwindows\b/, 'Windows 那套测试仍要先过')
   const steps = stepsOf(core)
   const testAt = steps.findIndex((step) => /npm test/.test(step))
-  const publishAt = steps.findIndex((step) => /npm publish/.test(step))
-  assert.ok(testAt >= 0 && testAt < publishAt, '发布前要在本 job 里跑测试')
+  const packAt = steps.findIndex((step) => /scripts\/pack-core\.mjs/.test(step))
+  assert.ok(testAt >= 0 && testAt < packAt, '打包核心前要在本 job 里跑测试')
+  const publishCore = jobBlock('publish-core')
+  const publishNeeds = stripComments(publishCore).match(/^\s{4}needs:\s*(.+)$/m)?.[1] ?? ''
+  assert.match(publishNeeds, /\bcore-package\b/, 'publish-core 必须依赖已通过测试的 core-package')
+  assert.match(publishNeeds, /\bpublish-release\b/, 'publish-core 必须等 GitHub Release 公开后再发 npm')
+  assert.ok(stepsOf(publishCore).some((step) => /npm publish/.test(step)), 'publish-core 负责发布核心 npm 包')
 })
 
 // ---------- docs/index.html 的 assetOf：落地页按钮挑哪个资产 ----------

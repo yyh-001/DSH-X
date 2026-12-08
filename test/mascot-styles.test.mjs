@@ -507,7 +507,7 @@ test('全部 6 套样式的 GPU 分层舞台、极简深墨胶囊眼几何边界
 
     // 位图全部走 HTML <img>，动画舞台内的静态 .mascot-face-svg 绝不含任何 <image>
     const svgs = button.querySelectorAll('.mascot-face-svg')
-    assert.equal(svgs.length, 4, `${styleId} 应包含左右眼静态 smile/sleep 矢量弧`)
+    assert.equal(svgs.length, 6, `${styleId} 应包含左右眼静态 smile/sleep/droop 矢量弧`)
     for (const svg of svgs) {
       assert.equal(svg.querySelectorAll('image').length, 0, `${styleId} .mascot-face-svg 绝不能包含位图 <image>`)
     }
@@ -515,14 +515,21 @@ test('全部 6 套样式的 GPU 分层舞台、极简深墨胶囊眼几何边界
     const partNames = new Set(button.querySelectorAll('[data-part]').map((el) => el.dataset.part))
     for (const required of [
       'head', 'gaze', 'blush', 'blush-left', 'blush-right',
-      'socket-left', 'eye-left', 'lid-clip-left', 'lid-unclip-left', 'pill-left', 'lid-left', 'lid-smile-left', 'lid-sleep-left',
-      'socket-right', 'eye-right', 'lid-clip-right', 'lid-unclip-right', 'pill-right', 'lid-right', 'lid-smile-right', 'lid-sleep-right',
+      'socket-left', 'eye-left', 'pill-left', 'lid-droop-left', 'lid-left', 'lid-smile-left', 'lid-sleep-left',
+      'socket-right', 'eye-right', 'pill-right', 'lid-droop-right', 'lid-right', 'lid-smile-right', 'lid-sleep-right',
     ]) {
       assert.ok(partNames.has(required), `${styleId} 舞台缺少节点 data-part="${required}"`)
     }
-    for (const forbidden of ['iris-left', 'pupil-left', 'lash-upper-left', 'star-eye-left', 'particles', 'zzz-0']) {
-      assert.equal(partNames.has(forbidden), false, `${styleId} 不应残留二次元杂件节点: ${forbidden}`)
+    for (const forbidden of ['lid-clip-left', 'lid-unclip-left', 'lid-clip-right', 'lid-unclip-right', 'iris-left', 'pupil-left', 'lash-upper-left', 'star-eye-left', 'particles', 'zzz-0']) {
+      assert.equal(partNames.has(forbidden), false, `${styleId} 不应残留硬裁切或二次元杂件节点: ${forbidden}`)
     }
+    // 柔和上眼睑细弧应与眼睛同色（eyeTop）、圆头收尾，且线宽细于闭眼弧
+    const droopPath = button.querySelector('[data-part="lid-droop-left"]')?.querySelector('path')
+    const sleepPath = button.querySelector('[data-part="lid-sleep-left"]')?.querySelector('path')
+    assert.ok(droopPath && sleepPath, `${styleId} 应包含上眼睑细弧与睡眠弧 <path>`)
+    assert.equal(droopPath.getAttribute('data-pal-stroke'), 'eyeTop')
+    assert.equal(droopPath.getAttribute('stroke-linecap'), 'round')
+    assert.ok(Number(droopPath.getAttribute('stroke-width')) < Number(sleepPath.getAttribute('stroke-width')), '上眼睑弧线应比闭眼弧更纤细柔和')
 
     if (styleId === 'classic') {
       assert.ok(partNames.has('tuft') && partNames.has('ear') && partNames.has('ear-left') && partNames.has('bow'), 'classic 必须完整保留呆毛/双耳/蝴蝶结 GPU 分层')
@@ -606,13 +613,17 @@ test('P0 零 CPU 护栏：reduceMotion 与全部暂停态下 0 rAF、Blink 空 c
   }
 })
 
-test('GPU 零 Layout 表情编排：3D 透视追视、思考/犯困反向裁切、饱满笑眼弧、俏皮眨眼、睡眠弧与下巴贴地护栏', () => {
+test('GPU 零 Layout 表情编排：3D 透视追视、思考/犯困柔和压扁微倾与上眼睑细弧、饱满笑眼弧、俏皮眨眼、睡眠弧与下巴贴地护栏', () => {
   const h = createMockDom({ initialStyle: 'sakura-cat', pathname: '/mascot-preview.html' })
   const button = h.host.querySelector('button')
   const part = (name) => button.querySelector(`[data-part="${name}"]`)
   const parseScale = (el) => {
     const m = String(el.style.transform || '').match(/scale\(\s*([-\d.]+)\s*,\s*([-\d.]+)\s*\)/)
     return m ? [Number(m[1]), Number(m[2])] : [1, 1]
+  }
+  const parseRotateDeg = (el) => {
+    const m = String(el.style.transform || '').match(/rotate\(\s*([-\d.]+)deg\s*\)/)
+    return m ? Number(m[1]) : 0
   }
   const parseTranslateYPct = (el) => {
     const m = String(el.style.transform || '').match(/translate3d\(\s*[-\d.%]+,\s*([-\d.]+)%,/)
@@ -629,29 +640,38 @@ test('GPU 零 Layout 表情编排：3D 透视追视、思考/犯困反向裁切�
   const [lsx] = parseScale(part('eye-left'))
   const [rsx] = parseScale(part('eye-right'))
   assert.ok(rsx < lsx - 0.04, `向右追视时远端右眼应水平压缩，实际 leftSx=${lsx}, rightSx=${rsx}`)
-  assert.notEqual(part('lid-clip-left').style.overflow, 'hidden', '平时不应开启上睑裁切遮罩')
+  assert.equal(Number(part('lid-droop-left').style.opacity || '0'), 0, '平时不应展示上眼睑下垂弧线')
 
-  // 2. 思考态：纯 CSS 几何上睑裁切（overflow:hidden + 精确逆平移）
+  // 2. 思考态：柔和圆角微眯眼 + 轻柔外垂微倾 + 柔和上眼睑细弧（零硬直角平切）
   h.host.dispatchEvent(new h.context.CustomEvent('mascot-preview-state', { detail: 'thinking' }))
   h.stepFrames(40, 800)
-  assert.equal(part('lid-clip-left').style.overflow, 'hidden', 'thinking 态应按需开启几何上睑裁切')
-  const thinkClipPct = parseTranslateYPct(part('lid-clip-left'))
-  assert.ok(thinkClipPct > 12 && thinkClipPct < 22, `thinking 裁切位移应约 17%（=34% 高度），实际 ${thinkClipPct}%`)
-  assert.match(part('lid-unclip-left').style.transform, /rotate\(-[\d.]+deg\) translate3d\(0,-[\d.]+%,0\)/, '内层应同步执行精确逆变换保持胶囊原地不动')
+  const [, thinkSy] = parseScale(part('eye-left'))
+  const thinkLeftRot = parseRotateDeg(part('eye-left'))
+  const thinkRightRot = parseRotateDeg(part('eye-right'))
+  assert.ok(thinkSy > 0.72 && thinkSy < 0.90, `thinking 态胶囊眼应柔和微眯至 ~0.82，实际 sy=${thinkSy}`)
+  assert.ok(thinkLeftRot < -1.5 && thinkRightRot > 1.5, `thinking 态双眼应外眼角轻柔微倾（左负右正），实际 left=${thinkLeftRot}, right=${thinkRightRot}`)
+  assert.ok(Math.abs(thinkLeftRot + thinkRightRot) < 0.1, 'thinking 态左右眼倾角应对称反向')
+  assert.ok(Number(part('lid-droop-left').style.opacity) > 0.5, 'thinking 态应浮现柔和上眼睑细弧')
 
-  // 3. 犯困态：几何上睑平滑压低至 ~55%（clipPct ~ 27.5%）
+  // 3. 犯困态：柔和圆润半眯眼（scaleY ~0.50）+ 明显温柔外垂倾角 + 饱满上眼睑细弧沿上缘紧贴
   h.host.dispatchEvent(new h.context.CustomEvent('mascot-preview-state', { detail: 'drowsy' }))
   h.stepFrames(45, 1600)
-  const drowsyClipPct = parseTranslateYPct(part('lid-clip-left'))
-  assert.ok(drowsyClipPct > thinkClipPct + 6, `drowsy 上睑应比 thinking 压得更低，实际 drowsy=${drowsyClipPct}%, thinking=${thinkClipPct}%`)
+  const [drowsySx, drowsySy] = parseScale(part('eye-left'))
+  const drowsyLeftRot = parseRotateDeg(part('eye-left'))
+  const drowsyRightRot = parseRotateDeg(part('eye-right'))
+  assert.ok(drowsySy > 0.42 && drowsySy < 0.58 && drowsySy < thinkSy - 0.22, `drowsy 应比 thinking 更柔和半眯，实际 drowsySy=${drowsySy}, thinkSy=${thinkSy}`)
+  assert.ok(drowsySx > 1.0, `drowsy 眯眼应略微圆润展宽，实际 drowsySx=${drowsySx}`)
+  assert.ok(drowsyLeftRot < -3.8 && drowsyRightRot > 3.8, `drowsy 态应明显外眼角温柔下垂，实际 left=${drowsyLeftRot}, right=${drowsyRightRot}`)
+  assert.ok(Number(part('lid-droop-left').style.opacity) > 0.85, 'drowsy 态应清晰展示上眼睑细弧')
+  assert.match(part('lid-droop-left').style.transform, /translate3d\([^)]+\)\s+rotate\(-[\d.]+deg\)\s+translate3d\([^)]+\)\s+scale\(/, 'drowsy 上眼睑细弧应沿倾斜胶囊上缘随动定位')
 
-  // 4. 开心态：平滑融变为饱满 ∩ ∩ 笑眼弧 + 卸载 clip 遮罩 + 脸颊红晕 + 下巴稳稳贴地
+  // 4. 开心态：平滑融变为饱满 ∩ ∩ 笑眼弧 + 上眼睑细弧同步淡出（零双线）+ 脸颊红晕 + 下巴稳稳贴地
   h.host.dispatchEvent(new h.context.CustomEvent('mascot-preview-state', { detail: 'happy' }))
   h.stepFrames(75, 2600)
   assert.ok(Number(part('lid-left').style.opacity) > 0.75, 'happy 态左眼应柔和切换为笑眼容器')
   assert.ok(Number(part('lid-smile-left').style.opacity) > 0.75, 'happy 态应显示饱满笑眼 ∩ 弧')
   assert.ok(Number(part('blush').style.opacity) > 0.4, 'happy 态腮红应温柔绽放')
-  assert.notEqual(part('lid-clip-left').style.overflow, 'hidden', '退出思考/犯困后应解除上睑裁切遮罩')
+  assert.ok(Number(part('lid-droop-left').style.opacity || '0') < 0.05, '退出思考/犯困切到开心后上眼睑细弧应淡出')
   const headShiftYPct = parseTranslateYPct(part('head'))
   assert.ok(headShiftYPct >= -1.1, `下巴始终贴地，向上位移不得过大，实际 ${headShiftYPct}%`)
 
@@ -661,11 +681,12 @@ test('GPU 零 Layout 表情编排：3D 透视追视、思考/犯困反向裁切�
   assert.ok(Number(part('eye-left').style.opacity) > 0.85, 'playful 态左眼应保持睁开胶囊')
   assert.ok(Number(part('lid-right').style.opacity) > 0.75 && Number(part('lid-smile-right').style.opacity) > 0.75, 'playful 态右眼应俏皮眨眼')
 
-  // 6. 睡眠态：干净闭合为安详休息弧（lid-sleep）
+  // 6. 睡眠态：干净闭合为安详休息弧（lid-sleep），上眼睑细弧归零避免双线
   h.host.dispatchEvent(new h.context.CustomEvent('mascot-preview-state', { detail: 'sleeping' }))
   h.stepFrames(50, 4800)
   assert.ok(Number(part('lid-left').style.opacity) > 0.75, 'sleeping 态应闭合眼睑')
   assert.ok(Number(part('lid-sleep-left').style.opacity) > 0.8, 'sleeping 态应显示安详 ∪ 弧')
+  assert.ok(Number(part('lid-droop-left').style.opacity || '0') < 0.05, 'sleeping 闭眼态上眼睑细弧应同步隐藏')
 
   // 全程零 SVG path d 属性逐帧写入（杜绝 Blink LayoutSVG 抖动）
   assert.equal(h.svgDWriteCount, 0, '动画运行期绝不应逐帧重写 SVG path d 属性')
@@ -809,4 +830,135 @@ test('外观页 #mascotStyleGrid 缩略图原地增强为零动画静态胶囊�
   assert.equal(eyeTopStop.getAttribute('stop-color'), h.api.configs.classic.darkPalette.eyeTop)
   assert.equal(h.rafScheduled, 0)
   assert.equal(h.rootWriteCount, 0)
+})
+
+test('连续点击不闪切状态且 C² 平滑回弹；动态切换看板娘首帧即锁定初始变换与淡入透明度', () => {
+  const h = createMockDom({ initialStyle: 'big-fish', pathname: '/' })
+  const btn = h.host.querySelector('button')
+  const parseHead = () => {
+    const tx = String(btn.querySelector('[data-part="head"]').style.transform || '')
+    const ym = tx.match(/translate3d\(\s*[-\d.%]+,\s*([-\d.]+)%,/)
+    const sm = tx.match(/scale\(\s*([-\d.]+)\s*,\s*([-\d.]+)\s*\)/)
+    return { y: ym ? Number(ym[1]) : 0, sx: sm ? Number(sm[1]) : 1, sy: sm ? Number(sm[2]) : 1 }
+  }
+
+  h.stepFrames(5, 100)
+  let t = 200
+  let prev = parseHead()
+  let maxDeltaY = 0
+  let maxDeltaSy = 0
+
+  // 模拟快速连续点击 5 下（每次间隔 ~200ms）：第 1 下 happy，第 2~5 下稳定保持 surprised 不回跳 happy
+  for (let clickIdx = 1; clickIdx <= 5; clickIdx += 1) {
+    btn.dispatchEvent({ type: 'pointerdown', button: 0, clientX: 250, clientY: 360 })
+    for (let f = 0; f < 4; f += 1) {
+      h.stepFrames(1, t)
+      t += 16.67
+      const cur = parseHead()
+      maxDeltaY = Math.max(maxDeltaY, Math.abs(cur.y - prev.y))
+      maxDeltaSy = Math.max(maxDeltaSy, Math.abs(cur.sy - prev.sy))
+      prev = cur
+    }
+    btn.dispatchEvent({ type: 'click', detail: 1, clientX: 250, clientY: 360 })
+    const expectedState = clickIdx === 1 ? 'happy' : 'surprised'
+    assert.equal(h.host.getAttribute('data-state'), expectedState, `第 ${clickIdx} 次连点应为 ${expectedState}（不得在 happy/surprised 间反复闪切）`)
+    for (let f = 0; f < 8; f += 1) {
+      h.stepFrames(1, t)
+      t += 16.67
+      const cur = parseHead()
+      maxDeltaY = Math.max(maxDeltaY, Math.abs(cur.y - prev.y))
+      maxDeltaSy = Math.max(maxDeltaSy, Math.abs(cur.sy - prev.sy))
+      assert.ok(cur.y >= -1.1, `连点下巴始终贴地，实际 y=${cur.y}%`)
+      prev = cur
+    }
+  }
+  assert.ok(maxDeltaY < 0.25, `连点单帧纵向位移应平滑无瞬移，实际 maxDeltaY=${maxDeltaY}%`)
+  assert.ok(maxDeltaSy < 0.012, `连点单帧缩放变化应精细无阶梯跳变，实际 maxDeltaSy=${maxDeltaSy}`)
+
+  // 动态切换样式：首帧同步写入 opacity=0 与 scale(0.968,0.968)（杜绝 1 帧全亮闪跳），随后平滑淡入至满不透明
+  h.api.setStyle('sakura-cat')
+  const newHead = btn.querySelector('[data-part="head"]')
+  assert.equal(newHead.style.opacity, '0', '切换看板娘首帧应立刻设为 opacity=0，避免下一帧前硬闪')
+  assert.match(newHead.style.transform, /scale\(0\.968,0\.968\)/, '切换看板娘首帧应立刻写入初始缩放')
+  h.stepFrames(48, t + 16.67)
+  assert.equal(btn.querySelector('[data-part="head"]').style.opacity, '', '入场淡入完成后应清空内联 opacity 恢复默认 1')
+})
+
+test('空闲定格无抽跳护栏：睡眠/呼吸态进入与退出 launcher-idle 原地冻结不跳位，连点无大幅上窜余振', () => {
+  const h = createMockDom({ initialStyle: 'sakura-cat', pathname: '/mascot-preview.html' })
+  const btn = h.host.querySelector('button')
+  const head = () => btn.querySelector('[data-part="head"]')
+  const lid = () => btn.querySelector('[data-part="lid-left"]')
+  const parseHead = () => {
+    const tx = String(head().style.transform || '')
+    const ym = tx.match(/translate3d\(\s*[-\d.%]+,\s*([-\d.]+)%,/)
+    const sm = tx.match(/scale\(\s*([-\d.]+)\s*,\s*([-\d.]+)\s*\)/)
+    return { y: ym ? Number(ym[1]) : 0, sy: sm ? Number(sm[2]) : 1 }
+  }
+
+  // 进入睡眠态（闭眼 + 略微下沉）
+  h.host.dispatchEvent(new h.context.CustomEvent('mascot-preview-state', { detail: 'sleeping' }))
+  h.stepFrames(55, 100)
+  const beforeIdleTransform = head().style.transform
+  const beforeIdleLidOp = Number(lid().style.opacity)
+  const beforeIdlePose = parseHead()
+  assert.ok(beforeIdleLidOp > 0.75, '睡眠态应闭合眼睑')
+  assert.ok(beforeIdlePose.y > 0.1, `睡眠态应略微下沉，实际 y=${beforeIdlePose.y}%`)
+
+  // 进入 launcher-idle：立即取消 rAF，且原地保留姿态与闭眼，绝不瞬间清空 transform 向上抽动
+  h.root.classList.add('launcher-idle')
+  h.notifyRoot('class')
+  assert.equal(h.frames.size, 0, 'launcher-idle 时必须立即停掉 rAF')
+  assert.equal(head().style.transform, beforeIdleTransform, 'launcher-idle 不得清空 head transform 引发瞬间向上跳位')
+  assert.equal(Number(lid().style.opacity), beforeIdleLidOp, 'launcher-idle 不得强行睁眼闪烁')
+
+  // 唤醒退出 launcher-idle：从原姿态无缝续接，首帧纵向变化极小
+  h.root.classList.remove('launcher-idle')
+  h.notifyRoot('class')
+  assert.equal(h.frames.size, 1, '退出 launcher-idle 后恢复 rAF')
+  h.stepFrames(1, 2000)
+  const afterWakePose = parseHead()
+  assert.ok(
+    Math.abs(afterWakePose.y - beforeIdlePose.y) < 0.08,
+    `退出 launcher-idle 首帧不得上下抽跳，before=${beforeIdlePose.y}%, after=${afterWakePose.y}%`,
+  )
+
+  // 连点 6 下（多组间隔）：下压麻薯回弹不得上窜超标（sy <= 1.018）且单帧变化柔和
+  const hClick = createMockDom({ initialStyle: 'sakura-cat', pathname: '/' })
+  const clickBtn = hClick.host.querySelector('button')
+  const clickPose = () => {
+    const tx = String(clickBtn.querySelector('[data-part="head"]').style.transform || '')
+    const ym = tx.match(/translate3d\(\s*[-\d.%]+,\s*([-\d.]+)%,/)
+    const sm = tx.match(/scale\(\s*([-\d.]+)\s*,\s*([-\d.]+)\s*\)/)
+    return { y: ym ? Number(ym[1]) : 0, sy: sm ? Number(sm[2]) : 1 }
+  }
+  hClick.stepFrames(6, 100)
+  let t = 300
+  let maxSy = 1
+  let minY = 0
+  let prev = clickPose()
+  let maxStepY = 0
+  for (const gapFrames of [10, 14, 9, 16, 11, 12]) {
+    clickBtn.dispatchEvent({ type: 'pointerdown', button: 0, clientX: 260, clientY: 360 })
+    for (let i = 0; i < 4; i += 1) {
+      hClick.stepFrames(1, t); t += 16.67
+      const cur = clickPose()
+      maxSy = Math.max(maxSy, cur.sy)
+      minY = Math.min(minY, cur.y)
+      maxStepY = Math.max(maxStepY, Math.abs(cur.y - prev.y))
+      prev = cur
+    }
+    clickBtn.dispatchEvent({ type: 'click', detail: 1, clientX: 260, clientY: 360 })
+    for (let i = 0; i < gapFrames; i += 1) {
+      hClick.stepFrames(1, t); t += 16.67
+      const cur = clickPose()
+      maxSy = Math.max(maxSy, cur.sy)
+      minY = Math.min(minY, cur.y)
+      maxStepY = Math.max(maxStepY, Math.abs(cur.y - prev.y))
+      prev = cur
+    }
+  }
+  assert.ok(maxSy <= 1.018, `连点回弹不应大幅向上拉伸弹射，实际 maxSy=${maxSy}`)
+  assert.ok(minY >= -0.6, `连点纵向位移应平稳克制，实际 minY=${minY}%`)
+  assert.ok(maxStepY < 0.09, `连点单帧纵向步进应细腻无抽动，实际 maxStepY=${maxStepY}%`)
 })

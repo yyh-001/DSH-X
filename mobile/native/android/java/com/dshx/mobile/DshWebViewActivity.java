@@ -43,6 +43,7 @@ import android.view.Window;
 import android.view.animation.AccelerateDecelerateInterpolator;
 import android.view.animation.DecelerateInterpolator;
 import android.webkit.CookieManager;
+import android.webkit.JavascriptInterface;
 import android.webkit.URLUtil;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -113,6 +114,9 @@ public class DshWebViewActivity extends AppCompatActivity {
     public static final String EXTRA_BG_COLOR = "bgColor";
     public static final String EXTRA_BAR_COLOR = "barBgColor";
     public static final String EXTRA_ACCENT_COLOR = "accentColor";
+    public static final String EXTRA_TARGET_PATH = "targetPath";
+    public static final String CONSOLE_APP_PATH = "/_dshx/app/";
+    public static final String CONSOLE_INSTANCE_SENTINEL = "__console__";
 
     static final String STATE_PREFS_NAME = "dshx_mobile_state";
     static final String DEFAULT_THEME_PRESET = "ocean";
@@ -447,6 +451,7 @@ public class DshWebViewActivity extends AppCompatActivity {
     private final AtomicInteger loadGeneration = new AtomicInteger(0);
 
     private LinearLayout root;
+    private LinearLayout consoleBarContainer;
     private LinearLayout consoleBarRow;
     private View consoleBarDivider;
     private LinearLayout consoleBackBtn;
@@ -500,9 +505,12 @@ public class DshWebViewActivity extends AppCompatActivity {
     private String hostId = "";
     private String hostName = "";
     private String targetOrigin = "";
+    private String targetPath = "";
     private String instanceKey = "";
     private String bearerToken = "";
     private String instanceTitle = "";
+    private boolean consoleMode = false;
+    private boolean viewingConsoleApp = false;
     private boolean darkTheme = false;
     private boolean fromNotification = false;
     private String themePreset = DEFAULT_THEME_PRESET;
@@ -550,11 +558,12 @@ public class DshWebViewActivity extends AppCompatActivity {
             return WindowInsetsCompat.CONSUMED;
         });
 
-        LinearLayout consoleBar = buildConsoleBar();
-        root.addView(consoleBar, new LinearLayout.LayoutParams(
+        consoleBarContainer = buildConsoleBar();
+        root.addView(consoleBarContainer, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
         ));
+        syncConsoleChrome();
 
         FrameLayout contentWrap = new FrameLayout(this);
 
@@ -610,15 +619,34 @@ public class DshWebViewActivity extends AppCompatActivity {
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override
             public void handleOnBackPressed() {
+                // 统一控制台页面内优先交给网页处理（先关弹窗、再从子 Tab 回主启动页），未消费时再走页面回退或切回主机页
+                if (consoleMode && viewingConsoleApp && webView != null) {
+                    webView.evaluateJavascript(
+                        "(function(){return typeof window.__dshxHandleAppBack==='function'&&Boolean(window.__dshxHandleAppBack());})()",
+                        result -> {
+                            if ("true".equals(result)) {
+                                return;
+                            }
+                            if (webView != null && webView.canGoBack()) {
+                                webView.goBack();
+                            } else {
+                                returnToConsole();
+                            }
+                        }
+                    );
+                    return;
+                }
                 if (webView != null && webView.canGoBack()) {
                     webView.goBack();
+                } else if (consoleMode && !viewingConsoleApp) {
+                    openUnifiedConsolePage();
                 } else {
                     returnToConsole();
                 }
             }
         });
 
-        if (targetOrigin.isEmpty() || instanceKey.isEmpty() || bearerToken.isEmpty()) {
+        if (targetOrigin.isEmpty() || (!consoleMode && instanceKey.isEmpty()) || bearerToken.isEmpty()) {
             showError("Missing host origin, instance key, or device token.");
             return;
         }
@@ -643,22 +671,25 @@ public class DshWebViewActivity extends AppCompatActivity {
         dismissInstanceSwitcherDialog();
         setIntent(intent);
         String prevOrigin = targetOrigin;
+        String prevPath = targetPath;
         String prevKey = instanceKey;
         String prevToken = bearerToken;
         applyIntentExtras(intent);
         applySystemBarColors();
+        syncConsoleChrome();
         updateHeaderTitle();
 
         if (fromNotification && instanceKey.isEmpty()) {
             returnToConsole();
             return;
         }
-        if (targetOrigin.isEmpty() || instanceKey.isEmpty() || bearerToken.isEmpty()) {
+        if (targetOrigin.isEmpty() || (!consoleMode && instanceKey.isEmpty()) || bearerToken.isEmpty()) {
             showError("Missing host origin, instance key, or device token.");
             return;
         }
-        // 已停留在同一实例且页面正常时避免整页刷新打断输入；切到新实例或处于报错状态才重新引导加载。
+        // 已停留在同一目标且页面正常时避免整页刷新打断输入；切到新实例/新路径或处于报错状态才重新引导加载。
         boolean targetChanged = !targetOrigin.equals(prevOrigin)
+            || !targetPath.equals(prevPath)
             || !instanceKey.equals(prevKey)
             || !bearerToken.equals(prevToken);
         boolean showingError = errorOverlay != null && errorOverlay.getVisibility() == View.VISIBLE;
@@ -674,10 +705,23 @@ public class DshWebViewActivity extends AppCompatActivity {
         hostId = safeTrim(intent.getStringExtra(EXTRA_HOST_ID));
         hostName = safeTrim(intent.getStringExtra(EXTRA_HOST_NAME));
         targetOrigin = normalizeOrigin(intent.getStringExtra(EXTRA_ORIGIN));
+        targetPath = safeTrim(intent.getStringExtra(EXTRA_TARGET_PATH));
         instanceKey = safeTrim(intent.getStringExtra(EXTRA_INSTANCE_KEY));
         bearerToken = safeTrim(intent.getStringExtra(EXTRA_TOKEN));
         instanceTitle = safeTrim(intent.getStringExtra(EXTRA_TITLE));
         fromNotification = intent.getBooleanExtra(EXTRA_FROM_NOTIFICATION, false);
+        consoleMode = CONSOLE_APP_PATH.equals(targetPath)
+            || targetPath.startsWith("/_dshx/app/")
+            || CONSOLE_INSTANCE_SENTINEL.equals(instanceKey);
+        if (consoleMode) {
+            if (targetPath.isEmpty() || !targetPath.startsWith("/_dshx/")) {
+                targetPath = CONSOLE_APP_PATH;
+            }
+            if (instanceKey.isEmpty()) {
+                instanceKey = CONSOLE_INSTANCE_SENTINEL;
+            }
+        }
+        viewingConsoleApp = consoleMode;
 
         // 通知点击或外部跳转未随 Intent 携带令牌时，按 hostId 从硬件密钥库取最新凭证。
         if (bearerToken.isEmpty() && !hostId.isEmpty()) {
@@ -741,7 +785,13 @@ public class DshWebViewActivity extends AppCompatActivity {
         consoleBackBtn.setContentDescription("返回控制台");
         consoleBackBtn.setPadding(dp(4), 0, dp(10), 0);
         consoleBackBtn.setBackground(makeRippleDrawable(Color.TRANSPARENT, dp(10), 0, 0));
-        consoleBackBtn.setOnClickListener(v -> returnToConsole());
+        consoleBackBtn.setOnClickListener(v -> {
+            if (consoleMode && !viewingConsoleApp) {
+                openUnifiedConsolePage();
+            } else {
+                returnToConsole();
+            }
+        });
 
         consoleBackIcon = new VectorIconView(this, ICON_CHEVRON_LEFT, colorText(), 2.0f);
         LinearLayout.LayoutParams chevronLp = new LinearLayout.LayoutParams(dp(18), dp(18));
@@ -1467,6 +1517,7 @@ public class DshWebViewActivity extends AppCompatActivity {
 
     private boolean canRetainActiveWebView() {
         return webView != null
+            && !consoleMode
             && webView.getContext() instanceof MutableContextWrapper
             && !isPageLoadFailed
             && !awaitingBootstrapNav
@@ -1593,9 +1644,77 @@ public class DshWebViewActivity extends AppCompatActivity {
         }
     }
 
+    /** 判断 URL 是否属于当前主机同源的统一控制台 `/_dshx/app/*`。 */
+    private boolean isConsoleAppUrl(@Nullable String rawUrl) {
+        String clean = safeTrim(rawUrl);
+        if (clean.isEmpty() || targetOrigin.isEmpty()) {
+            return false;
+        }
+        try {
+            Uri uri = Uri.parse(clean);
+            if (!targetOrigin.equalsIgnoreCase(buildOrigin(uri))) {
+                return false;
+            }
+            String path = uri.getPath() != null ? uri.getPath() : "";
+            return "/_dshx/app".equals(path) || path.startsWith("/_dshx/app/");
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /** 统一控制台模式下：停留在 `/_dshx/app/` 时隐藏冗余原生顶栏，让网页全屏呈现自带顶栏与底部 4-Tab；进入 DSH 实例后才展示原生返回条。 */
+    private void syncConsoleChrome() {
+        if (consoleBarContainer != null) {
+            consoleBarContainer.setVisibility(consoleMode && viewingConsoleApp ? View.GONE : View.VISIBLE);
+        }
+    }
+
+    private void syncChromeForUrl(@Nullable String rawUrl) {
+        if (!consoleMode) {
+            return;
+        }
+        viewingConsoleApp = isConsoleAppUrl(rawUrl);
+        syncConsoleChrome();
+    }
+
+    private void openUnifiedConsolePage() {
+        if (webView == null || targetOrigin.isEmpty()) {
+            returnToConsole();
+            return;
+        }
+        viewingConsoleApp = true;
+        syncConsoleChrome();
+        webView.loadUrl(normalizeOrigin(targetOrigin) + CONSOLE_APP_PATH);
+    }
+
+    /** 仅暴露给当前主机 `/_dshx/app/` 页面的极薄原生壳桥接：让统一网页检测到 App 壳后开放切主机入口。 */
+    private final class AppShellBridge {
+        @JavascriptInterface
+        public boolean isAppShell() {
+            return true;
+        }
+
+        @JavascriptInterface
+        public String getHostName() {
+            return hostName != null ? hostName : "";
+        }
+
+        @JavascriptInterface
+        public void openHosts() {
+            runOnUiThread(() -> {
+                String currentUrl = webView != null ? safeTrim(webView.getUrl()) : "";
+                if (!isConsoleAppUrl(currentUrl)) {
+                    return;
+                }
+                returnToConsole();
+            });
+        }
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     private void configureWebView() {
         applyBaseWebSettings(webView);
+        webView.addJavascriptInterface(new AppShellBridge(), "DSHXAppShell");
 
         CookieManager cookieManager = CookieManager.getInstance();
         cookieManager.setAcceptCookie(true);
@@ -1676,6 +1795,7 @@ public class DshWebViewActivity extends AppCompatActivity {
             @Override
             public void onPageCommitVisible(WebView view, String url) {
                 super.onPageCommitVisible(view, url);
+                syncChromeForUrl(url);
                 if (!awaitingBootstrapNav) {
                     hideLoadingOverlay();
                     if (errorOverlay == null || errorOverlay.getVisibility() != View.VISIBLE) {
@@ -1687,6 +1807,7 @@ public class DshWebViewActivity extends AppCompatActivity {
             @Override
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
+                syncChromeForUrl(url);
                 if (!awaitingBootstrapNav) {
                     hideLoadingOverlay();
                     if (errorOverlay == null || errorOverlay.getVisibility() != View.VISIBLE) {
@@ -2144,6 +2265,13 @@ public class DshWebViewActivity extends AppCompatActivity {
         }
     }
 
+    private static String buildTargetUrl(String normOrigin, String reqKey, String reqPath) {
+        if (reqPath != null && reqPath.startsWith("/_dshx/")) {
+            return normOrigin + reqPath;
+        }
+        return buildOpenUrl(normOrigin, reqKey);
+    }
+
     private void bootstrapAndOpen() {
         transientRetryCount = 0;
         cancelPendingTransientRetry();
@@ -2165,9 +2293,10 @@ public class DshWebViewActivity extends AppCompatActivity {
         // 递增代次号并快照目标参数，避免快速点多条通知切实例时，旧请求的回调反过来覆盖新实例页面。
         final int gen = loadGeneration.incrementAndGet();
         final String reqOrigin = normalizeOrigin(targetOrigin);
+        final String reqPath = targetPath;
         final String reqKey = instanceKey;
         final String reqToken = bearerToken;
-        final String openUrl = buildOpenUrl(reqOrigin, reqKey);
+        final String openUrl = buildTargetUrl(reqOrigin, reqKey, reqPath);
 
         // 命中进程内会话预热缓存且同源 Cookie 有效：跳过阻塞 bootstrap POST，立即加载实例页面。
         if (isSessionWarm(reqOrigin, reqToken) && hasDeviceSessionCookie(reqOrigin)) {

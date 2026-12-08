@@ -273,59 +273,67 @@ function createWaterHarness({
   }
 }
 
-test('water.js：subpage-open 时通过 body MutationObserver 立即冻结 WebGL，关闭后立即恢复，contextlost 彻底清理', () => {
+test('water.js：设置子页仍保持动态与实时换色，仅在真正遮挡或隐藏时冻结 WebGL，contextlost 彻底清理', () => {
   const h = createWaterHarness({ withSharedMotion: true })
   assert.equal(h.drawCalls, 1, '首屏主页仅执行 1 次初始绘制（无冗余双绘）')
   assert.equal(h.frames.size, 1, '首页可见时启动 rAF')
-
-  const bodyObs = h.observers.find((obs) => obs.targets.some((t) => t.target === h.body))
-  assert.ok(bodyObs, '应为 document.body 挂载 MutationObserver')
-  assert.deepEqual([...bodyObs.targets.find((t) => t.target === h.body).options.attributeFilter], ['class'])
 
   // 正常推帧：24fps 节流绘制
   h.stepFrame(100)
   h.stepFrame(160)
   assert.equal(h.drawCalls, 2)
 
-  // 打开子页面：添加 subpage-open → 立刻取消 rAF 且不再绘制
+  // 打开设置子页（半透明毛玻璃壳下水面仍可见）：保持动态循环，切换主题实时重绘新水色
   h.resetDrawCalls()
-  h.resetRafScheduled()
   h.body.classList.add('subpage-open')
-  h.notify(h.body, 'class')
-  assert.equal(h.frames.size, 0, '进入 subpage-open 必须立即取消 rAF')
-  assert.equal(h.rafScheduled, 0, '进入 subpage-open 不得再排入 rAF')
-  assert.equal(h.drawCalls, 0, '进入 subpage-open 不得浪费 WebGL 重绘')
-
-  // 无关 body class 变更（例如 settings-open）与子页内切换主题预设均不得唤醒 WebGL 绘制
-  h.body.classList.add('settings-open')
-  h.notify(h.body, 'class')
   h.paletteTokens['--water-top'] = '#ff0000'
   h.root.dataset.themePreset = 'sakura'
   h.notify(h.root, 'data-theme-preset')
+  assert.equal(h.drawCalls, 1, '子页内切换主题必须立刻重绘最新水色')
+  assert.deepEqual(h.latestUniforms.get('uTop'), [1, 0, 0], '实时同步新主题水面配色')
+  assert.equal(h.frames.size, 1, '子页可见期间动态水面继续运行')
+  assert.equal(typeof h.context.window.syncWaterBackdrop, 'function', '暴露 syncWaterBackdrop 供 View Transitions 同步重绘')
+
+  // 真正被内部 DSH 标签覆盖（internal-dsh-active）：立即取消 rAF 且不再空绘
+  h.resetDrawCalls()
+  h.resetRafScheduled()
+  h.root.classList.add('internal-dsh-active')
+  h.notify(h.root, 'class')
+  assert.equal(h.frames.size, 0, 'internal-dsh-active 必须立即取消 rAF')
+  assert.equal(h.rafScheduled, 0, 'internal-dsh-active 不得再排入 rAF')
+  assert.equal(h.drawCalls, 0, 'internal-dsh-active 期间不得浪费 WebGL 重绘')
+
+  // 隐藏背景（background-hidden）时即使改主题也不空绘
+  h.root.classList.remove('internal-dsh-active')
+  h.root.classList.add('background-hidden')
+  h.paletteTokens['--water-top'] = '#00ff00'
+  h.root.dataset.themePreset = 'forest'
+  h.notify(h.root, 'class')
   assert.equal(h.frames.size, 0)
-  assert.equal(h.drawCalls, 0, '子页面覆盖期间改主题不得空绘 WebGL')
+  assert.equal(h.drawCalls, 0, 'background-hidden 期间不得空绘 WebGL')
 
-  // 返回主页：摘除 subpage-open → 立即读取最新配色重绘并恢复 rAF
-  h.body.classList.remove('subpage-open')
-  h.notify(h.body, 'class')
-  assert.equal(h.drawCalls, 1, '返回主页立即用最新配色补绘 1 帧')
-  assert.deepEqual(h.latestUniforms.get('uTop'), [1, 0, 0], '恢复时已同步子页内修改的主题水色')
-  assert.equal(h.frames.size, 1, '返回主页立即恢复 rAF')
+  // 恢复可见：立即读取最新配色重绘并恢复 rAF
+  h.root.classList.remove('background-hidden')
+  h.notify(h.root, 'class')
+  assert.equal(h.drawCalls, 1, '恢复可见立即用最新配色补绘 1 帧')
+  assert.deepEqual(h.latestUniforms.get('uTop'), [0, 1, 0], '恢复时已同步期间修改的主题水色')
+  assert.equal(h.frames.size, 1, '恢复可见立即重启 rAF')
 
-  // webglcontextlost：彻底断开两个 MutationObserver、取消订阅并解绑事件
+  // webglcontextlost：彻底断开 MutationObserver、取消订阅、清理钩子并解绑事件
   h.canvas.dispatchEvent({ type: 'webglcontextlost' })
   assert.equal(h.canvas.hidden, true)
   assert.equal(h.frames.size, 0)
-  assert.equal(h.observers.every((obs) => obs.disconnected), true, 'contextlost 必须断开 html 与 body 全部 MutationObserver')
+  assert.equal(h.context.window.syncWaterBackdrop, undefined, 'contextlost 后清理全局同步钩子')
+  assert.equal(h.observers.every((obs) => obs.disconnected), true, 'contextlost 必须断开全部 MutationObserver')
   assert.equal(h.reduceListeners.size, 0, 'contextlost 应退订 launcherMotion.onReduceChange')
   assert.equal(h.winListeners.get('pointerdown')?.size ?? 0, 0)
   assert.equal(h.winListeners.get('resize')?.size ?? 0, 0)
   assert.equal(h.docListeners.get('visibilitychange')?.size ?? 0, 0)
 
-  // 初始即为 subpage-open 时：0 绘制、0 rAF
+  // 初始即为 subpage-open 时：仍正常渲染首帧并运行动画
   const subInit = createWaterHarness({ initialSubpageOpen: true })
-  assert.equal(subInit.drawCalls, 0)
-  assert.equal(subInit.frames.size, 0)
+  assert.equal(subInit.drawCalls, 1)
+  assert.equal(subInit.frames.size, 1)
 })
 
 test('water.js：画布最大边缩放上限收紧至 560（保留小屏 1:1 并大幅降低像素着色负载）', () => {

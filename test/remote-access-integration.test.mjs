@@ -28,7 +28,11 @@ const {
   LAN_DISCOVERY_MAGIC,
   LAN_DISCOVERY_PORT,
   createRemoteAccessController,
+  rewriteDesktopAppCss,
+  rewriteDesktopAppHtml,
+  rewriteDesktopAppJs,
 } = await import('../src/remote-access.js')
+const { PILL_SCRIPT_TAG } = await import('../src/remote-gateway.js')
 const { pickLanAddress } = await import('../src/lan-proxy.js')
 const { safeRemoteAccess } = await import('../src/settings.js')
 
@@ -388,7 +392,7 @@ test('端到端离线集成：配对扫码 → 多实例切换与认证桥接 �
     assert.match(pairing.svg, /^<svg\b[\s\S]*<\/svg>$/)
     assert.ok(pairing.url.length < 240, `紧凑扫码链接应控制长度以保证低密度二维码，实际 ${pairing.url.length}`)
     const parsedUrl = new URL(pairing.url)
-    assert.equal(parsedUrl.pathname, '/_dshx/m/')
+    assert.equal(parsedUrl.pathname, '/_dshx/app/')
     assert.equal(parsedUrl.search, '')
     const hashParams = new URLSearchParams(parsedUrl.hash.replace(/^#/, ''))
     assert.equal(hashParams.get('pair'), pairing.code)
@@ -577,7 +581,7 @@ test('端到端离线集成：配对扫码 → 多实例切换与认证桥接 �
     })
     assert.equal(htmlA.status, 200)
     assert.ok(htmlA.body.includes('Instance a'))
-    assert.ok(htmlA.body.includes('<script src="/_dshx/m/pill.js" defer></script></body>'))
+    assert.ok(htmlA.body.includes(`${PILL_SCRIPT_TAG}</body>`))
 
     // 7. 切换到实例 B -> 代理 /api/ping 命中 B 且 Cookie 严格隔离
     const openB = await rawHttpRequest(gwPort, {
@@ -992,6 +996,201 @@ test('桌面管理页 /api/remote-access/* 路由端到端：默认关闭、CSRF
     serverSse.close()
   }
 
+  // 4d. 统一原版控制台反代 `/_dshx/app/*` 端到端：未鉴权原地配对/拦截、HTML/CSS/Booting 改写、SSE、防锁死护栏与本机弹窗屏蔽
+  // 未配对浏览器直接访问 `/_dshx/app/` 时在原地返回配对页（200 + no-store，避免 302 到旧 /_dshx/m/ 丢失 #pair= 片段）
+  const unauthHtml = await fetch(`${cfgData.gateway.localUrl}/_dshx/app/`, {
+    headers: { accept: 'text/html' },
+    redirect: 'manual',
+  })
+  assert.equal(unauthHtml.status, 200)
+  assert.equal(unauthHtml.headers.get('cache-control'), 'no-store')
+  const unauthHtmlBody = await unauthHtml.text()
+  assert.ok(unauthHtmlBody.includes('id="pairView"'), '未配对访问 /_dshx/app/ 应原地渲染配对页')
+  assert.equal(unauthHtmlBody.includes('window.__DSHX_REMOTE_DESKTOP__=true'), false, '未配对绝不能返回原版控制台 HTML')
+
+  // 未配对访问裸根路径 `/` 应 302 导向统一入口 `/_dshx/app/`
+  const unauthRoot = await fetch(`${cfgData.gateway.localUrl}/`, {
+    headers: { accept: 'text/html' },
+    redirect: 'manual',
+  })
+  assert.equal(unauthRoot.status, 302)
+  assert.equal(unauthRoot.headers.get('location'), '/_dshx/app/')
+
+  const unauthApi = await fetch(`${cfgData.gateway.localUrl}/_dshx/app/api/state`)
+  assert.equal(unauthApi.status, 401)
+
+  const unauthCss = await fetch(`${cfgData.gateway.localUrl}/_dshx/app/launcher.css`)
+  assert.equal(unauthCss.status, 401)
+
+  // `/_dshx/app` 缺尾斜杠时补齐尾斜杠到 `/_dshx/app/`（保留查询串）
+  const appBareRedirect = await fetch(`${cfgData.gateway.localUrl}/_dshx/app?foo=1`, {
+    headers: { authorization: `Bearer ${mobilePaired.token}` },
+    redirect: 'manual',
+  })
+  assert.equal(appBareRedirect.status, 302)
+  assert.equal(appBareRedirect.headers.get('location'), '/_dshx/app/?foo=1')
+
+  // 已配对访问 `/_dshx/app/?add=1`（配对新主机）原地渲染配对页
+  const authedAppAdd = await rawHttpRequest(cfgData.gateway.port, {
+    path: '/_dshx/app/?add=1',
+    headers: { cookie: `dsh-x-device=${encodeURIComponent(mobilePaired.token)}`, accept: 'text/html', 'sec-fetch-mode': 'navigate' },
+  })
+  assert.equal(authedAppAdd.status, 200)
+  assert.ok(authedAppAdd.body.includes('id="pairView"'))
+
+  const appHtmlRes = await fetch(`${cfgData.gateway.localUrl}/_dshx/app/`, {
+    headers: { authorization: `Bearer ${mobilePaired.token}`, accept: 'text/html' },
+  })
+  assert.equal(appHtmlRes.status, 200)
+  assert.equal(appHtmlRes.headers.get('set-cookie'), null, '绝不能把本机管理页 Set-Cookie 透传给远端')
+
+  // 已配对浏览器 Cookie 顶层导航访问 /_dshx/m/ 时服务端直接 302 到 /_dshx/app/（避免闪现旧启动器页）；
+  // ?legacy=1 或 SW 后台拉取（sec-fetch-mode: cors）保持 200
+  const pairedCookie = `dsh-x-device=${encodeURIComponent(mobilePaired.token)}`
+  const authedMRedirect = await rawHttpRequest(cfgData.gateway.port, {
+    path: '/_dshx/m/',
+    headers: { cookie: pairedCookie, accept: 'text/html', 'sec-fetch-mode': 'navigate' },
+  })
+  assert.equal(authedMRedirect.status, 302)
+  assert.equal(authedMRedirect.headers.location, '/_dshx/app/')
+
+  // 已配对浏览器再次点击携带过期/已用 ?pair= 的链接时，同样直接 302 进控制台，不报配对失败；未配对浏览器仍返回 200 配对页
+  const authedMPairReclick = await rawHttpRequest(cfgData.gateway.port, {
+    path: '/_dshx/m/?pair=EXPIRED_USED_CODE',
+    headers: { cookie: pairedCookie, accept: 'text/html', 'sec-fetch-mode': 'navigate' },
+  })
+  assert.equal(authedMPairReclick.status, 302)
+  assert.equal(authedMPairReclick.headers.location, '/_dshx/app/')
+
+  const unauthMPair = await rawHttpRequest(cfgData.gateway.port, {
+    path: '/_dshx/m/?pair=FRESH_CODE',
+    headers: { accept: 'text/html', 'sec-fetch-mode': 'navigate' },
+  })
+  assert.equal(unauthMPair.status, 200)
+
+  // 配对页公开视觉共享资源白名单（水波/看板娘）：放行白名单静态视觉资源，严禁越权读取管理页或父目录
+  const sharedMascotCss = await rawHttpRequest(cfgData.gateway.port, { path: '/_dshx/m/shared/mascot.css' })
+  assert.equal(sharedMascotCss.status, 200)
+  assert.match(String(sharedMascotCss.headers['content-type'] || ''), /text\/css/i)
+  const sharedWaterJs = await rawHttpRequest(cfgData.gateway.port, { path: '/_dshx/m/shared/water.js' })
+  assert.equal(sharedWaterJs.status, 200)
+  const sharedBlockedIndex = await rawHttpRequest(cfgData.gateway.port, { path: '/_dshx/m/shared/index.html' })
+  assert.equal(sharedBlockedIndex.status, 403, '非白名单共享资源必须返回 403')
+  const sharedBlockedTraversal = await rawHttpRequest(cfgData.gateway.port, { path: '/_dshx/m/shared/mascot/..%2Findex.html' })
+  assert.equal(sharedBlockedTraversal.status, 403, '路径穿越必须返回 403')
+
+  // /_dshx/api/health 附带公开外观视觉偏好供配对页直接对齐宿主机主题与看板娘
+  const healthPublic = await (await fetch(`${cfgData.gateway.localUrl}/_dshx/api/health`)).json()
+  assert.equal(healthPublic.ok, true)
+  assert.ok(healthPublic.appearance && typeof healthPublic.appearance.themePreset === 'string')
+  assert.ok(healthPublic.visual && typeof healthPublic.visual.mascotStyle === 'string')
+
+  // 已配对浏览器点击「配对新主机」(?add=1) 不重定向回 /_dshx/app/
+  const authedMAdd = await rawHttpRequest(cfgData.gateway.port, {
+    path: '/_dshx/m/?add=1',
+    headers: { cookie: pairedCookie, accept: 'text/html', 'sec-fetch-mode': 'navigate' },
+  })
+  assert.equal(authedMAdd.status, 200)
+
+  const authedMSwFetch = await rawHttpRequest(cfgData.gateway.port, {
+    path: '/_dshx/m/',
+    headers: { cookie: pairedCookie, accept: '*/*', 'sec-fetch-mode': 'cors' },
+  })
+  assert.equal(authedMSwFetch.status, 200)
+
+  const authedMLegacy = await rawHttpRequest(cfgData.gateway.port, {
+    path: '/_dshx/m/?legacy=1',
+    headers: { cookie: pairedCookie, accept: 'text/html', 'sec-fetch-mode': 'navigate' },
+  })
+  assert.equal(authedMLegacy.status, 200)
+
+  const pillRes = await fetch(`${cfgData.gateway.localUrl}/_dshx/m/pill.js?v=2`)
+  assert.equal(pillRes.status, 200)
+  assert.equal(pillRes.headers.get('cache-control'), 'no-store')
+  assert.ok((await pillRes.text()).includes("backLink.href = '/_dshx/app/'"))
+  const appHtml = await appHtmlRes.text()
+  assert.ok(appHtml.includes('window.__DSHX_REMOTE_DESKTOP__=true'))
+  assert.ok(appHtml.includes('window.__DSHX_APP_BASE__=B'))
+  assert.ok(appHtml.includes('<link rel="manifest" href="/_dshx/m/manifest.json?v=3" />'))
+  assert.ok(appHtml.includes('href="/_dshx/app/launcher.css'))
+  assert.ok(appHtml.includes('src="/_dshx/app/motion.js'))
+  assert.ok(appHtml.includes('href="/_dshx/app/icons.svg#'))
+
+  const appCssRes = await fetch(`${cfgData.gateway.localUrl}/_dshx/app/launcher.css`, {
+    headers: { authorization: `Bearer ${mobilePaired.token}` },
+  })
+  assert.equal(appCssRes.status, 200)
+  const appCss = await appCssRes.text()
+  assert.ok(appCss.includes('url("/_dshx/app/background-character.webp")'))
+
+  const appBootRes = await fetch(`${cfgData.gateway.localUrl}/_dshx/app/booting?version=0.2.1&profile=web`, {
+    headers: { authorization: `Bearer ${mobilePaired.token}` },
+  })
+  assert.equal(appBootRes.status, 200)
+  const appBootHtml = await appBootRes.text()
+  assert.ok(appBootHtml.includes('window.__DSHX_REMOTE_DESKTOP__=true'))
+  assert.ok(appBootHtml.includes('/_dshx/open/'))
+
+  const appStateRes = await fetch(`${cfgData.gateway.localUrl}/_dshx/app/api/state`, {
+    headers: { authorization: `Bearer ${mobilePaired.token}` },
+  })
+  assert.equal(appStateRes.status, 200)
+  const appState = await appStateRes.json()
+  assert.ok(Array.isArray(appState.instances))
+  assert.ok(typeof appState.dshHome === 'string')
+
+  // 远端防锁死护栏：禁止从 /_dshx/app/ 关掉远程访问或公网隧道
+  const lockMasterRes = await fetch(`${cfgData.gateway.localUrl}/_dshx/app/api/remote-access/config`, {
+    method: 'POST',
+    headers: mobileAuthHeaders,
+    body: JSON.stringify({ enabled: false }),
+  })
+  assert.equal(lockMasterRes.status, 403)
+
+  const lockTunnelCfgRes = await fetch(`${cfgData.gateway.localUrl}/_dshx/app/api/remote-access/config`, {
+    method: 'POST',
+    headers: mobileAuthHeaders,
+    body: JSON.stringify({ tunnel: { enabled: false } }),
+  })
+  assert.equal(lockTunnelCfgRes.status, 403)
+
+  const lockTunnelStopRes = await fetch(`${cfgData.gateway.localUrl}/_dshx/app/api/remote-access/tunnel/stop`, {
+    method: 'POST',
+    headers: mobileAuthHeaders,
+    body: JSON.stringify({}),
+  })
+  assert.equal(lockTunnelStopRes.status, 403)
+
+  // 宿主机本地弹窗/资源管理器路由在远端必须被安全拦截，且 /api/open 不会在宿主机弹窗
+  for (const hostOnlyPath of ['/api/pick-dir', '/api/pick-file', '/api/dsh-homes/open', '/api/skills/open-folder', '/api/open-manager']) {
+    const blockedRes = await fetch(`${cfgData.gateway.localUrl}/_dshx/app${hostOnlyPath}`, {
+      method: 'POST',
+      headers: mobileAuthHeaders,
+      body: JSON.stringify({}),
+    })
+    assert.equal(blockedRes.status, 400, `${hostOnlyPath} 在远端应被拦截返回 400`)
+  }
+
+  const remoteOpenNoop = await fetch(`${cfgData.gateway.localUrl}/_dshx/app/api/open`, {
+    method: 'POST',
+    headers: mobileAuthHeaders,
+    body: JSON.stringify({ url: 'http://127.0.0.1:19999/' }),
+  })
+  assert.equal(remoteOpenNoop.status, 200)
+  assert.equal((await remoteOpenNoop.json()).remote, true)
+
+  // 桌面 SSE 流经 /_dshx/app/api/events 实时推送 state 事件
+  const appSse = await openSseStream(cfgData.gateway.port, {
+    path: '/_dshx/app/api/events',
+    headers: { authorization: `Bearer ${mobilePaired.token}` },
+  })
+  try {
+    const firstState = await appSse.waitForEvent((ev) => ev.event === 'state', { timeoutMs: 2000 })
+    assert.ok(Array.isArray(firstState.data.instances))
+  } finally {
+    appSse.close()
+  }
+
   // 5. 桌面端查询、重命名、单设备吊销与全量吊销
   const listRes = await (await fetch(`${base}/api/remote-access/devices`)).json()
   assert.equal(listRes.devices.length, 1)
@@ -1017,6 +1216,31 @@ test('桌面管理页 /api/remote-access/* 路由端到端：默认关闭、CSRF
   })
   assert.equal(delAllRes.status, 200)
   assert.equal((await delAllRes.json()).removed, 0)
+
+  // 6. 远端主动登出 POST /_dshx/api/logout：下发清 Cookie 头并立即吊销本设备，后续 /_dshx/app/api/state 返回 401
+  const pair2Res = await fetch(`${base}/api/remote-access/pair`, { method: 'POST', headers: { origin: base } })
+  assert.equal(pair2Res.status, 200)
+  const { pairing: pairing2 } = await pair2Res.json()
+  const paired2Res = await fetch(`${cfgData.gateway.localUrl}/_dshx/api/pair/complete`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ code: pairing2.code, deviceName: 'Logout Browser', platform: 'web' }),
+  })
+  assert.equal(paired2Res.status, 200)
+  const paired2 = await paired2Res.json()
+
+  const logoutRes = await fetch(`${cfgData.gateway.localUrl}/_dshx/api/logout`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${paired2.token}` },
+  })
+  assert.equal(logoutRes.status, 200)
+  assert.equal((await logoutRes.json()).ok, true)
+  assert.match(String(logoutRes.headers.get('set-cookie') || ''), /dsh-x-device=;.*Max-Age=0/i)
+
+  const afterLogoutRes = await fetch(`${cfgData.gateway.localUrl}/_dshx/app/api/state`, {
+    headers: { authorization: `Bearer ${paired2.token}` },
+  })
+  assert.equal(afterLogoutRes.status, 401)
 })
 
 test('手机端 PWA 清单图标拆分与区分临时/固定域名安装引导资产完整可用', async () => {
@@ -1047,12 +1271,39 @@ test('手机端 PWA 清单图标拆分与区分临时/固定域名安装引导�
     const mManifest = await rawHttpRequest(gwPort, { path: '/_dshx/m/manifest.json' })
     assert.equal(mManifest.status, 200)
     assert.match(mManifest.headers['content-type'], /application\/manifest\+json/i)
+    assert.equal(mManifest.headers['cache-control'], 'no-store')
     const manifest = JSON.parse(mManifest.body)
     assert.equal(manifest.scope, '/')
-    assert.equal(manifest.start_url, '/_dshx/m/')
+    assert.equal(manifest.start_url, '/_dshx/app/')
+    assert.equal(manifest.id, '/_dshx/app/')
     assert.ok(Array.isArray(manifest.icons))
-    assert.ok(manifest.icons.some((i) => i.sizes === '512x512' && i.purpose === 'any'))
-    assert.ok(manifest.icons.some((i) => i.sizes === '512x512' && i.purpose === 'maskable'))
+    assert.ok(manifest.icons.some((i) => i.sizes === '192x192' && i.purpose === 'any' && i.src === '/_dshx/m/icon-rounded-192.png'))
+    assert.ok(manifest.icons.some((i) => i.sizes === '512x512' && i.purpose === 'any' && i.src === '/_dshx/m/icon-rounded-512.png'))
+    assert.ok(manifest.icons.some((i) => i.sizes === '512x512' && i.purpose === 'maskable' && i.src === '/_dshx/m/icon-maskable.png'))
+
+    // Windows 桌面浏览器请求 manifest.json 时应剔除 maskable 直角方图，确保 Edge/Chrome 只用圆角 any 图标生成桌面快捷方式
+    const winManifestRes = await rawHttpRequest(gwPort, {
+      path: '/_dshx/m/manifest.json?v=3',
+      headers: { 'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Edg/132.0.0.0' },
+    })
+    assert.equal(winManifestRes.status, 200)
+    assert.equal(winManifestRes.headers['cache-control'], 'no-store')
+    const winManifest = JSON.parse(winManifestRes.body)
+    assert.equal(winManifest.icons.some((i) => i.purpose === 'maskable'), false, 'Windows 端不应下发 maskable 方图')
+    assert.ok(winManifest.icons.some((i) => i.src === '/_dshx/m/icon-rounded-512.png' && i.purpose === 'any'))
+
+    const mRounded512 = await rawHttpRequest(gwPort, { path: '/_dshx/m/icon-rounded-512.png' })
+    assert.equal(mRounded512.status, 200)
+    assert.equal(mRounded512.buffer[25], 6, 'icon-rounded-512.png 必须为 RGBA 圆角 PNG')
+
+    const mRounded192 = await rawHttpRequest(gwPort, { path: '/_dshx/m/icon-rounded-192.png' })
+    assert.equal(mRounded192.status, 200)
+    assert.equal(mRounded192.buffer[25], 6, 'icon-rounded-192.png 必须为 RGBA 圆角 PNG')
+
+    const mMaskableIcon = await rawHttpRequest(gwPort, { path: '/_dshx/m/icon-maskable.png' })
+    assert.equal(mMaskableIcon.status, 200)
+    assert.equal(mMaskableIcon.headers['content-type'], 'image/png')
+    assert.ok(mMaskableIcon.buffer.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])), 'icon-maskable.png 应为有效 PNG')
 
     const mIndex = await rawHttpRequest(gwPort, { path: '/_dshx/m/' })
     assert.equal(mIndex.status, 200)
@@ -1078,7 +1329,7 @@ test('手机端 PWA 清单图标拆分与区分临时/固定域名安装引导�
 
     const mSw = await rawHttpRequest(gwPort, { path: '/_dshx/m/sw.js' })
     assert.equal(mSw.status, 200)
-    assert.ok(mSw.body.includes('dshx-mobile-shell-v3'))
+    assert.ok(mSw.body.includes('dshx-mobile-shell-v11'))
   } finally {
     await ctrl.stop()
     rmSync(appDir, { recursive: true, force: true })
@@ -2550,4 +2801,35 @@ test('Wave 12 局域网 UDP 发现守卫：bindLan=false / 无 lanUrl / 显式�
       rmSync(d, { recursive: true, force: true })
     }
   }
+})
+
+test('桌面端反代改写器：rewriteDesktopAppHtml / Css / Js 正确补全 /_dshx/app 前缀且不误伤外部与已带前缀路径', () => {
+  const html = rewriteDesktopAppHtml(
+    '<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1" /><link rel="stylesheet" href="/launcher.css?v=1" /><script src="/motion.js"></script></head><body><svg><use href="/icons.svg#lucide-settings"/></svg><a href="//cdn.example/a.js"></a><img data-src="/keep.png" src="/logo.png" /><a href="/_dshx/m/">m</a><script>const x = \'/icons.svg#lucide-check\'</script></body></html>',
+  )
+  assert.ok(html.includes('viewport-fit=cover'))
+  assert.ok(html.includes('window.__DSHX_REMOTE_DESKTOP__=true'))
+  assert.ok(html.includes('<link rel="manifest" href="/_dshx/m/manifest.json?v=3" />'))
+  assert.ok(html.includes('href="/_dshx/app/launcher.css?v=1"'))
+  assert.ok(html.includes('src="/_dshx/app/motion.js"'))
+  assert.ok(html.includes('href="/_dshx/app/icons.svg#lucide-settings"'))
+  assert.ok(html.includes("const x = '/_dshx/app/icons.svg#lucide-check'"))
+  assert.ok(html.includes('src="/_dshx/app/logo.png"'))
+  assert.ok(html.includes('data-src="/keep.png"'), '不改写 data-src 自定义属性')
+  assert.ok(html.includes('href="//cdn.example/a.js"'), '不改写协议相对外链')
+  assert.ok(html.includes('href="/_dshx/m/"'), '不重复改写已带 /_dshx/ 前缀的路径')
+
+  const css = rewriteDesktopAppCss(
+    '.bg{background:url("/background-character.webp")} .b{background:url(\'/a.png\')} .c{background:url(data:image/png;base64,AA)} .d{background:url("/_dshx/m/icon.png")}',
+  )
+  assert.ok(css.includes('url("/_dshx/app/background-character.webp")'))
+  assert.ok(css.includes("url('/_dshx/app/a.png')"))
+  assert.ok(css.includes('url(data:image/png;base64,AA)'))
+  assert.ok(css.includes('url("/_dshx/m/icon.png")'))
+
+  const js = rewriteDesktopAppJs(
+    'el.innerHTML = `<use href="/icons.svg#lucide-plus"/>`; icon.setAttribute("href", \'/icons.svg#lucide-server\')',
+  )
+  assert.ok(js.includes('href="/_dshx/app/icons.svg#lucide-plus"'))
+  assert.ok(js.includes("'/_dshx/app/icons.svg#lucide-server'"))
 })

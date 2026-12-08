@@ -1255,15 +1255,17 @@ export function createManageController(ctx) {
       )
     }
 
-    const head = createEl('div', { class: 'section-head' }, [
+    const filterRow = createFilterRow(paintList)
+    const head = createEl('div', { class: 'section-head manage-section-head' }, [
       createEl('h2', { class: 'section-title' }, [
         createEl('span', { text: t('pluginsCountTitle') }),
         countPill,
       ]),
+      filterRow,
       plugins.length
         ? createEl('button', {
             type: 'button',
-            class: `btn btn-sm ${hasUpdates ? 'btn-primary' : 'btn-ghost'}`,
+            class: `btn btn-sm manage-head-action ${hasUpdates ? 'btn-primary' : 'btn-ghost'}`,
             disabled: state.manage.pluginsUpdating,
             text: state.manage.pluginsUpdating ? t('pluginsUpdating') : t('pluginsUpdateAll'),
             onClick: () => void updatePlugins({ all: true }),
@@ -1271,10 +1273,9 @@ export function createManageController(ctx) {
         : null,
     ])
 
-    const filterRow = createFilterRow(paintList)
     paintList(state.manage.filter)
 
-    return [createEl('div', { class: 'section' }, [head, filterRow, listSlot])]
+    return [createEl('div', { class: 'section' }, [head, listSlot])]
   }
 
   function renderMcpView() {
@@ -1433,13 +1434,13 @@ export function createManageController(ctx) {
     return [
       localCard,
       createEl('div', { class: 'section' }, [
-        createEl('div', { class: 'section-head' }, [
+        createEl('div', { class: 'section-head manage-section-head' }, [
           createEl('h2', { class: 'section-title' }, [
             createEl('span', { text: t('skillsCountTitle') }),
             countPill,
           ]),
+          filterRow,
         ]),
-        filterRow,
         listSlot,
       ]),
     ]

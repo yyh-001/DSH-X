@@ -1,4 +1,4 @@
-// 「远程 → 手机访问」交互模块：手机访问开关与状态、手机扫码配对、已配对设备管理、Cloudflare 外网隧道。
+// 「远程 → 远程访问」交互模块：远程访问开关与状态、扫码/链接配对、已配对设备管理、Cloudflare 外网隧道。
 // 跑在 index.html 主脚本之后，复用主脚本的全局：t、appConfirm、createUiSelect、syncUiSelect。
 // 全部 DOM 走原生节点构建（textContent / createElement / createElementNS），不拼 innerHTML，
 // 配对二维码 SVG 通过 DOMParser + 严格白名单重建，防止任何不可信脚本或属性注入。
@@ -192,7 +192,7 @@
     const cleanRoot = cloneSafe(root)
     if (!cleanRoot) return false
     cleanRoot.setAttribute('role', 'img')
-    cleanRoot.setAttribute('aria-label', tr('手机配对二维码'))
+    cleanRoot.setAttribute('aria-label', tr('远程配对二维码'))
     cleanRoot.classList.add('ra-qr-svg')
     container.append(cleanRoot)
     return true
@@ -203,12 +203,12 @@
     return /^https?:\/\/[^\s]+$/i.test(value) ? value : ''
   }
 
-  /** 把网关根地址拼成手机版 PWA 入口（避免重复拼接 /_dshx/m/）。 */
+  /** 把网关根地址拼成统一控制台入口（避免重复拼接 /_dshx/app/ 或 /_dshx/m/）。 */
   function mobileEntryUrl(rawBase) {
     const clean = safeHttpUrl(rawBase)
     if (!clean) return ''
-    if (/\/_dshx\/m(?:\/|\?|$)/i.test(clean)) return clean
-    return `${clean.replace(/\/+$/, '')}/_dshx/m/`
+    if (/\/_dshx\/(?:app|m)(?:\/|\?|$)/i.test(clean)) return clean
+    return `${clean.replace(/\/+$/, '')}/_dshx/app/`
   }
 
   function openExternalUrl(rawUrl) {
@@ -353,6 +353,9 @@
     schedulePoll()
   }
 
+  const isRemoteDesktop = () => Boolean(window.__DSHX_REMOTE_DESKTOP__)
+  const remoteLockoutMessage = () => tr('为防止远端断连锁死，请在宿主机本机关闭远程访问或公网隧道')
+
   function renderGatewayCard(st, forceFormSync) {
     const config = st.config || {}
     const gateway = st.gateway || {}
@@ -396,7 +399,12 @@
       }
     }
 
-    dom.enabled.disabled = state.busy.gateway
+    const lockoutMaster = isRemoteDesktop() && config.enabled === true
+    dom.enabled.disabled = state.busy.gateway || lockoutMaster
+    dom.enabled.title = lockoutMaster ? remoteLockoutMessage() : ''
+    if (dom.enabled.parentElement) {
+      dom.enabled.parentElement.title = lockoutMaster ? remoteLockoutMessage() : ''
+    }
     dom.bindLan.disabled = state.busy.gateway
     if (dom.advSave) dom.advSave.disabled = state.busy.gateway || state.busy.tunnel
   }
@@ -514,7 +522,7 @@
     if (devices.length === 0) {
       const empty = document.createElement('div')
       empty.className = 'ra-empty-state'
-      empty.textContent = tr('暂未配对设备，开启后手机扫码即可添加。')
+      empty.textContent = tr('暂未配对设备，开启后扫码或用配对链接即可添加。')
       dom.deviceList.append(empty)
       return
     }
@@ -695,9 +703,14 @@
 
     // 隧道开关：运行/启动中均视作开启
     const isActive = tState === 'running' || TRANSITIONAL_TUNNEL_STATES.has(tState)
+    const lockoutTunnel = isRemoteDesktop() && isActive
     if (dom.tunnelToggle) {
       dom.tunnelToggle.checked = isActive
-      dom.tunnelToggle.disabled = state.busy.tunnel || !gatewayRunning
+      dom.tunnelToggle.disabled = state.busy.tunnel || !gatewayRunning || lockoutTunnel
+      dom.tunnelToggle.title = lockoutTunnel ? remoteLockoutMessage() : ''
+      if (dom.tunnelToggle.parentElement) {
+        dom.tunnelToggle.parentElement.title = lockoutTunnel ? remoteLockoutMessage() : ''
+      }
     }
 
     // 错误横幅
@@ -744,6 +757,9 @@
       if (typeof syncUiSelect === 'function') syncUiSelect(dom.edgeIpVersion)
       dom.tunnelAutoStart.checked = tCfg.enabled === true
     }
+    const lockoutAutoStart = isRemoteDesktop() && tCfg.enabled === true
+    dom.tunnelAutoStart.disabled = state.busy.tunnel || lockoutAutoStart
+    dom.tunnelAutoStart.title = lockoutAutoStart ? remoteLockoutMessage() : ''
 
     // 边缘测速结果（优先显示状态里的最新结果或上次手动测速结果）
     const probe = tunnel.edgeProbe || state.lastProbe
@@ -930,6 +946,11 @@
   }
 
   async function toggleMasterEnabled(checked) {
+    if (isRemoteDesktop() && !checked) {
+      dom.enabled.checked = true
+      showHint(dom.pairHint, remoteLockoutMessage(), true)
+      return
+    }
     if (state.busy.gateway) {
       dom.enabled.checked = !checked
       return
@@ -1254,6 +1275,14 @@
   }
 
   async function stopTunnel() {
+    if (isRemoteDesktop()) {
+      if (dom.tunnelToggle) dom.tunnelToggle.checked = true
+      if (dom.tunnelErrorText && dom.tunnelError) {
+        dom.tunnelErrorText.textContent = remoteLockoutMessage()
+        dom.tunnelError.hidden = false
+      }
+      return
+    }
     if (state.busy.tunnel) return
     state.busy.tunnel = true
     renderTunnelCard(state.status || {}, false)

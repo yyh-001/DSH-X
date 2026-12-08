@@ -42,7 +42,12 @@ import { IN_ELECTRON, IS_LINUX, IS_MAC, IS_WINDOWS, LAUNCHER_NAME, MAC_APP_NAME,
 import { netFetch as defaultNetFetch } from '../proxy.js'
 import { listPackage as defaultListPackage } from '../registry.js'
 import { loadSettings as defaultLoadSettings, saveSettings as defaultSaveSettings, DEFAULT_UPDATE_CHANNEL, safeLaunchPresets, safeUpdateChannel, updateUrlCandidates } from '../settings.js'
-import { manualShellAssetMatcher as defaultManualShellAssetMatcher, pickManualShellRelease as defaultPickManualShellRelease } from '../shell-release.js'
+import {
+  fallbackShellAssetMatcher as defaultFallbackShellAssetMatcher,
+  fallbackShellAssetName as defaultFallbackShellAssetName,
+  manualShellAssetMatcher as defaultManualShellAssetMatcher,
+  pickManualShellRelease as defaultPickManualShellRelease,
+} from '../shell-release.js'
 import { cmpVer, leastStableChannel, parseVer, VERSION_CHANNELS, VERSION_RE } from '../version.js'
 
 const execFileAsync = promisify(execFile)
@@ -320,6 +325,8 @@ export function createSelfUpdateService(deps = {}) {
   const stagingExists = deps.stagingExists || defaultStagingExists
   const stagingStats = deps.stagingStats || defaultStagingStats
   const manualShellAssetMatcher = deps.manualShellAssetMatcher || defaultManualShellAssetMatcher
+  const fallbackShellAssetMatcher = deps.fallbackShellAssetMatcher || defaultFallbackShellAssetMatcher
+  const fallbackShellAssetName = deps.fallbackShellAssetName || defaultFallbackShellAssetName
   const pickManualShellRelease = deps.pickManualShellRelease || defaultPickManualShellRelease
   const activeCoreDir = deps.activeCoreDir || join(appDir, 'core', 'current')
   const isActiveCoreDir = deps.isActiveCoreDir || ((dir) => fileManager.samePath(root, dir))
@@ -338,7 +345,8 @@ export function createSelfUpdateService(deps = {}) {
 
   let stagedUpdate = null
   let selfDownloadInFlight = false
-  let manualShellCache = { at: 0, data: null }
+  const manualShellCaches = new Map()
+  let lastEmittedManualShellKey = ''
   let stagedApp = null
   let pendingAppUpdate = null
   let appUpdateCache = { at: 0, data: null }
@@ -470,22 +478,85 @@ export function createSelfUpdateService(deps = {}) {
     }
   }
 
-  async function checkManualShellUpdate({ force = false } = {}) {
-    const match = manualShellAssetMatcher()
-    if (!match || !isSplitCore()) return null
-    if (!force && manualShellCache.data !== null && now() - manualShellCache.at < 30 * 60 * 1000) return manualShellCache.data || null
+  /** 按当前下载源为安装包直链补齐镜像加速地址，并保留原始直链供退路使用。 */
+  function decorateShellRelease(found, preferredPrefix = '') {
+    if (!found) return null
+    const rawAsset = found.asset || found.url || ''
+    let downloadUrl = rawAsset
+    let mirror = false
+    if (found.asset) {
+      if (preferredPrefix) {
+        downloadUrl = `${preferredPrefix}${found.asset}`
+        mirror = true
+      } else {
+        const candidates = updateUrlCandidates(found.asset, getUpdateSource())
+        if (candidates[0] && candidates[0] !== found.asset) {
+          downloadUrl = candidates[0]
+          mirror = true
+        }
+      }
+    }
+    return {
+      ...found,
+      downloadUrl,
+      directUrl: rawAsset,
+      releaseUrl: found.url || '',
+      mirror,
+    }
+  }
+
+  /** 当 Releases API 也不可达、但 dshX.shell 已确认存在新版外壳时，按标准命名拼出镜像下载兜底。 */
+  function buildFallbackShellTarget(version) {
+    const ver = String(version || '').trim().replace(/^v/i, '')
+    if (!ver) return null
+    const assetName = fallbackShellAssetName(ver)
+    const releaseUrl = `https://github.com/${appRepo}/releases/tag/v${ver}`
+    const directUrl = assetName
+      ? `https://github.com/${appRepo}/releases/download/v${ver}/${assetName}`
+      : releaseUrl
+    const candidates = assetName ? updateUrlCandidates(directUrl, getUpdateSource()) : [releaseUrl]
+    const downloadUrl = candidates[0] || directUrl
+    const mirror = Boolean(assetName && downloadUrl !== directUrl)
+    return {
+      latest: ver,
+      url: releaseUrl,
+      asset: directUrl,
+      downloadUrl,
+      directUrl,
+      releaseUrl,
+      mirror,
+    }
+  }
+
+  /**
+   * 通过 GitHub Releases API（跟随下载源走镜像优先、直连兜底）探测外壳安装包。
+   * 返回 { checked, release }：checked=true 且 release=null 表示已确认发布页没有更新的外壳安装包。
+   */
+  async function probeManualShellUpdate({ force = false, includeAutoUpdatable = false } = {}) {
+    const match = includeAutoUpdatable ? fallbackShellAssetMatcher() : manualShellAssetMatcher()
+    if (!match || !isSplitCore()) return { checked: false, release: null }
+    const cacheKey = includeAutoUpdatable ? 'fallback' : 'manual'
+    const cached = manualShellCaches.get(cacheKey)
+    if (!force && cached && now() - cached.at < 30 * 60 * 1000) return cached.result
     const allowPrerelease = shellVersion.includes('-') || appVersion.includes('-')
     const apiUrl = `https://api.github.com/repos/${appRepo}/releases?per_page=30`
     for (const url of updateUrlCandidates(apiUrl, getUpdateSource())) {
+      const prefix = url.endsWith(apiUrl) ? url.slice(0, url.length - apiUrl.length) : ''
       try {
         const res = await netFetch(url, { headers: { accept: 'application/vnd.github+json', 'user-agent': 'dsh-launcher' } })
         if (!res.ok) continue
         const found = pickManualShellRelease(await res.json(), { current: shellVersion, allowPrerelease, match })
-        manualShellCache = { at: now(), data: found || false }
-        return found
+        const result = { checked: true, release: decorateShellRelease(found, prefix) }
+        manualShellCaches.set(cacheKey, { at: now(), result })
+        return result
       } catch { /* 换下一个候选 */ }
     }
-    return null
+    return { checked: false, release: null }
+  }
+
+  async function checkManualShellUpdate(options = {}) {
+    const { release } = await probeManualShellUpdate(options)
+    return release
   }
 
   async function downloadSelfUpdate() {
@@ -616,7 +687,23 @@ export function createSelfUpdateService(deps = {}) {
     if (!result.available) return remember({ available: false, reason: 'current', latest: result.latest || latest })
     const release = result.release
     if (release.electron && release.electron !== electronVersion) {
-      return remember({ available: false, reason: 'electron', latest: result.latest, electron: release.electron })
+      return remember({
+        available: false,
+        reason: 'electron',
+        latest: result.latest,
+        electron: release.electron,
+        ...(release.shell ? { requiredShell: release.shell } : {}),
+      })
+    }
+    // 含外壳改动的发版：安装包已内置最新核心。只要核心元数据声明的配套外壳高于当前外壳，
+    // 即使 GitHub 尚未查完或国内直连失败，也禁止核心通道抢先提示/下载。
+    if (release.shell && isNewer(release.shell, shellVersion)) {
+      return remember({
+        available: false,
+        reason: 'shell',
+        latest: result.latest,
+        requiredShell: release.shell,
+      })
     }
     pendingAppUpdate = {
       version: result.latest,
@@ -630,13 +717,18 @@ export function createSelfUpdateService(deps = {}) {
       latest: result.latest,
       version: result.latest,
       downloadSize: 0,
+      ...(release.shell ? { requiredShell: release.shell } : {}),
     })
   }
 
   async function downloadAppUpdate() {
     const data = await checkAppUpdate({ force: true })
     if (!data.available) {
-      throw new Error(data.reason === 'electron' ? 'Electron 版本不同，需要完整安装包' : '当前没有可用的核心更新')
+      throw new Error(
+        data.reason === 'electron' ? 'Electron 版本不同，需要完整安装包'
+          : data.reason === 'shell' ? '检测到新版外壳安装包（已内置最新核心），请直接更新外壳'
+            : '当前没有可用的核心更新',
+      )
     }
     if (stagedApp && stagedApp.version === data.version && stagingExists(stagedApp.dir)) {
       return { ok: true, version: stagedApp.version, reused: true }
@@ -898,11 +990,126 @@ export function createSelfUpdateService(deps = {}) {
     }
   }
 
+  const SHELL_ACTIVE_STATUSES = new Set(['available', 'downloading', 'ready', 'manual'])
+  const isShellActive = (shell) => Boolean(shell && SHELL_ACTIVE_STATUSES.has(shell.status))
+
+  function toManualShell(base, release, { fallback = false } = {}) {
+    return {
+      ...base,
+      status: 'manual',
+      ...(fallback ? { fallback: true, updaterError: base?.error || '' } : {}),
+      latest: release.latest,
+      url: release.downloadUrl || release.asset || release.url,
+      directUrl: release.directUrl || release.asset || release.url,
+      releaseUrl: release.releaseUrl || release.url,
+      mirror: Boolean(release.mirror),
+    }
+  }
+
+  /**
+   * 统一更新决策（外壳优先 + dshX.shell 协同 + 国内失败镜像回退）：
+   * 1. 先让外壳检查落地（refresh=1 时优先刷新，启动检查在途时短暂等待），避免 npmmirror 抢跑点亮核心更新；
+   * 2. macOS / deb（disabled）或 electron-updater 直连失败（error）时，走镜像源查发布页安装包兜底；
+   * 3. 外壳有更新时只报外壳（app.reason='shell'），并屏蔽旧 staged 核心，彻底杜绝「先更核心再更外壳」；
+   * 4. 仅当外壳已是最新时才允许返回核心更新；若核心元数据声明 dshX.shell > 当前外壳，则反向触发外壳更新/镜像兜底。
+   */
+  async function resolveSelfUpdate({
+    refresh = false,
+    shellUpdate = null,
+    waitTimeoutMs = 8_000,
+    freshShellMaxAgeMs = 15_000,
+  } = {}) {
+    const info = await checkSelfUpdate({ force: refresh })
+    let shell = shellUpdate?.state?.() || null
+    if (shell && shell.status !== 'disabled') {
+      if (refresh && typeof shellUpdate?.check === 'function') {
+        shell = await shellUpdate.check({ maxAgeMs: freshShellMaxAgeMs }).catch(() => shellUpdate?.state?.() || shell)
+      } else if (shell.status === 'checking' && typeof shellUpdate?.waitForCheck === 'function') {
+        shell = await shellUpdate.waitForCheck(waitTimeoutMs).catch(() => shellUpdate?.state?.() || shell)
+      }
+    }
+
+    let fallbackProbe = null
+    if (shell?.status === 'disabled') {
+      fallbackProbe = await probeManualShellUpdate({ force: refresh, includeAutoUpdatable: false })
+        .catch(() => ({ checked: false, release: null }))
+      if (fallbackProbe.release) shell = toManualShell(shell, fallbackProbe.release, { fallback: false })
+    } else if (shell?.status === 'error') {
+      // electron-updater 直连 GitHub 失败（常见于国内网络）：改走镜像源查询发布页安装包，避免误降级成核心更新
+      fallbackProbe = await probeManualShellUpdate({ force: refresh, includeAutoUpdatable: true })
+        .catch(() => ({ checked: false, release: null }))
+      if (fallbackProbe.release) shell = toManualShell(shell, fallbackProbe.release, { fallback: true })
+    }
+
+    let shellHasUpdate = isShellActive(shell)
+    let app
+    if (shellHasUpdate) {
+      // 安装包已内置最新核心：外壳有更新时只需安装新版安装包，不再同时检查或提示核心 npm 更新
+      app = { available: false, reason: 'shell', latest: shell.latest || '' }
+    } else {
+      app = await checkAppUpdate({ force: refresh })
+        .catch((error) => ({ available: false, reason: 'error', error: error?.message || String(error) }))
+
+      if (app?.reason === 'shell' && app.requiredShell) {
+        // 核心元数据 dshX.shell 明确高于当前外壳：若外壳还停在旧状态，立刻触发一次外壳检查
+        if (shell && (shell.status === 'idle' || shell.status === 'current') && typeof shellUpdate?.check === 'function') {
+          const refreshed = await shellUpdate.check().catch(() => shellUpdate?.state?.() || shell)
+          if (refreshed) shell = refreshed
+          shellHasUpdate = isShellActive(shell)
+        }
+        if (!shellHasUpdate && shell) {
+          const includeAutoUpdatable = shell.status !== 'disabled'
+          if (!fallbackProbe) {
+            fallbackProbe = await probeManualShellUpdate({ force: true, includeAutoUpdatable })
+              .catch(() => ({ checked: false, release: null }))
+          }
+          if (fallbackProbe?.release) {
+            shell = toManualShell(shell, fallbackProbe.release, { fallback: includeAutoUpdatable })
+            shellHasUpdate = true
+          } else if (shell.status === 'error' || shell.status === 'disabled') {
+            const synth = buildFallbackShellTarget(app.requiredShell)
+            if (synth) {
+              shell = toManualShell(shell, synth, { fallback: includeAutoUpdatable })
+              shellHasUpdate = true
+            }
+          }
+        }
+      } else if (app?.available && shell && (shell.status === 'checking' || shell.status === 'idle') && !app.requiredShell) {
+        // 旧版核心包未声明 dshX.shell 且外壳尚未检查完：暂缓核心提示，等 shellUpdate 落地后再判
+        app = { available: false, reason: 'shell-checking', latest: app.latest || '' }
+      } else if (app?.available && shell?.status === 'error' && !app.requiredShell && !fallbackProbe?.checked) {
+        // 旧版核心包未声明 dshX.shell，且外壳直连与镜像 Releases API 都失败：无法确认外壳是否最新，不冒险先更核心
+        app = { available: false, reason: 'shell-unknown', latest: app.latest || '' }
+      }
+    }
+
+    if (shell?.status === 'manual' && shell.latest) {
+      const key = `${shell.latest}:${shell.fallback ? 1 : 0}:${shell.url || ''}`
+      if (key !== lastEmittedManualShellKey) {
+        lastEmittedManualShellKey = key
+        emit('shellUpdate', shell)
+      }
+    }
+
+    const summary = statusSummary()
+    const suppressCoreStaged = shellHasUpdate || ['shell', 'shell-checking', 'shell-unknown'].includes(app?.reason)
+    return {
+      ...info,
+      shell,
+      ...summary,
+      ...(suppressCoreStaged ? { appStaged: '' } : {}),
+      app,
+    }
+  }
+
   return {
     cleanStaleUpdates,
     fetchRemote,
     checkSelfUpdate,
     checkManualShellUpdate,
+    probeManualShellUpdate,
+    buildFallbackShellTarget,
+    resolveSelfUpdate,
     downloadSelfUpdate,
     installSelfUpdate,
     checkAppUpdate,

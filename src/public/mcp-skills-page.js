@@ -134,12 +134,27 @@ function mcpRow(server) {
   if (server.toggleable === false) toggle.title = server.opaque || t('这一条的 disabled 写法表单接不住，只能改原文')
   toggle.onchange = async () => {
     const enabled = toggle.checked
-    toggle.disabled = true
+    if (typeof markSwitchPending === 'function') markSwitchPending(toggle, enabled)
+    else { toggle.disabled = true; toggle.classList?.add?.('is-switching'); toggle.setAttribute?.('aria-busy', 'true') }
+    row.classList?.toggle?.('off', !enabled)
+    const waitMotion = () => (typeof switchMotionFinished === 'function'
+      ? switchMotionFinished()
+      : (globalThis.launcherMotion?.reduced?.() ? Promise.resolve() : new Promise((resolve) => setTimeout(resolve, 240))))
     try {
-      const data = await post('/api/mcp/toggle', withToolProfile({ serverName: server.serverName, id: server.id, enabled }), toolScopeOptions())
+      const [data] = await Promise.all([
+        post('/api/mcp/toggle', withToolProfile({ serverName: server.serverName, id: server.id, enabled }), toolScopeOptions()),
+        waitMotion(),
+      ])
       mcpServers = data.servers || []
       renderMcp()
-    } catch (error) { setMcpHint(error.message); toggle.checked = !enabled } finally { toggle.disabled = server.broken === true || server.toggleable === false }
+    } catch (error) {
+      setMcpHint(error.message)
+      toggle.checked = !enabled
+      row.classList?.toggle?.('off', enabled)
+      toggle.classList?.remove?.('is-switching')
+      toggle.removeAttribute?.('aria-busy')
+      toggle.disabled = server.broken === true || server.toggleable === false
+    }
   }
   const edit = document.createElement('button')
   edit.type = 'button'
@@ -876,12 +891,24 @@ function skillRow(skill) {
   const input = row.querySelector('input')
   input.onchange = async () => {
     const enabled = input.checked
-    input.disabled = true
+    if (typeof markSwitchPending === 'function') markSwitchPending(input, enabled)
+    else { input.disabled = true; input.classList?.add?.('is-switching'); input.setAttribute?.('aria-busy', 'true') }
+    row.classList?.toggle?.('off', !enabled)
+    const waitMotion = () => (typeof switchMotionFinished === 'function'
+      ? switchMotionFinished()
+      : (globalThis.launcherMotion?.reduced?.() ? Promise.resolve() : new Promise((resolve) => setTimeout(resolve, 240))))
     try {
-      renderSkills(await post('/api/skills/toggle', withToolProfile({ root: skill.root, path: skill.relPath, enabled }), toolScopeOptions()))
+      const [data] = await Promise.all([
+        post('/api/skills/toggle', withToolProfile({ root: skill.root, path: skill.relPath, enabled }), toolScopeOptions()),
+        waitMotion(),
+      ])
+      renderSkills(data)
     } catch (error) {
       skillHintEl.textContent = error.message
       input.checked = !enabled
+      row.classList?.toggle?.('off', enabled)
+      input.classList?.remove?.('is-switching')
+      input.removeAttribute?.('aria-busy')
       input.disabled = false
     }
   }

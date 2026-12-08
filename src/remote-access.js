@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto'
 import dgram from 'node:dgram'
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
+import http from 'node:http'
 import { hostname as osHostname } from 'node:os'
 import { extname, join, resolve, sep } from 'node:path'
 import { writeFileAtomicSync, writeJsonAtomicSync } from './fs-utils.js'
@@ -21,6 +22,7 @@ import { pickLanAddress } from './lan-proxy.js'
 import { renderQrSvg } from './qrcode.js'
 import {
   COMPRESS_MIN_BYTES,
+  DESKTOP_APP_ROOT_PATH,
   HEALTH_PATH,
   MOBILE_ROOT_PATH,
   PAIR_COMPLETE_PATH,
@@ -63,6 +65,44 @@ const MAX_MOBILE_SSE_CLIENTS = 32
 const MOBILE_SSE_HEARTBEAT_MS = 25_000
 const STATE_NOTIFY_DEBOUNCE_MS = 200
 const MAX_NOTICE_WAIT_SECONDS = 25
+const SHARED_PUBLIC_VISUAL_FILES = new Set([
+  'mascot.css',
+  'mascot.js',
+  'water.js',
+  'background-character.webp',
+])
+const SAFE_MASCOT_ASSET_RE = /^[a-z0-9._-]+\.(?:webp|png|svg)$/i
+const VALID_VISUAL_THEMES = new Set(['light', 'dark', 'system'])
+const VALID_MASCOT_STYLES = new Set(['classic', 'big-fish', 'whale', 'sakura-cat', 'kitsune', 'cyber-fish'])
+
+function sanitizeVisual(raw) {
+  if (!raw || typeof raw !== 'object') return null
+  const theme = VALID_VISUAL_THEMES.has(String(raw.theme || '').trim().toLowerCase())
+    ? String(raw.theme).trim().toLowerCase()
+    : ''
+  const mascotStyle = VALID_MASCOT_STYLES.has(String(raw.mascotStyle || '').trim().toLowerCase())
+    ? String(raw.mascotStyle).trim().toLowerCase()
+    : ''
+  const out = {}
+  if (theme) out.theme = theme
+  if (mascotStyle) out.mascotStyle = mascotStyle
+  if (typeof raw.hideBigFish === 'boolean') out.hideBigFish = raw.hideBigFish
+  if (typeof raw.hideBackground === 'boolean') out.hideBackground = raw.hideBackground
+  return Object.keys(out).length ? out : null
+}
+export const DESKTOP_APP_PREFIX = '/_dshx/app'
+const DESKTOP_APP_ETAG_TAG = '-dshxapp1'
+const MAX_DESKTOP_REWRITE_BYTES = 16 * 1024 * 1024
+const HOP_BY_HOP_HEADERS = new Set([
+  'connection',
+  'keep-alive',
+  'proxy-authenticate',
+  'proxy-authorization',
+  'te',
+  'trailers',
+  'transfer-encoding',
+  'upgrade',
+])
 const MAX_NOTICE_WAITERS = 64
 
 export const LAN_DISCOVERY_PORT = 41982
@@ -206,6 +246,83 @@ function writeJsonSecretAtomic(filePath, data) {
 }
 
 /**
+ * 注入到反代原版管理页 `<head>` 顶部的引导垫片：
+ * 为什么不能只改静态 HTML：桌面端管理页里有大量运行时 `fetch('/api/...')`、`EventSource('/api/events')`、
+ * 懒加载脚本 `script.src = '/remote-access.js'` 与动态 `<use href="/icons.svg#...">`；
+ * 在首行脚本里透明补齐 `/_dshx/app` 前缀后，原版桌面端代码几乎零改动即可直接跑在网关子路径下。
+ */
+function buildDesktopAppBootstrapSnippet() {
+  return [
+    '<link rel="manifest" href="/_dshx/m/manifest.json?v=3" />',
+    '<link rel="apple-touch-icon" href="/_dshx/m/icon-maskable.png" />',
+    '<meta name="apple-mobile-web-app-capable" content="yes" />',
+    '<meta name="mobile-web-app-capable" content="yes" />',
+    '<meta name="apple-mobile-web-app-title" content="DSH-X" />',
+    '<script>(function(){',
+    'var B="/_dshx/app";',
+    'window.__DSHX_REMOTE_DESKTOP__=true;',
+    'window.__DSHX_APP_BASE__=B;',
+    'try{document.documentElement.classList.add("remote-desktop");}catch(e){}',
+    'function rw(u){',
+    'if(typeof u==="string"){return(u.charCodeAt(0)===47&&u.charCodeAt(1)!==47&&u.indexOf("/_dshx/")!==0)?B+u:u;}',
+    'if(u&&typeof URL==="function"&&u instanceof URL&&u.origin===location.origin&&u.pathname.charCodeAt(0)===47&&u.pathname.indexOf("/_dshx/")!==0){',
+    'var n=new URL(u.href);n.pathname=B+n.pathname;return n;}',
+    'return u;}',
+    'if(typeof window.fetch==="function"){var of=window.fetch.bind(window);window.fetch=function(i,init){',
+    'if(typeof i==="string"||(typeof URL==="function"&&i instanceof URL)){return of(rw(i),init);}',
+    'if(i&&typeof Request==="function"&&i instanceof Request){try{var p=new URL(i.url);if(p.origin===location.origin&&p.pathname.indexOf("/_dshx/")!==0){p.pathname=B+p.pathname;return of(new Request(p.href,i),init);}}catch(e){}}',
+    'return of(i,init);};}',
+    'if(typeof window.EventSource==="function"){var OE=window.EventSource;var WE=function(u,cfg){return cfg!==undefined?new OE(rw(u),cfg):new OE(rw(u));};WE.prototype=OE.prototype;WE.CONNECTING=OE.CONNECTING;WE.OPEN=OE.OPEN;WE.CLOSED=OE.CLOSED;window.EventSource=WE;}',
+    'var oSA=Element.prototype.setAttribute;Element.prototype.setAttribute=function(k,v){var lk=String(k||"").toLowerCase();if((lk==="src"||lk==="href"||lk==="xlink:href")&&typeof v==="string"){v=rw(v);}return oSA.call(this,k,v);};',
+    'if(typeof Element.prototype.setAttributeNS==="function"){var oSAN=Element.prototype.setAttributeNS;Element.prototype.setAttributeNS=function(ns,k,v){var lk=String(k||"").toLowerCase();if((lk==="href"||lk==="xlink:href")&&typeof v==="string"){v=rw(v);}return oSAN.call(this,ns,k,v);};}',
+    'function wrapProp(Ctor,prop){if(!Ctor||!Ctor.prototype)return;var d=Object.getOwnPropertyDescriptor(Ctor.prototype,prop);if(!d||!d.set)return;Object.defineProperty(Ctor.prototype,prop,{configurable:true,enumerable:d.enumerable,get:d.get,set:function(v){return d.set.call(this,typeof v==="string"?rw(v):v);}});}',
+    'wrapProp(window.HTMLScriptElement,"src");wrapProp(window.HTMLLinkElement,"href");wrapProp(window.HTMLImageElement,"src");',
+    '})();</script>',
+  ].join('')
+}
+
+/** 改写桌面管理页 HTML：补齐根相对资源前缀、安全区视口并注入引导垫片。 */
+export function rewriteDesktopAppHtml(html) {
+  let out = String(html || '')
+  // 先改写原版 HTML 里的根相对链接与内联模板图标路径，避免之后插入的引导脚本被二次替换
+  out = out.replace(/(?<![-\w])(href|src)=(["'])\/(?!\/|_dshx\/)/gi, `$1=$2${DESKTOP_APP_PREFIX}/`)
+  out = out.replace(/(['"`])\/icons\.svg#/g, `$1${DESKTOP_APP_PREFIX}/icons.svg#`)
+  out = out.replace(/<meta\b([^>]*\bname=["']viewport["'][^>]*\bcontent=["'])([^"']*)(["'][^>]*)>/i, (full, pre, content, post) => {
+    if (/viewport-fit\s*=/i.test(content)) return full
+    return `<meta${pre}${content}, viewport-fit=cover${post}>`
+  })
+  const snippet = buildDesktopAppBootstrapSnippet()
+  if (/<head\b[^>]*>/i.test(out)) {
+    return out.replace(/<head\b[^>]*>/i, (match) => `${match}${snippet}`)
+  }
+  return `${snippet}${out}`
+}
+
+/** 改写桌面管理页 CSS 里的根相对 `url("/...")`（例如背景角色图）。 */
+export function rewriteDesktopAppCss(css) {
+  return String(css || '').replace(/url\(\s*(['"]?)\/(?!\/|_dshx\/)/gi, `url($1${DESKTOP_APP_PREFIX}/`)
+}
+
+/** 改写桌面管理页外链 JS 里的 `/icons.svg#` 与模板字符串里的根相对资源引用。 */
+export function rewriteDesktopAppJs(js) {
+  let out = String(js || '')
+  out = out.replace(/(['"`])\/icons\.svg#/g, `$1${DESKTOP_APP_PREFIX}/icons.svg#`)
+  out = out.replace(/(?<![-\w])(href|src)=(["'])\/(?!\/|_dshx\/)/gi, `$1=$2${DESKTOP_APP_PREFIX}/`)
+  return out
+}
+
+function tagDesktopAppEtag(etag) {
+  const raw = String(etag || '').trim()
+  if (!raw || raw.includes(DESKTOP_APP_ETAG_TAG)) return raw
+  if (raw.endsWith('"')) return `${raw.slice(0, -1)}${DESKTOP_APP_ETAG_TAG}"`
+  return `${raw}${DESKTOP_APP_ETAG_TAG}`
+}
+
+function stripDesktopAppEtagTag(ifNoneMatch) {
+  return String(ifNoneMatch || '').replaceAll(DESKTOP_APP_ETAG_TAG, '')
+}
+
+/**
  * 将配对载荷编码为与 `src/public/mobile/app.js`（`parseUrlPairing`）完全对齐的 base64url 字符串。
  * 手机扫码后不仅拿到一次性 code，还能直接记住主机名与局域网/公网/自定义多条链路用于测速选路。
  */
@@ -227,7 +344,7 @@ export function encodePairingPayload({ code, hostId = '', hostName = '', endpoin
   return Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url')
 }
 
-/** 生成紧凑且低密度的扫码 URL（`/_dshx/m/#pair=<code>&lan=...`，fragment 不进代理日志，且仅附带与主入口不同的备用地址）。 */
+/** 生成紧凑且低密度的扫码 URL（`/_dshx/app/#pair=<code>&lan=...`，直达统一主页入口，fragment 不进代理日志）。 */
 export function buildPairingUrl(origin, payload) {
   const base = normalizeOrigin(origin)
   if (!base) return ''
@@ -240,7 +357,7 @@ export function buildPairingUrl(origin, payload) {
     const clean = normalizeOrigin(ep[key] || '')
     if (clean && clean !== base) params.set(key, clean)
   }
-  return `${base}${MOBILE_ROOT_PATH}#${params.toString()}`
+  return `${base}${DESKTOP_APP_ROOT_PATH}#${params.toString()}`
 }
 
 function renderSafeQrSvg(url, fallbackPayload) {
@@ -252,7 +369,7 @@ function renderSafeQrSvg(url, fallbackPayload) {
     // 极端情况下（自定义域名极长）退回到最小载荷，保证二维码始终能渲染出来
     const origin = normalizeOrigin(url)
     if (!origin || !fallbackPayload?.code) return ''
-    const minimal = `${origin}${MOBILE_ROOT_PATH}#pair=${encodeURIComponent(fallbackPayload.code)}`
+    const minimal = `${origin}${DESKTOP_APP_ROOT_PATH}#pair=${encodeURIComponent(fallbackPayload.code)}`
     try {
       return renderQrSvg(minimal, { ecc: 'L' })
     } catch {
@@ -518,6 +635,7 @@ export function createRemoteAccessController({
   stopSync = async () => ({ stopped: false, store: 's3', configured: false, missing: [], remoteUrl: '', running: false, state: null, scopes: [], policy: 'skip' }),
   getLogs = () => [],
   getMirrorPrefix = () => [],
+  getManagerTarget = null,
   onLog = () => {},
   onChange = () => {},
   pickLanAddressFn = pickLanAddress,
@@ -867,11 +985,13 @@ export function createRemoteAccessController({
   function resolveHostMeta() {
     const info = getHostInfo() || {}
     const appearance = sanitizeAppearance(info.appearance)
+    const visual = sanitizeVisual(info.visual)
     return {
       hostId: String(info.hostId || stableHostId),
       hostName: String(info.hostName || osHostname() || 'DSH-X'),
       version: String(info.version || ''),
       ...(appearance ? { appearance } : {}),
+      ...(visual ? { visual } : {}),
     }
   }
 
@@ -1018,7 +1138,46 @@ export function createRemoteAccessController({
   }
 
   async function serveMobileStatic(req, res, ctx) {
-    const { pathname, url } = ctx
+    const { pathname, url, forcePairShell = false } = ctx
+    const ua = String(req.headers['user-agent'] || '')
+    const isNativeUa = /DSHXNativeApp\//i.test(ua)
+    const isLegacyStay = url.searchParams.get('legacy') === '1'
+    const isAddHostFlow = url.searchParams.get('add') === '1'
+    const secFetchMode = String(req.headers['sec-fetch-mode'] || '').toLowerCase()
+    const isBrowserNavigate = secFetchMode
+      ? secFetchMode === 'navigate'
+      : String(req.headers.accept || '').toLowerCase().includes('text/html')
+
+    // 已配对浏览器直接导航访问 /_dshx/m 或 /_dshx/m/（即使再次点击曾用过的 ?pair= / #pair= 链接）时，
+    // 在服务端校验有效 Cookie 后 0ms 302 直达原版 /_dshx/app/：既不闪现旧页，也不会用过期一次性码误报配对失败；
+    // 若 Cookie 已失效/被吊销，validateToken 返回 null，自动落回配对页完成重新配对。
+    if (
+      !forcePairShell
+      && req.method === 'GET'
+      && (pathname === '/_dshx/m' || pathname === MOBILE_ROOT_PATH)
+      && !isNativeUa
+      && !isLegacyStay
+      && !isAddHostFlow
+      && isBrowserNavigate
+    ) {
+      const target = typeof getManagerTarget === 'function' ? getManagerTarget() : null
+      if (Number.isInteger(Number(target?.port)) && Number(target.port) > 0) {
+        const extracted = extractDeviceToken(req)
+        const authed = extracted?.source === 'cookie' ? deviceStore.validateToken(extracted.token) : null
+        if (authed) {
+          res.writeHead(302, {
+            location: DESKTOP_APP_ROOT_PATH,
+            'cache-control': 'no-store',
+            'x-frame-options': 'DENY',
+            'referrer-policy': 'no-referrer',
+            'x-content-type-options': 'nosniff',
+          })
+          res.end()
+          return true
+        }
+      }
+    }
+
     if (pathname === '/_dshx/m') {
       const target = url.search ? `${MOBILE_ROOT_PATH}${url.search}` : MOBILE_ROOT_PATH
       res.writeHead(302, { location: target, 'cache-control': 'no-store' })
@@ -1045,16 +1204,56 @@ export function createRemoteAccessController({
     }
 
     const mobileRoot = resolve(publicDir, 'mobile')
+    const publicRoot = resolve(publicDir)
     let filePath = ''
+    let allowedRealRoot = mobileRoot
 
-    // PWA 图标 `/_dshx/m/icon.png` 优先复用 mobile 内图标，缺失时直接映射到桌面端已有 512x512 图标
-    if (rel === 'icon.png') {
+    // PWA 图标：icon.png / icon-rounded-*.png 优先取带圆角透明边的桌面图标（新路径穿透 Cloudflare 旧缓存）；
+    // icon-maskable.png 映射满幅方图供 Android 自适应裁剪与 iOS 主屏图标使用
+    if (rel === 'icon.png' || rel === 'icon-rounded-512.png') {
       const candidates = [
         join(mobileRoot, 'icon.png'),
         resolve(publicDir, 'icon.png'),
         resolve(publicDir, '..', 'assets', 'icon.png'),
       ]
       filePath = candidates.find((p) => existsSync(p)) || ''
+      allowedRealRoot = ''
+    } else if (rel === 'icon-192.png' || rel === 'icon-rounded-192.png') {
+      const candidates = [
+        join(mobileRoot, 'icon-192.png'),
+        join(mobileRoot, 'icon.png'),
+        resolve(publicDir, 'icon.png'),
+        resolve(publicDir, '..', 'assets', 'icon.png'),
+      ]
+      filePath = candidates.find((p) => existsSync(p)) || ''
+      allowedRealRoot = ''
+    } else if (rel === 'icon-maskable.png') {
+      const candidates = [
+        join(mobileRoot, 'icon-maskable.png'),
+        resolve(publicDir, 'icon.png'),
+        resolve(publicDir, '..', 'assets', 'icon.png'),
+      ]
+      filePath = candidates.find((p) => existsSync(p)) || ''
+      allowedRealRoot = ''
+    } else if (rel.startsWith('shared/')) {
+      // 配对页复用原版视觉背景（水波与看板娘）：仅放行极小的一组公开静态视觉资源，严禁越权读取管理页源码或数据
+      const sharedRel = rel.slice('shared/'.length)
+      if (SHARED_PUBLIC_VISUAL_FILES.has(sharedRel)) {
+        filePath = resolve(publicRoot, sharedRel)
+        allowedRealRoot = publicRoot
+      } else if (sharedRel.startsWith('mascot/')) {
+        const assetName = sharedRel.slice('mascot/'.length)
+        if (!SAFE_MASCOT_ASSET_RE.test(assetName)) {
+          sendJson(res, 403, { ok: false, error: 'forbidden' })
+          return true
+        }
+        const mascotRoot = resolve(publicRoot, 'mascot')
+        filePath = resolve(mascotRoot, assetName)
+        allowedRealRoot = mascotRoot
+      } else {
+        sendJson(res, 403, { ok: false, error: 'forbidden' })
+        return true
+      }
     } else {
       const candidate = resolve(mobileRoot, rel)
       if (!isPathInside(mobileRoot, candidate)) {
@@ -1081,9 +1280,9 @@ export function createRemoteAccessController({
       return true
     }
 
-    if (rel !== 'icon.png') {
+    if (allowedRealRoot) {
       try {
-        const realRoot = realpathSync(mobileRoot)
+        const realRoot = realpathSync(allowedRealRoot)
         const realTarget = realpathSync(filePath)
         if (!isPathInside(realRoot, realTarget)) {
           sendJson(res, 403, { ok: false, error: 'forbidden' })
@@ -1096,17 +1295,65 @@ export function createRemoteAccessController({
     }
 
     const ext = extname(filePath).toLowerCase()
-    const contentType = rel === 'manifest.json'
+    const isManifest = rel === 'manifest.json'
+    const contentType = isManifest
       ? 'application/manifest+json; charset=utf-8'
       : (STATIC_MIME_TYPES[ext] || 'application/octet-stream')
+
+    // manifest.json 严禁 CDN 缓存；对 Windows 桌面浏览器剔除 maskable 直角方图，
+    // 确保 Edge / Chrome 生成桌面快捷方式 .ico 时 100% 选用带透明圆角的 any 图标，不会误选方图
+    if (isManifest) {
+      const isWinUa = /Windows/i.test(ua)
+      const manifestEtag = `W/"${info.size}-${info.mtimeMs}${isWinUa ? '-win' : ''}"`
+      if (etagMatchesIfNoneMatch(req.headers['if-none-match'], manifestEtag)) {
+        res.writeHead(304, {
+          etag: manifestEtag,
+          'cache-control': 'no-store',
+          vary: 'User-Agent',
+        })
+        res.end()
+        return true
+      }
+      let bodyBuf = await readFile(filePath)
+      if (isWinUa) {
+        try {
+          const parsed = JSON.parse(bodyBuf.toString('utf8'))
+          if (Array.isArray(parsed.icons)) {
+            const anyOnly = parsed.icons.filter((item) => item && item.purpose !== 'maskable')
+            if (anyOnly.length > 0) {
+              parsed.icons = anyOnly
+              bodyBuf = Buffer.from(JSON.stringify(parsed, null, 2), 'utf8')
+            }
+          }
+        } catch {
+          // 保持原始 manifest 内容
+        }
+      }
+      if (res.destroyed || res.writableEnded) return true
+      const manifestHeaders = {
+        'content-type': contentType,
+        'cache-control': 'no-store',
+        etag: manifestEtag,
+        vary: 'User-Agent',
+        'x-content-type-options': 'nosniff',
+        'referrer-policy': 'no-referrer',
+        'x-frame-options': 'DENY',
+        'content-length': String(bodyBuf.byteLength),
+      }
+      res.writeHead(200, manifestHeaders)
+      res.end(req.method === 'HEAD' ? undefined : bodyBuf)
+      return true
+    }
+
     const absPath = resolve(filePath)
     const etag = `W/"${info.size}-${info.mtimeMs}"`
     const compressible = isCompressibleContentType(contentType) && info.size >= COMPRESS_MIN_BYTES
 
     const headers = {
       'content-type': contentType,
-      'cache-control': rel === 'index.html' ? 'no-store' : 'no-cache',
-      etag,
+      // index.html 与 pill.js 严禁被 CDN/浏览器缓存，避免升级后旧版悬浮胶囊仍跳回 /_dshx/m/；其余资产标 private 防止 Cloudflare 边缘缓存陈旧脚本
+      'cache-control': (forcePairShell || rel === 'index.html' || rel === 'pill.js') ? 'no-store' : 'private, no-cache',
+      ...(forcePairShell ? {} : { etag }),
       'x-content-type-options': 'nosniff',
       'referrer-policy': 'no-referrer',
       'x-frame-options': 'DENY',
@@ -1114,12 +1361,12 @@ export function createRemoteAccessController({
     if (compressible) {
       headers.vary = appendVaryHeader(headers.vary)
     }
-    // Service Worker 脚本显式放开根作用域声明头，配合前端按 `/_dshx/m/` 注册
+    // Service Worker 脚本显式放开根作用域声明头，配合前端按 `/_dshx/` 注册
     if (rel === 'sw.js') {
       headers['service-worker-allowed'] = '/'
     }
 
-    if (etagMatchesIfNoneMatch(req.headers['if-none-match'], etag)) {
+    if (!forcePairShell && etagMatchesIfNoneMatch(req.headers['if-none-match'], etag)) {
       const notModifiedHeaders = {
         etag,
         'cache-control': headers['cache-control'],
@@ -1167,13 +1414,257 @@ export function createRemoteAccessController({
     return true
   }
 
+  /**
+   * 将已鉴权的 `/_dshx/app/*` 请求透明反代到本机管理服务（`127.0.0.1:<PORT>`）：
+   * - 复用网关设备 Cookie 鉴权、CSRF 校验与吊销即断流，无需额外暴露端口；
+   * - 上游凭据改用本机 `Authorization: Bearer <launchToken>`，绝不把网关设备 Cookie 传给上游，
+   *   也绝不把上游 `Set-Cookie` 回传给远端浏览器；
+   * - 附带 `X-Dshx-Remote-App: 1` 供 server.js 执行远端防锁死护栏与本机弹窗拦截。
+   */
+  async function proxyDesktopAppRequest(req, res, ctx) {
+    const { pathname, url, auth, publicOrigin } = ctx
+    if (pathname === DESKTOP_APP_PREFIX) {
+      const targetLocation = `${DESKTOP_APP_ROOT_PATH}${url.search || ''}`
+      res.writeHead(302, {
+        location: targetLocation,
+        'cache-control': 'no-store',
+        'x-frame-options': 'DENY',
+        'referrer-policy': 'no-referrer',
+        'x-content-type-options': 'nosniff',
+      })
+      res.end()
+      return true
+    }
+
+    const target = typeof getManagerTarget === 'function' ? getManagerTarget() : null
+    const managerPort = Number(target?.port)
+    if (!Number.isInteger(managerPort) || managerPort <= 0) {
+      sendJson(res, 503, { ok: false, error: '管理服务尚未就绪' }, {}, req)
+      return true
+    }
+
+    const upstreamPath = `${pathname.slice(DESKTOP_APP_PREFIX.length) || '/'}${url.search || ''}`
+    const upstreamHeaders = {}
+    for (const [rawKey, rawVal] of Object.entries(req.headers || {})) {
+      if (rawVal === undefined) continue
+      const key = rawKey.toLowerCase()
+      if (HOP_BY_HOP_HEADERS.has(key)) continue
+      if (key === 'cookie' || key === 'accept-encoding' || key === 'host' || key === 'origin' || key === 'referer') continue
+      if (key === 'authorization' || key.startsWith('x-dshx-remote-')) continue
+      if (key === 'if-none-match') {
+        const cleaned = stripDesktopAppEtagTag(Array.isArray(rawVal) ? rawVal.join(', ') : rawVal)
+        if (cleaned) upstreamHeaders[key] = cleaned
+        continue
+      }
+      upstreamHeaders[key] = rawVal
+    }
+    upstreamHeaders.host = `127.0.0.1:${managerPort}`
+    upstreamHeaders.origin = `http://127.0.0.1:${managerPort}`
+    if (target.token) {
+      upstreamHeaders.authorization = `Bearer ${target.token}`
+    }
+    upstreamHeaders['x-dshx-remote-app'] = '1'
+    upstreamHeaders['x-dshx-remote-device-id'] = String(auth?.deviceId || '')
+    if (publicOrigin) {
+      upstreamHeaders['x-dshx-remote-origin'] = String(publicOrigin)
+    }
+
+    return new Promise((resolveProxy) => {
+      let settled = false
+      const done = () => {
+        if (settled) return
+        settled = true
+        resolveProxy(true)
+      }
+
+      const upReq = http.request({
+        hostname: '127.0.0.1',
+        port: managerPort,
+        method: req.method,
+        path: upstreamPath,
+        headers: upstreamHeaders,
+      }, (upRes) => {
+        const status = upRes.statusCode || 502
+        const contentType = String(upRes.headers['content-type'] || '')
+        const lowerCt = contentType.toLowerCase()
+        const isSse = lowerCt.includes('text/event-stream')
+        const isHtml = lowerCt.includes('text/html')
+        const isCss = lowerCt.includes('text/css')
+        const isJs = lowerCt.includes('javascript')
+        const shouldRewrite = (isHtml || isCss || isJs)
+          && req.method !== 'HEAD'
+          && status !== 204
+          && status !== 304
+
+        const outHeaders = {}
+        for (const [rawKey, rawVal] of Object.entries(upRes.headers || {})) {
+          if (rawVal === undefined) continue
+          const key = rawKey.toLowerCase()
+          if (HOP_BY_HOP_HEADERS.has(key) || key === 'set-cookie') continue
+          if (key === 'location' && typeof rawVal === 'string') {
+            outHeaders[key] = (rawVal.startsWith('/') && !rawVal.startsWith('//') && !rawVal.startsWith('/_dshx/'))
+              ? `${DESKTOP_APP_PREFIX}${rawVal}`
+              : rawVal
+            continue
+          }
+          if (key === 'etag' && typeof rawVal === 'string') {
+            outHeaders[key] = tagDesktopAppEtag(rawVal)
+            continue
+          }
+          outHeaders[key] = rawVal
+        }
+        outHeaders['x-frame-options'] = 'DENY'
+        outHeaders['referrer-policy'] = 'no-referrer'
+        outHeaders['x-content-type-options'] = 'nosniff'
+
+        if (isSse) {
+          upReq.setTimeout(0)
+          delete outHeaders['content-length']
+          delete outHeaders['content-encoding']
+          outHeaders['cache-control'] = 'no-cache, no-transform'
+          outHeaders.connection = 'keep-alive'
+          outHeaders['x-accel-buffering'] = 'no'
+          if (!res.destroyed && !res.writableEnded) {
+            res.writeHead(status, outHeaders)
+            if (typeof res.flushHeaders === 'function') res.flushHeaders()
+            upRes.pipe(res)
+          } else {
+            upRes.resume()
+          }
+          upRes.on('end', done)
+          upRes.on('error', () => {
+            if (!res.writableEnded) res.destroy()
+            done()
+          })
+          return
+        }
+
+        if (shouldRewrite) {
+          const chunks = []
+          let total = 0
+          let overflowed = false
+          upRes.on('data', (chunk) => {
+            if (overflowed) return
+            total += chunk.length
+            if (total > MAX_DESKTOP_REWRITE_BYTES) {
+              overflowed = true
+              upRes.destroy()
+              if (!res.headersSent && !res.writableEnded) {
+                sendJson(res, 502, { ok: false, error: '管理页响应过大' }, {}, req)
+              }
+              done()
+              return
+            }
+            chunks.push(chunk)
+          })
+          upRes.on('end', async () => {
+            if (overflowed || res.destroyed || res.writableEnded) {
+              done()
+              return
+            }
+            try {
+              const rawText = Buffer.concat(chunks, total).toString('utf8')
+              const rewritten = isHtml
+                ? rewriteDesktopAppHtml(rawText)
+                : isCss
+                  ? rewriteDesktopAppCss(rawText)
+                  : rewriteDesktopAppJs(rawText)
+              let outBuf = Buffer.from(rewritten, 'utf8')
+              delete outHeaders['content-encoding']
+              delete outHeaders['content-length']
+              // 防止 Cloudflare 等边缘 CDN 缓存反代后的桌面 CSS/JS 导致升级后新旧 HTML/CSS 错配；浏览器仍走 ETag/304 协商
+              outHeaders['cache-control'] = isHtml ? 'no-store' : 'private, no-cache'
+
+              const encoding = outBuf.byteLength >= COMPRESS_MIN_BYTES ? negotiateEncoding(req) : null
+              if (encoding && isCompressibleContentType(contentType)) {
+                outBuf = await compressBuffer(outBuf, encoding, { isStatic: !isHtml })
+                outHeaders['content-encoding'] = encoding
+                appendVaryHeader(outHeaders, 'Accept-Encoding')
+              }
+              if (res.destroyed || res.writableEnded) {
+                done()
+                return
+              }
+              outHeaders['content-length'] = String(outBuf.byteLength)
+              res.writeHead(status, outHeaders)
+              res.end(outBuf)
+            } catch {
+              if (!res.headersSent && !res.writableEnded) {
+                sendJson(res, 502, { ok: false, error: '管理页响应改写失败' }, {}, req)
+              }
+            } finally {
+              done()
+            }
+          })
+          upRes.on('error', () => {
+            if (!res.headersSent && !res.writableEnded) {
+              sendJson(res, 502, { ok: false, error: '管理服务响应中断' }, {}, req)
+            }
+            done()
+          })
+          return
+        }
+
+        if (!res.destroyed && !res.writableEnded) {
+          res.writeHead(status, outHeaders)
+          if (req.method === 'HEAD' || status === 204 || status === 304) {
+            upRes.resume()
+            res.end()
+            done()
+            return
+          }
+          upRes.pipe(res)
+        } else {
+          upRes.resume()
+        }
+        upRes.on('end', done)
+        upRes.on('error', () => {
+          if (!res.writableEnded) res.destroy()
+          done()
+        })
+      })
+
+      upReq.on('error', () => {
+        if (!res.headersSent && !res.writableEnded) {
+          sendJson(res, 502, { ok: false, error: '管理服务连接失败' }, {}, req)
+        }
+        done()
+      })
+
+      req.on('aborted', () => {
+        upReq.destroy()
+        done()
+      })
+      res.on('close', () => {
+        if (!res.writableEnded) upReq.destroy()
+        done()
+      })
+
+      if (req.method === 'GET' || req.method === 'HEAD' || req.readableEnded) {
+        upReq.end()
+      } else {
+        req.pipe(upReq)
+      }
+    })
+  }
+
   async function handleControlRequest(req, res, ctx) {
     const { pathname, url, auth, clientIP, isSecure, activeInstanceKey } = ctx
     const replyJson = (status, payload, extraHeaders = {}) => sendJson(res, status, payload, extraHeaders, req)
 
-    // 1. 手机 PWA 静态壳（公开）
+    // 1. 手机 PWA 静态壳（公开，兼作旧链接兼容层）
     if (pathname === '/_dshx/m' || pathname.startsWith(MOBILE_ROOT_PATH)) {
       return serveMobileStatic(req, res, ctx)
+    }
+
+    // 1a. 统一入口 `/_dshx/app/`：未配对浏览器导航或显式 ?add=1 时直接在原地渲染配对页，
+    // 避免地址栏跳到旧 `/_dshx/m/` 且杜绝部分内置浏览器 302 丢失 `#pair=` 片段；配对完成后原地刷新即进原版控制台。
+    if (
+      pathname === DESKTOP_APP_ROOT_PATH
+      && req.method === 'GET'
+      && (!auth || !auth.deviceId || url.searchParams.get('add') === '1')
+    ) {
+      return serveMobileStatic(req, res, { ...ctx, pathname: MOBILE_ROOT_PATH, forcePairShell: true })
     }
 
     // 2. 公开健康检查与多链路测速端点（CORS 头已由 remote-gateway 写入）
@@ -1194,6 +1685,8 @@ export function createRemoteAccessController({
         version: meta.version,
         hostId: meta.hostId,
         hostName: meta.hostName,
+        ...(meta.appearance ? { appearance: meta.appearance } : {}),
+        ...(meta.visual ? { visual: meta.visual } : {}),
         tunnel: {
           state: tunnel.state,
           publicUrl: tunnel.publicUrl || readConfig().tunnel.publicUrl || '',
@@ -1252,6 +1745,11 @@ export function createRemoteAccessController({
       return true
     }
 
+    // 4a. 原版桌面端控制台反代（电脑与手机浏览器配对后统一使用）
+    if (pathname === DESKTOP_APP_PREFIX || pathname.startsWith(DESKTOP_APP_ROOT_PATH)) {
+      return proxyDesktopAppRequest(req, res, ctx)
+    }
+
     const replyError = (err, fallbackStatus = 400) => {
       const status = Number.isInteger(err?.statusCode) && err.statusCode >= 400 && err.statusCode < 600
         ? err.statusCode
@@ -1266,6 +1764,23 @@ export function createRemoteAccessController({
         ok: true,
         device,
         host: buildHostSummary(),
+      })
+      return true
+    }
+
+    if (pathname === '/_dshx/api/logout' && req.method === 'POST') {
+      // 先把清 Cookie 响应完整发回浏览器，再在连接结束时吊销本设备，避免 onDeviceRemoved 提前掐断本次 200 响应
+      let revoked = false
+      const revokeSelf = () => {
+        if (revoked) return
+        revoked = true
+        deviceStore.removeDevice(auth.deviceId)
+        emitChange()
+      }
+      res.once('finish', revokeSelf)
+      res.once('close', revokeSelf)
+      replyJson(200, { ok: true }, {
+        'set-cookie': buildClearDeviceCookie({ secure: isSecure }),
       })
       return true
     }
@@ -2029,6 +2544,7 @@ export function createRemoteAccessController({
       resolveInstance: resolveInstanceByKey,
       listRunningInstances: resolveRunningInstances,
       injectReturnPill: true,
+      entryPath: DESKTOP_APP_ROOT_PATH,
       onError: (msg) => onLog(`网关异常：${msg}`),
     }
   }

@@ -14,21 +14,27 @@ for (const name of ['mascot.css', 'background-character.png']) {
   await copyFile(path.join(root, 'src/public', name), path.join(output, 'assets', name));
 }
 
-// 5 款高清去边透明 WebP 看板娘全收录：经典大肥鱼使用双耳完整版，与其余 4 款立绘风格与姿态完全统一，高分屏细腻平滑。
-await copyFile(path.join(root, 'docs/mascot/style-classic.webp'), path.join(output, 'assets/mascot/style-classic.webp'));
-for (const style of ['whale', 'sakura-cat', 'kitsune', 'cyber-fish']) {
-  const name = `style-${style}.webp`;
+// 6 款高清去边透明 WebP 看板娘全收录：原版双耳分层骨骼经典大肥鱼（浅/深双套图 v8/v9）+ 5 款 Krea 2 立绘（含萌耳大肥鱼）。
+for (const name of [
+  'head-v8.webp', 'tuft-v8.webp', 'bow-v8.webp', 'ear-v8.webp',
+  'head-v9.webp', 'tuft-v9.webp', 'bow-v9.webp', 'ear-v9.webp',
+  'style-big-fish.webp', 'style-whale.webp', 'style-sakura-cat.webp', 'style-kitsune.webp', 'style-cyber-fish.webp',
+]) {
   await copyFile(path.join(root, 'src/public/mascot', name), path.join(output, 'assets/mascot', name));
 }
 
-// 适配导出的看板娘脚本副本以服从 Wallpaper Engine FPS 设置（启动器与落地页原文件保持不动）。
-let mascot = await readFile(path.join(root, 'docs/mascot.js'), 'utf8');
-const mascotTickRe = /const dt = last \? Math\.min\(\(now - last\) \/ 1000, 0?\.035\) : 1 \/ 60;/;
+// 适配导出的看板娘脚本副本以服从 Wallpaper Engine FPS 设置（使用启动器完整 6 款注册表，原文件保持不动）。
+let mascot = await readFile(path.join(root, 'src/public/mascot.js'), 'utf8');
+const mascotTickRe = /const dt = last \? (?:Math\.min\(\(now - last\) \/ 1000, 0?\.035\)|clamp\(\(now - last\) \/ 1000, 0, 0?\.035\)) : 1 \/ 60;/;
 if (!mascotTickRe.test(mascot)) throw new Error('看板娘动画结构已变化，请更新壁纸 FPS 适配。');
 mascot = mascot.replace(
   mascotTickRe,
-  `if (last && now - last < 1000 / (window.wallpaperFPS || 60) - .5) { frame = requestAnimationFrame(tick); return; }
-    const dt = last ? Math.min((now - last) / 1000, .1) : 1 / (window.wallpaperFPS || 60);`
+  `const targetFps = Number(window.wallpaperFPS) || 0;
+    if (targetFps > 0 && last) {
+      const minInterval = targetFps >= 58 ? 1000 / targetFps - 3.5 : 1000 / targetFps - 2.2;
+      if (now - last < minInterval) { frame = requestAnimationFrame(tick); return; }
+    }
+    const dt = last ? clamp((now - last) / 1000, 0, 0.05) : 1 / (targetFps || 60);`
 );
 await writeFile(path.join(output, 'assets/mascot.js'), mascot);
 
@@ -116,10 +122,10 @@ adaptWater(
     gl.uniform3fv(uniforms.uDeep,curPal.deep);
     gl.uniform3fv(uniforms.uFoam,curPal.foam);`
 );
-adaptWater('1000/24', '1000/(window.wallpaperFPS||60)-.5');
+adaptWater('1000/24', '1000/Math.min(window.wallpaperFPS>0?window.wallpaperFPS:30,30)-2.5');
 await writeFile(path.join(output, 'assets/water.js'), water);
 
-await writeFile(path.join(output, '使用说明.txt'), `DSH-X · 桌面终端 v2（6 主题 × 5 看板娘 × 4 字体）
+await writeFile(path.join(output, '使用说明.txt'), `DSH-X · 桌面终端 v2（6 主题 × 6 看板娘 × 4 字体）
 
 导入 Wallpaper Engine：
 1. 解压 ZIP 到独立文件夹。
@@ -127,8 +133,9 @@ await writeFile(path.join(output, '使用说明.txt'), `DSH-X · 桌面终端 v2
 3. 保存并应用。在壁纸属性中调整昼夜模式、色彩主题、看板娘角色、排版字体、光尘粒子、时间与频谱。
 
 亮点功能：
+- 3 种画面模式随心切（标准终端：完整字标与遥测信息 / 精简模式：仅留纯净时钟、无字频谱与看板娘 / 纯粹模式：彻底零文字，只留水面光尘与看板娘），Wallpaper Engine 属性与右下角「定制 · STUDIO」均支持一键切换。
 - 6 套色彩主题 × 明暗双模式（深海蓝 / 琥珀暖纸 / 松林苔绿 / 星云紫韵 / 浅樱暮霞 / 极简石墨），WebGL 水面、月光带、氛围微粒与终端 UI 均支持 720ms 液态平滑过渡。
-- 5 款 Krea 2 活体互动看板娘（经典大肥鱼 / 深海星鲸 / 樱花白猫 / 翠林茶狐 / 星夜机娘鱼），支持 3D 眼动追视、自然眨眼、点击笑眼、连戳惊喜，鼠标悬浮零抖动。
+- 6 款活体互动看板娘（原版分层骨骼经典大肥鱼 / 萌耳大肥鱼 / 深海星鲸 / 樱花白猫 / 翠林茶狐 / 星夜机娘鱼），支持 3D 眼动追视、自然眨眼、C² 软弹点击笑眼、连戳惊喜与无缝交叉淡化切换，鼠标悬浮零抖动。
 - 4 套排版字体（精密终端 / 书卷衬线 / 圆润亲和 / 极客等宽），即时重塑巨幅字标与时钟气质。
 - 主题专属氛围粒子与指针轻视差（樱花花瓣、深海光泡、松林萤火、暖纸光尘、星云微星、极简光点）。
 - 4 层天文观测星环（外环 60 秒实时游标 + 音频呼吸能量环）+ 逐位翻转时钟 + 峰值保持 32 段音乐频谱。

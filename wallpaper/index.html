@@ -1,10 +1,10 @@
 <!doctype html>
-<html lang="zh-CN" data-color-scheme="light" data-theme-preset="ocean" data-font-preset="system" data-mascot-style="classic">
+<html lang="zh-CN" data-color-scheme="light" data-theme-preset="ocean" data-font-preset="system" data-mascot-style="classic" data-layout-mode="standard">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>DSH-X · 桌面终端 v2</title>
-  <link rel="stylesheet" href="assets/mascot.css">
+  <link rel="stylesheet" href="assets/mascot.css" onerror="this.onerror=null;this.href='../src/public/mascot.css'">
   <link rel="stylesheet" href="terminal.css">
   <script src="wallpaper.js"></script>
 </head>
@@ -68,11 +68,11 @@
       <span class="eyebrow-tag" id="heroPresetChip">深海蓝</span>
     </p>
     <h1 class="hero-wordmark" aria-label="DSH-X">
-      <span class="wm-char" style="--ci:0">D</span><span class="wm-char" style="--ci:1">S</span><span class="wm-char" style="--ci:2">H</span><span class="wm-char hero-dash" style="--ci:3">—</span><span class="wm-char" style="--ci:4">X</span><span class="wm-char hero-dot" style="--ci:5">.</span>
+      <span class="wm-char" style="--ci:0">D</span><span class="wm-char" style="--ci:1">S</span><span class="wm-char" style="--ci:2">H</span><span class="wm-char hero-dash" style="--ci:3" aria-hidden="true"></span><span class="wm-char" style="--ci:4">X</span><span class="wm-char hero-dot" style="--ci:5">.</span>
     </h1>
   </div>
 
-  <!-- 看板娘观测标注（随 5 款角色实时切换） -->
+  <!-- 看板娘观测标注（随 6 款角色实时切换） -->
   <div class="companion-callout" id="companionCallout" aria-hidden="true">
     <span class="callout-line"></span>
     <span class="callout-body">
@@ -105,7 +105,7 @@
         <time id="clockDate"></time>
         <span id="clockWeekday"></span>
         <span class="date-divider"></span>
-        <span>UTC<span id="clockTimezone"></span></span>
+        <span class="date-tz">UTC<span id="clockTimezone"></span></span>
       </div>
     </section>
 
@@ -146,14 +146,26 @@
     </div>
   </footer>
 
-  <!-- 桌面悬浮快速定制舱（默认收起保持壁纸极简，展开可即时切换 6 主题 × 5 看板娘 × 4 字体！） -->
+  <!-- 桌面悬浮快速定制舱（默认收起保持壁纸极简，展开可即时切换画面模式 / 6 主题 / 6 看板娘 / 4 字体！） -->
   <aside class="studio-dock" id="studioDock" aria-label="壁纸外观快速定制" hidden>
     <div class="studio-head">
       <div class="studio-title">
         <span class="section-number">04</span>
         <strong>TERMINAL STUDIO</strong>
       </div>
-      <button id="closeStudio" class="studio-close" type="button" aria-label="关闭面板">×</button>
+      <div class="studio-head-actions">
+        <button id="studioToggleTheme" class="studio-theme-btn" type="button" aria-label="切换昼夜模式">日 / 夜</button>
+        <button id="closeStudio" class="studio-close" type="button" aria-label="关闭面板">×</button>
+      </div>
+    </div>
+
+    <div class="studio-section">
+      <div class="studio-label"><span>画面模式</span><span class="studio-hint" id="studioLayoutName">标准终端</span></div>
+      <div class="studio-pills">
+        <button class="studio-pill" type="button" data-layout="standard">标准终端</button>
+        <button class="studio-pill" type="button" data-layout="minimal">精简模式</button>
+        <button class="studio-pill" type="button" data-layout="pure">纯粹模式</button>
+      </div>
     </div>
 
     <div class="studio-section">
@@ -172,6 +184,7 @@
       <div class="studio-label"><span>互动看板娘</span><span class="studio-hint" id="studioMascotName">经典大肥鱼</span></div>
       <div class="studio-pills">
         <button class="studio-pill" type="button" data-mascot="classic">经典大肥鱼</button>
+        <button class="studio-pill" type="button" data-mascot="big-fish">萌耳大肥鱼</button>
         <button class="studio-pill" type="button" data-mascot="whale">深海星鲸</button>
         <button class="studio-pill" type="button" data-mascot="sakura-cat">樱花白猫</button>
         <button class="studio-pill" type="button" data-mascot="kitsune">翠林茶狐</button>
@@ -211,7 +224,7 @@
       <div class="boot-copy">
         <span class="boot-kicker">INITIALIZING COMPANION SURFACE</span>
         <strong aria-label="DSH-X">
-          <span class="bc" style="--bi:0">D</span><span class="bc" style="--bi:1">S</span><span class="bc" style="--bi:2">H</span><span class="bc boot-dash" style="--bi:3">—</span><span class="bc" style="--bi:4">X</span><span class="bc boot-dot" style="--bi:5">.</span>
+          <span class="bc" style="--bi:0">D</span><span class="bc" style="--bi:1">S</span><span class="bc" style="--bi:2">H</span><span class="bc boot-dash" style="--bi:3" aria-hidden="true"></span><span class="bc" style="--bi:4">X</span><span class="bc boot-dot" style="--bi:5">.</span>
         </strong>
         <div class="boot-telemetry-row">
           <span class="boot-description" id="bootSummary">OCEAN // 经典大肥鱼 // 精密终端</span>
@@ -226,8 +239,8 @@
     </div>
   </section>
 
-  <script src="assets/mascot.js"></script>
-  <script src="assets/water.js"></script>
+  <script src="assets/mascot.js" onerror="var s=document.createElement('script');s.src='../src/public/mascot.js';document.body.appendChild(s)"></script>
+  <script src="assets/water.js" onerror="var s=document.createElement('script');s.src='../src/public/water.js';document.body.appendChild(s)"></script>
   <script src="ambient.js"></script>
   <script src="spectrum.js"></script>
   <script src="intro.js"></script>

@@ -1448,6 +1448,7 @@ public class DshxNativePlugin extends Plugin {
     @PluginMethod
     public void openDshInstance(PluginCall call) {
         String origin = call.getString("origin", "");
+        String targetPath = safeTrim(call.getString("targetPath", ""));
         String instanceKey = call.getString("instanceKey", "");
         String token = call.getString("token", "");
         String hostId = call.getString("hostId", "");
@@ -1458,7 +1459,8 @@ public class DshxNativePlugin extends Plugin {
         String bgColor = safeTrim(call.getString("bgColor", ""));
         String barBgColor = safeTrim(call.getString("barBgColor", ""));
         String accentColor = safeTrim(call.getString("accentColor", ""));
-        if (origin == null || origin.isEmpty() || instanceKey == null || instanceKey.isEmpty() || token == null || token.isEmpty()) {
+        boolean hasTargetPath = targetPath.startsWith("/_dshx/");
+        if (origin == null || origin.isEmpty() || (!hasTargetPath && (instanceKey == null || instanceKey.isEmpty())) || token == null || token.isEmpty()) {
             call.reject("Missing origin, instanceKey, or token");
             return;
         }
@@ -1466,7 +1468,10 @@ public class DshxNativePlugin extends Plugin {
         intent.putExtra(DshWebViewActivity.EXTRA_HOST_ID, hostId != null ? hostId : "");
         intent.putExtra(DshWebViewActivity.EXTRA_HOST_NAME, hostName != null ? hostName : "");
         intent.putExtra(DshWebViewActivity.EXTRA_ORIGIN, origin);
-        intent.putExtra(DshWebViewActivity.EXTRA_INSTANCE_KEY, instanceKey);
+        if (hasTargetPath) {
+            intent.putExtra(DshWebViewActivity.EXTRA_TARGET_PATH, targetPath);
+        }
+        intent.putExtra(DshWebViewActivity.EXTRA_INSTANCE_KEY, instanceKey != null ? instanceKey : "");
         intent.putExtra(DshWebViewActivity.EXTRA_TOKEN, token);
         intent.putExtra(DshWebViewActivity.EXTRA_TITLE, instanceTitle != null ? instanceTitle : "");
         if (darkTheme != null) {

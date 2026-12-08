@@ -10,8 +10,9 @@
   let width = 0, height = 0, dpr = 1;
   let frame = 0, last = 0, elapsed = 0;
 
-  // 鼠标景深视差目标与临界阻尼平滑值
+  // 鼠标景深视差目标与临界阻尼平滑值（脏检查写入 :root，静止时 0 全树样式重算）
   let targetPx = 0, targetPy = 0, curPx = 0, curPy = 0;
+  let writtenPx = NaN, writtenPy = NaN;
 
   const COUNT = 34;
   const particles = Array.from({ length: COUNT }, (_, i) => ({
@@ -83,12 +84,20 @@
     const rgb = dark ? cfg.dark : cfg.light;
     const audio = Math.max(0, Math.min(1, Number(window.wallpaperAudioEnergy) || 0));
 
-    // 平滑指针深度视差（±11px 轻柔纵深，不干扰文字阅读）
+    // 平滑指针深度视差（±11px 轻柔纵深，仅变化超过 0.03px 时更新 :root 变量，消除空闲全树重算）
     const smooth = 1 - Math.exp(-dt * 4.5);
     curPx += (targetPx - curPx) * smooth;
     curPy += (targetPy - curPy) * smooth;
-    root.style.setProperty('--px', `${curPx.toFixed(2)}px`);
-    root.style.setProperty('--py', `${curPy.toFixed(2)}px`);
+    if (Math.abs(targetPx - curPx) < 0.02) curPx = targetPx;
+    if (Math.abs(targetPy - curPy) < 0.02) curPy = targetPy;
+    if (Number.isNaN(writtenPx) || Math.abs(curPx - writtenPx) >= 0.03) {
+      writtenPx = curPx;
+      root.style.setProperty('--px', `${curPx.toFixed(2)}px`);
+    }
+    if (Number.isNaN(writtenPy) || Math.abs(curPy - writtenPy) >= 0.03) {
+      writtenPy = curPy;
+      root.style.setProperty('--py', `${curPy.toFixed(2)}px`);
+    }
 
     ctx.clearRect(0, 0, width, height);
 
@@ -140,12 +149,15 @@
 
   function tick(now) {
     if (!active()) { frame = 0; return; }
-    const fps = Math.min(window.wallpaperFPS || 60, 48);
-    if (last && now - last < 1000 / fps - 0.5) {
-      frame = requestAnimationFrame(tick);
-      return;
+    const targetFps = Number(window.wallpaperFPS) || 0;
+    if (targetFps > 0 && last) {
+      const minInterval = targetFps >= 58 ? 1000 / targetFps - 3.5 : 1000 / targetFps - 2.2;
+      if (now - last < minInterval) {
+        frame = requestAnimationFrame(tick);
+        return;
+      }
     }
-    const dt = last ? Math.min((now - last) / 1000, 0.08) : 1 / 30;
+    const dt = last ? Math.min((now - last) / 1000, 0.05) : 1 / 60;
     last = now;
     render(dt);
     frame = requestAnimationFrame(tick);
@@ -159,6 +171,7 @@
       frame = requestAnimationFrame(tick);
     } else {
       ctx.clearRect(0, 0, width, height);
+      curPx = curPy = writtenPx = writtenPy = 0;
       root.style.setProperty('--px', '0px');
       root.style.setProperty('--py', '0px');
     }

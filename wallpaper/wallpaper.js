@@ -3,8 +3,9 @@
   const systemDark = matchMedia('(prefers-color-scheme: dark)');
 
   const PRESET_LIST = ['ocean', 'amber', 'forest', 'violet', 'sakura', 'graphite'];
-  const MASCOT_LIST = ['classic', 'whale', 'sakura-cat', 'kitsune', 'cyber-fish'];
+  const MASCOT_LIST = ['classic', 'big-fish', 'whale', 'sakura-cat', 'kitsune', 'cyber-fish'];
   const FONT_LIST = ['system', 'editorial', 'rounded', 'mono'];
+  const LAYOUT_LIST = ['standard', 'minimal', 'pure'];
 
   const PRESET_META = {
     ocean: { zh: '深海蓝', code: 'OCEAN' },
@@ -16,10 +17,11 @@
   };
   const MASCOT_META = {
     classic: { unit: '01', zh: '经典大肥鱼', en: 'CLASSIC FISH' },
-    whale: { unit: '02', zh: '深海星鲸', en: 'STAR WHALE' },
-    'sakura-cat': { unit: '03', zh: '樱花白猫', en: 'SAKURA CAT' },
-    kitsune: { unit: '04', zh: '翠林茶狐', en: 'FOREST KITSUNE' },
-    'cyber-fish': { unit: '05', zh: '星夜机娘鱼', en: 'CYBER FISH' },
+    'big-fish': { unit: '02', zh: '萌耳大肥鱼', en: 'PLUSH BIG FISH' },
+    whale: { unit: '03', zh: '深海星鲸', en: 'STAR WHALE' },
+    'sakura-cat': { unit: '04', zh: '樱花白猫', en: 'SAKURA CAT' },
+    kitsune: { unit: '05', zh: '翠林茶狐', en: 'FOREST KITSUNE' },
+    'cyber-fish': { unit: '06', zh: '星夜机娘鱼', en: 'CYBER FISH' },
   };
   const FONT_META = {
     system: { zh: '精密终端', code: 'SYS' },
@@ -27,7 +29,13 @@
     rounded: { zh: '圆润亲和', code: 'ROUND' },
     mono: { zh: '极客等宽', code: 'MONO' },
   };
+  const LAYOUT_META = {
+    minimal: { zh: '精简模式' },
+    pure: { zh: '纯粹模式' },
+    standard: { zh: '标准终端' },
+  };
 
+  const STUDIO_KEY = 'dsh-wp-studio-v2';
   const readStore = (k, list, fallback) => {
     try {
       const v = localStorage.getItem(k);
@@ -35,24 +43,87 @@
     } catch { return fallback; }
   };
   const saveStore = (k, v) => { try { localStorage.setItem(k, String(v)); } catch {} };
+  const loadStudioMap = () => {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(STUDIO_KEY) || '{}');
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch { return {}; }
+  };
+  let studioOverrides = loadStudioMap();
+  const persistStudioMap = () => {
+    try { localStorage.setItem(STUDIO_KEY, JSON.stringify(studioOverrides)); } catch {}
+  };
+
+  // 记录 Wallpaper Engine 各属性最近一次下发值与首次初始化状态：
+  // 解决“在右下角 STUDIO 面板修改后，重启 Wallpaper Engine 被初始属性快照冲回默认”的问题，
+  // 同时保证用户在 Wallpaper Engine 右侧属性面板主动修改时依然立刻接管生效。
+  const lastWeValues = Object.create(null);
+  const weSeenKeys = new Set();
+
+  const setStudioOverride = (key, value, baseKey = key) => {
+    studioOverrides[key] = {
+      value,
+      weBase: Object.hasOwn(lastWeValues, baseKey) ? lastWeValues[baseKey] : null,
+    };
+    persistStudioMap();
+  };
+  const clearStudioOverride = (key) => {
+    if (Object.hasOwn(studioOverrides, key)) {
+      delete studioOverrides[key];
+      persistStudioMap();
+    }
+  };
+  const shouldAdoptWeProp = (key, incoming, overrideKey = key) => {
+    const isLiveChange = weSeenKeys.has(key);
+    weSeenKeys.add(key);
+    lastWeValues[key] = incoming;
+    if (isLiveChange) {
+      clearStudioOverride(overrideKey);
+      return true;
+    }
+    const ov = studioOverrides[overrideKey];
+    if (!ov) return true;
+    if (ov.weBase === null || ov.weBase === incoming) {
+      if (ov.weBase === null) {
+        ov.weBase = incoming;
+        persistStudioMap();
+      }
+      return false;
+    }
+    clearStudioOverride(overrideKey);
+    return true;
+  };
 
   let theme = 'schedule';
-  let colorPreset = readStore('dsh-wp-preset', PRESET_LIST, 'ocean');
-  let mascotStyle = readStore('dsh-wp-mascot', MASCOT_LIST, 'classic');
-  let fontPreset = readStore('dsh-wp-font', FONT_LIST, 'system');
+  let layoutMode = LAYOUT_LIST.includes(studioOverrides.layoutmode?.value)
+    ? studioOverrides.layoutmode.value
+    : readStore('dsh-wp-layout', LAYOUT_LIST, 'standard');
+  let colorPreset = PRESET_LIST.includes(studioOverrides.colorpreset?.value)
+    ? studioOverrides.colorpreset.value
+    : readStore('dsh-wp-preset', PRESET_LIST, 'ocean');
+  let mascotStyle = MASCOT_LIST.includes(studioOverrides.mascotstyle?.value)
+    ? studioOverrides.mascotstyle.value
+    : readStore('dsh-wp-mascot', MASCOT_LIST, 'classic');
+  let fontPreset = FONT_LIST.includes(studioOverrides.fontpreset?.value)
+    ? studioOverrides.fontpreset.value
+    : readStore('dsh-wp-font', FONT_LIST, 'system');
   let mascotScale = (() => {
+    const ov = Number(studioOverrides.charactersize?.value);
+    if (Number.isFinite(ov) && ov >= 50 && ov <= 120) return Math.round(ov);
     try {
       const n = Number(localStorage.getItem('dsh-wp-scale'));
-      return Number.isFinite(n) && n >= 50 && n <= 120 ? n : 100;
+      return Number.isFinite(n) && n >= 50 && n <= 120 ? Math.round(n) : 100;
     } catch { return 100; }
   })();
   let motion = true;
   let paused = false;
-  let manualScheme = null;
+  let manualScheme = ['light', 'dark'].includes(studioOverrides.scheme?.value)
+    ? studioOverrides.scheme.value
+    : null;
   let manualBaseline = null;
 
-  // 默认优先保证 60 FPS 丝滑互动，同时严格服从 Wallpaper Engine 更低的帧率限制。
-  window.wallpaperFPS = 60;
+  // 独立浏览器预览默认 0（完全跟随屏幕原生 VSync，杜绝 60Hz 抖动掉帧）；Wallpaper Engine 传入上限时自动服从。
+  window.wallpaperFPS = 0;
   window.wallpaperAudioSensitivity = 1;
   window.wallpaperAudioEnergy = 0;
 
@@ -75,7 +146,12 @@
 
   const syncTheme = () => {
     const base = baseScheme();
-    if (manualScheme && base !== manualBaseline) manualScheme = null;
+    if (manualScheme && manualBaseline === null) manualBaseline = base;
+    if (manualScheme && base !== manualBaseline) {
+      manualScheme = null;
+      manualBaseline = null;
+      clearStudioOverride('scheme');
+    }
     const scheme = manualScheme || base;
     if (root.dataset.colorScheme !== scheme) root.dataset.colorScheme = scheme;
     const button = document.getElementById('toggleTheme');
@@ -83,9 +159,15 @@
       button.setAttribute('aria-pressed', String(scheme === 'dark'));
       button.title = scheme === 'dark' ? '切换到白天模式' : '切换到夜间模式';
     }
+    const studioThemeBtn = document.getElementById('studioToggleTheme');
+    if (studioThemeBtn) {
+      studioThemeBtn.textContent = scheme === 'dark' ? '切浅色 ☀' : '切深色 ☾';
+      studioThemeBtn.setAttribute('aria-pressed', String(scheme === 'dark'));
+    }
   };
 
   const syncAppearance = () => {
+    if (root.dataset.layoutMode !== layoutMode) root.dataset.layoutMode = layoutMode;
     if (root.dataset.themePreset !== colorPreset) root.dataset.themePreset = colorPreset;
     if (root.dataset.fontPreset !== fontPreset) root.dataset.fontPreset = fontPreset;
     if (root.dataset.mascotStyle !== mascotStyle) root.dataset.mascotStyle = mascotStyle;
@@ -94,6 +176,7 @@
     const pm = PRESET_META[colorPreset] || PRESET_META.ocean;
     const mm = MASCOT_META[mascotStyle] || MASCOT_META.classic;
     const fm = FONT_META[fontPreset] || FONT_META.system;
+    const lm = LAYOUT_META[layoutMode] || LAYOUT_META.standard;
 
     const setText = (id, text) => { const el = document.getElementById(id); if (el && el.textContent !== text) el.textContent = text; };
     setText('headerTelemetry', `${pm.code} · ${fm.code}`);
@@ -102,6 +185,7 @@
     setText('companionName', `${mm.zh} · ${mm.en}`);
     setText('workspaceCode', `DSH / ${mm.unit}`);
     setText('bootSummary', `${pm.code} // ${mm.zh} // ${fm.zh}`);
+    setText('studioLayoutName', lm.zh);
     setText('studioThemeName', pm.zh);
     setText('studioMascotName', mm.zh);
     setText('studioFontName', fm.zh);
@@ -109,6 +193,10 @@
 
     const scaleInput = document.getElementById('studioScale');
     if (scaleInput && Number(scaleInput.value) !== mascotScale) scaleInput.value = String(mascotScale);
+
+    for (const btn of document.querySelectorAll('[data-layout]')) {
+      btn.classList.toggle('is-active', btn.dataset.layout === layoutMode);
+    }
 
     for (const btn of document.querySelectorAll('[data-preset]')) {
       btn.classList.toggle('is-active', btn.dataset.preset === colorPreset);
@@ -203,30 +291,41 @@
     scheduleClock();
   };
 
-  // 允许快速定制面板与外部脚本切换预设（独立运行持久化；Wallpaper Engine 属性到达时自动接管）
+  // 允许快速定制面板与外部脚本切换预设（持久化并在重启后保留；Wallpaper Engine 侧边栏主动改动时自动接管）
   window.dshWallpaper = Object.freeze({
+    setLayout(next) {
+      if (!LAYOUT_LIST.includes(next)) return;
+      layoutMode = next;
+      saveStore('dsh-wp-layout', next);
+      setStudioOverride('layoutmode', next);
+      syncAppearance();
+    },
     setPreset(next) {
       if (!PRESET_LIST.includes(next)) return;
       colorPreset = next;
       saveStore('dsh-wp-preset', next);
+      setStudioOverride('colorpreset', next);
       syncAppearance();
     },
     setMascot(next) {
       if (!MASCOT_LIST.includes(next)) return;
       mascotStyle = next;
       saveStore('dsh-wp-mascot', next);
+      setStudioOverride('mascotstyle', next);
       syncAppearance();
     },
     setFont(next) {
       if (!FONT_LIST.includes(next)) return;
       fontPreset = next;
       saveStore('dsh-wp-font', next);
+      setStudioOverride('fontpreset', next);
       syncAppearance();
     },
     setScale(next) {
       const clamped = Math.round(Math.max(50, Math.min(120, Number(next) || 100)));
       mascotScale = clamped;
       saveStore('dsh-wp-scale', clamped);
+      setStudioOverride('charactersize', clamped);
       syncAppearance();
     },
   });
@@ -236,11 +335,15 @@
   document.addEventListener('DOMContentLoaded', () => {
     refresh();
 
-    document.getElementById('toggleTheme')?.addEventListener('click', () => {
+    const flipScheme = () => {
+      const next = root.dataset.colorScheme === 'dark' ? 'light' : 'dark';
       manualBaseline = baseScheme();
-      manualScheme = root.dataset.colorScheme === 'dark' ? 'light' : 'dark';
+      manualScheme = next;
+      setStudioOverride('scheme', next, 'theme');
       syncTheme();
-    });
+    };
+    document.getElementById('toggleTheme')?.addEventListener('click', flipScheme);
+    document.getElementById('studioToggleTheme')?.addEventListener('click', flipScheme);
 
     const dock = document.getElementById('studioDock');
     const toggleStudioBtn = document.getElementById('toggleStudio');
@@ -248,6 +351,7 @@
       if (!dock || !toggleStudioBtn) return;
       dock.hidden = !open;
       toggleStudioBtn.setAttribute('aria-expanded', String(open));
+      root.classList.toggle('studio-open', open);
     };
     toggleStudioBtn?.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -259,6 +363,10 @@
         setDockOpen(false);
       }
     });
+
+    for (const btn of document.querySelectorAll('[data-layout]')) {
+      btn.addEventListener('click', () => window.dshWallpaper.setLayout(btn.dataset.layout));
+    }
 
     for (const btn of document.querySelectorAll('[data-preset]')) {
       btn.addEventListener('click', () => window.dshWallpaper.setPreset(btn.dataset.preset));
@@ -283,22 +391,43 @@
   // 在脚本加载时注册，保证 Wallpaper Engine 的首批属性零遗漏。
   window.wallpaperPropertyListener = {
     applyUserProperties(properties) {
+      if (properties.layoutmode && LAYOUT_LIST.includes(properties.layoutmode.value)) {
+        if (shouldAdoptWeProp('layoutmode', properties.layoutmode.value)) {
+          layoutMode = properties.layoutmode.value;
+          saveStore('dsh-wp-layout', layoutMode);
+          syncAppearance();
+        }
+      }
       if (properties.theme && ['schedule', 'light', 'dark', 'system'].includes(properties.theme.value)) {
-        if (properties.theme.value !== theme) manualScheme = null;
-        theme = properties.theme.value;
+        const nextTheme = properties.theme.value;
+        const adoptTheme = shouldAdoptWeProp('theme', nextTheme, 'scheme');
+        theme = nextTheme;
+        if (adoptTheme) {
+          manualScheme = null;
+          manualBaseline = null;
+        }
         syncTheme();
       }
       if (properties.colorpreset && PRESET_LIST.includes(properties.colorpreset.value)) {
-        colorPreset = properties.colorpreset.value;
-        syncAppearance();
+        if (shouldAdoptWeProp('colorpreset', properties.colorpreset.value)) {
+          colorPreset = properties.colorpreset.value;
+          saveStore('dsh-wp-preset', colorPreset);
+          syncAppearance();
+        }
       }
       if (properties.mascotstyle && MASCOT_LIST.includes(properties.mascotstyle.value)) {
-        mascotStyle = properties.mascotstyle.value;
-        syncAppearance();
+        if (shouldAdoptWeProp('mascotstyle', properties.mascotstyle.value)) {
+          mascotStyle = properties.mascotstyle.value;
+          saveStore('dsh-wp-mascot', mascotStyle);
+          syncAppearance();
+        }
       }
       if (properties.fontpreset && FONT_LIST.includes(properties.fontpreset.value)) {
-        fontPreset = properties.fontpreset.value;
-        syncAppearance();
+        if (shouldAdoptWeProp('fontpreset', properties.fontpreset.value)) {
+          fontPreset = properties.fontpreset.value;
+          saveStore('dsh-wp-font', fontPreset);
+          syncAppearance();
+        }
       }
       if (properties.motion) {
         motion = properties.motion.value === true;
@@ -322,8 +451,12 @@
       if (properties.charactersize) {
         const size = Number(properties.charactersize.value);
         if (Number.isFinite(size)) {
-          mascotScale = Math.round(Math.max(50, Math.min(120, size)));
-          syncAppearance();
+          const clamped = Math.round(Math.max(50, Math.min(120, size)));
+          if (shouldAdoptWeProp('charactersize', clamped)) {
+            mascotScale = clamped;
+            saveStore('dsh-wp-scale', mascotScale);
+            syncAppearance();
+          }
         }
       }
     },

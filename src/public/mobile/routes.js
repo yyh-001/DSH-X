@@ -833,6 +833,9 @@ export const THEME_MODES = ['auto', 'light', 'dark']
 export const THEME_PRESETS = ['ocean', 'graphite', 'sakura', 'forest', 'amber', 'violet']
 export const FONT_PRESETS = ['system', 'editorial', 'rounded', 'mono']
 export const FONT_SCALES = ['compact', 'default', 'comfortable']
+export const LAYOUT_MODES = ['auto', 'desktop', 'mobile']
+export const DESKTOP_LAYOUT_MIN_WIDTH = 900
+export const DESKTOP_LAYOUT_MIN_HEIGHT = 520
 
 export const THEME_PALETTES = {
   ocean: {
@@ -880,6 +883,39 @@ export function normalizeFontPreset(raw) {
 export function normalizeFontScale(raw) {
   const v = String(raw || '').trim().toLowerCase()
   return FONT_SCALES.includes(v) ? v : 'default'
+}
+
+export function normalizeLayoutMode(raw) {
+  const v = String(raw || '').trim().toLowerCase()
+  return LAYOUT_MODES.includes(v) ? v : 'auto'
+}
+
+/**
+ * 按用户偏好与视口/设备环境解析实际展示布局（desktop | mobile）。
+ * 自动模式下：原生移动 App 与竖屏/横屏手机保持手机端布局，宽屏电脑浏览器自动切换为 DSH-X 电脑端布局。
+ */
+export function resolveEffectiveLayout(
+  mode,
+  {
+    isNative = false,
+    width = 0,
+    height = 0,
+    coarsePointer = false,
+    userAgent = '',
+  } = {}
+) {
+  const pref = normalizeLayoutMode(mode)
+  if (pref === 'desktop' || pref === 'mobile') return pref
+  if (isNative) return 'mobile'
+  const ua = String(userAgent || '')
+  const vw = Number(width || 0)
+  const vh = Number(height || 0)
+  const isPhoneUa = /iPhone|iPod|Android.*Mobile|Mobile Safari/i.test(ua)
+  if (isPhoneUa && (coarsePointer || (vh > 0 && vh < 560))) return 'mobile'
+  if (vw >= DESKTOP_LAYOUT_MIN_WIDTH && (vh === 0 || vh >= DESKTOP_LAYOUT_MIN_HEIGHT)) {
+    return 'desktop'
+  }
+  return 'mobile'
 }
 
 export function getThemeColors(preset, dark = false) {

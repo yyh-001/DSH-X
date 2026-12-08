@@ -390,6 +390,58 @@ test('shell/auto-update.mjs：外壳检查中或有外壳更新时不下载/不�
   assert.match(notifications[0].body, /1\.2\.4/)
 })
 
+test('shell/auto-update.mjs：常驻托盘超过复查周期先复查外壳，发现新外壳时不下载核心', async () => {
+  let shellState = { status: 'current', latest: '', checkedAt: 100_000 }
+  let shellChecks = 0
+  let selfResponse = { app: { available: true, latest: '0.2.1-rc.8' }, appStaged: '', shell: { status: 'current' } }
+  let clock = 100_000 + 60_000
+  const requests = []
+  const notifications = []
+
+  const controller = createAutoUpdateController({
+    getPrefs: () => ({ autoUpdate: true }),
+    getState: () => ({ lang: 'zh' }),
+    getServer: () => ({}),
+    getUpdater: () => ({
+      state: () => shellState,
+      check: async () => {
+        shellChecks += 1
+        shellState = { status: 'available', latest: '0.2.1-rc.8', checkedAt: clock }
+        return shellState
+      },
+      download: async () => {},
+    }),
+    getManagerUrl: () => 'http://127.0.0.1:3780/',
+    isQuitting: () => false,
+    notifyUser: (title, body) => notifications.push({ title, body }),
+    fetchImpl: async (url, init) => {
+      requests.push({ url, method: init?.method || 'GET' })
+      if (url.endsWith('api/self')) return new Response(JSON.stringify(selfResponse), { status: 200 })
+      if (url.endsWith('api/self/app-download')) return new Response(JSON.stringify({ ok: true }), { status: 200 })
+      return new Response('{}', { status: 404 })
+    },
+    shellRecheckIntervalMs: 30 * 60 * 1000,
+    now: () => clock,
+    log: () => {},
+  })
+
+  // 未到复查周期，且返回 app.reason='shell-checking' 时不下载核心、也不因残留 appStaged 提醒
+  selfResponse = { app: { available: false, reason: 'shell-checking' }, appStaged: '0.2.1-rc.8', shell: { status: 'checking' } }
+  await controller.tick()
+  assert.equal(shellChecks, 0)
+  assert.equal(requests.filter((r) => r.url.endsWith('api/self/app-download')).length, 0)
+  assert.equal(notifications.length, 0)
+
+  // 托盘常驻满 30 分钟后：先触发 updater.check()，查出新外壳后直接让路，绝不抢下核心
+  clock += 31 * 60 * 1000
+  selfResponse = { app: { available: true, latest: '0.2.1-rc.8' }, appStaged: '', shell: { status: 'current' } }
+  const reqBefore = requests.length
+  await controller.tick()
+  assert.equal(shellChecks, 1, '满 30 分钟后必须先复查外壳')
+  assert.equal(requests.length, reqBefore, '复查出新外壳后不再请求 /api/self 或下载核心')
+  assert.equal(notifications.length, 0)
+})
+
 /* ------------------------------------------------------------------ */
 /* shell/permissions.mjs                                              */
 /* ------------------------------------------------------------------ */
@@ -626,6 +678,8 @@ function loadUpdaterInSandbox({ platform = 'win32', env = {}, isPackaged = true,
     process: { platform, env: { ...env } },
     app: { isPackaged, getVersion: () => appVersion },
     electronUpdater: { autoUpdater },
+    setTimeout,
+    clearTimeout,
   }
   vm.runInNewContext(transformed, sandbox, { filename: 'shell/updater.mjs' })
   return { createUpdater: sandbox.createUpdater, autoUpdater }
@@ -732,6 +786,11 @@ test('shell/updater.mjs：事件状态流转、重复下载/未就绪安装护�
   assert.equal(afterFail.status, 'error')
   assert.equal(afterFail.error, 'boom')
 
+  // maxAgeMs 窗口内再次 check 直接复用刚结束的结果，不重复打 GitHub
+  const cachedFail = await updater.check({ maxAgeMs: 15_000 })
+  assert.equal(cachedFail.status, 'error')
+  assert.equal(autoUpdater.checkCalls, 1)
+
   // update-not-available 回到 current；取消订阅后不再收到推送
   const beforeUnsub = events.length
   unsubscribe()
@@ -739,6 +798,39 @@ test('shell/updater.mjs：事件状态流转、重复下载/未就绪安装护�
   assert.equal(updater.state().status, 'current')
   assert.equal(updater.state().latest, '')
   assert.equal(events.length, beforeUnsub)
+})
+
+test('shell/updater.mjs：并发 check 合并复用，waitForCheck 等待在途检查并在超时后返回当前快照', async () => {
+  const { createUpdater, autoUpdater } = loadUpdaterInSandbox({ platform: 'win32', isPackaged: true })
+  let releaseCheck = null
+  autoUpdater.checkForUpdates = () => {
+    autoUpdater.checkCalls += 1
+    return new Promise((resolve) => {
+      releaseCheck = () => {
+        autoUpdater.emit('update-available', { version: '2.0.0' })
+        resolve()
+      }
+    })
+  }
+  const updater = createUpdater({ version: '1.0.0' })
+
+  const p1 = updater.check()
+  const p2 = updater.check()
+  assert.equal(autoUpdater.checkCalls, 1, '并发 check 必须合并为一次请求')
+
+  // 超时前未完成：返回 checking 快照，不无限阻塞
+  const timedOut = await updater.waitForCheck(20)
+  assert.equal(timedOut.status, 'checking')
+
+  // 在途检查完成后：waitForCheck 立即拿到最新 available 快照
+  const waitDone = updater.waitForCheck(500)
+  releaseCheck()
+  const [r1, r2, r3] = await Promise.all([p1, p2, waitDone])
+  assert.equal(r1.status, 'available')
+  assert.equal(r1.latest, '2.0.0')
+  assert.equal(r2.status, 'available')
+  assert.equal(r3.status, 'available')
+  assert.ok(r3.checkedAt > 0, '成功检查后记录 checkedAt 供常驻复查计时')
 })
 
 /* ------------------------------------------------------------------ */

@@ -2,7 +2,7 @@
 <html lang="zh-CN" data-lang="__APP_LANG__" data-theme="__APP_THEME__" data-theme-preset="__APP_THEME_PRESET__" data-font-preset="__APP_FONT_PRESET__" data-font-scale="__APP_FONT_SCALE__">
 <head>
 <meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <title>DSH-X</title>
 <link rel="icon" href="/favicon.ico?v=dsh" sizes="any" />
 <link rel="icon" type="image/png" href="/favicon.png?v=dsh" />
@@ -240,7 +240,8 @@
   }
   els.manager.textContent = t('toManager')
   els.retry.textContent = t('retry')
-  els.manager.onclick = () => { location.href = '/' }
+  const appBase = typeof window.__DSHX_APP_BASE__ === 'string' ? window.__DSHX_APP_BASE__.replace(/\/+$/, '') : ''
+  els.manager.onclick = () => { location.href = `${appBase}/` }
   els.retry.onclick = () => location.reload()
 
   const params = new URLSearchParams(location.search)
@@ -335,9 +336,14 @@
   function render() {
     if (failed || opened) return
     const live = findInstance()
-    if (live?.status === 'running' && live.url) {
-      openDsh(live.url)
-      return
+    if (live?.status === 'running' && (live.url || live.remoteKey)) {
+      const target = window.__DSHX_REMOTE_DESKTOP__
+        ? (live.remoteKey ? `${location.origin}/_dshx/open/${encodeURIComponent(live.remoteKey)}` : '')
+        : live.url
+      if (target) {
+        openDsh(target)
+        return
+      }
     }
     if (live?.status === 'starting') {
       const phase = live.startupPhase || 'launching'
@@ -396,6 +402,11 @@
     if (failed || opened) { stopTimers(); return }
     try {
       const response = await fetch('/api/state', { cache: 'no-store' })
+      if (response.status === 401 && window.__DSHX_REMOTE_DESKTOP__) {
+        stopTimers()
+        location.replace('/_dshx/app/')
+        return
+      }
       if (!response.ok) throw new Error(`HTTP ${response.status}`)
       snapshot = await response.json()
       offline = false
