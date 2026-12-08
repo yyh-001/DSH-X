@@ -1,0 +1,132 @@
+# 发布首方插件（plugins/*）到 npm。
+#
+# 为什么单独建一条 workflow：publish.yml 只在打 v* 标签时发布核心包 dsh-x-core，
+# 首方插件（dsh-x-sidebar-browser / dsh-x-desktop-notify / dsh-x-computer-use 等）
+# 独立于启动器迭代，需要能按需单独发包，且避免在本地环境长期保存 npm 登录态。
+name: publish-plugins
+
+on:
+  workflow_dispatch:
+    inputs:
+      plugin:
+        description: '要发布的插件目录名（plugins/<名字>），或填 all 检查并发布所有未发布的公开插件'
+        required: true
+        default: 'dsh-x-sidebar-browser'
+        type: string
+      auth:
+        description: 'npm 认证方式：token（使用 secrets.NPM_TOKEN）或 oidc（Trusted Publishing）'
+        required: true
+        default: 'token'
+        type: choice
+        options:
+          - token
+          - oidc
+      dry_run:
+        description: '仅检查打包清单，不实际发布'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          registry-url: 'https://registry.npmjs.org'
+
+      # OIDC Trusted Publishing 要求 npm 11.5.1+（Node 22 自带 npm 10 不够）。
+      - name: 升级 npm（OIDC 模式）
+        if: inputs.auth == 'oidc'
+        run: npm install -g npm@11
+
+      - name: 运行插件相关离线测试
+        run: node --test test/sidebar-browser-plugin.test.mjs test/desktop-plugins.test.mjs test/plugins-consistency.test.mjs
+
+      - name: 校验并发布插件到 npm
+        shell: bash
+        env:
+          INPUT_PLUGIN: ${{ inputs.plugin }}
+          INPUT_AUTH: ${{ inputs.auth }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          NPM_TOKEN_SECRET: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          # 只有在 token 模式才注入 NODE_AUTH_TOKEN；OIDC 模式下它若存在会覆盖 Trusted Publishing。
+          if [ "$INPUT_AUTH" = "token" ]; then
+            if [ -z "$NPM_TOKEN_SECRET" ]; then
+              echo "::error::未配置仓库 Secret NPM_TOKEN"
+              exit 1
+            fi
+            export NODE_AUTH_TOKEN="$NPM_TOKEN_SECRET"
+          else
+            unset NODE_AUTH_TOKEN
+          fi
+
+          if [ "$INPUT_PLUGIN" = "all" ]; then
+            targets=()
+            for pkg in plugins/*/package.json; do
+              [ -f "$pkg" ] || continue
+              is_private="$(node -p "Boolean(require('./$pkg').private)")"
+              if [ "$is_private" != "true" ]; then
+                targets+=("$(dirname "$pkg")")
+              fi
+            done
+          else
+            if [[ ! "$INPUT_PLUGIN" =~ ^[a-z0-9][a-z0-9._-]*$ ]]; then
+              echo "::error::非法插件目录名: $INPUT_PLUGIN"
+              exit 1
+            fi
+            if [ ! -f "plugins/$INPUT_PLUGIN/package.json" ]; then
+              echo "::error::找不到 plugins/$INPUT_PLUGIN/package.json"
+              exit 1
+            fi
+            targets=("plugins/$INPUT_PLUGIN")
+          fi
+
+          if [ "${#targets[@]}" -eq 0 ]; then
+            echo "没有可发布的插件"
+            exit 0
+          fi
+
+          for dir in "${targets[@]}"; do
+            name="$(node -p "require('./$dir/package.json').name")"
+            version="$(node -p "require('./$dir/package.json').version")"
+            is_private="$(node -p "Boolean(require('./$dir/package.json').private)")"
+            if [ "$is_private" = "true" ]; then
+              echo "跳过私有包: $name ($dir)"
+              continue
+            fi
+
+            echo "=== 检查 $name@$version ($dir) ==="
+            if npm view "${name}@${version}" version --registry=https://registry.npmjs.org >/dev/null 2>&1; then
+              echo "$name@$version 已在 npm 上存在，跳过"
+              continue
+            fi
+
+            tag="$(node --input-type=module -e "
+              const v = process.argv[1];
+              const m = /-([a-z]+)/i.exec(v);
+              console.log(m ? m[1].toLowerCase() : 'latest');
+            " "$version")"
+
+            (
+              cd "$dir"
+              npm pack --dry-run
+              if [ "$INPUT_DRY_RUN" = "true" ]; then
+                echo "[dry-run] 跳过发布 $name@$version (--tag $tag)"
+              else
+                npm publish --access public --tag "$tag" --registry=https://registry.npmjs.org
+                echo "已发布 $name@$version (--tag $tag)"
+              fi
+            )
+          done
