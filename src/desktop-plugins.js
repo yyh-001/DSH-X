@@ -28,7 +28,7 @@ export const DESKTOP_ENHANCE_NAME = '桌面增强'
 
 export const DESKTOP_PLUGINS = Object.freeze([
   { name: 'dsh-x-desktop-notify', spec: '0.1.1', label: '原生通知', minDsh: '0.2.0' },
-  { name: 'dsh-x-sidebar-browser', spec: '0.1.1', label: '侧栏浏览器', minDsh: '0.2.1-rc.2' },
+  { name: 'dsh-x-sidebar-browser', spec: '0.1.2', label: '侧栏浏览器', minDsh: '0.2.1-rc.2' },
 ])
 
 /** 电脑操作插件：与「桌面增强」分开，在实例页「加入插件」弹窗里按需添加。 */

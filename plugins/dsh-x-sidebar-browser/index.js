@@ -343,17 +343,45 @@ export function apply(ctx) {
     res.end(JSON.stringify(value))
   }
 
+  /**
+   * 兼容新旧两代 dsh 的路由鉴权契约：
+   * - dsh <= 0.2.2：webServer.register 不做前置鉴权，由插件手动调 ctx.connection.requestRejection(req)；
+   * - dsh >= 0.2.3：requestRejection 已移除，webServer.register 默认按 auth: 'required' 跑
+   *   webserver/authorize（Host/Origin 围栏 + Cookie/Token 认证），通过后把 peer 作为第 3 参数传进 handler，
+   *   没有 peer 时回退调 ctx.connection.admit(req)。两者都不存在时 fail-closed 返回 401。
+   */
+  function requestRejectionStatus(req, peer) {
+    if (peer !== undefined && peer !== null) {
+      if (peer.signal?.aborted === true) return 401
+      if (peer.principal?.kind !== undefined && peer.principal.kind !== 'owner') return 403
+      return undefined
+    }
+    if (typeof ctx.connection?.requestRejection === 'function') {
+      return ctx.connection.requestRejection(req)
+    }
+    if (typeof ctx.connection?.admit === 'function') {
+      const admission = ctx.connection.admit(req)
+      if (admission !== undefined && admission !== null && 'rejection' in admission) return admission.rejection
+      const admittedPeer = admission?.peer
+      if (admittedPeer === undefined || admittedPeer === null || admittedPeer.signal?.aborted === true) return 401
+      if (admittedPeer.principal?.kind !== undefined && admittedPeer.principal.kind !== 'owner') return 403
+      return undefined
+    }
+    return 401
+  }
+
   function registerRoute(path, handler, bodyLimit = 262144) {
     ctx.effect(() => ctx.webServer.register({
       kind: 'exact',
       path,
-      handler: async (req, res) => {
+      auth: 'required',
+      handler: async (req, res, peer) => {
         if (req.method !== 'POST') {
           res.writeHead(405, { 'content-type': 'text/plain; charset=utf-8' })
           res.end('method not allowed')
           return
         }
-        const rejection = ctx.connection.requestRejection(req)
+        const rejection = requestRejectionStatus(req, peer)
         if (rejection !== undefined) {
           res.writeHead(rejection, { 'content-type': 'text/plain; charset=utf-8' })
           res.end(rejection === 401 ? 'unauthorized' : 'forbidden')

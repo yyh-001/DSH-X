@@ -1353,7 +1353,12 @@ webview[data-dsh-x-fixed-viewport] {
       ctx.effect(() => installViewport(), 'dsh-x-sidebar-browser: fixed viewport')
 
       async function post(name, payload, signal) {
-        const url = new URL('dsh-x-sidebar-browser/' + name, document.baseURI)
+        // 有 <base href>（如反代子路径）时沿用相对解析；普通根路径页面则固定从站点根拼路径，避免子路径路由下拼错成 /sessions/dsh-x-sidebar-browser/...
+        const hasBase = typeof document === 'object' && document !== null
+          && typeof document.querySelector === 'function' && document.querySelector('base[href]') !== null
+        const url = hasBase
+          ? new URL('dsh-x-sidebar-browser/' + name, document.baseURI)
+          : new URL('/dsh-x-sidebar-browser/' + name, document.baseURI)
         const response = await fetch(url, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
@@ -1365,12 +1370,33 @@ webview[data-dsh-x-fixed-viewport] {
         return await response.json()
       }
 
+      // 记录当前正在等待的空闲长轮询：切换或新建会话时立刻 abort 它并用新 Session 重连，
+      // 避免旧会话的 25s 长轮询阻塞新会话导致 Host 侧 8s 等待超时。
+      let activePoll = null
+
+      function interruptStalePoll() {
+        if (activePoll === null) return
+        if (currentSession(state.ctx) !== activePoll.session) {
+          activePoll.controller.abort()
+        }
+      }
+
       async function loop(signal) {
         const instance = randomInstanceId()
         while (state.running === true && signal.aborted === false) {
+          const session = currentSession(state.ctx)
+          const pollController = new AbortController()
+          const onStop = () => pollController.abort()
+          signal.addEventListener('abort', onStop, { once: true })
+          activePoll = { session, controller: pollController }
+          let outcome
           try {
-            const session = currentSession(state.ctx)
-            const outcome = await post('poll', { instance, session, waitMs: POLL_WAIT_MS }, signal)
+            try {
+              outcome = await post('poll', { instance, session, waitMs: POLL_WAIT_MS }, pollController.signal)
+            } finally {
+              if (activePoll !== null && activePoll.controller === pollController) activePoll = null
+              signal.removeEventListener('abort', onStop)
+            }
             if (signal.aborted || state.running === false) return
             const commands = Array.isArray(outcome && outcome.commands) ? outcome.commands : []
             for (const command of commands) {
@@ -1415,6 +1441,8 @@ webview[data-dsh-x-fixed-viewport] {
             }
           } catch (error) {
             if (signal.aborted || state.running === false) return
+            // 因切换会话主动中止旧长轮询：立刻用新 Session 发起下一次 poll，不走 900ms 退避。
+            if (pollController.signal.aborted) continue
             await sleep(900)
           }
         }
@@ -1422,11 +1450,35 @@ webview[data-dsh-x-fixed-viewport] {
 
       ctx.effect(() => {
         const controller = new AbortController()
+        // client 插件本身 inject 为空，sidebarRight 可能在之后挂载或重载；按引用追踪并在出现时订阅 mounted。
+        let subscribedMounted = null
+        let unsubscribeMounted = null
+        const syncSessionSubscription = () => {
+          const mounted = safe(() => sidebarRightOf(state.ctx)?.mounted) || null
+          if (mounted !== subscribedMounted) {
+            if (typeof unsubscribeMounted === 'function') {
+              try { unsubscribeMounted() } catch { /* ignore */ }
+            }
+            subscribedMounted = mounted
+            unsubscribeMounted = typeof mounted?.subscribe === 'function'
+              ? mounted.subscribe(interruptStalePoll)
+              : null
+          }
+          interruptStalePoll()
+        }
+        syncSessionSubscription()
+        const sessionWatchTimer = setInterval(syncSessionSubscription, 500)
         loop(controller.signal).catch((error) => {
           console.error('[dsh-x-sidebar-browser] poll loop stopped', error)
         })
         return () => {
           state.running = false
+          clearInterval(sessionWatchTimer)
+          if (typeof unsubscribeMounted === 'function') {
+            try { unsubscribeMounted() } catch { /* ignore */ }
+          }
+          activePoll?.controller.abort()
+          activePoll = null
           controller.abort()
         }
       }, 'dsh-x-sidebar-browser: command poller')
