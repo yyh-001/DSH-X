@@ -63,11 +63,13 @@ jobs:
 
           # 只有在 token 模式才注入 NODE_AUTH_TOKEN；OIDC 模式下它若存在会覆盖 Trusted Publishing。
           if [ "$INPUT_AUTH" = "token" ]; then
-            if [ -z "$NPM_TOKEN_SECRET" ]; then
+            # 去掉粘贴/管道写入 Secret 时可能混入的 CR/LF，避免 HTTP Authorization 头报非法字符。
+            clean_token="$(printf '%s' "$NPM_TOKEN_SECRET" | tr -d '\r\n')"
+            if [ -z "$clean_token" ]; then
               echo "::error::未配置仓库 Secret NPM_TOKEN"
               exit 1
             fi
-            export NODE_AUTH_TOKEN="$NPM_TOKEN_SECRET"
+            export NODE_AUTH_TOKEN="$clean_token"
           else
             unset NODE_AUTH_TOKEN
           fi
