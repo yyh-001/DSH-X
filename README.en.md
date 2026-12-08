@@ -10,8 +10,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/deepseek-ai/deepseek-harness">DeepSeek Harness</a> launcher: install and switch versions, isolate plugin and session environments, and control your instances from mobile.<br />
-  <sub>DSH-X launches DeepSeek Harness's official web UI untouched. It is a community open-source project, not an official DeepSeek product.</sub>
+  <strong>DSH-X</strong> is a cross-platform community launcher and control center for <a href="https://github.com/deepseek-ai/deepseek-harness">DeepSeek Harness</a> (DSH), offering version &amp; multi-instance isolation, plugin / MCP / skills markets, WSL / SSH remote management, mobile control, and an AI-native CLI (<code>dshx</code>).<br />
+  <sub>DSH-X launches DeepSeek Harness's official web UI untouched. Independent open-source project, not an official DeepSeek product.</sub>
 </p>
 
 <p align="center">
@@ -23,30 +23,71 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/yyh-001/DSH-X/releases/latest"><img alt="Download from GitHub Releases" src="https://img.shields.io/badge/GitHub%20Releases-Download-4D6BFE?style=for-the-badge&logo=github&logoColor=white&labelColor=2B3245" /></a>&emsp;<a href="https://yyh-001.github.io/DSH-X/"><img alt="Visit Website" src="https://img.shields.io/badge/DSH--X-Website-4D6BFE?style=for-the-badge&labelColor=2B3245" /></a>
+  <a href="https://yyh-001.github.io/DSH-X/">Website</a> ·
+  <a href="#installation">Installation</a> ·
+  <a href="#core-concepts">Core Concepts</a> ·
+  <a href="#features">Features</a> ·
+  <a href="#dshx-cli">dshx CLI</a> ·
+  <a href="docs/releases">Changelog</a> ·
+  <a href="CONTRIBUTING.en.md">Contributing</a>
 </p>
 
-<p align="center">
-  <samp><a href="#installation">Installation</a> · <a href="#screenshots">Screenshots</a> · <a href="#dshx-ai-cli">AI CLI</a> · <a href="docs/releases">Changelog</a> · <a href="CONTRIBUTING.en.md">Contributing</a></samp>
-</p>
+## Installation
 
-## Highlights
+Download the package for your platform from [GitHub Releases](https://github.com/yyh-001/DSH-X/releases/latest) or the [website](https://yyh-001.github.io/DSH-X/):
 
-- **Multi-instance & session data** — Pair DSH versions, user directories, plugin profiles, and pinned ports with concurrent standalone windows and reload-free tab drag-and-drop; the Data view adds cross-directory session indexing, archiving, batch cleanup, and storage analysis.
-- **Plugin, MCP & Skills markets** — Installed / Curated / Market views with mirror fallback, one-click installs, per-profile toggles, and `.dspack` instance import/export.
-- **Local, WSL, SSH & Mobile access** — Manage WSL and SSH remote hosts; includes **Android native app + PWA** with QR pairing, LAN/Cloudflare auto-routing, system floating ball, and native task notifications.
-- **Desktop enhancements** — Built-in native notifications, sidebar browser (Browser Use), and Computer Use.
-- **AI-native CLI (`dshx`)** — Compact single-line JSON control plane built for AI agents, with headless daemon auto-start, self-discoverable schema, out-of-the-box `PATH` injection inside `dsh`, and silent pre-mutation config snapshots.
-- **Diagnostics & safe recovery** — Raw logs and startup profiling; automatic pre-launch config snapshots with one-click recovery and rollback.
+| Platform | Package | Install |
+| --- | --- | --- |
+| **Windows** (10+ x64) | `DSH-X-<version>-win-x64.exe` | Run the installer and launch **DSH-X** |
+| **macOS** (13+, Apple Silicon / Intel) | `DSH-X-<version>-mac-arm64.dmg` / `x64.dmg` | Open the DMG and drag into Applications |
+| **Linux** (x64 / arm64) | `DSH-X-<version>-linux-<arch>.AppImage` / `.deb` | Make the AppImage executable and run, or `sudo apt install ./DSH-X-*.deb` |
+| **Android** (7.0+) | `DSH-X-<version>-android.apk` | Install, scan the desktop QR code to pair, and update in-app |
 
-## Screenshots
+With **Node.js 22.18+** or on a headless server / container, you can run the web manager directly via npm without the desktop shell:
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/screenshot-home-dark-en.jpg" />
-    <img src="docs/screenshots/screenshot-home-en.jpg" alt="DSH-X Home" width="840" />
-  </picture>
-</p>
+```sh
+npx dsh-x-core                 # run directly (or npm i -g dsh-x-core && dsh-x-core)
+DSH_NO_OPEN=1 dsh-x-core       # headless server / container mode (set PORT as needed)
+```
+
+<details>
+<summary>Update model, OS security prompts, and SHA256 verification</summary>
+
+- **Bundled core + incremental updates**: Desktop installers bundle the current core so fresh and offline installs launch immediately. Subsequent core-only releases update incrementally via npm (`dsh-x-core`) without re-downloading full installers. macOS and Linux `.deb` builds prompt on the home page when a newer shell installer is available.
+- **Windows SmartScreen**: Not Authenticode-signed yet; verify SHA256 before choosing **More info → Run anyway**, or report false positives to [Microsoft](https://www.microsoft.com/en-us/wdsi/filesubmission).
+- **macOS Gatekeeper**: Ad-hoc signed and unnotarized; right-click **Open** or run `xattr -dr com.apple.quarantine /Applications/DSH-X.app`.
+- **Linux without FUSE**: Run AppImage with `--appimage-extract-and-run`.
+- **Verify SHA256**: `certutil -hashfile <file> SHA256` (Windows) · `shasum -a 256 <file>` (macOS) · `sha256sum <file>` (Linux / Android APK)
+
+</details>
+
+## Core Concepts
+
+DSH-X decouples runtime environments from user data, following Docker's "Image × Volume = Container" model:
+
+| Docker Concept | DSH-X Equivalent | Location & Responsibility |
+| --- | --- | --- |
+| **Image** | **Instance (Environment)** | Launcher `envs/<id>`: DSH version and plugin manifest only, no user data |
+| **Volume** | **User Directory (`DSH_HOME`)** | Any folder (e.g. `~/.dsh`, `D:\dsh-work`): sessions, memory, attachments, credentials |
+| **Container** | **Launch Preset** | Each home entry = **pick an Instance + mount a User Directory** |
+
+Choose the isolation level when creating a launch preset (DSH-X blocks placing user or version directories inside the launcher install folder):
+
+| Isolation Mode | Storage Location | Scope |
+| --- | --- | --- |
+| **Plugin isolation (default)** | Dedicated profile inside global `DSH_HOME` | Shares sessions, memory & skills; plugins and config isolated |
+| **Session isolation** | Dedicated home under `homes/<name>` in data dir | Sessions, memory, skills & plugins fully isolated |
+| **Custom** | Custom directory, profile & port | Supports local folders, WSL / SSH remotes, or setting `DSH_HOME` |
+
+## Features
+
+### Multi-Instance & Session Data
+
+Install and switch between multiple DSH versions concurrently (with automatic fallback from mirrors to the official registry), pin instance ports, and run standalone windows with reload-free cross-window tab drag-and-drop. The **Data** view indexes sessions across local and remote user directories without running `dsh`, supporting archiving, batch cleanup, and storage breakdown.
+
+### Plugins, MCP & Skills
+
+Built-in **Installed / Curated / Market** views with mirror fallback. Adding plugins resolves npm package names, GitHub URLs / `owner/repo` shorthand, and local `.tgz` tarballs automatically. Manage per-profile toggles, MCP servers (including external patch-layer entries), skills, and portable `.dspack` instance packs. Automatic pre-launch config snapshots, startup profiling, and one-click recovery protect against broken plugins.
 
 <p align="center">
   <picture>
@@ -55,6 +96,10 @@
   </picture>
 </p>
 
+### Remote Hosts & Mobile Control
+
+Manage local, **WSL**, and **SSH** remote hosts uniformly across instances, plugins, MCP, skills, sessions, and cross-device `.dspack` transfers. Pair the **Android native app** or **browser PWA** via QR code with automatic LAN (UDP discovery) and Cloudflare Tunnel failover ([self-hosted Worker guide](docs/cloudflare-worker/README.md)), featuring a native multi-instance switcher, instance config management, colorized logs, floating ball, and native task notifications.
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/screenshot-mobile-dark-en.jpg" />
@@ -62,9 +107,19 @@
   </picture>
 </p>
 
-<details>
-<summary>More screenshots (Remote & Mobile Access, Profiles, Settings, Multi-Tab View)</summary>
+### Desktop Enhancements & Appearance
 
+The Electron desktop shell adds native system notifications, a sidebar browser (Browser Use with host shortcut passthrough), optional Computer Use, and a local plugin desktop API ([`docs/desktop-api.md`](docs/desktop-api.md)), along with multiple light/dark themes, font presets, and mascot styles.
+
+<details>
+<summary>More screenshots (Home, Remote Pairing, Profiles, Settings, Multi-Tab View)</summary>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/screenshot-home-dark-en.jpg" />
+    <img src="docs/screenshots/screenshot-home-en.jpg" alt="DSH-X Home" width="840" />
+  </picture>
+</p>
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/screenshot-remote-dark-en.jpg" />
@@ -89,60 +144,13 @@
 
 </details>
 
-## Installation
-
-Download the installer for your OS from [Releases](https://github.com/yyh-001/DSH-X/releases/latest) or the [website](https://yyh-001.github.io/DSH-X/):
-
-| Platform | Package | Install |
-| --- | --- | --- |
-| **Windows** (10+ x64) | `DSH-X-<version>-win-x64.exe` | Run the installer and launch **DSH-X** |
-| **macOS** (13+, Apple Silicon / Intel) | `DSH-X-<version>-mac-arm64.dmg` / `x64.dmg` | Open the DMG and drag into Applications |
-| **Linux** (x64 / arm64) | `DSH-X-<version>-linux-<arch>.AppImage` / `.deb` | Make the AppImage executable and run, or `sudo apt install ./DSH-X-*.deb` |
-| **Android** (7.0+) | `DSH-X-<version>-android.apk` | Install the APK and scan the desktop QR code; supports verified in-app updates |
-
-With **Node.js 22.18+** or on a headless server / container, you can also run the web manager directly via npm without installing the desktop shell:
-
-```sh
-npx dsh-x-core                 # run directly (or npm i -g dsh-x-core && dsh-x-core)
-DSH_NO_OPEN=1 dsh-x-core       # server / container mode: start without opening a browser (set PORT as needed)
-```
-
-<details>
-<summary>First launch, OS security prompts, and SHA256 verification</summary>
-
-- **Bundled core & lightweight updates**: Installers bundle the current runtime core so fresh installs launch directly even offline. Subsequent non-shell updates still deliver only `dsh-x-core` via npm without re-downloading full installers. macOS and Linux `.deb` builds prompt on the home page when a new shell installer is available.
-- **Windows SmartScreen**: Not Authenticode-signed yet; verify SHA256 before proceeding or report false positives to [Microsoft](https://www.microsoft.com/en-us/wdsi/filesubmission).
-- **macOS Gatekeeper**: Ad-hoc signed and unnotarized; right-click Open or run `xattr -dr com.apple.quarantine /Applications/DSH-X.app`.
-- **Linux without FUSE**: Run AppImage with `--appimage-extract-and-run`. Config is stored in `~/.config/DSH`.
-- **Verify SHA256**: `certutil -hashfile <file> SHA256` (Windows) · `shasum -a 256 <file>` (macOS) · `sha256sum <file>` (Linux / Android APK)
-
-</details>
-
-## Instances, Data & Isolation
-
-DSH-X separates runtime environments from user data, mirroring Docker's "Image × Volume = Container" model:
-
-| Docker Concept | DSH-X Equivalent | Location & Scope |
-| --- | --- | --- |
-| **Image** | **Instance (Environment)** | Launcher `envs/<id>`: DSH version + plugin manifest only, no user data |
-| **Volume** | **User Directory (`DSH_HOME`)** | Any folder (e.g. `~/.dsh`, `D:\dsh-work`): sessions, memory, attachments, credentials |
-| **Container** | **Launch Preset** | Each home entry = **pick an Instance + mount a User Directory** |
-
-Pick the isolation level when creating a launch entry (user and version directories are prevented from being placed inside the launcher install folder):
-
-| Mode | Created In | Scope |
-| --- | --- | --- |
-| **Plugin isolation (default)** | New profile in the global `dsh` directory | Shares sessions, memories & skills; plugins and config isolated |
-| **Session isolation** | Isolated home under `homes/<name>` in data dir | Everything isolated: sessions, memories, skills & plugins |
-| **Custom** | Custom user directory, profile & port | Pick local folders, WSL / SSH remotes, or set `DSH_HOME` env var |
-
-## dshx AI CLI
+## dshx CLI
 
 `dshx` is an AI-native command-line control plane for DSH-X. Every command emits **single-line compact JSON** (with semantic exit codes and secret redaction) and never prompts interactively:
 
-- **Out of the box**: DSH-X injects `dshx` into every launched `dsh` child process `PATH` (alongside `DSH_X_MANAGER_URL`); it is also available system-wide when "Add to system PATH" is enabled or after `npm i -g dsh-x-core`.
-- **Headless auto-start**: If the manager daemon is not running, operational commands automatically spawn `dsh-x-core` headlessly (`DSH_NO_OPEN=1`) and wait until ready (opt out with `--no-auto-start`).
-- **Safe full automation**: Dual-key (`id` or `name`) target resolution with structured disambiguation candidates; risky profile plugin/MCP mutations silently create a backup snapshot and return `backup.rollbackCommand`.
+- **Out of the box**: DSH-X injects `dshx` into every launched `dsh` child process `PATH` (alongside `DSH_X_MANAGER_URL`); it is also available system-wide when "Add to system PATH" is enabled or via `npm i -g dsh-x-core`.
+- **Headless auto-start**: If the manager daemon is not running, operational commands spawn `dsh-x-core` headlessly (`DSH_NO_OPEN=1`) and wait until ready (opt out with `--no-auto-start`).
+- **Safe automation**: Dual-key (`id` or `name`) target resolution with disambiguation candidates; risky plugin and MCP mutations silently create a backup snapshot and return `backup.rollbackCommand`.
 
 ```sh
 dshx                              # self-discover full JSON schema & mental model
@@ -154,11 +162,17 @@ dshx mobile pair                  # issue a one-time mobile pairing code & URL
 dshx api GET /api/state           # universal escape hatch to any /api/* route with Bearer auth
 ```
 
-See the companion AI agent skill at [`skills/dshx-cli/SKILL.md`](skills/dshx-cli/SKILL.md).
+See [`skills/dshx-cli/SKILL.md`](skills/dshx-cli/SKILL.md) for the agent control manual (and [`skills/dsh-x-selfcheck/SKILL.md`](skills/dsh-x-selfcheck/SKILL.md) for read-only environment diagnostics).
 
-## Development
+## Data & Security
 
-Requires **Node.js 22.18+**. The backend and web UI have **zero third-party runtime dependencies**; run `npm install` before launching the Electron shell or packaging installers.
+- **Local-first storage**: Launcher settings and logs live in your user config directory (`%APPDATA%\DSH` on Windows, `~/Library/Application Support/DSH` on macOS, `$XDG_CONFIG_HOME/DSH` defaulting to `~/.config/DSH` on Linux), while DSH sessions and memory live in their respective `DSH_HOME` (`~/.dsh` by default). Uninstalling DSH-X does not delete your data.
+- **No telemetry**: DSH-X does not collect usage telemetry or upload session contents; remote management, sync, and tunneling only connect to endpoints you explicitly configure.
+- **Execution boundary & vulnerability reporting**: `dsh` can read/write files and execute local commands—run it only in trusted environments and verify plugin compatibility before upgrading. Report security issues privately per [`SECURITY.md`](SECURITY.md).
+
+## Development & Documentation
+
+Requires **Node.js 22.18+**, with no build step and minimal runtime dependencies (core loads pure-JS `ssh2` on demand for SSH remotes; the Electron shell uses `electron-updater` and optional `@trycua/cua-driver`). Run `npm install` before launching the Electron shell from source or building installers.
 
 | Command | Purpose |
 | --- | --- |
@@ -166,20 +180,26 @@ Requires **Node.js 22.18+**. The backend and web UI have **zero third-party runt
 | `npm run dshx -- status` | Run `dshx` AI CLI from source |
 | `npm test` | Run offline test suite (`node --test`) |
 | `npm run electron` | Run Electron desktop shell from source |
-| `npm run dist` | Build installer for the current platform |
+| `npm run dist` | Build desktop installer for the current platform |
 
-See [CONTRIBUTING.en.md](CONTRIBUTING.en.md) for conventions and repo layout. Built-in [Recommended](src/packs/dsh-x-recommended/manifest.json) and [Desktop Workbench](src/packs/dsh-x-workbench/README.md) `.dspack` recipes can be packaged via `node scripts/make-pack.mjs`.
+**Documentation**
+
+- Contributing guide, commit conventions & repo layout: [`CONTRIBUTING.en.md`](CONTRIBUTING.en.md) (built-in [Recommended](src/packs/dsh-x-recommended/manifest.json) and [Desktop Workbench](src/packs/dsh-x-workbench/README.md) `.dspack` recipes can be packaged via `node scripts/make-pack.mjs`)
+- Release notes: [`docs/releases`](docs/releases)
+- Plugin desktop API (`/api/desktop`): [`docs/desktop-api.md`](docs/desktop-api.md)
+- Android native app shell & build: [`mobile/README.md`](mobile/README.md)
+- Self-hosted Cloudflare Tunnel Worker: [`docs/cloudflare-worker/README.md`](docs/cloudflare-worker/README.md)
+- Security policy: [`SECURITY.md`](SECURITY.md)
 
 ## Community & Ecosystem
 
 - **QQ Groups**: Main [993579665](https://qm.qq.com/q/7AD2g70HqS) · Plugins #2 [Join](https://qm.qq.com/q/hCjdOJOjSw)
-- **Changelog & Security**: [Release Notes](docs/releases) · [Security Policy](SECURITY.md)
-- **Related Projects**: [deepseek-harness](https://github.com/deepseek-ai/deepseek-harness) (upstream platform) · [DSH-PackForge](https://github.com/DSH-PackForge/DSH-PackForge) (`.dspack` format) · [deepseek-harness-desktop](https://github.com/dsh-tauri/deepseek-harness-desktop) (Tauri desktop app)
+- **Related Projects & Acknowledgments**: [deepseek-harness](https://github.com/deepseek-ai/deepseek-harness) (upstream engine) · [DSH-PackForge](https://github.com/DSH-PackForge/DSH-PackForge) (`.dspack` format) · [deepseek-harness-desktop](https://github.com/dsh-tauri/deepseek-harness-desktop) (Tauri desktop app) · [antigravity-mobile](https://github.com/GHSaiMo/antigravity-mobile) (tunnel architecture reference)
 
 <details>
 <summary>Companion Wallpaper Engine Project</summary>
 
-Steam Workshop: [DSH-X · 大肥鱼桌面终端](https://steamcommunity.com/sharedfiles/filedetails/?id=3814706575) — interactive mascot, clock, and audio spectrum with automatic light/dark switching. Sources live in [`wallpaper/`](wallpaper/); export with `node scripts/export-wallpaper.mjs`.
+Steam Workshop: [DSH-X · 大肥鱼桌面终端](https://steamcommunity.com/sharedfiles/filedetails/?id=3814706575) — interactive HD mascot, clock, audio spectrum, and animated themes. Sources live in [`wallpaper/`](wallpaper/); export with `node scripts/export-wallpaper.mjs`.
 
 <p align="center">
   <img src="wallpaper/preview.jpg" alt="DSH-X Wallpaper" width="840" />
@@ -187,9 +207,8 @@ Steam Workshop: [DSH-X · 大肥鱼桌面终端](https://steamcommunity.com/shar
 
 </details>
 
-> [!NOTE]
-> Upstream `dsh` and its plugin ecosystem iterate rapidly; check plugin compatibility before upgrading, and run `dsh` only in trusted environments since it can execute local code.
+## License & Disclaimer
 
-<p align="center">
-  <a href="LICENSE">MIT License</a> © 2026 yyh
-</p>
+Released under the [MIT License](LICENSE) (© 2026 yyh), provided "as is" without warranty of any kind.
+
+DSH-X is an independent community project and **not an official DeepSeek product**, with no affiliation, endorsement, or sponsorship from DeepSeek. "DeepSeek" and "DeepSeek Harness" are trademarks of their respective owners and are referenced solely to describe compatibility.
