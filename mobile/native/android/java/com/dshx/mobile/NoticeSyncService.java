@@ -13,6 +13,7 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
+import android.graphics.Color;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
@@ -25,11 +26,13 @@ import androidx.core.app.NotificationCompat;
 import androidx.core.content.ContextCompat;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
+import java.lang.reflect.Method;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.Executors;
@@ -48,10 +51,12 @@ import org.json.JSONObject;
 public class NoticeSyncService extends Service {
     public static final String CHANNEL_APPROVAL = "dshx_approval";
     public static final String CHANNEL_DONE = "dshx_done";
+    public static final String CHANNEL_LIVE_ACTIVITY = "dshx_live_activity";
     public static final String CHANNEL_BG_SYNC = "dshx_bg_sync";
 
     private static final String PREFS_NAME = "dshx_notice_sync";
     private static final String KEY_ENABLED = "enabled";
+    private static final String KEY_LIVE_UPDATES_ENABLED = "liveUpdatesEnabled";
     private static final String KEY_HOST_ID = "hostId";
     private static final String KEY_HOST_NAME = "hostName";
     private static final String KEY_ORIGINS = "origins";
@@ -59,6 +64,7 @@ public class NoticeSyncService extends Service {
     private static final String KEY_CURSOR_SEQ = "cursorSeq";
 
     private static final int FOREGROUND_ID = 1001;
+    private static final int LIVE_ACTIVITY_ID = 1002;
     static final long POLL_INTERVAL_SECONDS = 8L;
     static final long MAX_BACKOFF_SECONDS = 120L;
     private static final long INITIAL_POLL_DELAY_SECONDS = 1L;
@@ -130,6 +136,9 @@ public class NoticeSyncService extends Service {
     public void onDestroy() {
         unregisterNetworkCallbackSafe();
         stopPolling();
+        if (!isEnabled(this) || !isLiveUpdatesEnabled(this)) {
+            clearLiveActivity(this);
+        }
         if (instance == this) {
             instance = null;
         }
@@ -533,6 +542,10 @@ public class NoticeSyncService extends Service {
                     }
                 }
             }
+            JSONObject live = resp.optJSONObject("live");
+            if (live != null) {
+                updateLiveActivity(this, hostId, hostName, origin, token, live);
+            }
             if (!nextBoot.isEmpty()) {
                 prefs.edit()
                     .putString(KEY_CURSOR_BOOT, nextBoot)
@@ -568,6 +581,18 @@ public class NoticeSyncService extends Service {
         );
         done.setDescription("会话轮次完成、失败或阻断提醒");
 
+        NotificationChannel liveActivity = new NotificationChannel(
+            CHANNEL_LIVE_ACTIVITY,
+            "实况胶囊与任务进度",
+            NotificationManager.IMPORTANCE_DEFAULT
+        );
+        // Android 16 实况通知（Live Updates）要求通道重要度至少为 DEFAULT；关掉铃声震动避免频繁刷新打扰
+        liveActivity.setDescription("在状态栏胶囊与锁屏展示 DSH 实时任务进度与审批状态（Android 16 实况通知 / 低版本置顶进度）");
+        liveActivity.setShowBadge(false);
+        liveActivity.setSound(null, null);
+        liveActivity.enableVibration(false);
+        liveActivity.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+
         NotificationChannel bgSync = new NotificationChannel(
             CHANNEL_BG_SYNC,
             "后台通知连接",
@@ -581,10 +606,22 @@ public class NoticeSyncService extends Service {
 
         nm.createNotificationChannel(approval);
         nm.createNotificationChannel(done);
+        nm.createNotificationChannel(liveActivity);
         nm.createNotificationChannel(bgSync);
     }
 
     public static void saveConfig(Context context, boolean enabled, String hostId, String hostName, List<String> origins) {
+        saveConfig(context, enabled, isLiveUpdatesEnabled(context), hostId, hostName, origins);
+    }
+
+    public static void saveConfig(
+        Context context,
+        boolean enabled,
+        boolean liveUpdatesEnabled,
+        String hostId,
+        String hostName,
+        List<String> origins
+    ) {
         SharedPreferences prefs = prefs(context);
         String prevHostId = prefs.getString(KEY_HOST_ID, "");
         JSONArray arr = new JSONArray();
@@ -597,6 +634,7 @@ public class NoticeSyncService extends Service {
         }
         SharedPreferences.Editor editor = prefs.edit()
             .putBoolean(KEY_ENABLED, enabled)
+            .putBoolean(KEY_LIVE_UPDATES_ENABLED, liveUpdatesEnabled)
             .putString(KEY_HOST_ID, hostId != null ? hostId : "")
             .putString(KEY_HOST_NAME, hostName != null ? hostName : "")
             .putString(KEY_ORIGINS, arr.toString());
@@ -604,10 +642,174 @@ public class NoticeSyncService extends Service {
             editor.remove(KEY_CURSOR_BOOT).remove(KEY_CURSOR_SEQ);
         }
         editor.apply();
+        if (!enabled || !liveUpdatesEnabled) {
+            clearLiveActivity(context);
+        }
     }
 
     public static boolean isEnabled(Context context) {
         return prefs(context).getBoolean(KEY_ENABLED, false);
+    }
+
+    public static boolean isLiveUpdatesEnabled(Context context) {
+        return prefs(context).getBoolean(KEY_LIVE_UPDATES_ENABLED, true);
+    }
+
+    /** Android 16 (API 36+) 检查系统是否已允许本应用发布 Promoted Ongoing 实况胶囊通知。 */
+    public static boolean canPostPromotedNotifications(Context context) {
+        if (context == null || Build.VERSION.SDK_INT < 36) {
+            return false;
+        }
+        try {
+            NotificationManager nm = context.getSystemService(NotificationManager.class);
+            if (nm == null) {
+                return false;
+            }
+            Method method = NotificationManager.class.getMethod("canPostPromotedNotifications");
+            Object result = method.invoke(nm);
+            return Boolean.TRUE.equals(result);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    public static void clearLiveActivity(Context context) {
+        if (context == null) {
+            return;
+        }
+        lastLiveActivitySignature = "";
+        try {
+            NotificationManager nm = context.getSystemService(NotificationManager.class);
+            if (nm != null) {
+                nm.cancel(LIVE_ACTIVITY_ID);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private static volatile String lastLiveActivitySignature = "";
+
+    private static String clampCriticalText(@Nullable String raw, String fallback) {
+        String clean = raw != null ? raw.trim() : "";
+        if (clean.isEmpty()) {
+            clean = fallback;
+        }
+        if (clean.length() > 7) {
+            return clean.substring(0, 7);
+        }
+        return clean;
+    }
+
+    /**
+     * 更新系统实况胶囊通知（Android 16 Live Updates / Promoted Ongoing）：
+     * - Android 16+（含适配标准协议的澎湃 OS 3 超级岛 / ColorOS 16 流体云 / OriginOS 6 原子岛 / One UI 8）
+     *   直接以状态栏实况胶囊 + 锁屏分段进度条呈现；
+     * - Android 12–15 自动降级为带实时计时与进度条的置顶状态通知，点按直达对应实例。
+     */
+    static void updateLiveActivity(
+        Context context,
+        String hostId,
+        String hostName,
+        String origin,
+        String token,
+        @Nullable JSONObject live
+    ) {
+        if (context == null || !isEnabled(context) || !isLiveUpdatesEnabled(context) || live == null) {
+            clearLiveActivity(context);
+            return;
+        }
+        String status = live.optString("status", "idle").trim();
+        if (status.isEmpty() || "idle".equals(status)) {
+            clearLiveActivity(context);
+            return;
+        }
+        ensureChannels(context);
+        NotificationManager nm = context.getSystemService(NotificationManager.class);
+        if (nm == null) {
+            return;
+        }
+
+        String title = live.optString("title", "DSH-X").trim();
+        if (title.isEmpty()) {
+            title = "DSH-X";
+        }
+        String body = live.optString("body", hostName != null ? hostName : "").trim();
+        String shortText = clampCriticalText(
+            live.optString("shortText", ""),
+            "approval".equals(status) ? "待确认" : ("done".equals(status) ? "已完成" : ("error".equals(status) ? "出错" : "运行中"))
+        );
+        int progress = Math.max(0, Math.min(100, live.optInt("progress", "done".equals(status) || "error".equals(status) ? 100 : 50)));
+        long startedAt = live.optLong("startedAt", System.currentTimeMillis());
+        if (startedAt <= 0L) {
+            startedAt = System.currentTimeMillis();
+        }
+        String instanceKey = live.optString("instanceKey", "");
+        String instanceName = live.optString("instanceName", "");
+
+        String sig = status + "|" + title + "|" + body + "|" + shortText + "|" + progress + "|" + instanceKey;
+        if (sig.equals(lastLiveActivitySignature)) {
+            return;
+        }
+        lastLiveActivitySignature = sig;
+
+        boolean ongoing = "running".equals(status) || "approval".equals(status);
+        int accentColor = "approval".equals(status)
+            ? Color.parseColor("#D97706")
+            : "done".equals(status)
+                ? Color.parseColor("#16A34A")
+                : "error".equals(status)
+                    ? Color.parseColor("#E11D48")
+                    : Color.parseColor("#3B6FE0");
+
+        Intent tapIntent = buildTapIntent(context, hostId, hostName, origin, token, instanceKey, instanceName);
+        PendingIntent pendingIntent = PendingIntent.getActivity(
+            context,
+            LIVE_ACTIVITY_ID,
+            tapIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+        );
+
+        NotificationCompat.Builder builder = new NotificationCompat.Builder(context, CHANNEL_LIVE_ACTIVITY)
+            .setSmallIcon(context.getApplicationInfo().icon)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setOngoing(ongoing)
+            .setAutoCancel(!ongoing)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setColor(accentColor)
+            .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setPriority("approval".equals(status) ? NotificationCompat.PRIORITY_HIGH : NotificationCompat.PRIORITY_DEFAULT)
+            .setWhen(startedAt)
+            .setShowWhen(true)
+            .setUsesChronometer("running".equals(status))
+            .setRequestPromotedOngoing(true)
+            .setShortCriticalText(shortText)
+            .setContentIntent(pendingIntent);
+
+        String actionLabel = "approval".equals(status) ? "立即确认" : ("done".equals(status) ? "查看结果" : "进入控制台");
+        builder.addAction(0, actionLabel, pendingIntent);
+
+        try {
+            int trackMuted = Color.parseColor("#CBD5E1");
+            int seg1Color = accentColor;
+            int seg2Color = progress >= 30 ? accentColor : trackMuted;
+            int seg3Color = progress >= 85 ? accentColor : trackMuted;
+            NotificationCompat.ProgressStyle style = new NotificationCompat.ProgressStyle()
+                .setStyledByProgress(true)
+                .setProgressSegments(Arrays.asList(
+                    new NotificationCompat.ProgressStyle.Segment(30).setColor(seg1Color),
+                    new NotificationCompat.ProgressStyle.Segment(55).setColor(seg2Color),
+                    new NotificationCompat.ProgressStyle.Segment(15).setColor(seg3Color)
+                ))
+                .setProgress(progress);
+            builder.setStyle(style);
+        } catch (Throwable ignored) {
+            builder.setProgress(100, progress, false);
+        }
+
+        nm.notify(LIVE_ACTIVITY_ID, builder.build());
     }
 
     /**

@@ -1307,9 +1307,10 @@ test('手机端 PWA 清单图标拆分与区分临时/固定域名安装引导�
 
     const mIndex = await rawHttpRequest(gwPort, { path: '/_dshx/m/' })
     assert.equal(mIndex.status, 200)
-    for (const marker of ['id="pwaBanner"', 'id="pairPwaBanner"', 'id="pwaSettingsRow"', 'id="pwaGuideDialog"', 'id="pwaGuideSteps"']) {
+    for (const marker of ['id="pwaBanner"', 'id="pairView"', 'id="reconnectView"', 'id="hubView"', 'id="liveUpdatesToggle"']) {
       assert.ok(mIndex.body.includes(marker), `/_dshx/m/ 应包含 ${marker}`)
     }
+    assert.equal(mIndex.body.includes('id="consoleShell"'), false, '旧版四栏 #consoleShell 必须已彻底删除')
 
     const mApp = await rawHttpRequest(gwPort, { path: '/_dshx/m/app.js' })
     assert.equal(mApp.status, 200)
@@ -1323,13 +1324,14 @@ test('手机端 PWA 清单图标拆分与区分临时/固定域名安装引导�
     assert.equal(mPwaGuide.status, 200)
     assert.match(mPwaGuide.headers['content-type'], /javascript/i)
     const mobileBundle = `${mApp.body}\n${mI18n.body}\n${mRoutes.body}\n${mPwaGuide.body}`
-    for (const marker of ['beforeinstallprompt', 'appinstalled', 'trycloudflare.com', 'isEphemeralTunnelHost', 'findStableHttpsEndpoint', 'window.location.hash']) {
+    for (const marker of ['beforeinstallprompt', 'trycloudflare.com', 'isEphemeralTunnelHost', 'findStableHttpsEndpoint', 'window.location.hash']) {
       assert.ok(mobileBundle.includes(marker), `移动端 ES 模块应包含 ${marker}`)
     }
 
     const mSw = await rawHttpRequest(gwPort, { path: '/_dshx/m/sw.js' })
     assert.equal(mSw.status, 200)
-    assert.ok(mSw.body.includes('dshx-mobile-shell-v11'))
+    assert.ok(mSw.body.includes('dshx-mobile-shell-v12'))
+    assert.equal(mSw.body.includes('manage.js'), false, 'sw.js 不应再预缓存已删除的 manage.js')
   } finally {
     await ctrl.stop()
     rmSync(appDir, { recursive: true, force: true })
@@ -2832,6 +2834,75 @@ test('桌面端反代改写器：rewriteDesktopAppHtml / Css / Js 正确补全 /
   )
   assert.ok(js.includes('href="/_dshx/app/icons.svg#lucide-plus"'))
   assert.ok(js.includes("'/_dshx/app/icons.svg#lucide-server'"))
+})
+
+test('实况胶囊通知（Live Updates）：/_dshx/api/notices 实时同步 idle → running → approval → done 状态', async () => {
+  const appDir = mkdtempSync(join(SUITE_ROOT, 'live-activity-'))
+  let settingsState = {
+    remoteAccess: safeRemoteAccess({ enabled: true, gatewayPort: 0, bindLan: false }),
+  }
+  let instancesState = []
+  const ctrl = createRemoteAccessController({
+    appDir,
+    publicDir: PUBLIC_DIR,
+    getSettings: () => settingsState,
+    updateSettings: async (next) => { settingsState = { ...settingsState, remoteAccess: next } },
+    getHostInfo: () => ({ hostName: 'Island-Box', version: '0.2.1-rc.9' }),
+    getInstances: () => instancesState,
+    getLaunches: () => [],
+    startLaunch: async () => ({ started: false }),
+    stopInstance: async () => {},
+    getLogs: () => [],
+    pickLanAddressFn: () => '',
+  })
+  try {
+    const started = await ctrl.start()
+    const gwPort = started.gateway.port
+    const pair = ctrl.createPairing()
+    const claim = await rawHttpRequest(gwPort, {
+      method: 'POST',
+      path: '/_dshx/api/pair/complete',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: pair.code, deviceName: 'Pixel-16' }),
+    })
+    assert.equal(claim.status, 200)
+    const token = JSON.parse(claim.body).token
+    const authHeaders = { Authorization: `Bearer ${token}` }
+
+    // 1. 初始无运行实例且无通知：live.status === 'idle'
+    const initRes = await rawHttpRequest(gwPort, { path: '/_dshx/api/notices?init=1', headers: authHeaders })
+    assert.equal(initRes.status, 200)
+    const initJson = JSON.parse(initRes.body)
+    assert.equal(initJson.live.status, 'idle')
+
+    // 2. 启动运行中实例：live 自动切为 running 并携带短文案与实例键
+    instancesState = [{ key: 'inst-1', name: 'DSH Web', status: 'running', port: 4123, startedAt: Date.now() - 5000 }]
+    const runningRes = await rawHttpRequest(gwPort, { path: `/_dshx/api/notices?boot=${initJson.boot}&since=${initJson.seq}`, headers: authHeaders })
+    const runningJson = JSON.parse(runningRes.body)
+    assert.equal(runningJson.live.status, 'running')
+    assert.equal(runningJson.live.shortText, '运行中')
+    assert.equal(runningJson.live.instanceKey, 'inst-1')
+    assert.equal(runningJson.live.runningCount, 1)
+
+    // 3. 推送工具审批通知：live 提升为高优 approval（「待确认」）
+    ctrl.pushNotice({ title: '等你确认', body: 'run_command 需要确认', instanceKey: 'inst-1', instanceName: 'DSH Web' })
+    const approvalRes = await rawHttpRequest(gwPort, { path: `/_dshx/api/notices?boot=${initJson.boot}&since=${runningJson.seq}`, headers: authHeaders })
+    const approvalJson = JSON.parse(approvalRes.body)
+    assert.equal(approvalJson.live.status, 'approval')
+    assert.equal(approvalJson.live.shortText, '待确认')
+    assert.equal(approvalJson.live.progress, 85)
+
+    // 4. 调用测试通知接口：返回 done 状态实况载荷
+    const testRes = await rawHttpRequest(gwPort, { method: 'POST', path: '/_dshx/api/notices/test', headers: authHeaders })
+    assert.equal(testRes.status, 200)
+    const testJson = JSON.parse(testRes.body)
+    assert.equal(testJson.live.status, 'done')
+    assert.equal(testJson.live.shortText, '已完成')
+    assert.equal(testJson.live.progress, 100)
+  } finally {
+    await ctrl.stop()
+    rmSync(appDir, { recursive: true, force: true })
+  }
 })
 
 test('同主机跨链路切换一次性会话交接：签发、CSRF 防护、免重配种新 Cookie、防重放与吊销联动', async () => {

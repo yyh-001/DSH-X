@@ -2,7 +2,7 @@
 // 只负责缓存 /_dshx/m/ 移动端静态壳资源与对 /_dshx/api/* 做网络优先兜底；
 // 严禁拦截或缓存 / 及上游 dsh 实例路径，避免影响 dsh 实时会话、SSE 与 WebSocket。
 
-const SHELL_CACHE = 'dshx-mobile-shell-v11'
+const SHELL_CACHE = 'dshx-mobile-shell-v12'
 const API_CACHE = 'dshx-mobile-api-v1'
 
 const SHELL_CORE_URLS = [
@@ -10,7 +10,6 @@ const SHELL_CORE_URLS = [
   '/_dshx/m/index.html',
   '/_dshx/m/style.css',
   '/_dshx/m/app.js',
-  '/_dshx/m/manage.js',
   '/_dshx/m/i18n.js',
   '/_dshx/m/routes.js',
   '/_dshx/m/pwa-guide.js',

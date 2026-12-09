@@ -1510,6 +1510,50 @@ public class DshxNativePlugin extends Plugin {
         JSObject ret = new JSObject();
         ret.put("enabled", NoticeSyncService.isEnabled(getContext()));
         ret.put("granted", granted);
+        ret.put("liveUpdatesEnabled", NoticeSyncService.isLiveUpdatesEnabled(getContext()));
+        ret.put("liveUpdatesSupported", Build.VERSION.SDK_INT >= 36);
+        ret.put("canPostPromotedNotifications", NoticeSyncService.canPostPromotedNotifications(getContext()));
+        ret.put("sdkInt", Build.VERSION.SDK_INT);
+        call.resolve(ret);
+    }
+
+    /** 拉起 Android 16 实况通知（Live Updates / Promoted Notifications）系统授权页，低版本退回应用通知设置。 */
+    @PluginMethod
+    public void openLiveUpdateSettings(PluginCall call) {
+        boolean opened = false;
+        String pkg = getContext().getPackageName();
+        if (Build.VERSION.SDK_INT >= 36) {
+            try {
+                Intent promoted = new Intent("android.settings.MANAGE_APP_PROMOTED_NOTIFICATIONS");
+                promoted.putExtra(Settings.EXTRA_APP_PACKAGE, pkg);
+                promoted.setData(Uri.parse("package:" + pkg));
+                promoted.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                getContext().startActivity(promoted);
+                opened = true;
+            } catch (Exception ignored) {
+                try {
+                    Intent promotedNoData = new Intent("android.settings.MANAGE_APP_PROMOTED_NOTIFICATIONS");
+                    promotedNoData.putExtra(Settings.EXTRA_APP_PACKAGE, pkg);
+                    promotedNoData.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    getContext().startActivity(promotedNoData);
+                    opened = true;
+                } catch (Exception ignoredAgain) {
+                }
+            }
+        }
+        if (!opened && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                Intent notif = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS);
+                notif.putExtra(Settings.EXTRA_APP_PACKAGE, pkg);
+                notif.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                getContext().startActivity(notif);
+                opened = true;
+            } catch (Exception ignored) {
+            }
+        }
+        JSObject ret = new JSObject();
+        ret.put("opened", opened);
+        ret.put("canPostPromotedNotifications", NoticeSyncService.canPostPromotedNotifications(getContext()));
         call.resolve(ret);
     }
 
@@ -1610,7 +1654,10 @@ public class DshxNativePlugin extends Plugin {
             }
         }
 
-        NoticeSyncService.saveConfig(getContext(), enabled, hostId, hostName, origins);
+        boolean liveUpdatesEnabled = call.hasOption("liveUpdatesEnabled")
+            ? Boolean.TRUE.equals(call.getBoolean("liveUpdatesEnabled", true))
+            : NoticeSyncService.isLiveUpdatesEnabled(getContext());
+        NoticeSyncService.saveConfig(getContext(), enabled, liveUpdatesEnabled, hostId, hostName, origins);
         Intent serviceIntent = new Intent(getContext(), NoticeSyncService.class);
         if (enabled && hostId != null && !hostId.isEmpty() && !origins.isEmpty()) {
             // App 在前台时不需要那条常驻通知，用普通 startService 拉起；
@@ -1636,6 +1683,9 @@ public class DshxNativePlugin extends Plugin {
         JSObject ret = new JSObject();
         ret.put("enabled", enabled && granted);
         ret.put("granted", granted);
+        ret.put("liveUpdatesEnabled", NoticeSyncService.isLiveUpdatesEnabled(getContext()));
+        ret.put("liveUpdatesSupported", Build.VERSION.SDK_INT >= 36);
+        ret.put("canPostPromotedNotifications", NoticeSyncService.canPostPromotedNotifications(getContext()));
         call.resolve(ret);
     }
 }

@@ -2116,6 +2116,9 @@ const EN = {
   "正在从 GitHub 获取精选技能…": "Fetching curated skills from GitHub…",
   "还没有精选技能。": "No curated skills yet.",
   "暂无远程设备，点击添加": "No remote devices yet — click to add",
+  "主机连接已断开，正在尝试重连…": "Host connection lost — reconnecting…",
+  "立即重连": "Reconnect",
+  "切换链路": "Switch route",
 }
 // 中文首屏跳过静态引入时，按需注入脚本需要把词典挂到全局供主脚本读取。
 globalThis.EN = EN

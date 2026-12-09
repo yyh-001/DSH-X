@@ -49,16 +49,16 @@ test('transformIndexHtml: 将 /_dshx/m/ 重写为相对路径并在 app.js 前�
   assert.equal(twice, once)
 })
 
-test('syncWeb: 完整复制手机端控制台拆分 ESM 模块（含 manage.js）与原生桥接脚本，并拦截静态与动态缺失导入', () => {
-  assert.ok(MOBILE_WEB_ASSETS.includes('manage.js'), 'MOBILE_WEB_ASSETS 必须包含 manage.js')
+test('syncWeb: 完整复制统一轻壳 ESM 模块与原生桥接脚本（已移除旧版 manage.js），并拦截静态与动态缺失导入', () => {
+  assert.equal(MOBILE_WEB_ASSETS.includes('manage.js'), false, '旧版四栏 manage.js 已彻底删除，不应再进入 MOBILE_WEB_ASSETS')
   assert.deepEqual(
     extractRelativeEsmSpecifiers([
       "import { a } from './i18n.js'",
       "export { b } from './routes.js'",
-      "const mod = await import('./manage.js')",
+      "const mod = await import('./pwa-guide.js')",
       "const lazy = await import(`./extra.js?v=1`)",
     ].join('\n')).sort(),
-    ['./extra.js?v=1', './i18n.js', './manage.js', './routes.js'],
+    ['./extra.js?v=1', './i18n.js', './pwa-guide.js', './routes.js'],
   )
 
   const tempOut = mkdtempSync(join(tmpdir(), 'dshx-mobile-www-'))
@@ -71,13 +71,13 @@ test('syncWeb: 完整复制手机端控制台拆分 ESM 模块（含 manage.js�
       'i18n.js',
       'routes.js',
       'pwa-guide.js',
-      'manage.js',
       'manifest.json',
       'icon.png',
       'native-bridge.js',
     ]) {
       assert.equal(existsSync(join(tempOut, file)), true, `应生成 ${file}`)
     }
+    assert.equal(existsSync(join(tempOut, 'manage.js')), false, '产物中不应残留旧版 manage.js')
     const html = readFileSync(join(tempOut, 'index.html'), 'utf8')
     assert.ok(html.includes('./native-bridge.js'))
     assert.equal(html.includes('/_dshx/m/'), false)
@@ -343,14 +343,14 @@ test('Android 原生 Java 覆盖层与桥接脚本结构完整', () => {
   assert.equal(bridgeJs.includes('setFloatingWindowEnabled'), false)
   assert.ok(mobileAppJs.includes('getNativeBridge'))
   assert.ok(mobileAppJs.includes('openNativeDshInstance'))
-  assert.ok(mobileAppJs.includes('syncNativeNotifications'))
-  assert.ok(mobileAppJs.includes('ensureNativeNotificationDefaults'))
-  assert.ok(mobileAppJs.includes('refreshNativeBackgroundState'))
+  assert.ok(mobileAppJs.includes('syncNativeNotificationsForHost'))
+  assert.ok(mobileAppJs.includes('refreshNativeSettingsUI'))
   assert.equal(mobileAppJs.includes('refreshFloatingWindowState'), false, 'app.js 不应残留悬浮窗逻辑')
   assert.ok(mobileAppJs.includes('prewarmSession'))
   assert.ok(mobileAppJs.includes('onNetworkChange'))
-  assert.ok(mobileAppJs.includes('checkAppUpdate'))
-  assert.ok(mobileAppJs.includes('submitPairNow'))
+  assert.ok(mobileAppJs.includes('checkNativeApkUpdate'))
+  assert.ok(mobileAppJs.includes('submitPairForm'))
+  assert.ok(mobileAppJs.includes('openLiveUpdateSettings'))
 
   const prepareJs = readFileSync(join(MOBILE_DIR, 'scripts', 'prepare-android.mjs'), 'utf8')
   assert.equal(prepareJs.includes("copyFileSync(APP_ICON_SRC, join(nodpiDir, 'dshx_bubble.png'))"), false, 'prepare-android 不再打包悬浮球图标')
@@ -1625,14 +1625,14 @@ test('Wave 12 sync-web.mjs 词法压缩器：CSS/JS 边界语法安全、体积�
     assert.doesNotThrow(() => verifyBundledEsmImports(wwwDir))
 
     const jsFiles = readdirSync(wwwDir).filter((name) => name.endsWith('.js'))
-    assert.ok(jsFiles.length >= 6, 'syncWeb 产物应包含全部 6 个同步后的 JS 文件')
+    assert.ok(jsFiles.length >= 5, 'syncWeb 产物应包含全部 5 个同步后的 JS 文件')
     for (const name of jsFiles) {
       execFileSync(process.execPath, ['--check', join(wwwDir, name)], { stdio: 'pipe' })
     }
 
     let srcTotal = 0
     let wwwTotal = 0
-    for (const name of ['style.css', 'app.js', 'i18n.js', 'routes.js', 'pwa-guide.js', 'manage.js']) {
+    for (const name of ['style.css', 'app.js', 'i18n.js', 'routes.js', 'pwa-guide.js']) {
       srcTotal += readFileSync(join(srcMobileDir, name), 'utf8').length
       wwwTotal += readFileSync(join(wwwDir, name), 'utf8').length
     }
@@ -1693,4 +1693,26 @@ test('统一原版控制台接入：Android App WebView 直开 /_dshx/app/、壳
   assert.equal(calls[0].targetPath, '/_dshx/app/')
   assert.equal(calls[0].instanceKey, '__console__')
   assert.equal(calls[0].origin, 'https://dsh.example.com')
+})
+
+test('Android 16 实况胶囊通知（Live Updates / 灵动岛）：权限声明、Promoted Ongoing 构建与桥接完整落位', async () => {
+  const javaDir = join(MOBILE_DIR, 'native', 'android', 'java', 'com', 'dshx', 'mobile')
+  const noticeJava = readFileSync(join(javaDir, 'NoticeSyncService.java'), 'utf8')
+  const pluginJava = readFileSync(join(javaDir, 'DshxNativePlugin.java'), 'utf8')
+  const prepareJs = readFileSync(join(MOBILE_DIR, 'scripts', 'prepare-android.mjs'), 'utf8')
+  const bridgeSrc = readFileSync(join(MOBILE_DIR, 'web-overlay', 'native-bridge.js'), 'utf8')
+
+  assert.ok(prepareJs.includes('android.permission.POST_PROMOTED_NOTIFICATIONS'), 'AndroidManifest 需声明 Android 16 实况通知权限')
+  assert.ok(noticeJava.includes('CHANNEL_LIVE_ACTIVITY = "dshx_live_activity"'))
+  assert.ok(noticeJava.includes('setRequestPromotedOngoing(true)'))
+  assert.ok(noticeJava.includes('setShortCriticalText(shortText)'))
+  assert.ok(noticeJava.includes('NotificationCompat.ProgressStyle'))
+  assert.ok(noticeJava.includes('canPostPromotedNotifications'))
+  assert.ok(noticeJava.includes('updateLiveActivity('))
+  assert.ok(noticeJava.includes('clearLiveActivity('))
+  assert.ok(pluginJava.includes('openLiveUpdateSettings'))
+  assert.ok(pluginJava.includes('MANAGE_APP_PROMOTED_NOTIFICATIONS'))
+  assert.ok(pluginJava.includes('liveUpdatesEnabled'))
+  assert.ok(bridgeSrc.includes('async openLiveUpdateSettings('))
+  assert.ok(bridgeSrc.includes('liveUpdatesEnabled'))
 })

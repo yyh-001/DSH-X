@@ -36,6 +36,9 @@
   const pwaStepsEl = document.getElementById('remotePwaSteps')
   const pwaNoteEl = document.getElementById('remotePwaNote')
   const pwaActionEl = document.getElementById('remotePwaActionBtn')
+  const offlineBannerEl = document.getElementById('remoteOfflineBanner')
+  const reconnectRetryEl = document.getElementById('remoteReconnectRetryBtn')
+  const reconnectSwitchEl = document.getElementById('remoteReconnectSwitchBtn')
 
   if (!chipEl || !dialogEl) return
 
@@ -80,6 +83,8 @@
     online: true,
     currentRtt: null,
     deferredInstallPrompt: null,
+    reconnectTimer: null,
+    reconnectAttempts: 0,
   }
 
   function normalizeOrigin(raw) {
@@ -527,7 +532,32 @@
     syncInstallButtons()
   }
 
+  function syncOfflineBanner() {
+    if (!offlineBannerEl) return
+    offlineBannerEl.hidden = state.online
+  }
+
+  function clearReconnectTimer() {
+    if (state.reconnectTimer) {
+      clearTimeout(state.reconnectTimer)
+      state.reconnectTimer = null
+    }
+  }
+
+  function scheduleReconnectProbe() {
+    clearReconnectTimer()
+    if (state.online) return
+    const delays = [4000, 7000, 12000, 20000]
+    const delay = delays[Math.min(state.reconnectAttempts, delays.length - 1)]
+    state.reconnectAttempts += 1
+    state.reconnectTimer = setTimeout(() => {
+      state.reconnectTimer = null
+      if (!state.online) void refreshRemoteInfo({ probeAll: false })
+    }, delay)
+  }
+
   async function refreshRemoteInfo({ probeAll = false } = {}) {
+    const wasOffline = !state.online
     state.probing = true
     renderChip()
     if (!dialogEl.hidden) renderDialog()
@@ -535,13 +565,22 @@
     try {
       const res = await fetch('/_dshx/api/me', { credentials: 'same-origin', cache: 'no-store' })
       if (res.status === 401) {
-        if (location.pathname === '/_dshx/app/' && !location.search && !location.hash) location.reload()
-        else location.replace('/_dshx/app/')
+        clearReconnectTimer()
+        if (typeof window.DSHXAppShell?.openHosts === 'function') {
+          window.DSHXAppShell.openHosts()
+        } else if (location.pathname === '/_dshx/app/' && !location.search && !location.hash) {
+          location.reload()
+        } else {
+          location.replace('/_dshx/app/')
+        }
         return
       }
       if (!res.ok) throw new Error(`HTTP ${res.status}`)
       const data = await res.json()
       state.online = true
+      state.reconnectAttempts = 0
+      clearReconnectTimer()
+      syncOfflineBanner()
       state.currentRtt = Math.max(1, Math.round(performance.now() - started))
       state.device = data.device || null
       state.host = data.host || null
@@ -555,6 +594,9 @@
       }
       renderChip()
       if (!dialogEl.hidden) renderDialog()
+      if (wasOffline) {
+        window.dispatchEvent(new CustomEvent('dshx:remote-reconnected'))
+      }
       if (probeAll && state.routes.length) {
         const results = await Promise.all(state.routes.map((route) => probeRoute(route)))
         state.routes = results
@@ -566,9 +608,12 @@
     } catch {
       state.online = false
       state.hosts = loadSavedHosts()
+      syncOfflineBanner()
+      scheduleReconnectProbe()
     } finally {
       state.probing = false
       renderChip()
+      syncOfflineBanner()
       if (!dialogEl.hidden) renderDialog()
     }
   }
@@ -624,6 +669,49 @@
       document.getElementById('remoteLogoutBtn')?.click()
     }
   }
+  if (reconnectRetryEl) {
+    reconnectRetryEl.onclick = () => {
+      state.reconnectAttempts = 0
+      void refreshRemoteInfo({ probeAll: false })
+    }
+  }
+  if (reconnectSwitchEl) {
+    reconnectSwitchEl.onclick = () => openDialog()
+  }
+
+  window.addEventListener('dshx:remote-conn', (event) => {
+    const nextOnline = Boolean(event?.detail?.online)
+    if (!nextOnline) {
+      state.online = false
+      renderChip()
+      syncOfflineBanner()
+      scheduleReconnectProbe()
+    } else if (!state.online) {
+      state.online = true
+      state.reconnectAttempts = 0
+      clearReconnectTimer()
+      renderChip()
+      syncOfflineBanner()
+    }
+  })
+  window.addEventListener('offline', () => {
+    state.online = false
+    renderChip()
+    syncOfflineBanner()
+    scheduleReconnectProbe()
+  })
+  window.addEventListener('online', () => {
+    if (!state.online) {
+      state.reconnectAttempts = 0
+      void refreshRemoteInfo({ probeAll: false })
+    }
+  })
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && !state.online) {
+      state.reconnectAttempts = 0
+      void refreshRemoteInfo({ probeAll: false })
+    }
+  })
 
   // 在 /_dshx/app/ 也确保已注册 Service Worker（作用域限定 /_dshx/，绝不拦截根路径上游 dsh），
   // 覆盖 manifest.start_url = '/_dshx/app/' 以满足桌面与手机浏览器 PWA 安装条件

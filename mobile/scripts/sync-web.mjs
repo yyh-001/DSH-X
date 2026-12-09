@@ -15,7 +15,6 @@ export const MOBILE_WEB_ASSETS = [
   'i18n.js',
   'routes.js',
   'pwa-guide.js',
-  'manage.js',
   'manifest.json',
 ]
 

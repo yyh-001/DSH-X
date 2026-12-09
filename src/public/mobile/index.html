@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-theme="auto" data-color-scheme="light" data-theme-preset="ocean" data-font-preset="system" data-font-scale="default" data-layout-mode="auto" data-layout="mobile">
+<html lang="zh-CN" data-theme="auto" data-color-scheme="light" data-theme-preset="ocean" data-font-preset="system" data-font-scale="default">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
@@ -47,23 +47,11 @@
         violet: '#121020',
       }
       const bg = (dark ? BG_DARK : BG_LIGHT)[themePreset] || (dark ? '#0f1624' : '#eef3fd')
-      const rawLayout = String(ls('dshx_mobile_layout') || '').trim().toLowerCase()
-      const layoutMode = rawLayout === 'desktop' || rawLayout === 'mobile' ? rawLayout : 'auto'
-      const isNative = Boolean(window.DSHXNative && window.DSHXNative.isNative) || Boolean(window.Capacitor && typeof window.Capacitor.isNativePlatform === 'function' && window.Capacitor.isNativePlatform())
-      const ua = typeof navigator !== 'undefined' ? String(navigator.userAgent || '') : ''
-      const vw = typeof window.innerWidth === 'number' ? window.innerWidth : 0
-      const vh = typeof window.innerHeight === 'number' ? window.innerHeight : 0
-      const isPhoneUa = /iPhone|iPod|Android.*Mobile|Mobile Safari/i.test(ua)
-      const effectiveLayout = layoutMode === 'desktop' || layoutMode === 'mobile'
-        ? layoutMode
-        : (!isNative && !(isPhoneUa && vh > 0 && vh < 560) && vw >= 900 && (vh === 0 || vh >= 520) ? 'desktop' : 'mobile')
       root.dataset.theme = mode
       root.dataset.colorScheme = dark ? 'dark' : 'light'
       root.dataset.themePreset = themePreset
       root.dataset.fontPreset = fontPreset
       root.dataset.fontScale = fontScale
-      root.dataset.layoutMode = layoutMode
-      root.dataset.layout = effectiveLayout
       root.style.backgroundColor = bg
       const meta = document.getElementById('metaThemeColor')
       if (meta) meta.setAttribute('content', bg)
@@ -72,79 +60,40 @@
   <link rel="stylesheet" href="/_dshx/m/style.css" />
 </head>
 <body>
-  <!-- 原版桌面端同款视觉背景层（水波画布 + 看板娘容器）：配对界面直接叠在其上，彻底消除出戏感 -->
+  <!-- 原版桌面端同款视觉背景层（水波画布 + 看板娘容器）：配对、离线重连与原生主机中心全部复用同一视觉画布 -->
   <div class="backdrop dshx-pair-backdrop" aria-hidden="true">
     <canvas class="water-surface" aria-hidden="true"></canvas>
     <div class="backdrop-character"></div>
   </div>
-  <!-- ===== 已配对控制台外壳 ===== -->
-  <div id="consoleShell" hidden>
-    <header class="app-header">
-      <div class="header-inner">
-        <div class="header-left">
-          <span class="brand-mark" aria-hidden="true">DX</span>
-          <span class="brand-title">DSH-X</span>
-          <div class="host-select-wrap">
-            <select id="hostSelect" class="host-select" aria-label="切换主机"></select>
-            <svg class="icon host-select-caret" viewBox="0 0 24 24" aria-hidden="true">
-              <path d="m6 9 6 6 6-6" />
-            </svg>
-          </div>
-        </div>
-        <div class="header-right">
-          <button type="button" id="connChip" class="conn-chip" data-state="probing" title="链路状态">
-            <span id="connDot" class="conn-dot probing" aria-hidden="true"></span>
-            <span id="connLabel">连接中</span>
-            <span id="connRtt" class="conn-rtt"></span>
-          </button>
-          <button type="button" id="layoutToggleBtn" class="icon-btn layout-toggle-btn" hidden aria-label="切换为手机端布局" title="切换为手机端布局">
-            <svg class="icon layout-icon-mobile" viewBox="0 0 24 24" aria-hidden="true">
-              <rect width="14" height="20" x="5" y="2" rx="2" ry="2" />
-              <path d="M12 18h.01" />
-            </svg>
-            <svg class="icon layout-icon-desktop" viewBox="0 0 24 24" aria-hidden="true">
-              <rect width="20" height="14" x="2" y="3" rx="2" />
-              <line x1="8" x2="16" y1="21" y2="21" />
-              <line x1="12" x2="12" y1="17" y2="21" />
-            </svg>
-          </button>
-          <button type="button" id="refreshBtn" class="icon-btn" aria-label="刷新" title="刷新">
-            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M21 12a9 9 0 1 1-2.64-6.36" />
-              <path d="M21 3v6h-6" />
-            </svg>
-          </button>
-        </div>
-      </div>
-    </header>
 
-    <!-- 多链路智能选路提示条 -->
-    <div id="routeBanner" class="route-banner" hidden role="status">
-      <div class="route-banner-text">
-        <span id="routeBannerTitle" class="route-banner-title"></span>
-        <span id="routeBannerSub" class="route-banner-sub"></span>
-      </div>
-      <div id="routeBannerActions" class="route-banner-actions"></div>
+  <!-- 统一顶栏（与原版桌面端 header 保持一致，无底栏、无旧四栏菜单） -->
+  <header class="unified-header">
+    <div class="header-brand">
+      <span class="brand-wordmark">DSH-X</span>
+      <button type="button" id="headerHostChip" class="host-chip" hidden>
+        <span id="headerHostDot" class="status-dot probing" aria-hidden="true"></span>
+        <span id="headerHostName" class="host-chip-name"></span>
+      </button>
     </div>
-
-    <!-- 原生 App 新版本更新提示条 -->
-    <div id="appUpdateBanner" class="route-banner" hidden role="status">
-      <div class="route-banner-text">
-        <span id="appUpdateBannerTitle" class="route-banner-title"></span>
-        <span id="appUpdateBannerSub" class="route-banner-sub"></span>
-      </div>
-      <div id="appUpdateBannerActions" class="route-banner-actions"></div>
+    <div class="header-actions">
+      <button type="button" id="headerConsoleBtn" class="btn btn-sm btn-primary" hidden data-i18n="backToConsole">返回控制台</button>
+      <button type="button" id="langBtn" class="icon-btn lang-btn" aria-label="切换语言" title="切换语言">EN</button>
+      <button type="button" id="themeBtn" class="icon-btn" aria-label="切换明暗主题" title="切换明暗主题">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="12" cy="12" r="4" />
+          <path d="M12 2v2" /><path d="M12 20v2" />
+          <path d="m4.93 4.93 1.41 1.41" /><path d="m17.66 17.66 1.41 1.41" />
+          <path d="M2 12h2" /><path d="M20 12h2" />
+          <path d="m6.34 17.66-1.41 1.41" /><path d="m19.07 4.93-1.41 1.41" />
+        </svg>
+      </button>
     </div>
+  </header>
 
-    <!-- PWA 安装 / HTTPS 引导横幅 -->
+  <main class="unified-main">
+    <!-- PWA 安装提示横幅（仅非独立运行的远程浏览器显示） -->
     <div id="pwaBanner" class="pwa-banner" hidden role="region" aria-labelledby="pwaBannerTitle">
       <div class="pwa-banner-lead">
-        <div class="pwa-banner-icon" aria-hidden="true">
-          <svg class="icon" viewBox="0 0 24 24">
-            <rect width="14" height="20" x="5" y="2" rx="2" ry="2" />
-            <path d="M12 18h.01" />
-          </svg>
-        </div>
         <div class="pwa-banner-text">
           <span id="pwaBannerTitle" class="pwa-banner-title"></span>
           <span id="pwaBannerSub" class="pwa-banner-sub"></span>
@@ -153,836 +102,260 @@
       <div id="pwaBannerActions" class="pwa-banner-actions"></div>
     </div>
 
-    <main class="app-main">
-      <!-- 下拉刷新指示条 -->
-      <div id="ptrIndicator" class="ptr-indicator" data-state="idle" aria-live="polite">
-        <span class="ptr-pill">
-          <svg class="icon icon-sm ptr-icon" viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M12 5v14" />
-            <path d="m19 12-7 7-7-7" />
-          </svg>
-          <span id="ptrText" class="ptr-text" data-i18n="ptrPull">下拉刷新</span>
-        </span>
+    <!-- 视图 1：离线 / 连接中重连卡片（断连时留在同款原版磨砂界面，绝不回落旧版四栏控制台） -->
+    <section id="reconnectView" class="surface-card" hidden>
+      <div class="card-head">
+        <div class="card-head-title">
+          <span id="reconnectDot" class="status-dot probing" aria-hidden="true"></span>
+          <h1 id="reconnectTitle" class="card-title" data-i18n="reconnectTitle">正在连接主机</h1>
+        </div>
+        <span id="reconnectHostBadge" class="chip-tag"></span>
+      </div>
+      <p id="reconnectSub" class="card-sub" data-i18n="reconnectConnectingSub">正在探测局域网与公网链路，连通后自动进入控制台…</p>
+
+      <div id="reconnectRoutesWrap" class="inner-section" hidden>
+        <div class="inner-head">
+          <span data-i18n="endpointsSection">主机链路</span>
+          <button type="button" id="reconnectLanBtn" class="btn btn-xs btn-ghost" hidden data-i18n="discoverLan">局域网发现</button>
+        </div>
+        <div id="reconnectRoutesList" class="route-stack"></div>
       </div>
 
-      <!-- Tab 1: 实例 -->
-      <section id="panel-instances" class="tab-panel" role="tabpanel" aria-labelledby="tab-instances">
-        <div class="desktop-pane-head">
-          <h1 class="desktop-pane-title" data-i18n="tabInstances">实例</h1>
-          <p class="desktop-pane-sub" data-i18n="desktopInstancesSub">管理主机上正在运行与可启动的 DSH 实例</p>
-        </div>
-        <!-- 多运行中实例时展示横向快速切换胶囊条 -->
-        <div id="quickSwitchStrip" class="quick-switch-strip" hidden></div>
-
-        <div class="section">
-          <div class="section-head">
-            <h2 class="section-title">
-              <span data-i18n="runningInstances">运行中</span>
-              <span id="runningCount" class="count-pill">0</span>
-            </h2>
-          </div>
-          <div id="runningList" class="card-stack"></div>
-        </div>
-
-        <div id="launchesSection" class="section">
-          <div class="section-head">
-            <h2 class="section-title">
-              <span data-i18n="configuredLaunches">可启动</span>
-              <span id="launchesCount" class="count-pill">0</span>
-            </h2>
-            <button type="button" id="addLaunchBtn" class="btn btn-sm btn-ghost">
-              <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M12 5v14" />
-                <path d="M5 12h14" />
-              </svg>
-              <span data-i18n="addLaunch">新建</span>
-            </button>
-          </div>
-          <div id="launchesList" class="card list-card"></div>
-        </div>
-      </section>
-
-      <!-- Tab 2: 实例配置 -->
-      <section id="panel-manage" class="tab-panel" role="tabpanel" aria-labelledby="tab-manage" hidden>
-        <div class="desktop-pane-head">
-          <h1 class="desktop-pane-title" data-i18n="tabManage">实例配置</h1>
-          <p class="desktop-pane-sub" data-i18n="desktopManageSub">配置实例的插件、MCP、技能、版本与云同步</p>
-        </div>
-        <div class="manage-header-stack">
-          <div id="manageProfileBar" class="manage-profile-bar" hidden>
-            <button
-              type="button"
-              id="manageProfileTrigger"
-              class="instance-picker-trigger"
-              aria-haspopup="listbox"
-              aria-expanded="false"
-              aria-controls="instancePickerList"
-              aria-label="选择实例"
-            >
-              <span class="picker-trigger-lead">
-                <span id="manageProfileDot" class="picker-status-dot" aria-hidden="true"></span>
-                <span class="picker-trigger-text">
-                  <span class="picker-trigger-top">
-                    <span class="picker-eyebrow" data-i18n="manageProfileLabel">实例</span>
-                    <span id="manageProfileName" class="picker-name">—</span>
-                  </span>
-                  <span id="manageProfileMeta" class="picker-meta"></span>
-                </span>
-              </span>
-              <svg class="icon picker-chevron" viewBox="0 0 24 24" aria-hidden="true">
-                <path d="m6 9 6 6 6-6" />
-              </svg>
-            </button>
-            <select id="manageProfileSelect" class="sr-only-select" aria-label="选择实例" tabindex="-1" aria-hidden="true"></select>
-          </div>
-          <div id="manageSubNav" class="manage-subnav" role="tablist" aria-label="实例配置分类" style="--active-subtab-idx: 0">
-            <span id="manageSubnavPill" class="manage-subnav-pill" aria-hidden="true"></span>
-            <button type="button" class="manage-pill" role="tab" aria-selected="true" data-manage-tab="plugins" data-i18n="managePlugins">插件</button>
-            <button type="button" class="manage-pill" role="tab" aria-selected="false" data-manage-tab="mcp" data-i18n="manageMcp">MCP</button>
-            <button type="button" class="manage-pill" role="tab" aria-selected="false" data-manage-tab="skills" data-i18n="manageSkills">技能</button>
-            <button type="button" class="manage-pill" role="tab" aria-selected="false" data-manage-tab="versions" data-i18n="manageVersions">配置</button>
-            <button type="button" class="manage-pill" role="tab" aria-selected="false" data-manage-tab="sync" data-i18n="manageSync">同步</button>
-          </div>
-        </div>
-        <div id="manageContent" class="manage-content"></div>
-      </section>
-
-      <!-- Tab 3: 日志 -->
-      <section id="panel-logs" class="tab-panel" role="tabpanel" aria-labelledby="tab-logs" hidden>
-        <div class="desktop-pane-head">
-          <h1 class="desktop-pane-title" data-i18n="tabLogs">日志</h1>
-          <p class="desktop-pane-sub" data-i18n="desktopLogsSub">实时查看并检索实例与启动器日志</p>
-        </div>
-        <div class="log-toolbar">
-          <div class="log-select-row">
-            <select id="logInstanceSelect" class="select-input" aria-label="选择实例"></select>
-            <button type="button" id="logRefreshBtn" class="icon-btn" aria-label="刷新日志" title="刷新日志">
-              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M21 12a9 9 0 1 1-2.64-6.36" />
-                <path d="M21 3v6h-6" />
-              </svg>
-            </button>
-          </div>
-          <div class="log-search-row">
-            <svg class="icon icon-sm log-search-icon" viewBox="0 0 24 24" aria-hidden="true">
-              <circle cx="11" cy="11" r="8" />
-              <path d="m21 21-4.3-4.3" />
-            </svg>
-            <input
-              id="logSearchInput"
-              type="search"
-              class="text-input log-search-input"
-              placeholder="按关键词筛选日志…"
-              autocomplete="off"
-              autocapitalize="off"
-              spellcheck="false"
-            />
-          </div>
-          <div class="log-controls">
-            <div class="chip-toggle-group">
-              <button type="button" id="logAutoRefreshBtn" class="chip-btn" aria-pressed="true">
-                <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true">
-                  <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
-                  <path d="M3 3v5h5" />
-                  <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
-                  <path d="M16 16h5v5" />
-                </svg>
-                <span data-i18n="autoRefresh">自动刷新</span>
-              </button>
-              <button type="button" id="logAutoScrollBtn" class="chip-btn" aria-pressed="true">
-                <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true">
-                  <path d="M12 5v14" />
-                  <path d="m19 12-7 7-7-7" />
-                </svg>
-                <span data-i18n="autoScroll">自动滚动</span>
-              </button>
-            </div>
-            <button type="button" id="logCopyBtn" class="btn btn-sm btn-ghost">
-              <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true">
-                <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
-                <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
-              </svg>
-              <span data-i18n="copyLogs">复制</span>
-            </button>
-          </div>
-        </div>
-
-        <div class="log-shell">
-          <div class="log-meta-bar">
-            <span id="logMetaKey">—</span>
-            <span id="logMetaLines">0 lines</span>
-          </div>
-          <pre id="logOutput" class="log-output"></pre>
-          <button
-            type="button"
-            id="logScrollBottomBtn"
-            class="log-scroll-bottom-btn"
-            hidden
-            aria-label="回到底部"
-            title="回到底部"
-          >
-            <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M12 5v14" />
-              <path d="m19 12-7 7-7-7" />
-            </svg>
-          </button>
-        </div>
-      </section>
-
-      <!-- Tab 4: 设置 -->
-      <section id="panel-settings" class="tab-panel" role="tabpanel" aria-labelledby="tab-settings" hidden>
-        <div class="desktop-pane-head">
-          <h1 class="desktop-pane-title" data-i18n="tabSettings">设置</h1>
-          <p class="desktop-pane-sub" data-i18n="desktopSettingsSub">调整外观、页面布局、连接链路与配对设备</p>
-        </div>
-        <!-- 外观与主题 -->
-        <div class="section">
-          <div class="section-head">
-            <h2 class="section-title" data-i18n="appearanceSection">外观与主题</h2>
-            <button type="button" id="syncDesktopThemeBtn" class="btn btn-sm btn-ghost" hidden>
-              <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
-                <path d="M3 3v5h5" />
-                <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
-                <path d="M16 16h5v5" />
-              </svg>
-              <span data-i18n="syncDesktopTheme">同步电脑端</span>
-            </button>
-          </div>
-          <div class="card list-card">
-            <div class="list-row">
-              <div class="row-info">
-                <div class="row-title" data-i18n="themeModeLabel">明暗模式</div>
-              </div>
-              <div class="segmented" role="group" aria-label="Theme Mode">
-                <button type="button" class="seg-btn" data-theme-opt="auto" data-i18n="themeAuto">自动</button>
-                <button type="button" class="seg-btn" data-theme-opt="light" data-i18n="themeLight">浅色</button>
-                <button type="button" class="seg-btn" data-theme-opt="dark" data-i18n="themeDark">深色</button>
-              </div>
-            </div>
-            <div class="list-row list-row-stack">
-              <div class="row-title" data-i18n="colorThemeLabel">色彩主题</div>
-              <div id="themePresetGrid" class="theme-swatch-grid" role="group" aria-label="Color Theme">
-                <button type="button" class="theme-swatch-card" data-theme-preset="ocean" aria-pressed="true">
-                  <span class="theme-swatch-preview" aria-hidden="true">
-                    <span class="swatch-bar"><span class="swatch-accent"></span><span class="swatch-dot"></span></span>
-                    <span class="swatch-card-mini"></span>
-                  </span>
-                  <span class="theme-swatch-name" data-i18n="presetOcean">深海蓝</span>
-                </button>
-                <button type="button" class="theme-swatch-card" data-theme-preset="graphite" aria-pressed="false">
-                  <span class="theme-swatch-preview" aria-hidden="true">
-                    <span class="swatch-bar"><span class="swatch-accent"></span><span class="swatch-dot"></span></span>
-                    <span class="swatch-card-mini"></span>
-                  </span>
-                  <span class="theme-swatch-name" data-i18n="presetGraphite">极简石墨</span>
-                </button>
-                <button type="button" class="theme-swatch-card" data-theme-preset="sakura" aria-pressed="false">
-                  <span class="theme-swatch-preview" aria-hidden="true">
-                    <span class="swatch-bar"><span class="swatch-accent"></span><span class="swatch-dot"></span></span>
-                    <span class="swatch-card-mini"></span>
-                  </span>
-                  <span class="theme-swatch-name" data-i18n="presetSakura">浅樱暮霞</span>
-                </button>
-                <button type="button" class="theme-swatch-card" data-theme-preset="forest" aria-pressed="false">
-                  <span class="theme-swatch-preview" aria-hidden="true">
-                    <span class="swatch-bar"><span class="swatch-accent"></span><span class="swatch-dot"></span></span>
-                    <span class="swatch-card-mini"></span>
-                  </span>
-                  <span class="theme-swatch-name" data-i18n="presetForest">松林苔绿</span>
-                </button>
-                <button type="button" class="theme-swatch-card" data-theme-preset="amber" aria-pressed="false">
-                  <span class="theme-swatch-preview" aria-hidden="true">
-                    <span class="swatch-bar"><span class="swatch-accent"></span><span class="swatch-dot"></span></span>
-                    <span class="swatch-card-mini"></span>
-                  </span>
-                  <span class="theme-swatch-name" data-i18n="presetAmber">琥珀暖纸</span>
-                </button>
-                <button type="button" class="theme-swatch-card" data-theme-preset="violet" aria-pressed="false">
-                  <span class="theme-swatch-preview" aria-hidden="true">
-                    <span class="swatch-bar"><span class="swatch-accent"></span><span class="swatch-dot"></span></span>
-                    <span class="swatch-card-mini"></span>
-                  </span>
-                  <span class="theme-swatch-name" data-i18n="presetViolet">星云紫韵</span>
-                </button>
-              </div>
-            </div>
-            <div class="list-row list-row-stack">
-              <div class="row-title" data-i18n="fontPresetLabel">字体风格</div>
-              <div class="segmented segmented-full" role="group" aria-label="Font Preset">
-                <button type="button" class="seg-btn" data-font-preset="system" aria-pressed="true" data-i18n="fontSystem">系统</button>
-                <button type="button" class="seg-btn" data-font-preset="editorial" aria-pressed="false" data-i18n="fontEditorial">衬线</button>
-                <button type="button" class="seg-btn" data-font-preset="rounded" aria-pressed="false" data-i18n="fontRounded">圆润</button>
-                <button type="button" class="seg-btn" data-font-preset="mono" aria-pressed="false" data-i18n="fontMono">等宽</button>
-              </div>
-            </div>
-            <div class="list-row">
-              <div class="row-info">
-                <div class="row-title" data-i18n="fontScaleLabel">字号密度</div>
-              </div>
-              <div class="segmented" role="group" aria-label="Font Scale">
-                <button type="button" class="seg-btn" data-font-scale="compact" aria-pressed="false" data-i18n="scaleCompact">紧凑</button>
-                <button type="button" class="seg-btn" data-font-scale="default" aria-pressed="true" data-i18n="scaleDefault">标准</button>
-                <button type="button" class="seg-btn" data-font-scale="comfortable" aria-pressed="false" data-i18n="scaleComfortable">宽松</button>
-              </div>
-            </div>
-            <div id="layoutModeRow" class="list-row">
-              <div class="row-info">
-                <div class="row-title" data-i18n="layoutModeLabel">页面布局</div>
-              </div>
-              <div class="segmented" role="group" aria-label="Layout Mode">
-                <button type="button" class="seg-btn" data-layout-opt="auto" aria-pressed="true" data-i18n="layoutAuto">自动</button>
-                <button type="button" class="seg-btn" data-layout-opt="desktop" aria-pressed="false" data-i18n="layoutDesktop">电脑端</button>
-                <button type="button" class="seg-btn" data-layout-opt="mobile" aria-pressed="false" data-i18n="layoutMobile">手机端</button>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <!-- 偏好与通知 -->
-        <div class="section">
-          <div class="section-head">
-            <h2 class="section-title" data-i18n="preferencesSection">偏好设置</h2>
-          </div>
-          <div class="card list-card">
-            <div class="list-row">
-              <div class="row-info">
-                <div class="row-title" data-i18n="languageLabel">语言</div>
-              </div>
-              <div class="segmented" role="group" aria-label="Language">
-                <button type="button" class="seg-btn" data-lang-opt="zh">中文</button>
-                <button type="button" class="seg-btn" data-lang-opt="en">EN</button>
-              </div>
-            </div>
-            <div id="nativeNotifyRow" class="list-row" hidden>
-              <div class="row-info">
-                <div class="row-title" data-i18n="nativeNotifyTitle">系统通知</div>
-                <div class="row-sub" data-i18n="nativeNotifyDesc">后台接收任务完成与审批确认提醒</div>
-              </div>
-              <div class="row-actions">
-                <button type="button" id="nativeNotifyTestBtn" class="btn btn-sm btn-ghost" data-i18n="nativeNotifyTest">测试</button>
-                <label class="switch">
-                  <input type="checkbox" id="nativeNotifyToggle" />
-                  <span class="switch-track"></span>
-                </label>
-              </div>
-            </div>
-            <div id="nativeBgRow" class="list-row" hidden>
-              <div class="row-info">
-                <div class="row-title" data-i18n="nativeBgTitle">后台运行</div>
-                <div id="nativeBgDesc" class="row-sub"></div>
-              </div>
-              <div class="row-actions">
-                <button type="button" id="nativeBgBtn" class="btn btn-sm btn-ghost"></button>
-              </div>
-            </div>
-            <div id="pwaSettingsRow" class="list-row" hidden>
-              <div class="row-info">
-                <div class="row-title" data-i18n="pwaInstallTitle">安装为独立应用（PWA）</div>
-                <div id="pwaSettingsDesc" class="row-sub"></div>
-              </div>
-              <button type="button" id="pwaSettingsBtn" class="btn btn-sm btn-primary"></button>
-            </div>
-            <div id="nativeUpdateRow" class="list-row" hidden>
-              <div class="row-info">
-                <div class="row-title" data-i18n="appUpdateTitle">应用版本</div>
-                <div id="nativeUpdateDesc" class="row-sub"></div>
-              </div>
-              <button type="button" id="nativeUpdateBtn" class="btn btn-sm btn-ghost"></button>
-            </div>
-          </div>
-        </div>
-
-        <!-- 网络与链路 -->
-        <div class="section">
-          <div class="section-head">
-            <h2 class="section-title" data-i18n="routesSection">连接链路</h2>
-            <div class="section-head-actions">
-              <button type="button" id="discoverLanBtn" class="btn btn-sm btn-ghost" hidden>
-                <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true">
-                  <path d="M5 12.55a11 11 0 0 1 14.08 0" />
-                  <path d="M8.53 16.11a6 6 0 0 1 6.95 0" />
-                  <path d="M12 20h.01" />
-                </svg>
-                <span data-i18n="discoverLan">局域网发现</span>
-              </button>
-              <button type="button" id="updateAddressBtn" class="btn btn-sm btn-ghost">
-                <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true">
-                  <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
-                  <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
-                </svg>
-                <span data-i18n="updateAddress">更新地址</span>
-              </button>
-              <button type="button" id="probeRoutesBtn" class="btn btn-sm btn-ghost">
-                <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true">
-                  <path d="M22 12h-4l-3 9L9 3l-3 9H2" />
-                </svg>
-                <span data-i18n="probeRoutes">测速</span>
-              </button>
-            </div>
-          </div>
-          <div class="card list-card">
-            <div id="endpointsList"></div>
-            <div class="list-row">
-              <div class="row-info">
-                <div class="row-title" data-i18n="autoSwitchRoute">自动切更快链路</div>
-                <div class="row-sub" data-i18n="autoSwitchRouteDesc">检测到低延迟同主机链路时自动切换</div>
-              </div>
-              <label class="switch">
-                <input type="checkbox" id="autoSwitchToggle" />
-                <span class="switch-track"></span>
-              </label>
-            </div>
-            <details id="customEndpointDetails" class="disclosure-row">
-              <summary class="disclosure-summary">
-                <span class="row-title" data-i18n="customEndpointLabel">自定义地址（Tailscale / 反代）</span>
-                <svg class="icon icon-sm disclosure-caret" viewBox="0 0 24 24" aria-hidden="true">
-                  <path d="m6 9 6 6 6-6" />
-                </svg>
-              </summary>
-              <div class="disclosure-body">
-                <div class="row-sub" data-i18n="customEndpointHint">保存后会参与并发测速选路，留空可清除</div>
-                <form id="customEndpointForm" class="endpoint-form">
-                  <input
-                    id="customEndpointInput"
-                    type="url"
-                    class="text-input mono"
-                    placeholder="https://my-host.ts.net"
-                    autocomplete="off"
-                    spellcheck="false"
-                  />
-                  <button type="submit" class="btn btn-sm btn-primary" data-i18n="save">保存</button>
-                </form>
-              </div>
-            </details>
-          </div>
-        </div>
-
-        <!-- 主机与设备 -->
-        <div class="section">
-          <div class="section-head">
-            <h2 class="section-title" data-i18n="hostsSection">已保存主机</h2>
-            <button type="button" id="addHostBtn" class="btn btn-sm btn-ghost">
-              <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M12 5v14" />
-                <path d="M5 12h14" />
-              </svg>
-              <span data-i18n="addHost">配对主机</span>
-            </button>
-          </div>
-          <div id="hostsList" class="card list-card"></div>
-        </div>
-
-        <div id="devicesSection" class="section">
-          <details id="devicesDisclosure" class="card list-card disclosure-card">
-            <summary class="disclosure-card-summary">
-              <span class="disclosure-card-title">
-                <span data-i18n="pairedDevices">已配对设备</span>
-                <span id="devicesCount" class="count-pill">0</span>
-              </span>
-              <svg class="icon icon-sm disclosure-caret" viewBox="0 0 24 24" aria-hidden="true">
-                <path d="m6 9 6 6 6-6" />
-              </svg>
-            </summary>
-            <div id="devicesList" class="disclosure-card-body"></div>
-          </details>
-        </div>
-
-        <button type="button" id="unpairSelfBtn" class="btn btn-danger unpair-full-btn" data-i18n="unpairBtn">
-          退出当前设备配对
-        </button>
-
-        <div id="appFooterNote" class="footer-note"></div>
-      </section>
-    </main>
-
-    <!-- 导航栏（手机端为底部 4 Tab 栏，电脑端自动切换为 DSH-X 左侧导航栏） -->
-    <nav class="tab-bar" role="tablist" aria-label="主导航">
-      <div class="sidebar-section-label" data-i18n="desktopNavLabel">远程控制台</div>
-      <div class="tab-bar-inner" style="--active-tab-idx: 0">
-        <span id="tabBarPill" class="tab-bar-pill" aria-hidden="true"></span>
-        <button type="button" id="tab-instances" class="tab-btn" role="tab" aria-selected="true" aria-controls="panel-instances" data-tab="instances">
-          <svg class="icon icon-lg" viewBox="0 0 24 24" aria-hidden="true">
-            <rect width="18" height="7" x="3" y="3" rx="2" />
-            <rect width="18" height="7" x="3" y="14" rx="2" />
-            <line x1="7" x2="7.01" y1="6.5" y2="6.5" />
-            <line x1="7" x2="7.01" y1="17.5" y2="17.5" />
-          </svg>
-          <span data-i18n="tabInstances">实例</span>
-        </button>
-        <button type="button" id="tab-manage" class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-manage" data-tab="manage">
-          <svg class="icon icon-lg" viewBox="0 0 24 24" aria-hidden="true">
-            <rect width="7" height="7" x="3" y="3" rx="1.5" />
-            <rect width="7" height="7" x="14" y="3" rx="1.5" />
-            <rect width="7" height="7" x="3" y="14" rx="1.5" />
-            <rect width="7" height="7" x="14" y="14" rx="1.5" />
-          </svg>
-          <span data-i18n="tabManage">实例配置</span>
-        </button>
-        <button type="button" id="tab-logs" class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-logs" data-tab="logs">
-          <svg class="icon icon-lg" viewBox="0 0 24 24" aria-hidden="true">
-            <polyline points="4 17 10 11 4 5" />
-            <line x1="12" x2="20" y1="19" y2="19" />
-          </svg>
-          <span data-i18n="tabLogs">日志</span>
-        </button>
-        <button type="button" id="tab-settings" class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-settings" data-tab="settings">
-          <svg class="icon icon-lg" viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
-            <circle cx="12" cy="12" r="3" />
-          </svg>
-          <span data-i18n="tabSettings">设置</span>
-        </button>
+      <div class="card-actions">
+        <button type="button" id="reconnectRetryBtn" class="btn btn-primary" data-i18n="reconnectRetry">立即重试</button>
+        <button type="button" id="reconnectUpdateAddrBtn" class="btn btn-ghost" data-i18n="updateAddress">更新地址</button>
+        <button type="button" id="reconnectHubBtn" class="btn btn-ghost" data-i18n="reconnectManageHosts">主机与设置</button>
       </div>
-    </nav>
-  </div>
+    </section>
 
-  <!-- ===== 配对页（未登录时全屏展示，已登录点「配对新主机」时以弹层展示） ===== -->
-  <section id="pairView" class="pair-view" hidden>
-    <div class="pair-container">
-      <div id="pairTopbar" class="pair-topbar">
-        <div class="pair-brand">
-          <h1>DSH-X</h1>
-        </div>
-        <div class="header-right">
-          <button type="button" id="pairLangBtn" class="btn btn-sm btn-ghost">EN</button>
-          <button type="button" id="pairThemeBtn" class="icon-btn" aria-label="切换主题" title="切换主题">
-            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
-              <circle cx="12" cy="12" r="4" />
-              <path d="M12 2v2" />
-              <path d="M12 20v2" />
-              <path d="m4.93 4.93 1.41 1.41" />
-              <path d="m17.66 17.66 1.41 1.41" />
-              <path d="M2 12h2" />
-              <path d="M20 12h2" />
-              <path d="m6.34 17.66-1.41 1.41" />
-              <path d="m19.07 4.93-1.41 1.41" />
-            </svg>
-          </button>
-        </div>
-      </div>
-
-      <div class="card pair-card">
-        <div class="pair-heading">
+    <!-- 视图 2：主机与原生能力中心（原生 App 点顶栏「主机」或离线切换主机时展示） -->
+    <section id="hubView" class="hub-stack" hidden>
+      <div class="surface-card">
+        <div class="card-head">
           <div>
-            <h2 id="pairTitle" data-i18n="pairTitle">连接 DSH-X 主机</h2>
-            <p id="pairSubtitle" data-i18n="pairSubtitle">在主机端「远程 → 远程访问」扫码或打开配对链接</p>
+            <h1 class="card-title" data-i18n="hubTitle">已配对主机</h1>
+            <p class="card-sub" data-i18n="hubSub">选择主机直接进入统一控制台，或扫码配对新电脑</p>
           </div>
-          <button type="button" id="pairCloseBtn" class="icon-btn" hidden aria-label="关闭">
-            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M18 6 6 18" />
-              <path d="m6 6 12 12" />
-            </svg>
-          </button>
+          <button type="button" id="hubAddHostBtn" class="btn btn-sm btn-primary" data-i18n="addHost">配对新主机</button>
         </div>
-
-        <div id="pairAutoNotice" class="pair-auto-pill" hidden>
-          <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M20 6 9 17l-5-5" />
-          </svg>
-          <span id="pairAutoNoticeText"></span>
-        </div>
-
-        <button type="button" id="pairScanQrBtn" class="btn btn-primary pair-scan-btn" hidden>
-          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M3 7V5a2 2 0 0 1 2-2h2" />
-            <path d="M17 3h2a2 2 0 0 1 2 2v2" />
-            <path d="M21 17v2a2 2 0 0 1-2 2h-2" />
-            <path d="M7 21H5a2 2 0 0 1-2-2v-2" />
-            <rect width="5" height="5" x="7" y="7" rx="1" />
-            <rect width="5" height="5" x="12" y="12" rx="1" />
-          </svg>
-          <span data-i18n="scanQrBtn">扫码配对</span>
-        </button>
-
-        <button type="button" id="pairManualToggle" class="pair-manual-toggle" hidden>
-          <span data-i18n="manualPairToggle">手动输入配对码</span>
-          <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true">
-            <path d="m6 9 6 6 6-6" />
-          </svg>
-        </button>
-
-        <form id="pairForm" class="card-stack">
-          <div class="field">
-            <label for="pairCodeInput" data-i18n="pairCodeLabel">配对码</label>
-            <input
-              id="pairCodeInput"
-              type="text"
-              class="text-input mono"
-              autocomplete="one-time-code"
-              autocapitalize="off"
-              spellcheck="false"
-              required
-            />
-          </div>
-
-          <div class="field">
-            <label for="pairDeviceNameInput" data-i18n="deviceNameLabel">设备名称</label>
-            <input
-              id="pairDeviceNameInput"
-              type="text"
-              class="text-input"
-              maxlength="64"
-              required
-            />
-          </div>
-
-          <div class="field">
-            <label for="pairServerUrlInput" data-i18n="serverUrlLabel">服务器地址（可选）</label>
-            <input
-              id="pairServerUrlInput"
-              type="url"
-              class="text-input mono"
-              autocomplete="off"
-              spellcheck="false"
-            />
-            <span id="pairServerHint" class="field-hint"></span>
-          </div>
-
-          <div id="pairError" class="form-error" hidden role="alert"></div>
-
-          <button type="submit" id="pairSubmitBtn" class="btn btn-primary pair-submit" data-i18n="pairSubmit">
-            立即配对
-          </button>
-        </form>
+        <div id="hubHostsList" class="route-stack"></div>
       </div>
 
-      <!-- 配对页 PWA 安装 / HTTPS 引导横幅 -->
-      <div id="pairPwaBanner" class="pwa-banner pwa-banner-inline" hidden role="region" aria-labelledby="pairPwaTitle">
-        <div class="pwa-banner-lead">
-          <div class="pwa-banner-icon" aria-hidden="true">
-            <svg class="icon" viewBox="0 0 24 24">
-              <rect width="14" height="20" x="5" y="2" rx="2" ry="2" />
-              <path d="M12 18h.01" />
-            </svg>
-          </div>
-          <div class="pwa-banner-text">
-            <span id="pairPwaTitle" class="pwa-banner-title"></span>
-            <span id="pairPwaSub" class="pwa-banner-sub"></span>
+      <!-- 仅原生 Android App 显示：通知、Android 16 实况胶囊（灵动岛）、保活与 APK 更新 -->
+      <div id="nativeFeaturesCard" class="surface-card" hidden>
+        <div class="card-head">
+          <div>
+            <h2 class="card-title" data-i18n="hubNativeTitle">通知与灵动岛实况</h2>
+            <p class="card-sub" data-i18n="hubNativeSub">后台接收电脑端任务完成、工具审批提醒，并在状态栏实况胶囊展示进度</p>
           </div>
         </div>
-        <div id="pairPwaActions" class="pwa-banner-actions"></div>
+
+        <div class="setting-list">
+          <label class="setting-row">
+            <span class="setting-copy">
+              <strong data-i18n="nativeNotifyTitle">后台任务通知</strong>
+              <small id="notifyStatusDesc" data-i18n="nativeNotifyDesc">后台持续同步电脑端「等你确认」与任务完成提醒</small>
+            </span>
+            <input type="checkbox" id="notifyToggle" class="switch-input" />
+          </label>
+
+          <label class="setting-row">
+            <span class="setting-copy">
+              <strong data-i18n="liveUpdatesLabel">实况胶囊通知（灵动岛）</strong>
+              <small id="liveUpdatesDesc" data-i18n="liveUpdatesDescSupported">在 Android 16 状态栏胶囊与锁屏展示 AI 运行计时、待审批与完成进度</small>
+            </span>
+            <input type="checkbox" id="liveUpdatesToggle" class="switch-input" checked />
+          </label>
+
+          <div id="liveUpdatesPermRow" class="setting-row setting-row-action">
+            <span class="setting-copy">
+              <strong id="liveUpdatesPermTitle" data-i18n="liveUpdatesNeedPerm">需开启系统「实况通知」权限以显示在灵动岛/状态栏胶囊</strong>
+            </span>
+            <div class="row-btns">
+              <button type="button" id="liveUpdatesPermBtn" class="btn btn-xs btn-ghost" data-i18n="liveUpdatesOpenSettings">实况通知权限</button>
+              <button type="button" id="liveUpdatesTestBtn" class="btn btn-xs btn-ghost" data-i18n="liveUpdatesTestBtn">测试实况通知</button>
+            </div>
+          </div>
+
+          <div class="setting-row setting-row-action">
+            <span class="setting-copy">
+              <strong data-i18n="bgKeepAliveTitle">后台保活（忽略电池优化）</strong>
+              <small id="bgStatusDesc" data-i18n="bgKeepAliveDesc">允许应用在锁屏后保持通知连接，不被系统省电策略清理</small>
+            </span>
+            <button type="button" id="bgPermBtn" class="btn btn-xs btn-ghost" data-i18n="bgKeepAliveAction">去设置</button>
+          </div>
+
+          <div class="setting-row setting-row-action">
+            <span class="setting-copy">
+              <strong data-i18n="appUpdateTitle">应用版本与更新</strong>
+              <small id="appVersionDesc">—</small>
+            </span>
+            <div class="row-btns">
+              <button type="button" id="appCheckUpdateBtn" class="btn btn-xs btn-ghost" data-i18n="checkUpdate">检查更新</button>
+              <button type="button" id="appInstallUpdateBtn" class="btn btn-xs btn-primary" hidden data-i18n="appUpdateDownload">下载并安装</button>
+            </div>
+          </div>
+          <div id="appUpdateProgress" class="hint-bar" hidden></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 视图 3：配对主机卡片（首次使用 / 扫码配对 / ?add=1） -->
+    <section id="pairView" class="surface-card pair-card" hidden>
+      <div class="card-head">
+        <div>
+          <h1 id="pairTitle" class="card-title" data-i18n="pairTitle">连接 DSH-X 主机</h1>
+          <p id="pairSubtitle" class="card-sub" data-i18n="pairSubtitle">在主机端「远程 → 远程访问」扫码或打开配对链接</p>
+        </div>
+        <button type="button" id="pairCloseBtn" class="icon-btn" hidden aria-label="关闭" title="关闭">×</button>
       </div>
 
-      <!-- 未登录态若本地保存过其他主机，允许一键跳过去 -->
-      <div id="pairSavedHostsBox" class="saved-hosts-box" hidden>
-        <div class="saved-hosts-title" data-i18n="switchSavedHost">或切换到已保存的主机</div>
-        <div id="pairSavedHostsList" class="card list-card"></div>
+      <button type="button" id="pairScanQrBtn" class="btn btn-primary btn-block" hidden>
+        <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true">
+          <rect width="5" height="5" x="3" y="3" rx="1" />
+          <rect width="5" height="5" x="16" y="3" rx="1" />
+          <rect width="5" height="5" x="3" y="16" rx="1" />
+          <path d="M21 16h-3a2 2 0 0 0-2 2v3" /><path d="M21 21v.01" />
+          <path d="M12 7v3a2 2 0 0 1-2 2H7" /><path d="M3 12h.01" />
+          <path d="M12 3h.01" /><path d="M12 16v.01" /><path d="M16 12h1" />
+        </svg>
+        <span data-i18n="scanQr">扫码配对</span>
+      </button>
+
+      <div id="pairAutoNotice" class="hint-bar is-accent" hidden>
+        <span id="pairAutoNoticeText"></span>
+      </div>
+
+      <button type="button" id="pairManualToggle" class="btn btn-ghost btn-block" hidden aria-expanded="false">
+        <span data-i18n="pairManualToggle">手动输入地址与配对码</span>
+      </button>
+
+      <form id="pairForm" class="pair-form" autocomplete="off">
+        <div id="pairServerGroup" class="field">
+          <div class="field-label-row">
+            <label for="pairServerUrlInput" data-i18n="serverUrlLabel">主机地址</label>
+            <button type="button" id="pairDiscoverLanBtn" class="btn btn-xs btn-ghost" hidden data-i18n="discoverLan">局域网发现</button>
+          </div>
+          <input
+            id="pairServerUrlInput"
+            type="url"
+            class="text-input"
+            placeholder="http://192.168.x.x:3790 或 https://..."
+            inputmode="url"
+            autocapitalize="off"
+            spellcheck="false"
+          />
+          <div id="pairLanChips" class="chip-row" hidden></div>
+          <small id="pairServerHint" class="field-hint"></small>
+        </div>
+
+        <div class="field">
+          <label for="pairCodeInput" data-i18n="pairCodeLabel">配对码</label>
+          <input
+            id="pairCodeInput"
+            type="text"
+            class="text-input pair-code-input"
+            placeholder="ABCD-1234"
+            autocapitalize="characters"
+            spellcheck="false"
+            required
+          />
+        </div>
+
+        <div class="field">
+          <label for="pairDeviceNameInput" data-i18n="deviceNameLabel">设备名称</label>
+          <input
+            id="pairDeviceNameInput"
+            type="text"
+            class="text-input"
+            placeholder="我的手机"
+            maxlength="40"
+          />
+        </div>
+
+        <div id="pairError" class="hint-bar is-danger" hidden role="alert"></div>
+
+        <button type="submit" id="pairSubmitBtn" class="btn btn-primary btn-block" data-i18n="pairSubmit">立即配对</button>
+      </form>
+
+      <div id="pairSavedHostsBox" class="inner-section" hidden>
+        <div class="inner-head">
+          <span data-i18n="savedHostsTitle">已保存的主机</span>
+        </div>
+        <div id="pairSavedHostsList" class="route-stack"></div>
+      </div>
+    </section>
+  </main>
+
+  <!-- 通用确认/输入弹窗（绝不使用 window.prompt / window.confirm） -->
+  <div id="modalBackdrop" class="modal-backdrop" hidden>
+    <div class="surface-card modal-card" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+      <h2 id="modalTitle" class="card-title"></h2>
+      <p id="modalBody" class="card-sub"></p>
+      <div id="modalInputWrap" class="field" hidden>
+        <input id="modalInput" type="text" class="text-input" autocomplete="off" autocapitalize="off" spellcheck="false" />
+        <small id="modalError" class="field-hint is-danger" hidden></small>
+      </div>
+      <div class="modal-actions">
+        <button type="button" id="modalCancelBtn" class="btn btn-ghost" data-i18n="cancel">取消</button>
+        <button type="button" id="modalOkBtn" class="btn btn-primary" data-i18n="confirm">确认</button>
       </div>
     </div>
-  </section>
+  </div>
+
+  <!-- 单槽磨砂 Toast -->
+  <div id="toast" class="toast" hidden role="status" aria-live="polite"></div>
 
   <script>
-    // 首帧即时骨架屏：在 ES 模块下载解析与网络请求前同步决定展示控制台外壳或配对页，消除冷启动白屏
+    // Frame-0 同步路由预判：在 ES 模块下载前立刻展示对应磨砂卡片，彻底消除白屏与旧界面闪现
     (() => {
+      const ls = (k) => {
+        try { return localStorage.getItem(k) || '' } catch { return '' }
+      }
+      const isNative = Boolean(window.DSHXNative && window.DSHXNative.isNative)
+        || Boolean(window.Capacitor && typeof window.Capacitor.isNativePlatform === 'function' && window.Capacitor.isNativePlatform())
+      const params = new URLSearchParams(String(window.location.search || ''))
+      const hashRaw = String(window.location.hash || '').replace(/^#/, '')
+      const hashParams = new URLSearchParams(hashRaw)
+      const isAdd = params.get('add') === '1'
+      const hasPair = Boolean(hashParams.get('pair') || params.get('pair') || hashParams.get('code') || params.get('code'))
+      const hasHandoff = Boolean(hashParams.get('handoff') || params.get('handoff'))
+
+      let savedHost = null
       try {
-        const lsGet = (k) => {
-          try { return localStorage.getItem(k) || '' } catch { return '' }
-        }
-        const normOrigin = (raw) => {
-          if (!raw || typeof raw !== 'string') return ''
-          try {
-            const u = new URL(raw.trim())
-            return (u.protocol === 'http:' || u.protocol === 'https:') ? u.origin : ''
-          } catch {
-            return ''
-          }
-        }
-        const hostMatchesOrigin = (h, origin) => {
-          if (!h || typeof h !== 'object' || !origin) return false
-          const ep = h.endpoints || {}
-          return (
-            normOrigin(h.activeEndpoint) === origin ||
-            normOrigin(ep.lan) === origin ||
-            normOrigin(ep.tunnel) === origin ||
-            normOrigin(ep.custom) === origin
-          )
-        }
-
-        const savedLang = lsGet('dshx_mobile_lang')
-        const isEn = savedLang === 'en' || (savedLang !== 'zh' && !String(navigator.language || 'zh').toLowerCase().startsWith('zh'))
-        document.documentElement.lang = isEn ? 'en' : 'zh-CN'
-
-        let hosts = []
-        try {
-          const parsed = JSON.parse(lsGet('dshx_mobile_hosts_v1') || '[]')
-          if (Array.isArray(parsed)) hosts = parsed.filter((h) => h && typeof h === 'object')
-        } catch {
-          hosts = []
-        }
-
-        const activeHostId = lsGet('dshx_mobile_active_host_id')
-        const hashParams = new URLSearchParams(String(window.location.hash || '').replace(/^#/, ''))
-        const searchParams = new URLSearchParams(String(window.location.search || ''))
-        const hasHandoff = Boolean(hashParams.get('handoff'))
-        const hasUrlPair = Boolean(
-          hashParams.get('pair') || hashParams.get('code') || searchParams.get('pair') || searchParams.get('code') || searchParams.get('add') === '1'
-        )
-        const isNative = Boolean(
-          window.Capacitor && typeof window.Capacitor.isNativePlatform === 'function' && window.Capacitor.isNativePlatform()
-        )
-
-        const isAppEntry = window.location.pathname === '/_dshx/app/'
-        let activeHost = null
-        if (isNative && hosts.length > 0) {
-          activeHost = hosts.find((h) => activeHostId && h.hostId === activeHostId) || hosts[0]
-        } else if (!isNative && !hasUrlPair && !isAppEntry && hosts.length > 0) {
-          const curOrigin = normOrigin(window.location.origin)
-          activeHost = hosts.find((h) => hostMatchesOrigin(h, curOrigin)) || null
-        }
-
-        const shell = document.getElementById('consoleShell')
-        const pairView = document.getElementById('pairView')
-
-        if (activeHost) {
-          if (shell) shell.hidden = false
-          if (pairView) pairView.hidden = true
-
-          const hostSelect = document.getElementById('hostSelect')
-          if (hostSelect) {
-            const opt = document.createElement('option')
-            opt.value = String(activeHost.hostId || '')
-            opt.textContent = String(activeHost.hostName || activeHost.activeEndpoint || (isEn ? 'DSH-X Host' : 'DSH-X 主机'))
-            opt.selected = true
-            hostSelect.replaceChildren(opt)
-          }
-
-          const connLabel = document.getElementById('connLabel')
-          if (connLabel) connLabel.textContent = isEn ? 'Connecting' : '连接中'
-
-          const makeSkeleton = () => {
-            const node = document.createElement('div')
-            node.className = 'skeleton-card'
-            return node
-          }
-          const runningList = document.getElementById('runningList')
-          if (runningList && !runningList.childElementCount) {
-            runningList.replaceChildren(makeSkeleton(), makeSkeleton())
-          }
-          const launchesList = document.getElementById('launchesList')
-          if (launchesList && !launchesList.childElementCount) {
-            launchesList.replaceChildren(makeSkeleton())
-          }
-        } else if (hasHandoff) {
-          // 跨链路一次性交接兑换中：首帧暂不显示配对表单，避免兑换成功后重载前闪出配对页
-          if (shell) shell.hidden = true
-          if (pairView) pairView.hidden = true
-        } else {
-          if (shell) shell.hidden = true
-          if (pairView) pairView.hidden = false
-          if (isNative) {
-            const scanBtn = document.getElementById('pairScanQrBtn')
-            const manualToggle = document.getElementById('pairManualToggle')
-            const pairForm = document.getElementById('pairForm')
-            if (scanBtn) scanBtn.hidden = false
-            if (manualToggle) {
-              manualToggle.hidden = false
-              manualToggle.setAttribute('aria-expanded', 'false')
-            }
-            if (pairForm) pairForm.hidden = true
-          }
+        const list = JSON.parse(ls('dshx_mobile_hosts_v1') || '[]')
+        if (Array.isArray(list) && list.length) {
+          const activeId = ls('dshx_mobile_active_host_id')
+          savedHost = list.find((h) => h && h.hostId === activeId) || list[0]
         }
       } catch {
-        // 忽略受限存储或旧环境异常，交由 app.js 兜底渲染
+        savedHost = null
+      }
+
+      const pairView = document.getElementById('pairView')
+      const reconnectView = document.getElementById('reconnectView')
+      const scanBtn = document.getElementById('pairScanQrBtn')
+      const manualToggle = document.getElementById('pairManualToggle')
+      const pairForm = document.getElementById('pairForm')
+      const hostBadge = document.getElementById('reconnectHostBadge')
+
+      if (!isAdd && (hasHandoff || (savedHost && !hasPair))) {
+        if (reconnectView) reconnectView.hidden = false
+        if (pairView) pairView.hidden = true
+        if (hostBadge && savedHost && savedHost.hostName) {
+          hostBadge.textContent = String(savedHost.hostName)
+        }
+      } else {
+        if (pairView) pairView.hidden = false
+        if (reconnectView) reconnectView.hidden = true
+        if (isNative) {
+          if (scanBtn) scanBtn.hidden = false
+          if (manualToggle && !hasPair) manualToggle.hidden = false
+          if (pairForm && !hasPair) pairForm.hidden = true
+        }
       }
     })()
   </script>
-
-  <!-- ===== 实例选择底部抽屉 ===== -->
-  <div id="instancePickerSheet" class="sheet-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="instancePickerTitle">
-    <div class="sheet-panel">
-      <div class="sheet-handle" aria-hidden="true"></div>
-      <div class="sheet-header">
-        <div class="sheet-header-lead">
-          <h3 id="instancePickerTitle" class="sheet-title" data-i18n="selectInstanceTitle">选择实例</h3>
-          <span id="instancePickerCount" class="count-pill">0</span>
-        </div>
-        <button type="button" id="instancePickerCloseBtn" class="icon-btn sheet-close-btn" aria-label="关闭">
-          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M18 6 6 18" />
-            <path d="m6 6 12 12" />
-          </svg>
-        </button>
-      </div>
-      <div id="instancePickerList" class="sheet-list" role="listbox" aria-labelledby="instancePickerTitle"></div>
-    </div>
-  </div>
-
-  <!-- ===== 通用确认弹窗 ===== -->
-  <div id="confirmDialog" class="dialog-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="confirmTitle">
-    <div class="dialog-card">
-      <h3 id="confirmTitle" class="dialog-title"></h3>
-      <p id="confirmBody" class="dialog-body"></p>
-      <div class="dialog-actions">
-        <button type="button" id="confirmCancelBtn" class="btn btn-sm btn-ghost"></button>
-        <button type="button" id="confirmOkBtn" class="btn btn-sm btn-danger"></button>
-      </div>
-    </div>
-  </div>
-
-  <!-- ===== 通用输入弹窗（设备重命名等，替代 window.prompt） ===== -->
-  <div id="inputDialog" class="dialog-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="inputDialogTitle">
-    <form id="inputDialogForm" class="dialog-card">
-      <h3 id="inputDialogTitle" class="dialog-title"></h3>
-      <p id="inputDialogBody" class="dialog-body"></p>
-      <input id="inputDialogField" type="text" class="text-input" maxlength="64" autocomplete="off" />
-      <div id="inputDialogError" class="form-error" hidden role="alert"></div>
-      <div class="dialog-actions">
-        <button type="button" id="inputDialogCancelBtn" class="btn btn-sm btn-ghost"></button>
-        <button type="submit" id="inputDialogOkBtn" class="btn btn-sm btn-primary"></button>
-      </div>
-    </form>
-  </div>
-
-  <!-- ===== 新建启动项弹窗 ===== -->
-  <div id="launchDialog" class="dialog-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="launchDialogTitle">
-    <form id="launchDialogForm" class="dialog-card">
-      <h3 id="launchDialogTitle" class="dialog-title" data-i18n="launchDialogTitle">新建启动项</h3>
-      <div class="field">
-        <label for="launchNameInput" data-i18n="launchNameLabel">名称</label>
-        <input id="launchNameInput" type="text" class="text-input" maxlength="32" autocomplete="off" required />
-      </div>
-      <div class="field">
-        <label for="launchVersionSelect" data-i18n="launchVersionLabel">DSH 版本</label>
-        <select id="launchVersionSelect" class="select-input"></select>
-      </div>
-      <div class="field">
-        <label for="launchProfileInput" data-i18n="launchProfileLabel">实例标识（Profile）</label>
-        <input id="launchProfileInput" type="text" class="text-input mono" list="launchProfileDatalist" maxlength="32" autocomplete="off" spellcheck="false" />
-        <datalist id="launchProfileDatalist"></datalist>
-      </div>
-      <div class="dialog-switch-row">
-        <span class="row-title" data-i18n="launchAutoLabel">随启动器自动运行</span>
-        <label class="switch">
-          <input type="checkbox" id="launchAutoToggle" />
-          <span class="switch-track"></span>
-        </label>
-      </div>
-      <div id="launchDialogError" class="form-error" hidden role="alert"></div>
-      <div class="dialog-actions">
-        <button type="button" id="launchDialogCancelBtn" class="btn btn-sm btn-ghost" data-i18n="cancel">取消</button>
-        <button type="submit" id="launchDialogSubmitBtn" class="btn btn-sm btn-primary" data-i18n="launchCreateSubmit">创建</button>
-      </div>
-    </form>
-  </div>
-
-  <!-- ===== PWA 安装分步引导弹窗 ===== -->
-  <div id="pwaGuideDialog" class="dialog-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="pwaGuideTitle">
-    <div class="dialog-card">
-      <h3 id="pwaGuideTitle" class="dialog-title"></h3>
-      <p id="pwaGuideIntro" class="dialog-body"></p>
-      <ol id="pwaGuideSteps" class="pwa-guide-steps"></ol>
-      <p id="pwaGuideNote" class="pwa-guide-note" hidden></p>
-      <div class="dialog-actions">
-        <button type="button" id="pwaGuideExtraBtn" class="btn btn-sm btn-primary" hidden></button>
-        <button type="button" id="pwaGuideCloseBtn" class="btn btn-sm btn-ghost"></button>
-      </div>
-    </div>
-  </div>
-
-  <!-- ===== Toast 容器 ===== -->
-  <div id="toastContainer" class="toast-container" aria-live="polite"></div>
-
   <script type="module" src="/_dshx/m/app.js"></script>
 </body>
 </html>

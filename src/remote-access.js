@@ -766,9 +766,16 @@ export function createRemoteAccessController({
   }
 
   const MAX_NOTICES = 100
+  const LIVE_APPROVAL_TTL_MS = 10 * 60 * 1000
+  const LIVE_DONE_TTL_MS = 60 * 1000
+  const LIVE_ERROR_TTL_MS = 90 * 1000
+  const LIVE_RUNNING_NOTICE_TTL_MS = 15 * 60 * 1000
   const noticeBootId = randomBytes(6).toString('hex')
   let noticeSeq = 0
   const noticeQueue = []
+  let lastLiveNotice = null
+  let cachedLiveInstances = []
+  let lastBroadcastLiveSig = ''
   /** 已认证移动端实时 SSE 连接池：`{ res, deviceId, timer }`，上限 32 条防资源耗尽。 */
   const mobileSseClients = new Set()
   /** 通知长轮询等待者集合：`{ req, res, deviceId, since, limit, timer, settled }`。 */
@@ -839,12 +846,142 @@ export function createRemoteAccessController({
     }
   }
 
+  function readInstancesForLiveSync() {
+    try {
+      const raw = getInstances()
+      if (Array.isArray(raw)) {
+        cachedLiveInstances = raw
+        return raw
+      }
+      if (raw && typeof raw.then === 'function') {
+        raw.then((resolved) => {
+          if (Array.isArray(resolved)) cachedLiveInstances = resolved
+        }).catch(() => {})
+      }
+    } catch {
+      // 忽略实例列表读取异常，沿用缓存
+    }
+    return cachedLiveInstances
+  }
+
+  /**
+   * 汇总当前宿主机实时任务/实例态，供移动端 Android 16 实况胶囊通知（Live Updates）与
+   * 远程顶栏状态同步消费；直接随 `/_dshx/api/notices` 长轮询下发，零额外心跳开销。
+   */
+  function buildLiveActivityState(instancesOverride = null) {
+    const currentNow = now()
+    const list = Array.isArray(instancesOverride) ? instancesOverride : readInstancesForLiveSync()
+    const activeInstances = list.filter((inst) => inst && (inst.status === 'running' || inst.status === 'starting'))
+    const runningInstances = activeInstances.filter((inst) => inst.status === 'running')
+    const startingInstances = activeInstances.filter((inst) => inst.status === 'starting')
+    const runningCount = runningInstances.length
+
+    // 1. 优先展示尚未过期的事件通知（审批最高优，完成/报错短时展示后自动收起）
+    if (lastLiveNotice) {
+      const age = Math.max(0, currentNow - (Number(lastLiveNotice.time) || 0))
+      const ttl = lastLiveNotice.kind === 'approval'
+        ? LIVE_APPROVAL_TTL_MS
+        : lastLiveNotice.kind === 'error'
+          ? LIVE_ERROR_TTL_MS
+          : lastLiveNotice.kind === 'running'
+            ? LIVE_RUNNING_NOTICE_TTL_MS
+            : LIVE_DONE_TTL_MS
+      if (age <= ttl) {
+        const status = lastLiveNotice.kind === 'approval'
+          ? 'approval'
+          : lastLiveNotice.kind === 'error'
+            ? 'error'
+            : lastLiveNotice.kind === 'running'
+              ? 'running'
+              : 'done'
+        const shortText = status === 'approval'
+          ? '待确认'
+          : status === 'error'
+            ? '出错'
+            : status === 'running'
+              ? '执行中'
+              : '已完成'
+        const progress = status === 'approval' ? 85 : status === 'running' ? 55 : 100
+        return {
+          status,
+          title: lastLiveNotice.title || 'DSH-X',
+          body: lastLiveNotice.body || lastLiveNotice.instanceName || getHostInfo()?.hostName || 'DSH-X',
+          shortText,
+          progress,
+          startedAt: Number(lastLiveNotice.time) || currentNow,
+          updatedAt: Number(lastLiveNotice.time) || currentNow,
+          instanceKey: lastLiveNotice.instanceKey || '',
+          instanceName: lastLiveNotice.instanceName || '',
+          runningCount,
+          seq: Number(lastLiveNotice.seq) || noticeSeq,
+        }
+      }
+      lastLiveNotice = null
+    }
+
+    // 2. 无近期事件时，以正在启动或运行中的 DSH 实例驱动实况胶囊计时
+    const primary = runningInstances[0] || startingInstances[0]
+    if (primary) {
+      const hostName = String(getHostInfo()?.hostName || 'DSH-X')
+      const primaryName = String(primary.name || primary.title || primary.profile || primary.version || 'DSH')
+      const isStartingOnly = runningCount === 0 && startingInstances.length > 0
+      const startedAt = Number(primary.startedAt) || currentNow
+      return {
+        status: 'running',
+        title: isStartingOnly
+          ? `${primaryName} 正在启动`
+          : runningCount > 1
+            ? `${runningCount} 个实例运行中`
+            : `${primaryName} 运行中`,
+        body: runningCount > 1 ? `${primaryName} 等 · ${hostName}` : hostName,
+        shortText: isStartingOnly ? '启动中' : (runningCount > 1 ? `${runningCount}运行中` : '运行中'),
+        progress: isStartingOnly ? 30 : 65,
+        startedAt,
+        updatedAt: currentNow,
+        instanceKey: String(primary.key || ''),
+        instanceName: primaryName,
+        runningCount,
+        seq: noticeSeq,
+      }
+    }
+
+    return {
+      status: 'idle',
+      title: '',
+      body: '',
+      shortText: '',
+      progress: 0,
+      startedAt: 0,
+      updatedAt: currentNow,
+      instanceKey: '',
+      instanceName: '',
+      runningCount: 0,
+      seq: noticeSeq,
+    }
+  }
+
+  function liveSignatureOf(live) {
+    if (!live) return 'idle'
+    return `${live.status}|${live.shortText}|${live.runningCount}|${live.instanceKey}|${live.title}|${live.seq}`
+  }
+
   function notifyStateChanged() {
-    if (mobileSseClients.size === 0) return
+    if (mobileSseClients.size === 0 && noticeWaiters.size === 0) return
     if (stateNotifyTimer) return
     stateNotifyTimer = setTimeout(() => {
       stateNotifyTimer = null
-      broadcastSse('state', { ts: now(), seq: noticeSeq })
+      const live = buildLiveActivityState()
+      const sig = liveSignatureOf(live)
+      if (mobileSseClients.size > 0) {
+        broadcastSse('state', { ts: now(), seq: noticeSeq, live })
+      }
+      // 实例启停导致实况胶囊状态切换时，主动唤醒后台长轮询立即刷新系统实况通知
+      if (sig !== lastBroadcastLiveSig) {
+        lastBroadcastLiveSig = sig
+        if (noticeWaiters.size > 0) {
+          wakeNoticeWaiters()
+        }
+      }
     }, STATE_NOTIFY_DEBOUNCE_MS)
     stateNotifyTimer.unref?.()
   }
@@ -867,6 +1004,8 @@ export function createRemoteAccessController({
       const notices = includeNew
         ? noticeQueue.filter((item) => item.seq > since).slice(-limit)
         : []
+      const live = buildLiveActivityState()
+      lastBroadcastLiveSig = liveSignatureOf(live)
       sendJson(
         res,
         200,
@@ -876,6 +1015,7 @@ export function createRemoteAccessController({
           seq: noticeSeq,
           reset: false,
           notices,
+          live,
         },
         closeConn ? { connection: 'close' } : {},
         req,
@@ -907,7 +1047,7 @@ export function createRemoteAccessController({
   }
 
   function classifyNoticeKind(title, explicitKind) {
-    if (explicitKind === 'approval' || explicitKind === 'error' || explicitKind === 'done') {
+    if (explicitKind === 'approval' || explicitKind === 'error' || explicitKind === 'done' || explicitKind === 'running') {
       return explicitKind
     }
     const text = String(title || '')
@@ -935,10 +1075,14 @@ export function createRemoteAccessController({
     while (noticeQueue.length > MAX_NOTICES) {
       noticeQueue.shift()
     }
+    lastLiveNotice = { ...entry }
+    const live = buildLiveActivityState()
+    lastBroadcastLiveSig = liveSignatureOf(live)
     broadcastSse('notice', {
       boot: noticeBootId,
       seq: entry.seq,
       notice: { ...entry },
+      live,
     })
     wakeNoticeWaiters()
     return { ...entry }
@@ -2521,12 +2665,15 @@ export function createRemoteAccessController({
         ? Math.min(MAX_NOTICE_WAIT_SECONDS, Math.max(0, Math.floor(rawWait)))
         : 0
       if (init) {
+        const live = buildLiveActivityState()
+        lastBroadcastLiveSig = liveSignatureOf(live)
         replyJson(200, {
           ok: true,
           boot: noticeBootId,
           seq: noticeSeq,
           reset: false,
           notices: [],
+          live,
         })
         return true
       }
@@ -2574,12 +2721,15 @@ export function createRemoteAccessController({
         })
         return true
       }
+      const live = buildLiveActivityState()
+      lastBroadcastLiveSig = liveSignatureOf(live)
       replyJson(200, {
         ok: true,
         boot: noticeBootId,
         seq: noticeSeq,
         reset,
         notices: items,
+        live,
       })
       return true
     }
@@ -2587,10 +2737,10 @@ export function createRemoteAccessController({
     if (pathname === '/_dshx/api/notices/test' && req.method === 'POST') {
       const notice = pushNotice({
         title: 'DSH-X 测试通知',
-        body: '手机端原生通知已与电脑端成功联动',
+        body: '手机端原生通知与实况胶囊已与电脑端成功联动',
         kind: 'done',
       })
-      replyJson(200, { ok: true, notice })
+      replyJson(200, { ok: true, notice, live: buildLiveActivityState() })
       return true
     }
 

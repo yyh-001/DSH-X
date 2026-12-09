@@ -511,21 +511,38 @@
 
     async getNotificationState() {
       if (!nativePlugin || typeof nativePlugin.getNotificationState !== 'function') {
-        return { enabled: false, granted: false }
+        return {
+          enabled: false,
+          granted: false,
+          liveUpdatesEnabled: true,
+          liveUpdatesSupported: false,
+          canPostPromotedNotifications: false,
+        }
       }
       return nativePlugin.getNotificationState()
     },
 
-    async configureNotifications({ enabled, hostId = '', hostName = '', origins = [] } = {}) {
+    async configureNotifications({ enabled, liveUpdatesEnabled, hostId = '', hostName = '', origins = [] } = {}) {
       if (!nativePlugin || typeof nativePlugin.configureNotifications !== 'function') {
-        return { enabled: false, granted: false }
+        return { enabled: false, granted: false, liveUpdatesEnabled: true }
       }
-      return nativePlugin.configureNotifications({
+      const payload = {
         enabled: Boolean(enabled),
         hostId: String(hostId || ''),
         hostName: String(hostName || ''),
         origins: Array.isArray(origins) ? origins.filter(Boolean) : [],
-      })
+      }
+      if (typeof liveUpdatesEnabled === 'boolean') {
+        payload.liveUpdatesEnabled = liveUpdatesEnabled
+      }
+      return nativePlugin.configureNotifications(payload)
+    },
+
+    async openLiveUpdateSettings() {
+      if (!nativePlugin || typeof nativePlugin.openLiveUpdateSettings !== 'function') {
+        return { opened: false, canPostPromotedNotifications: false }
+      }
+      return nativePlugin.openLiveUpdateSettings()
     },
 
     async getBackgroundState() {

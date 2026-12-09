@@ -70,6 +70,7 @@ export function patchManifest(rawXml) {
 
   for (const perm of [
     'android.permission.POST_NOTIFICATIONS',
+    'android.permission.POST_PROMOTED_NOTIFICATIONS',
     'android.permission.FOREGROUND_SERVICE',
     'android.permission.FOREGROUND_SERVICE_DATA_SYNC',
     'android.permission.REQUEST_INSTALL_PACKAGES',

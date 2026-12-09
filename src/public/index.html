@@ -84,7 +84,7 @@
       })
     })()
   </script>
-  <link rel="stylesheet" href="/launcher.css?v=20261209c" />
+  <link rel="stylesheet" href="/launcher.css?v=20261209d" />
   <link rel="stylesheet" href="/mascot.css?v=20261209" />
   <link rel="stylesheet" href="/theme.css?v=20261209a" />
   <link rel="stylesheet" href="/motion.css?v=20261205" />
@@ -1414,6 +1414,12 @@
       </div>
     </div>
   </main>
+  <div class="remote-offline-banner" id="remoteOfflineBanner" hidden role="status" aria-live="polite">
+    <span class="remote-host-dot" data-state="offline" aria-hidden="true"></span>
+    <span class="remote-offline-text" id="remoteOfflineText" data-i18n="主机连接已断开，正在尝试重连…">主机连接已断开，正在尝试重连…</span>
+    <button type="button" class="ghost remote-shell-btn" id="remoteReconnectRetryBtn" data-i18n="立即重连">立即重连</button>
+    <button type="button" class="ghost remote-shell-btn" id="remoteReconnectSwitchBtn" data-i18n="切换链路">切换链路</button>
+  </div>
   <div class="ask" id="remoteHostDialog" hidden>
     <div class="ask-card remote-host-card" role="dialog" aria-modal="true" aria-labelledby="remoteHostTitle">
       <button type="button" class="ask-close" id="remoteHostClose" title="关闭" aria-label="关闭" data-i18n-title="关闭" data-i18n-aria-label="关闭">×</button>
@@ -3141,9 +3147,14 @@
       }
       // 仅在远程模式下按需挂载主机切换与链路测速脚本，本机桌面端零额外请求
       const remoteShellScript = document.createElement('script')
-      remoteShellScript.src = '/remote-shell.js?v=20261209c'
+      remoteShellScript.src = '/remote-shell.js?v=20261209d'
       remoteShellScript.defer = true
       document.body.append(remoteShellScript)
+      window.addEventListener('dshx:remote-reconnected', () => {
+        if (launcherGone) return
+        listenEvents()
+        getJson('/api/state').then(applyState).catch(() => {})
+      })
     }
     let launchFollowed = false
     let launchRequested = false
@@ -5801,6 +5812,9 @@
       const events = new EventSource('/api/events')
       activeEventSource = events
       events.addEventListener('state', (event) => {
+        if (isRemoteDesktopMode()) {
+          window.dispatchEvent(new CustomEvent('dshx:remote-conn', { detail: { online: true } }))
+        }
         try {
           handleIncomingState(JSON.parse(event.data))
         } catch { /* ignore malformed frame */ }
@@ -6016,11 +6030,26 @@
               const res = await fetch('/api/state', { cache: 'no-store' })
               if (res.status === 401 && isRemoteDesktopMode()) {
                 closeEventSource()
-                reloadRemoteEntry()
+                if (typeof window.DSHXAppShell?.openHosts === 'function') {
+                  window.DSHXAppShell.openHosts()
+                } else {
+                  reloadRemoteEntry()
+                }
                 return
               }
-              if (res.ok) return
+              if (res.ok) {
+                if (isRemoteDesktopMode()) {
+                  window.dispatchEvent(new CustomEvent('dshx:remote-conn', { detail: { online: true } }))
+                }
+                return
+              }
             } catch { /* 还没回来，继续确认 */ }
+          }
+          // 远程模式下断网或切 Wi-Fi/5G 时留在统一控制台就地重连，绝不毁掉页面或退回旧版界面
+          if (isRemoteDesktopMode()) {
+            closeEventSource()
+            window.dispatchEvent(new CustomEvent('dshx:remote-conn', { detail: { online: false } }))
+            return
           }
           closeEventSource()
           launcherExited()

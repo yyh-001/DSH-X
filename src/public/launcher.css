@@ -5736,6 +5736,32 @@ html[data-color-scheme="dark"] .remote-shell-rtt.is-warn { color: #fbbf24; }
   font-size: 12px;
   line-height: 1.5;
 }
+/* 远程模式下断网就地悬浮重连条：固定于顶栏下方，不破坏页面栅格，也不踢回旧版页面 */
+.remote-offline-banner {
+  position: fixed;
+  top: calc(max(12px, env(safe-area-inset-top)) + 48px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 25;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100vw - 24px);
+  padding: 7px 12px;
+  border: 1px solid var(--danger-border);
+  border-radius: 999px;
+  background: var(--card-elevated);
+  color: var(--text);
+  font-size: 12px;
+  box-shadow: var(--shadow-md);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+.remote-offline-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 
 @media (hover: none), (pointer: coarse) {
   /* 触屏点击主按钮时直接进入实例，避免悬停链接浮层卡在屏幕上挡住操作 */
