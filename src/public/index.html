@@ -6405,46 +6405,7 @@
       }
     }
 
-    // 供 remote-shell.js 在原生 App 配对完成、切换主机或断连重连后零刷新原地拉取状态与建立 SSE
-    window.dshxCloseEventSource = () => closeEventSource()
-    window.dshxResetConsoleState = () => {
-      closeEventSource()
-      remoteKeyByUrl.clear()
-      state.instances = []
-      state.launchPresets = []
-      state.running = null
-      state.loaded = true
-      launchHomeMarkup = ''
-      if (hintEl) hintEl.textContent = ''
-      if (settingsHint) settingsHint.textContent = ''
-      render()
-    }
-    window.dshxReloadConsoleState = () => {
-      if (launcherGone) return
-      globalThis.__DSHX_REMOTE_UNPAIRED__ = false
-      if (isRemoteAwaitingAuth()) return
-      if (hintEl) hintEl.textContent = ''
-      if (settingsHint) settingsHint.textContent = ''
-      listenEvents()
-      getJson('/api/state').then((data) => {
-        latestState = data
-        if (!deferredScriptsReady) needsPostDeferStateSync = true
-        applyState(data)
-      }).catch(() => {})
-      getJson('/api/remote').then((data) => {
-        remote = data
-        if (!userPicked) picked = preferredPick()
-        render()
-      }).catch(() => {})
-      getJson('/api/self').then(applySelfUpdate).catch(() => {})
-      loadSettings()
-    }
-
-    if (isRemoteAwaitingAuth()) {
-      state.loaded = true
-      render()
-      globalThis.launcherBoot?.markReady('state')
-    } else {
+    if (!isRemoteAwaitingAuth()) {
       let initialUnauthorized = false
       Promise.race([
         getJson('/api/state'),
@@ -9716,9 +9677,51 @@
       followLayout([container, ...container.querySelectorAll('.environment-subtab')], () => globalThis.syncSubtabPill(container))
     }
 
+    // 供 remote-shell.js 在原生 App 配对完成、切换主机或断连重连后零刷新原地拉取状态与建立 SSE。
+    // 必须放在整段内联脚本末尾（settingsHint、backupLoading 等全部声明完成之后），否则远程未鉴权或
+    // 原生 App 冷启动时同步调用 render() 会触发 TDZ ReferenceError，中断后半段脚本初始化并导致扫码后首页空白。
+    window.dshxCloseEventSource = () => closeEventSource()
+    window.dshxResetConsoleState = () => {
+      closeEventSource()
+      remoteKeyByUrl.clear()
+      state.instances = []
+      state.launchPresets = []
+      state.running = null
+      state.loaded = true
+      launchHomeMarkup = ''
+      if (hintEl) hintEl.textContent = ''
+      if (settingsHint) settingsHint.textContent = ''
+      render()
+    }
+    window.dshxReloadConsoleState = () => {
+      if (launcherGone) return
+      globalThis.__DSHX_REMOTE_UNPAIRED__ = false
+      if (isRemoteAwaitingAuth()) return
+      if (hintEl) hintEl.textContent = ''
+      if (settingsHint) settingsHint.textContent = ''
+      listenEvents()
+      getJson('/api/state').then((data) => {
+        latestState = data
+        if (!deferredScriptsReady) needsPostDeferStateSync = true
+        applyState(data)
+      }).catch(() => {})
+      getJson('/api/remote').then((data) => {
+        remote = data
+        if (!userPicked) picked = preferredPick()
+        render()
+      }).catch(() => {})
+      getJson('/api/self').then(applySelfUpdate).catch(() => {})
+      loadSettings()
+    }
+
     applyLang()
     if (lang === 'en' && !currentEnDict()) void ensureEnDict()
     loadSettings()
+    if (isRemoteAwaitingAuth()) {
+      state.loaded = true
+      render()
+      globalThis.launcherBoot?.markReady('state')
+    }
   </script>
   <!-- 延后脚本：首屏主页共享逻辑保留 defer 并严格保序；重型设置子页（mcp-skills / environments / remote-access / sessions）改为进入对应页面时由 loadScriptOnce 按需加载 -->
   <script src="/diagnostics-repair.js?v=20261204" defer></script>

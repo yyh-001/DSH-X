@@ -2377,3 +2377,328 @@ test('native-bridge.js 运行时：DSHXNative.request 保留原始 text 与 DSHX
     assert.deepEqual(plain(legacyTextRes), { status: 200, text: shaLine })
   }
 })
+
+test('index.html 统一桌面端：原生 App 冷启动扫码配对与未配对浏览器均无 TDZ 崩溃且首页渲染完整', async () => {
+  const srcPublicDir = join(REPO_ROOT, 'src', 'public')
+  const rawIndexHtml = readFileSync(join(srcPublicDir, 'index.html'), 'utf8')
+  const bundledIndexHtml = transformIndexHtml(rawIndexHtml, { appVersion: '0.2.1-rc.9' })
+  const bridgeSrc = readFileSync(join(MOBILE_DIR, 'web-overlay', 'native-bridge.js'), 'utf8')
+
+  const hiddenIds = new Set()
+  for (const m of bundledIndexHtml.matchAll(/<([a-z0-9-]+)\b([^>]*)>/gi)) {
+    const attrs = m[2]
+    const idm = attrs.match(/\bid="([^"]+)"/i)
+    if (idm && /\bhidden(?:\s|=|$)/i.test(attrs)) hiddenIds.add(idm[1])
+  }
+  const inlineScripts = [...bundledIndexHtml.matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/gi)].map((m) => m[1])
+  assert.equal(inlineScripts.length, 2, 'index.html 应包含首屏外观与主控两段内联脚本')
+
+  function makeEl(tag, id = '') {
+    return {
+      tagName: String(tag || 'DIV').toUpperCase(),
+      id,
+      hidden: hiddenIds.has(id),
+      disabled: false,
+      value: '',
+      checked: false,
+      textContent: '',
+      innerHTML: '',
+      children: [],
+      content: { children: [] },
+      dataset: {},
+      style: { setProperty() {}, removeProperty() {} },
+      classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+      attributes: {},
+      setAttribute(k, v) { this.attributes[k] = v },
+      getAttribute(k) { return this.attributes[k] ?? null },
+      removeAttribute(k) { delete this.attributes[k] },
+      addEventListener(type, fn) { (this._ev ||= {})[type] = [...((this._ev?.[type]) || []), fn] },
+      removeEventListener() {},
+      dispatchEvent(ev) { for (const fn of (this._ev?.[ev.type] || [])) fn(ev); return true },
+      querySelector: () => makeEl('div'),
+      querySelectorAll: () => [],
+      closest: () => null,
+      append() {},
+      prepend() {},
+      replaceChildren() {},
+      insertAdjacentElement() {},
+      focus() {},
+      blur() {},
+      animate: () => ({ finished: Promise.resolve(), cancel() {} }),
+      getBoundingClientRect: () => ({ top: 0, left: 0, width: 100, height: 40, bottom: 40, right: 100 }),
+      getContext: () => null,
+    }
+  }
+
+  function createPageSandbox({ native = false, unpaired = false } = {}) {
+    const els = new Map()
+    const docEl = makeEl('html')
+    docEl.dataset = {
+      lang: 'zh',
+      theme: 'system',
+      themePreset: 'ocean',
+      fontPreset: 'system',
+      fontScale: 'default',
+      mascotStyle: 'classic',
+      panelTransparency: '15',
+      reduceMotion: 'false',
+      hideBackground: 'false',
+      hideBigFish: 'false',
+    }
+    const winListeners = new Map()
+    const docListeners = new Map()
+    const store = new Map()
+    const nativeRequests = []
+    const browserFetches = []
+    const sseStarts = []
+    let savedToken = null
+    let lastPaintedMarkup = ''
+
+    const mockDshxNative = {
+      async loadAppState() {
+        return { hostsJson: '', activeHostId: '', deviceKey: '', snapshotJson: '', appearanceJson: '', fallbackHost: null, storedTokenHostIds: [] }
+      },
+      async saveAppState() { return { ok: true } },
+      async consumeLaunchTarget() { return { hasTarget: false } },
+      async getNotificationState() {
+        return { enabled: false, granted: false, liveUpdatesEnabled: true, liveUpdatesSupported: false, canPostPromotedNotifications: false }
+      },
+      async getBackgroundState() { return { ignoringBatteryOptimizations: true } },
+      async getAppInfo() { return { platform: 'android', versionName: '0.2.1-rc.9', versionCode: 20109 } },
+      async saveHostToken({ hostId, token }) { savedToken = { hostId, token }; return { ok: true } },
+      async getHostToken({ hostId }) { return { token: savedToken?.hostId === hostId ? savedToken.token : '' } },
+      async prewarmSession() { return { ok: true } },
+      async scanQr() {
+        return {
+          cancelled: false,
+          text: 'http://192.168.0.87:61525/_dshx/app/#pair=ABC123&hostName=DESKTOP-VVK1FOG&lan=http%3A%2F%2F192.168.0.87%3A61525',
+        }
+      },
+      async startEventStream(opts) { sseStarts.push(opts); return { ok: true } },
+      async stopEventStream() { return { ok: true } },
+      addListener: () => Promise.resolve({ remove() {} }),
+      async httpRequest(opts) {
+        nativeRequests.push({ method: opts.method, url: opts.url, auth: opts.headers?.Authorization || '' })
+        if (opts.url.endsWith('/_dshx/api/health')) {
+          return { status: 200, headers: { 'content-type': 'application/json' }, data: JSON.stringify({ ok: true, hostId: 'h1', hostName: 'DESKTOP-VVK1FOG' }) }
+        }
+        if (opts.url.endsWith('/_dshx/api/pair/complete')) {
+          return {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+            data: JSON.stringify({
+              ok: true,
+              token: 'dev-tok-1',
+              device: { deviceId: 'd1', deviceName: 'DSH-X Android' },
+              host: { hostId: 'h1', hostName: 'DESKTOP-VVK1FOG', endpoints: { lan: 'http://192.168.0.87:61525' } },
+            }),
+          }
+        }
+        if (opts.url.endsWith('/_dshx/api/me')) {
+          return {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+            data: JSON.stringify({
+              ok: true,
+              device: { deviceId: 'd1', deviceName: 'DSH-X Android' },
+              host: { hostId: 'h1', hostName: 'DESKTOP-VVK1FOG', endpoints: { lan: 'http://192.168.0.87:61525' } },
+            }),
+          }
+        }
+        if (opts.url.endsWith('/_dshx/app/api/state')) {
+          return {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+            data: JSON.stringify({
+              installed: ['0.2.3-alpha.4'],
+              versions: [{ version: '0.2.3-alpha.4', status: 'running', url: 'http://127.0.0.1:41234' }],
+              instances: [{ version: '0.2.3-alpha.4', profile: 'web', home: 'C:/Users/yyh/.dsh', status: 'running', url: 'http://127.0.0.1:41234', remoteKey: 'rk1' }],
+              launchPresets: [
+                { id: '0000000000000000', name: 'DSH', version: 'auto', profile: 'web', port: 0 },
+                { id: '1111111111111111', name: 'work3', version: 'auto', profile: 'work3', port: 0 },
+              ],
+              profile: 'web',
+              dshHome: 'C:/Users/yyh/.dsh',
+            }),
+          }
+        }
+        if (opts.url.endsWith('/_dshx/app/api/remote')) {
+          return { status: 200, headers: { 'content-type': 'application/json' }, data: JSON.stringify({ tags: { latest: '0.2.2' }, versions: ['0.2.2', '0.2.3-alpha.4'] }) }
+        }
+        if (opts.url.endsWith('/_dshx/app/api/self')) {
+          return { status: 200, headers: { 'content-type': 'application/json' }, data: JSON.stringify({ current: '0.2.1-rc.9', latest: '0.2.1-rc.9', update: false }) }
+        }
+        if (opts.url.endsWith('/_dshx/app/api/settings')) {
+          return { status: 200, headers: { 'content-type': 'application/json' }, data: JSON.stringify({ lang: 'zh', theme: 'light', themePreset: 'ocean', fontPreset: 'editorial', fontScale: 'default', mascotStyle: 'classic', panelTransparency: 15 }) }
+        }
+        return { status: 404, headers: { 'content-type': 'application/json' }, data: '{}' }
+      },
+    }
+
+    const ctx = {
+      console,
+      setTimeout,
+      clearTimeout,
+      setInterval: () => 0,
+      clearInterval() {},
+      queueMicrotask,
+      Promise,
+      URL,
+      URLSearchParams,
+      Map,
+      Set,
+      WeakMap,
+      Date,
+      Math,
+      JSON,
+      Object,
+      Array,
+      Number,
+      String,
+      Boolean,
+      RegExp,
+      Error,
+      TypeError,
+      ReferenceError,
+      Uint8Array,
+      TextDecoder,
+      atob,
+      btoa,
+      performance,
+      crypto: globalThis.crypto,
+      Response,
+      Headers,
+      Event,
+      MessageEvent,
+      CustomEvent: class CustomEvent { constructor(t, o) { this.type = t; this.detail = o?.detail } },
+      ...(native
+        ? {
+            Capacitor: {
+              isNativePlatform: () => true,
+              getPlatform: () => 'android',
+              Plugins: {
+                DshxNative: mockDshxNative,
+                App: { addListener: () => Promise.resolve({ remove() {} }), minimizeApp: async () => {} },
+                StatusBar: { setStyle: async () => {}, setBackgroundColor: async () => {} },
+              },
+            },
+          }
+        : {
+            __DSHX_REMOTE_DESKTOP__: true,
+            __DSHX_REMOTE_UNPAIRED__: unpaired,
+            __DSHX_APP_BASE__: '/_dshx/app',
+          }),
+      location: {
+        href: native ? 'https://localhost/' : 'http://192.168.0.87:61525/_dshx/app/',
+        origin: native ? 'https://localhost' : 'http://192.168.0.87:61525',
+        pathname: native ? '/' : '/_dshx/app/',
+        search: '',
+        hash: '',
+        hostname: native ? 'localhost' : '192.168.0.87',
+        protocol: native ? 'https:' : 'http:',
+        reload() {},
+        replace() {},
+      },
+      history: { replaceState() {}, pushState() {} },
+      navigator: { userAgent: native ? 'Android DSHXNativeApp/1.0' : 'Mozilla/5.0 Android Chrome', clipboard: { writeText: async () => {} } },
+      localStorage: { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k) },
+      sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+      matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+      getComputedStyle: () => ({ opacity: '1', transform: 'none', getPropertyValue: () => '' }),
+      requestAnimationFrame: () => 0,
+      cancelAnimationFrame() {},
+      ResizeObserver: class { observe() {} disconnect() {} },
+      MutationObserver: class { observe() {} disconnect() {} },
+      IntersectionObserver: class { observe() {} disconnect() {} },
+      addEventListener(type, fn) { (winListeners.get(type) || winListeners.set(type, []).get(type)).push(fn) },
+      removeEventListener() {},
+      dispatchEvent(ev) { for (const fn of (winListeners.get(ev.type) || [])) fn(ev); return true },
+      fetch: async (url) => {
+        browserFetches.push(String(url))
+        return { ok: true, status: 200, json: async () => ({ ok: true }) }
+      },
+      EventSource: class { close() {} addEventListener() {} },
+      document: {
+        readyState: 'loading',
+        documentElement: docEl,
+        body: makeEl('body'),
+        head: makeEl('head'),
+        hidden: false,
+        activeElement: null,
+        getElementById(id) { if (!els.has(id)) els.set(id, makeEl('div', id)); return els.get(id) },
+        querySelector: () => makeEl('div'),
+        querySelectorAll: () => [],
+        createElement: (tag) => makeEl(tag),
+        createTextNode: (t) => ({ textContent: t }),
+        addEventListener(type, fn) { (docListeners.get(type) || docListeners.set(type, []).get(type)).push(fn) },
+        removeEventListener() {},
+      },
+    }
+    ctx.window = ctx
+    ctx.globalThis = ctx
+    ctx.self = ctx
+    vm.createContext(ctx)
+
+    if (native) vm.runInContext(bridgeSrc, ctx, { filename: 'native-bridge.js' })
+    vm.runInContext(inlineScripts[0], ctx, { filename: 'index-script-0.js' })
+    for (const file of ['motion.js', 'launcher-boot.js', 'launch-list.js', 'log-view.js', 'ui-helpers.js', 'i18n-en.js']) {
+      vm.runInContext(readFileSync(join(srcPublicDir, file), 'utf8'), ctx, { filename: file })
+    }
+    const origUpdate = ctx.launcherLaunchList.update
+    ctx.launcherLaunchList.update = (el, markup) => {
+      lastPaintedMarkup = markup
+      origUpdate(el, markup)
+    }
+    vm.runInContext(inlineScripts[1], ctx, { filename: 'index-script-1.js' })
+    vm.runInContext(readFileSync(join(srcPublicDir, 'remote-shell.js'), 'utf8'), ctx, { filename: 'remote-shell.js' })
+    ctx.document.readyState = 'interactive'
+    for (const fn of (docListeners.get('DOMContentLoaded') || [])) fn({ type: 'DOMContentLoaded' })
+
+    return {
+      ctx,
+      els,
+      nativeRequests,
+      browserFetches,
+      sseStarts,
+      getLastPaintedMarkup: () => lastPaintedMarkup,
+    }
+  }
+
+  // 1. 原生 Android App 冷启动 -> 扫码配对 -> 原地重载控制面并渲染真实启动项
+  const app = createPageSandbox({ native: true })
+  await new Promise((r) => setTimeout(r, 30))
+  assert.equal(typeof app.ctx.dshxReloadConsoleState, 'function')
+  assert.equal(typeof app.ctx.dshxResetConsoleState, 'function')
+  assert.equal(app.els.get('remotePairDialog').hidden, false, '未配对冷启动应弹出配对弹窗')
+  assert.equal(app.nativeRequests.length, 0, '配对前不应发起带鉴权的 /api/state 请求')
+
+  await app.els.get('remotePairScanQrBtn').onclick()
+  await new Promise((r) => setTimeout(r, 60))
+
+  assert.equal(app.els.get('remotePairDialog').hidden, true, '扫码配对成功后应关闭配对弹窗')
+  assert.equal(app.els.get('remoteHostChipName').textContent, 'DESKTOP-VVK1FOG')
+  assert.equal(app.els.get('remoteHostChip').dataset.state, 'ok')
+  assert.ok(
+    app.nativeRequests.some((r) => r.method === 'GET' && r.url === 'http://192.168.0.87:61525/_dshx/app/api/state' && r.auth === 'Bearer dev-tok-1'),
+    '扫码配对成功后必须原地拉取 /_dshx/app/api/state',
+  )
+  assert.ok(
+    app.sseStarts.some((s) => s.origin === 'http://192.168.0.87:61525' && s.path === '/_dshx/app/api/events' && s.token === 'dev-tok-1'),
+    '扫码配对成功后必须建立 /_dshx/app/api/events 原生 SSE',
+  )
+  assert.ok(app.getLastPaintedMarkup().includes('work3'), '首页应渲染宿主机的真实启动项，而非空白卡片')
+  assert.ok(app.getLastPaintedMarkup().includes('/_dshx/open/rk1'), '运行中实例应带有远程打开链接')
+  assert.equal(app.els.get('launchAdd').hidden, false, '首页添加启动项按钮应正常显示')
+  assert.doesNotThrow(() => app.ctx.dshxResetConsoleState(), '吊销/退出配对时重置控制台不得抛错')
+
+  // 2. 未配对浏览器访问 /_dshx/app/ 同样不得因同步 render() 触发 TDZ 中断
+  const browser = createPageSandbox({ native: false, unpaired: true })
+  await new Promise((r) => setTimeout(r, 30))
+  assert.equal(typeof browser.ctx.dshxReloadConsoleState, 'function')
+  assert.equal(browser.els.get('launchAdd').hidden, false)
+  assert.equal(
+    browser.browserFetches.some((u) => u.includes('/api/state') || u.includes('/api/settings')),
+    false,
+    '未配对浏览器首屏应跳过 401 数据请求',
+  )
+})
