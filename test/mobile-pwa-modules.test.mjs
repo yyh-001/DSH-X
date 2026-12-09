@@ -3293,4 +3293,11 @@ test('统一原版桌面 UI：手机/平板/桌面纯响应式自适应、远程
   assert.ok(mobileAppJs.includes('/_dshx/api/session/handoff/redeem'))
   assert.ok(mobileAppJs.includes('consumeUrlHandoffTicket'))
   assert.ok(mobileHtml.includes("hashParams.get('handoff')"))
+
+  // 5. 窄屏顶栏不溢出（隐藏小版本号、主机胶囊可收缩、原生 App 顶栏收敛重复退出按钮）与旧版 Android WebView (< 111) color-mix 兼容回退
+  assert.ok(launcherCss.includes('.app-ver { display: none; }'))
+  assert.ok(launcherCss.includes('@supports (color: color-mix(in srgb, red, blue))'))
+  assert.ok(indexHtml.includes('remoteLogoutBtnEl.hidden = isMobileAppShell()'))
+  assert.ok(mobileAppJs.includes("switchTab('settings')"))
+  assert.ok(mobileAppJs.includes("t('openConsole')"))
 })

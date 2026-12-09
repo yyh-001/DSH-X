@@ -84,9 +84,9 @@
       })
     })()
   </script>
-  <link rel="stylesheet" href="/launcher.css?v=20261209b" />
+  <link rel="stylesheet" href="/launcher.css?v=20261209c" />
   <link rel="stylesheet" href="/mascot.css?v=20261209" />
-  <link rel="stylesheet" href="/theme.css?v=20261205" />
+  <link rel="stylesheet" href="/theme.css?v=20261209a" />
   <link rel="stylesheet" href="/motion.css?v=20261205" />
   <link rel="stylesheet" href="/launcher-boot.css?v=20261205" />
 </head>
@@ -3119,7 +3119,8 @@
     }
     const remoteLogoutBtnEl = document.getElementById('remoteLogoutBtn')
     if (remoteLogoutBtnEl && isRemoteDesktopMode()) {
-      remoteLogoutBtnEl.hidden = false
+      // 原生移动 App 顶栏已展示「主机」按钮，退出配对收敛进主机弹窗内避免窄屏顶栏拥挤，且退出后交回原生壳清理 KeyStore 凭证
+      remoteLogoutBtnEl.hidden = isMobileAppShell()
       remoteLogoutBtnEl.onclick = async () => {
         const ok = await appConfirm(
           t('退出当前设备的远程配对？下次访问需要重新扫码或输入配对码。'),
@@ -3131,6 +3132,10 @@
           await fetch('/_dshx/api/logout', { method: 'POST', credentials: 'same-origin' })
         } catch {
           // 忽略网络异常，强制回到配对页
+        }
+        if (typeof window.DSHXAppShell?.openHosts === 'function') {
+          window.DSHXAppShell.openHosts()
+          return
         }
         reloadRemoteEntry()
       }

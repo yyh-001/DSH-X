@@ -3418,9 +3418,13 @@ async function openNativeUnifiedConsole({ force = false } = {}) {
       barBgColor: colors.barBg,
       accentColor: colors.accent,
     })
-    // 用户在统一页面顶栏点「主机」或返回原生壳后留在主机/扫码页，避免死循环自动弹回
+    // 用户在统一页面顶栏点「主机」或返回原生壳后切到主机与原生设置页，避免退回旧实例页且保留一键返回控制台
     state.nativeUnifiedConsoleDismissed = true
     await loadInstances({ silent: true })
+    if (state.authenticated) {
+      switchTab('settings')
+      renderSavedHostsList()
+    }
     return true
   } catch {
     return false
@@ -4085,6 +4089,17 @@ function renderSavedHostsList() {
         createEl('div', { class: 'row-sub', text: target || host.hostId }),
       ]),
       createEl('div', { class: 'row-actions' }, [
+        isCurrent && isNativeApp()
+          ? createEl('button', {
+              type: 'button',
+              class: 'btn btn-sm btn-primary',
+              text: t('openConsole'),
+              onClick: () => {
+                state.nativeUnifiedConsoleDismissed = false
+                void openNativeUnifiedConsole({ force: true })
+              },
+            })
+          : null,
         createEl('button', {
           type: 'button',
           class: 'btn btn-sm btn-ghost',

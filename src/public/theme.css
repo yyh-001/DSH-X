@@ -603,14 +603,27 @@ html[data-color-scheme="dark"] .star-link {
 }
 html[data-color-scheme="dark"] main:not(.home) .shell {
   background: var(--surface-glass);
-  border-color: color-mix(in srgb, var(--line-strong) 78%, transparent);
+  border-color: var(--line-strong);
   box-shadow: var(--shadow-lg);
 }
 html[data-color-scheme="dark"] .settings-nav { background: var(--settings-nav-bg); }
 html[data-color-scheme="dark"] #pane-control .card.home {
   background: var(--surface-card-glass);
-  border-color: color-mix(in srgb, var(--line-strong) 62%, transparent);
+  border-color: var(--line-strong);
   box-shadow: var(--shadow-lg);
+}
+@supports (color: color-mix(in srgb, red, blue)) {
+  html[data-color-scheme="dark"] main:not(.home) .shell {
+    border-color: color-mix(in srgb, var(--line-strong) 78%, transparent);
+  }
+  html[data-color-scheme="dark"] #pane-control .card.home {
+    border-color: color-mix(in srgb, var(--line-strong) 62%, transparent);
+  }
+}
+@media (max-width: 640px) {
+  html[data-color-scheme="dark"] #pane-control .card.home {
+    box-shadow: var(--shadow-md);
+  }
 }
 html[data-color-scheme="dark"] main:not(.home) .settings-body {
   background: transparent;
@@ -649,7 +662,10 @@ html[data-color-scheme="dark"] .palette-card,
 html[data-color-scheme="dark"] .font-card,
 html[data-color-scheme="dark"] .card,
 html[data-color-scheme="dark"] .ask-card { box-shadow: var(--shadow-md); }
-html[data-color-scheme="dark"] .set-row + .set-row { border-top-color: color-mix(in srgb, var(--line) 78%, transparent); }
+html[data-color-scheme="dark"] .set-row + .set-row { border-top-color: var(--line); }
+@supports (color: color-mix(in srgb, red, blue)) {
+  html[data-color-scheme="dark"] .set-row + .set-row { border-top-color: color-mix(in srgb, var(--line) 78%, transparent); }
+}
 html[data-color-scheme="dark"] #settingsHint:not(:empty) { background: var(--card-elevated); }
 html[data-color-scheme="dark"] .theme-option:has(input:checked),
 html[data-color-scheme="dark"] .palette-card:has(input:checked),
