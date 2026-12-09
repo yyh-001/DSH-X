@@ -2107,9 +2107,15 @@ const EN = {
   "当前": "Current",
   "直接打开": "Open",
   "切换": "Switch",
+  "切换中…": "Switching…",
   "当前仅配对了这台主机": "Only this host is paired so far",
   "移除记录": "Remove saved host",
   "未记录地址": "No saved address",
+  "DSH-X 官方内置": "Built into DSH-X",
+  "技能精选": "Featured Skills",
+  "正在从 GitHub 获取精选技能…": "Fetching curated skills from GitHub…",
+  "还没有精选技能。": "No curated skills yet.",
+  "暂无远程设备，点击添加": "No remote devices yet — click to add",
 }
 // 中文首屏跳过静态引入时，按需注入脚本需要把词典挂到全局供主脚本读取。
 globalThis.EN = EN

@@ -202,23 +202,16 @@ test('旧同步界面已撤出首页，兼容接口与插件引擎仍保留', ()
   assert.match(readFileSync(new URL('../plugins/dsh-x-sync/lib/index.js', import.meta.url), 'utf8'), /engine\/sync\.js/)
 })
 
-test('设置页有「复制自检请求」按钮：路径问技能清单，复制出去的是可直接执行的命令', () => {
-  // 按钮放在高级设置的「AI 自检」组里；技能可能装在自定义 DSH_HOME，路径不能写死
-  assert.match(html, /<section class="set-section" data-category="advanced"[\s\S]*?id="copySelfcheckPrompt"/, '按钮在高级设置里')
-  assert.match(html, /getJson\('\/api\/skills'\)/, '从管理页技能清单拿真实安装路径')
-  assert.match(html, /item\.name === 'dsh-x-selfcheck'/, '只认 dsh-x-selfcheck 这个技能')
-  assert.match(html, /node "\$\{script\}" --json/, '复制出去的请求带可直接执行的命令')
-  assert.match(html, /navigator\.clipboard\.writeText/, '优先用 Clipboard API')
-  assert.match(html, /document\.execCommand\('copy'\)/, 'WebView 没有 Clipboard API 时退回选区复制')
-  // 英文也要有，否则界面切成英文这里还是中文
+test('设置页已撤除旧「AI 自检」卡片，改在实例「技能 → 技能市场」按实例提供内置 dshx-cli 技能', () => {
+  assert.doesNotMatch(html, /id="copySelfcheckPrompt"/, '旧复制自检按钮已从设置页移除')
+  assert.doesNotMatch(html, /data-i18n="AI 自检"/, '旧 AI 自检分组已从设置页移除')
+  assert.doesNotMatch(html, /让 AI 给 DSH-X 做体检/, '旧体检文案已移除')
+  const skillsPage = readFileSync(new URL('../src/public/mcp-skills-page.js', import.meta.url), 'utf8')
+  assert.match(server, /listBuiltinSkillMarketItems\(ROOT, q\)/, '技能市场将内置技能（dshx-cli）置顶')
+  assert.match(server, /source === BUILTIN_SKILL_SOURCE[\s\S]{0,120}?prepareBuiltinSkillImport\(skillId, ROOT\)/, '内置技能离线直接装进当前选定实例')
+  assert.match(skillsPage, /dsh-x\/builtin/, '技能市场卡片识别 DSH-X 官方内置技能')
   const dict = readEnDict()
-  // 「环境」现在专指 DSH 版本 + 插件的那个对象；体检查的是整个 DSH-X，所以这一行改说 DSH-X
-  assert.match(html, /data-i18n="让 AI 给 DSH-X 做体检"/, '体检这一行的标题')
-  for (const key of ['复制自检请求', '让 AI 给 DSH-X 做体检', '复制自检指令，发给 AI 检查 DSH-X。', '用 dsh-x-selfcheck 技能跑一次体检，命令：']) {
-    assert.ok(dict[key], `「${key.slice(0, 12)}…」有英文`)
-  }
-  assert.equal(dict['让 AI 给 DSH-X 做体检'], 'Let AI check the setup')
-  assert.doesNotMatch(html, /让 AI 给环境做体检/, '旧说法撤掉')
+  assert.equal(dict['DSH-X 官方内置'], 'Built into DSH-X')
 })
 
 test('外观跟着状态推送走：设置标签里换主题，管窗口的那一页不用刷新也能跟上', () => {
@@ -296,4 +289,11 @@ test('运行 dsh 的 Node：下拉固定在行尾，系统 Node 的路径输入�
   assert.doesNotMatch(html, /<div class="set-row stacked">\s*<div class="set-text">\s*<span class="set-name" data-i18n="运行 dsh 的 Node"/, '不再用 stacked 把下拉挤到下一行')
   assert.match(css, /#nodeRuntimeRow \.set-control \{[^}]*flex-direction: column;[^}]*align-items: flex-end;/, '下拉靠右，路径输入在下面')
   assert.match(css, /#nodeRuntimeRow \.set-control input\[type=text\] \{ width: 100%; \}/, '路径输入撑满这一列')
+})
+
+test('网络代理：下拉与测试按钮固定在行尾，手动模式的地址输入在下方展开', () => {
+  assert.match(html, /<div class="set-row" id="proxyRow">[\s\S]{0,200}?网络代理/, '网络代理行不再是整行竖排')
+  assert.doesNotMatch(html, /<div class="set-row stacked">\s*<div class="set-text">\s*<span class="set-name" data-i18n="网络代理"/, '不再用 stacked 把代理下拉挤到左侧下一行')
+  assert.match(css, /#proxyRow \.set-control \{[^}]*flex-direction: column;[^}]*align-items: flex-end;/, '下拉与测试按钮靠右，地址输入在下面')
+  assert.match(css, /#proxyRow \.proxy-head-actions \{[^}]*justify-content: flex-end;/, '下拉与测试按钮横向靠右对齐')
 })

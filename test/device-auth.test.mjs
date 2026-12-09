@@ -12,6 +12,7 @@ import {
   DeviceAuthStore,
   IpRateLimiter,
   PairingManager,
+  SessionHandoffStore,
   WsTicketStore,
   buildClearDeviceCookie,
   buildDeviceCookie,
@@ -718,4 +719,55 @@ test('renderQrSvg：输出包含合法 viewBox、静区边距、白底与暗模�
   assert.ok(svg.includes('<rect width="100%" height="100%" fill="#ffffff"/>'))
   assert.match(svg, /<path fill="#000000" d="M\d+ \d+h\d+v1h-\d+z/)
   assert.ok(svg.endsWith('</svg>'))
+})
+
+test('SessionHandoffStore：一次性消费、防重放、过期、格式校验、设备吊销与配额限制', () => {
+  const clock = makeClock()
+  const store = new SessionHandoffStore({
+    ttlMs: 30_000,
+    maxPerDevice: 2,
+    maxGlobal: 3,
+    gcIntervalMs: 0,
+    now: clock.now,
+  })
+  try {
+    // 1. 签发 64 字符 hex 并支持一次性消费，二次重放必须失败
+    const t1 = store.issue('dev_1', 'tok_aaa')
+    assert.match(String(t1), /^[0-9a-f]{64}$/)
+    assert.deepEqual(store.consume(t1), { deviceId: 'dev_1', deviceToken: 'tok_aaa' })
+    assert.equal(store.consume(t1), null)
+
+    // 2. 格式非法或空白直接拒绝
+    assert.equal(store.consume('not-hex'), null)
+    assert.equal(store.consume(''), null)
+    assert.equal(store.consume(null), null)
+
+    // 3. TTL 过期后无法消费
+    const tExp = store.issue('dev_1', 'tok_aaa')
+    clock.advance(30_001)
+    assert.equal(store.consume(tExp), null)
+
+    // 4. 单设备上限（2）与全局上限（3）
+    const a1 = store.issue('dev_a', 'tok_a')
+    const a2 = store.issue('dev_a', 'tok_a')
+    assert.ok(a1 && a2)
+    assert.equal(store.issue('dev_a', 'tok_a'), null)
+    const b1 = store.issue('dev_b', 'tok_b')
+    assert.ok(b1)
+    assert.equal(store.issue('dev_c', 'tok_c'), null)
+
+    // 5. 吊销单设备立即作废其全部未消费票据，不影响其他设备
+    store.revokeDevice('dev_a')
+    assert.equal(store.consume(a1), null)
+    assert.equal(store.consume(a2), null)
+    assert.deepEqual(store.consume(b1), { deviceId: 'dev_b', deviceToken: 'tok_b' })
+
+    // 6. clearAll 立即清空全部票据
+    const c1 = store.issue('dev_c', 'tok_c')
+    assert.ok(c1)
+    store.clearAll()
+    assert.equal(store.consume(c1), null)
+  } finally {
+    store.close()
+  }
 })

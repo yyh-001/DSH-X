@@ -3275,9 +3275,22 @@ test('统一原版桌面 UI：手机/平板/桌面纯响应式自适应、远程
   assert.ok(launcherCss.includes('.remote-host-chip'))
   assert.ok(launcherCss.includes('overflow-x: auto'))
 
-  // 3. 配对页复用原版视觉背景与磨砂悬浮卡片
+  // 3. 配对页复用原版视觉背景与磨砂悬浮卡片（并确保 PWA 警示横幅在看板娘上方具备高不透明度实底）
   assert.ok(mobileHtml.includes('class="backdrop dshx-pair-backdrop"'))
   assert.ok(mobileHtml.includes('class="water-surface"'))
   assert.ok(mobileCss.includes('.dshx-pair-backdrop'))
   assert.ok(mobileCss.includes('backdrop-filter: blur(12px)'))
+  assert.ok(mobileCss.includes('.pair-view .pwa-banner.warn'))
+  assert.ok(mobileCss.includes('.pair-view .pwa-banner-sub'))
+  assert.equal(mobileCss.includes('var(--surface)'), false, 'mobile/style.css 令牌为 --card，不能误写未定义的 --surface')
+  assert.equal(mobileCss.includes('var(--border-strong)'), false, 'mobile/style.css 令牌为 --line-strong，不能误写未定义的 --border-strong')
+
+  // 4. 同主机跨链路切换（局域网 ↔ 公网隧道）走一次性 #handoff= 交接（fragment 不进日志），新 Origin 自动兑换 Cookie 不落回配对页
+  const mobileAppJs = readFileSync(new URL('../src/public/mobile/app.js', import.meta.url), 'utf8')
+  assert.ok(remoteShellJs.includes('/_dshx/api/session/handoff'))
+  assert.ok(remoteShellJs.includes('#handoff='))
+  assert.ok(remoteShellJs.includes("'handoff'"))
+  assert.ok(mobileAppJs.includes('/_dshx/api/session/handoff/redeem'))
+  assert.ok(mobileAppJs.includes('consumeUrlHandoffTicket'))
+  assert.ok(mobileHtml.includes("hashParams.get('handoff')"))
 })

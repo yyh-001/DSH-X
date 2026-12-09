@@ -1356,6 +1356,10 @@ section[data-category="advanced"] .set-group + .set-label + .set-group { margin-
 #nodeRuntimeRow .set-control { flex-direction: column; align-items: flex-end; width: 340px; }
 #nodeRuntimeRow .set-control .ui-select { width: 160px; }
 #nodeRuntimeRow .set-control input[type=text] { width: 100%; }
+/* 网络代理：下拉与测试按钮固定在行尾；切到「手动」时地址输入在下方展开，与其余设置行右对齐基线一致 */
+#proxyRow .set-control { flex-direction: column; align-items: flex-end; gap: 8px; }
+#proxyRow .proxy-head-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+#proxyRow .set-control input[type=text] { width: 340px; max-width: 100%; }
 .set-row > input[type=number] {
   width: 104px;
   flex: 0 0 auto;
@@ -1534,6 +1538,10 @@ html.reduce-motion .choice-check svg path {
   .set-control .ui-select, .set-control .ui-select:has(#webBind) { width: 100%; }
   #nodeRuntimeRow .set-control { width: 100%; align-items: stretch; }
   #nodeRuntimeRow .set-control .ui-select { width: 100%; }
+  #proxyRow .set-control { width: 100%; align-items: stretch; }
+  #proxyRow .proxy-head-actions { width: 100%; }
+  #proxyRow .proxy-head-actions .ui-select:has(#proxyMode) { flex: 1 1 auto; width: auto; }
+  #proxyRow .set-control input[type=text] { width: 100%; }
   .set-row.stacked .set-control { flex-wrap: wrap; }
   .set-row.stacked .set-control input[type=text], .set-row.stacked .set-control input[type=password] { flex-basis: 100%; }
   #pane-settings .pane-top { flex-wrap: wrap; }
@@ -3711,6 +3719,20 @@ html.reduce-motion .environment-market-tools .icon-btn.is-loading svg { animatio
 .environment-add-dialog-form .primary { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
 .environment-add-dialog-form .primary .spin { display: none; }
 .environment-add-dialog-form .primary:disabled .spin { display: inline-block; }
+/* 跨设备推送/拉取实例弹窗：与编辑启动项统一表单节奏与远程设备下拉面板 */
+.env-sync-dialog .ask-card { --dialog-width: 480px; padding: 20px 22px; overflow: visible; }
+.env-sync-dialog .dialog-heading { margin-bottom: 4px; }
+.env-sync-dialog .dialog-subtitle { margin: 0 0 18px; font-size: 12.5px; line-height: 1.55; color: var(--muted); }
+.env-sync-dialog .env-sync-fields { display: grid; gap: 14px; }
+.env-sync-dialog .home-field { margin: 0; display: grid; gap: 6px; }
+.env-sync-dialog .home-field > label { margin: 0; font-size: 12.5px; font-weight: 600; color: var(--muted); }
+.env-sync-dialog input[type=text],
+.env-sync-dialog select { height: 38px; padding: 0 12px; border-radius: 10px; font-size: 13px; }
+.env-sync-dialog .project-device-trigger { height: 38px; min-height: 38px; padding: 0 12px; border-radius: 10px; font-size: 13px; }
+.env-sync-dialog .project-device-trigger.is-placeholder .project-device-label { color: var(--muted); }
+.env-sync-dialog .env-sync-device-panel { position: absolute; left: 0; right: 0; top: calc(100% + 6px); z-index: 65; max-height: min(260px, 42dvh); }
+.env-sync-dialog .env-sync-device-empty { margin: 0; padding: 6px 8px 8px; font-size: 12px; line-height: 1.5; color: var(--muted); }
+.env-sync-dialog .ask-actions { margin-top: 22px; }
 html.reduce-motion .environment-plugin-subtabs.has-pill::before,
 html.reduce-motion .environment-subtab { transition: none; }
 html.reduce-motion .is-tab-entering,

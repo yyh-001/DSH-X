@@ -50,17 +50,21 @@ import {
   withProfileLock,
 } from './recovery.js'
 import {
+  BUILTIN_SKILL_SOURCE,
   createSkill,
   ensureProfileSkillsDir,
   exportSkillsEntries,
   importSkillsFromPack,
   installSkillPackages,
+  listBuiltinSkillMarketItems,
+  prepareBuiltinSkillImport,
   prepareSkillImport,
   profileSkillsDir,
   listSkills,
   localSkillsEnabled,
   readSkill,
   removeSkill,
+  resolveBuiltinSkillDir,
   rootDirOf,
   setLocalSkillsEnabled,
   setSkillEnabled,
@@ -3175,9 +3179,30 @@ let pluginMarketClientInstance = null
 let pluginMarketClientPromise = null
 let curatedPluginsClientInstance = null
 let curatedPluginsClientPromise = null
+let curatedSkillsClientInstance = null
+let curatedSkillsClientPromise = null
 let mcpMarketClientInstance = null
 let skillMarketClientInstance = null
 let toolMarketsModulePromise = null
+
+async function ensureCuratedSkillsClient() {
+  if (curatedSkillsClientInstance) return curatedSkillsClientInstance
+  if (!curatedSkillsClientPromise) {
+    curatedSkillsClientPromise = import('./curated-skills.js')
+      .then(({ createCuratedSkillsClient }) => {
+        curatedSkillsClientInstance = createCuratedSkillsClient({
+          cacheFile: join(APP_DIR, 'curated-skills-cache.json'),
+          getUpdateSource: () => UPDATE_SOURCE,
+        })
+        return curatedSkillsClientInstance
+      })
+      .catch((error) => {
+        curatedSkillsClientPromise = null
+        throw error
+      })
+  }
+  return curatedSkillsClientPromise
+}
 
 async function ensureCuratedPluginsClient() {
   if (curatedPluginsClientInstance) return curatedPluginsClientInstance
@@ -8751,14 +8776,57 @@ async function handleApi(req, res, url) {
   }
   if (req.method === 'GET' && url.pathname === '/api/skill-market') {
     try {
+      const mode = String(url.searchParams.get('mode') || 'market')
+      const q = String(url.searchParams.get('q') || '')
+      const refresh = url.searchParams.get('refresh') === '1'
+      if (mode === 'curated') {
+        const curatedClient = await ensureCuratedSkillsClient()
+        const loaded = await curatedClient.load({ refresh })
+        const items = (Array.isArray(loaded.curated) ? loaded.curated : []).filter((item) => (
+          item.source !== BUILTIN_SKILL_SOURCE || Boolean(resolveBuiltinSkillDir(item.skillId, ROOT))
+        ))
+        // 若远端精选清单尚未收录本地内置技能（如 dshx-cli），自动补入首位以免缺失
+        const existingIds = new Set(items.map((item) => item.id))
+        const extraBuiltins = listBuiltinSkillMarketItems(ROOT, '').filter((item) => !existingIds.has(item.id))
+        const categories = Array.isArray(loaded.curatedCategories) ? [...loaded.curatedCategories] : []
+        if (extraBuiltins.length && !categories.some((cat) => cat.id === 'dshx')) {
+          categories.unshift({ id: 'dshx', zh: 'DSH-X 官方内置', en: 'Built into DSH-X', icon: 'lucide-terminal', tone: 'blue' })
+        }
+        const mergedItems = [
+          ...extraBuiltins.map((item) => ({ ...item, category: 'dshx', badge: '内置', badgeEn: 'Built-in', icon: 'lucide-terminal' })),
+          ...items,
+        ]
+        send(res, 200, {
+          mode: 'curated',
+          categories,
+          items: mergedItems,
+          total: mergedItems.length,
+          updatedAt: loaded.curatedUpdatedAt || '',
+          source: loaded.curatedSource || 'github',
+          url: loaded.curatedUrl || '',
+          error: loaded.curatedError || '',
+        })
+        return
+      }
       const client = await ensureSkillMarketClient()
+      const page = Number(url.searchParams.get('page') || 0)
       const data = await client.query({
-        mode: String(url.searchParams.get('mode') || 'market'),
-        q: String(url.searchParams.get('q') || ''),
-        page: Number(url.searchParams.get('page') || 0),
+        mode,
+        q,
+        page,
         limit: Number(url.searchParams.get('limit') || 30),
-        refresh: url.searchParams.get('refresh') === '1',
+        refresh,
       })
+      // 首页与关键词搜索时将 DSH-X 官方内置技能（如 dshx-cli）置顶，即使离线也能按实例一键安装
+      if (mode !== 'openai' && (!Number.isFinite(page) || page <= 0)) {
+        const builtins = listBuiltinSkillMarketItems(ROOT, q)
+        if (builtins.length) {
+          const seen = new Set(builtins.map((item) => item.id))
+          const rest = (Array.isArray(data.items) ? data.items : []).filter((item) => !seen.has(item.id))
+          data.items = [...builtins, ...rest]
+          data.total = Math.max(data.items.length, (Number(data.total) || 0) + builtins.length)
+        }
+      }
       send(res, 200, data)
     } catch (error) {
       send(res, 400, { error: error instanceof Error ? error.message : String(error) })
@@ -8770,11 +8838,13 @@ async function handleApi(req, res, url) {
       const source = String(body.source || '').trim()
       const skillId = String(body.skillId || '').trim()
       if (!source || !skillId) throw new Error('缺少技能来源或名称')
-      const packages = await prepareSkillImport({
-        source,
-        skillId,
-        ...(body.ref ? { ref: String(body.ref) } : {}),
-      })
+      const packages = source === BUILTIN_SKILL_SOURCE
+        ? prepareBuiltinSkillImport(skillId, ROOT)
+        : await prepareSkillImport({
+            source,
+            skillId,
+            ...(body.ref ? { ref: String(body.ref) } : {}),
+          })
       const targetPkg = packages.find((item) =>
         item.name === skillId
         || item.id === `${skillId}/SKILL.md`

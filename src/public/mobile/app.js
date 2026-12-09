@@ -1683,6 +1683,11 @@ function showRouteBanner({ warn, title, sub, targetUrl, actionLabel }) {
         class: 'btn btn-sm btn-primary',
         href: `${targetUrl}/_dshx/app/`,
         text: actionLabel,
+        onClick: (ev) => {
+          if (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey || ev.button !== 0) return
+          ev.preventDefault()
+          void navigateHostEndpointWithHandoff(targetUrl)
+        },
       })
   el.routeBannerActions.replaceChildren(
     primaryAction,
@@ -3980,6 +3985,11 @@ function renderEndpointsPanel() {
               class: 'btn btn-sm btn-ghost',
               href: `${c.url}/_dshx/app/`,
               text: res?.status === 'mixed-content' ? t('openDirect') : t('switchTo'),
+              onClick: (ev) => {
+                if (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey || ev.button !== 0) return
+                ev.preventDefault()
+                void navigateHostEndpointWithHandoff(c.url)
+              },
             })
       )
     }
@@ -4989,6 +4999,53 @@ async function copyTextSafe(text) {
  * 不再在浏览器端维护第二套控制台；原生 Android/iOS App（Capacitor）仍保留本地多主机壳，
  * 也可在地址后附带 `?legacy=1` 临时留在轻量壳排障。
  */
+/**
+ * 从 URL fragment 提取并立即抹除 `#handoff=<ticket>`（绝不读 query，避免一次性交接票据进入代理日志或浏览器历史）。
+ */
+function consumeUrlHandoffTicket() {
+  try {
+    const rawHash = String(window.location.hash || '').replace(/^#/, '')
+    if (!rawHash) return ''
+    const params = new URLSearchParams(rawHash)
+    const ticket = String(params.get('handoff') || '').trim()
+    if (!ticket) return ''
+    params.delete('handoff')
+    const restHash = params.toString()
+    const cleanUrl = `${window.location.pathname}${window.location.search}${restHash ? `#${restHash}` : ''}`
+    try { window.history.replaceState(null, '', cleanUrl) } catch { /* 忽略受限环境 */ }
+    return ticket
+  } catch {
+    return ''
+  }
+}
+
+/** 浏览器内跨同主机链路切换时，先拿一次性交接票据再跳转，避免新 Origin 因无 Cookie 落回配对页。 */
+async function navigateHostEndpointWithHandoff(targetUrl) {
+  const clean = normalizeOrigin(targetUrl)
+  if (!clean) return
+  if (clean === normalizeOrigin(window.location.origin)) {
+    window.location.href = `${clean}/_dshx/app/`
+    return
+  }
+  let ticket = ''
+  try {
+    const data = await apiFetch('/_dshx/api/session/handoff', {
+      method: 'POST',
+      body: { targetOrigin: clean },
+      skipAuthHandling: true,
+      timeoutMs: 3000,
+    })
+    if (data?.ok && typeof data.ticket === 'string' && data.ticket) {
+      ticket = data.ticket
+    }
+  } catch {
+    // 兼容旧版宿主机或瞬时抖动：拿不到票据时仍回落直接跳转
+  }
+  window.location.href = ticket
+    ? `${clean}/_dshx/app/#handoff=${encodeURIComponent(ticket)}`
+    : `${clean}/_dshx/app/`
+}
+
 function shouldRedirectToUnifiedApp({ keepPairModal = false, ignoreAddParam = false } = {}) {
   if (isNativeApp() || keepPairModal) return false
   try {
@@ -5648,6 +5705,40 @@ async function bootstrap() {
     navigator.serviceWorker.register('/_dshx/m/sw.js', { scope: '/_dshx/' })
       .then((reg) => { try { reg?.update?.() } catch {} })
       .catch(() => {})
+  }
+
+  const pendingHandoffTicket = consumeUrlHandoffTicket()
+  if (pendingHandoffTicket && !isNativeApp()) {
+    try {
+      const redeemed = await apiFetch('/_dshx/api/session/handoff/redeem', {
+        method: 'POST',
+        body: { ticket: pendingHandoffTicket },
+        skipAuthHandling: true,
+        timeoutMs: 6000,
+      })
+      if (redeemed?.ok && redeemed.device) {
+        state.authenticated = true
+        state.me = redeemed
+        const hostInfo = redeemed.host || {}
+        maybeAdoptDesktopAppearance(hostInfo.appearance)
+        const merged = upsertSavedHost(state.hosts, {
+          hostId: hostInfo.hostId || window.location.origin,
+          hostName: hostInfo.hostName || t('defaultHostName'),
+          activeEndpoint: normalizeOrigin(window.location.origin),
+          endpoints: {
+            lan: hostInfo.endpoints?.lan || '',
+            tunnel: hostInfo.endpoints?.tunnel || '',
+            custom: hostInfo.endpoints?.custom || '',
+          },
+        })
+        state.activeHostId = merged.hostId
+        saveHosts(state.hosts)
+        await enterAuthenticatedConsole({ ignoreAddParam: true })
+        return
+      }
+    } catch {
+      // 票据失效或网络异常时继续走常规流程（若本 Origin 已有会话仍可进入，否则落回配对页）
+    }
   }
 
   state.pendingUrlPair = parseUrlPairing()

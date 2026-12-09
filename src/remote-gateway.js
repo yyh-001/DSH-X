@@ -52,6 +52,7 @@ export const MOBILE_ROOT_PATH = '/_dshx/m/'
 export const DESKTOP_APP_ROOT_PATH = '/_dshx/app/'
 export const HEALTH_PATH = '/_dshx/api/health'
 export const PAIR_COMPLETE_PATH = '/_dshx/api/pair/complete'
+export const SESSION_HANDOFF_REDEEM_PATH = '/_dshx/api/session/handoff/redeem'
 export const OPEN_INSTANCE_PREFIX = '/_dshx/open/'
 
 /** 网关与上游 dsh 的 Cookie 命名约定。 */
@@ -1546,8 +1547,8 @@ export function startRemoteGateway(options = {}) {
         return
       }
 
-      // 1c. 配对提交：公开 + 按客户端 IP 限流
-      if (pathname === PAIR_COMPLETE_PATH) {
+      // 1c. 配对提交与跨链路一次性会话交接兑换：公开 + 按客户端 IP 限流
+      if (pathname === PAIR_COMPLETE_PATH || pathname === SESSION_HANDOFF_REDEEM_PATH) {
         if (checkPairRateLimit) {
           const limit = await checkPairRateLimit(clientIP, req)
           if (limit && limit.allowed === false) {

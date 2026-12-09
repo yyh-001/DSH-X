@@ -43,7 +43,7 @@
   try {
     const cleanUrl = new URL(window.location.href)
     const hashParams = new URLSearchParams(String(cleanUrl.hash || '').replace(/^#/, ''))
-    const pairKeys = ['pair', 'code', 'name', 'host', 'hostName', 'lan', 'tunnel', 'custom', 'server']
+    const pairKeys = ['pair', 'code', 'name', 'host', 'hostName', 'lan', 'tunnel', 'custom', 'server', 'handoff']
     let stripped = false
     for (const key of pairKeys) {
       if (cleanUrl.searchParams.has(key)) {
@@ -254,6 +254,56 @@
     return ''
   }
 
+  /**
+   * 切换到当前主机的另一条访问链路（局域网 ↔ 公网隧道 ↔ 自定义域名）：
+   * 浏览器 HttpOnly 会话 Cookie 严格按 Origin 隔离，裸跳新域名会被当成未配对而落回配对页。
+   * 这里先向当前 Origin 申请 30s 一次性交接票据，通过 URL fragment（#handoff=，不进代理/Cloudflare 日志）
+   * 带到目标 Origin 自动兑换同一设备的 Cookie，实现无感切链路。
+   */
+  async function navigateToHostRoute(targetOrigin, triggerBtn = null) {
+    const clean = normalizeOrigin(targetOrigin)
+    if (!clean) return
+    if (clean === normalizeOrigin(location.origin)) {
+      location.href = `${clean}/_dshx/app/`
+      return
+    }
+    const prevText = triggerBtn ? triggerBtn.textContent : ''
+    if (triggerBtn) {
+      triggerBtn.disabled = true
+      triggerBtn.textContent = tr('切换中…')
+    }
+    let ticket = ''
+    const controller = typeof AbortController === 'function' ? new AbortController() : null
+    const timer = controller ? setTimeout(() => controller.abort(), 3000) : null
+    try {
+      const res = await fetch('/_dshx/api/session/handoff', {
+        method: 'POST',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ targetOrigin: clean }),
+        ...(controller ? { signal: controller.signal } : {}),
+      })
+      if (res.ok) {
+        const data = await res.json().catch(() => null)
+        if (data?.ok && typeof data.ticket === 'string' && data.ticket) {
+          ticket = data.ticket
+        }
+      }
+    } catch {
+      // 兼容旧版宿主机或网络抖动：拿不到交接票据时仍回落直接跳转
+    } finally {
+      if (timer) clearTimeout(timer)
+      if (triggerBtn) {
+        triggerBtn.disabled = false
+        triggerBtn.textContent = prevText
+      }
+    }
+    location.href = ticket
+      ? `${clean}/_dshx/app/#handoff=${encodeURIComponent(ticket)}`
+      : `${clean}/_dshx/app/`
+  }
+
   function closePwaDialog() {
     if (!pwaDialogEl) return
     if (typeof globalThis.hideDialog === 'function') void globalThis.hideDialog(pwaDialogEl)
@@ -284,7 +334,7 @@
       ]
       if (stableHttps) {
         actionLabel = tr('前往 HTTPS 地址')
-        actionHandler = () => { location.href = `${stableHttps}/_dshx/app/` }
+        actionHandler = () => { void navigateToHostRoute(stableHttps, pwaActionEl) }
       }
     } else if (isIos) {
       intro = tr('在 Safari 中将本页添加到主屏幕，即可像独立 App 一样全屏运行：')
@@ -312,7 +362,7 @@
       note = tr('提示：当前使用的是随机临时隧道域名，宿主机重启后地址会变化；若想长期固定使用，建议在主机端绑定自定义公网域名后再安装。')
       if (stableHttps && !actionHandler) {
         actionLabel = tr('切换到固定域名')
-        actionHandler = () => { location.href = `${stableHttps}/_dshx/app/` }
+        actionHandler = () => { void navigateToHostRoute(stableHttps, pwaActionEl) }
       }
     }
 
@@ -423,7 +473,7 @@
         routesListEl.querySelectorAll('[data-switch-route]').forEach((btn) => {
           btn.onclick = () => {
             const url = normalizeOrigin(btn.dataset.switchRoute)
-            if (url) location.href = `${url}/_dshx/app/`
+            if (url) void navigateToHostRoute(url, btn)
           }
         })
       }

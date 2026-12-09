@@ -729,7 +729,8 @@ html[data-layout="desktop"] .layout-toggle-btn .layout-icon-desktop {
 
 .pwa-banner {
   flex-wrap: wrap;
-  background: var(--accent-soft);
+  background: var(--card);
+  background: color-mix(in srgb, var(--card) 88%, var(--accent) 12%);
   border-color: var(--line-strong);
 }
 
@@ -740,12 +741,14 @@ html[data-layout="desktop"] .layout-toggle-btn .layout-icon-desktop {
 
 .route-banner.warn {
   border-color: var(--danger-border);
-  background: var(--danger-soft);
+  background: var(--card);
+  background: color-mix(in srgb, var(--card) 90%, var(--danger) 10%);
 }
 
 .pwa-banner.warn {
   border-color: var(--status-starting);
-  background: var(--status-starting-soft);
+  background: var(--card);
+  background: color-mix(in srgb, var(--card) 90%, var(--status-starting) 10%);
 }
 
 .route-banner-text,
@@ -767,6 +770,7 @@ html[data-layout="desktop"] .layout-toggle-btn .layout-icon-desktop {
 .route-banner-sub,
 .pwa-banner-sub {
   font-size: 12px;
+  line-height: 1.45;
   color: var(--muted);
   word-break: break-word;
 }
@@ -3576,15 +3580,57 @@ body:has(#consoleShell:not([hidden])) .mascot {
 }
 .pair-view .pair-card {
   border-radius: 22px;
-  background: color-mix(in srgb, var(--surface) 82%, transparent);
-  border: 1px solid color-mix(in srgb, var(--border-strong) 78%, transparent);
+  background: var(--card);
+  background: color-mix(in srgb, var(--card) 88%, transparent);
+  border: 1px solid color-mix(in srgb, var(--line-strong) 78%, transparent);
   box-shadow: 0 22px 54px rgba(15, 23, 42, 0.14), 0 2px 10px rgba(15, 23, 42, 0.06);
   backdrop-filter: blur(12px) saturate(1.25);
   -webkit-backdrop-filter: blur(12px) saturate(1.25);
 }
 html[data-color-scheme="dark"] .pair-view .pair-card {
-  background: color-mix(in srgb, var(--surface) 80%, transparent);
+  background: var(--card);
+  background: color-mix(in srgb, var(--card) 86%, transparent);
   box-shadow: 0 26px 64px rgba(0, 0, 0, 0.48), 0 2px 12px rgba(0, 0, 0, 0.28);
+}
+/* 配对页浮在看板娘与水波背景之上：PWA 横幅必须有高不透明度磨砂实底，
+ * 避免 11%~15% 透明的 *-soft 令牌直接透出深色立绘导致副标题看不清。 */
+.pair-view .pwa-banner {
+  background: var(--card);
+  background:
+    linear-gradient(var(--accent-soft), var(--accent-soft)),
+    color-mix(in srgb, var(--card) 92%, transparent);
+  border-color: color-mix(in srgb, var(--line-strong) 84%, transparent);
+  box-shadow: 0 14px 34px rgba(15, 23, 42, 0.12), 0 2px 8px rgba(15, 23, 42, 0.05);
+  backdrop-filter: blur(14px) saturate(1.25);
+  -webkit-backdrop-filter: blur(14px) saturate(1.25);
+}
+.pair-view .pwa-banner.warn {
+  background: var(--card);
+  background:
+    linear-gradient(var(--status-starting-soft), var(--status-starting-soft)),
+    color-mix(in srgb, var(--card) 94%, transparent);
+  border-color: color-mix(in srgb, var(--status-starting) 78%, var(--line));
+}
+html[data-color-scheme="dark"] .pair-view .pwa-banner {
+  background: var(--card);
+  background:
+    linear-gradient(var(--accent-soft), var(--accent-soft)),
+    color-mix(in srgb, var(--card) 90%, transparent);
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.44), 0 2px 10px rgba(0, 0, 0, 0.24);
+}
+html[data-color-scheme="dark"] .pair-view .pwa-banner.warn {
+  background: var(--card);
+  background:
+    linear-gradient(var(--status-starting-soft), var(--status-starting-soft)),
+    color-mix(in srgb, var(--card) 92%, transparent);
+  border-color: color-mix(in srgb, var(--status-starting) 72%, var(--line));
+}
+.pair-view .pwa-banner-sub {
+  color: var(--text);
+  color: color-mix(in srgb, var(--text) 78%, var(--muted));
+}
+.pair-view .pwa-close-btn {
+  color: color-mix(in srgb, var(--text) 72%, var(--muted));
 }
 .pair-view .pair-brand h1 {
   letter-spacing: 0.04em;
@@ -3592,9 +3638,14 @@ html[data-color-scheme="dark"] .pair-view .pair-card {
 }
 .pair-view .saved-hosts-box .list-card {
   border-radius: 18px;
-  background: color-mix(in srgb, var(--surface) 82%, transparent);
+  background: var(--card);
+  background: color-mix(in srgb, var(--card) 88%, transparent);
   backdrop-filter: blur(12px) saturate(1.2);
   -webkit-backdrop-filter: blur(12px) saturate(1.2);
+}
+html[data-color-scheme="dark"] .pair-view .saved-hosts-box .list-card {
+  background: var(--card);
+  background: color-mix(in srgb, var(--card) 86%, transparent);
 }
 @media (max-width: 640px) {
   body:has(#pairView:not([hidden])) .mascot {

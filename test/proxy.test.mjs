@@ -460,7 +460,7 @@ test('registry.js / mcp.js：查版本、下 tarball、探测端点也带代理'
 test('设置页：网络代理一行齐全，改动即保存，文案都有英文', () => {
   const html = read('src/public/index.html')
   assert.match(html, /<span class="set-name" data-i18n="网络代理">网络代理<\/span>[\s\S]{0,400}?<select id="proxyMode">/, '一行里有模式下拉')
-  assert.match(html, /<div class="set-row stacked">[\s\S]{0,900}?<select id="proxyMode"><\/select>[\s\S]{0,200}?<input id="proxyUrl" type="text"[\s\S]{0,200}?<button class="ghost" id="proxyTest"/, '模式 + 地址 + 自检挤在一行的控件区里')
+  assert.match(html, /<div class="set-row" id="proxyRow">[\s\S]{0,600}?<div class="proxy-head-actions">[\s\S]{0,120}?<select id="proxyMode"><\/select>[\s\S]{0,160}?<button class="ghost" id="proxyTest"[\s\S]{0,200}?<input id="proxyUrl" type="text"/, '模式与自检固定在右侧行尾，手动地址输入在下方展开')
   assert.match(html, /queueSetting\('proxyMode', proxyModeEl\.value\)/, '模式改动即保存')
   assert.match(html, /queueSetting\('proxyUrl', proxyUrlEl\.value\.trim\(\)\)/, '地址改动即保存（失焦才提交）')
   assert.match(html, /proxyUrlEl\.hidden = String\(mode\) !== 'manual'/, '只有手动模式才要地址')
@@ -476,7 +476,7 @@ test('设置页：网络代理一行齐全，改动即保存，文案都有英�
   const cjk = /[\u4e00-\u9fff]/
   const missing = []
   const check = (text) => { if (cjk.test(text) && !dict[text]) missing.push(text) }
-  const row = html.match(/<span class="set-name" data-i18n="网络代理"[\s\S]*?<p class="hint" id="proxyHint"><\/p>/)[0]
+  const row = html.match(/<div class="set-row" id="proxyRow">[\s\S]*?<input id="proxyUrl"[^>]*>/)[0]
   for (const match of row.matchAll(/data-i18n="([^"]+)"/g)) check(match[1])
   const block = html.match(/const proxyModeEl = document\.getElementById\('proxyMode'\)[\s\S]*?\n    const settingsHint/)[0]
     + html.match(/proxyModeEl\.onchange = \(\) => \{[\s\S]*?\n    \}\n    webBindEl\.onchange/)[0]

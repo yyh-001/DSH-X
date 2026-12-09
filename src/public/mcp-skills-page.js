@@ -647,6 +647,9 @@ let skillItems = []
 let skillSubTab = 'installed'
 let skillSearch = ''
 const skillMarketState = {
+  curatedCategories: [],
+  curatedItems: [],
+  curatedLoaded: false,
   marketItems: [],
   marketLoaded: false,
   marketTotal: 0,
@@ -947,21 +950,25 @@ function formatInstallsBadge(count) {
   return String(n)
 }
 
-function skillMarketCard(item) {
+function skillMarketCard(item, { toneOverride = '' } = {}) {
   const installed = isSkillInstalled(item)
   const installing = skillMarketState.installingKey === item.id
   const busy = Boolean(skillMarketState.installingKey)
-  const displayTitle = item.title || item.skillId
+  const english = document.documentElement.lang === 'en'
+  const displayTitle = (english && item.titleEn) || item.title || item.skillId
+  const displayDesc = (english && item.descriptionEn) || item.description || ''
+  const isBuiltin = Boolean(item.builtin || item.source === 'dsh-x/builtin')
   const isOpenAi = item.source === 'openai/skills'
-  const tone = isOpenAi ? 'indigo' : toneForCardName(item.skillId)
-  const iconId = isOpenAi || item.isOfficial ? 'lucide-sparkles' : 'lucide-book-open'
+  const tone = toneOverride || (isBuiltin ? 'blue' : isOpenAi ? 'indigo' : toneForCardName(item.skillId))
+  const explicitLucide = typeof item.icon === 'string' && /^lucide-[a-z0-9-]+$/i.test(item.icon) ? item.icon : ''
+  const iconId = explicitLucide || (isBuiltin ? 'lucide-terminal' : (isOpenAi || item.isOfficial ? 'lucide-sparkles' : 'lucide-book-open'))
 
   const card = document.createElement('div')
   card.className = `plugin-market-card${installed ? ' is-installed' : ''}`
-  card.title = [displayTitle, item.description].filter(Boolean).join('\n')
+  card.title = [displayTitle, displayDesc].filter(Boolean).join('\n')
 
   const iconWrap = document.createElement('div')
-  const safeIcon = safeIconUrl(item.icon)
+  const safeIcon = explicitLucide ? '' : safeIconUrl(item.icon)
   iconWrap.className = `plugin-market-icon tone-${tone}${safeIcon ? ` has-image${isAvatarIconUrl(safeIcon) ? ' has-avatar' : ''}` : ''}`
   if (safeIcon) {
     const img = document.createElement('img')
@@ -985,24 +992,25 @@ function skillMarketCard(item) {
   const titleEl = document.createElement('span')
   titleEl.textContent = displayTitle
   nameRow.append(titleEl)
-  if (isOpenAi || item.isOfficial) {
+  const badgeLabel = (english && item.badgeEn) || item.badge || (isBuiltin ? t('内置') : isOpenAi ? 'OpenAI' : (item.isOfficial ? t('官方') : ''))
+  if (badgeLabel) {
     const tag = document.createElement('span')
-    tag.className = 'plugin-status plugin-market-tag is-official'
-    tag.textContent = isOpenAi ? 'OpenAI' : t('官方')
+    tag.className = `plugin-status plugin-market-tag${isBuiltin || item.isOfficial || isOpenAi ? ' is-official' : ''}`
+    tag.textContent = badgeLabel
     nameRow.append(tag)
   }
 
   const subEl = document.createElement('div')
   subEl.className = 'plugin-market-sub'
   const installText = formatInstallsBadge(item.installs)
-  const subParts = [item.source]
+  const subParts = [isBuiltin ? t('DSH-X 官方内置') : item.source]
   if (installText) subParts.push(t('{n} 次安装', { n: installText }))
   subEl.textContent = subParts.filter(Boolean).join(' · ')
   meta.append(nameRow, subEl)
-  if (item.description) {
+  if (displayDesc) {
     const desc = document.createElement('div')
     desc.className = 'plugin-market-desc'
-    desc.textContent = item.description
+    desc.textContent = displayDesc
     meta.append(desc)
   }
 
@@ -1040,6 +1048,7 @@ function skillMarketCard(item) {
         const data = await post('/api/skills/market-install', withToolProfile({
           source: item.source,
           skillId: item.skillId,
+          ...(item.ref ? { ref: item.ref } : {}),
           root: 'dsh',
         }), toolScopeOptions())
         skillMarketState.installingKey = ''
@@ -1065,7 +1074,18 @@ function skillMarketCard(item) {
 function renderSkillMarket() {
   if (!skillMarketListEl) return
   if (skillRefreshEl) skillRefreshEl.classList.toggle('is-loading', skillMarketState.loading)
-  const items = skillMarketState.marketItems
+  const isCurated = skillSubTab === 'curated'
+  const rawItems = isCurated ? skillMarketState.curatedItems : skillMarketState.marketItems
+  const terms = skillSearch.trim().toLowerCase().split(/\s+/).filter(Boolean)
+  const items = isCurated && terms.length
+    ? rawItems.filter((item) => {
+        const hay = [
+          item.title, item.titleEn, item.name, item.skillId,
+          item.description, item.descriptionEn, item.source, item.badge, item.badgeEn,
+        ].filter(Boolean).join('\n').toLowerCase()
+        return terms.every((term) => hay.includes(term))
+      })
+    : rawItems
 
   if (skillMarketErrorEl) {
     skillMarketErrorEl.textContent = skillMarketState.error || ''
@@ -1073,7 +1093,9 @@ function renderSkillMarket() {
   }
   skillMarketListEl.textContent = ''
   if (skillMarketState.loading && !items.length) {
-    skillMarketListEl.innerHTML = globalThis.marketLoadingHtml(t('加载中…'))
+    skillMarketListEl.innerHTML = globalThis.marketLoadingHtml(
+      isCurated ? t('正在从 GitHub 获取精选技能…') : t('加载中…')
+    )
     return
   }
   if (!items.length) {
@@ -1081,16 +1103,51 @@ function renderSkillMarket() {
     empty.className = 'plugin-empty'
     empty.textContent = skillMarketState.error
       ? t('暂时无法读取技能市场')
-      : t('没有找到匹配的技能。')
+      : (isCurated && !skillSearch.trim() ? t('还没有精选技能。') : t('没有找到匹配的技能。'))
     skillMarketListEl.append(empty)
     return
   }
+
+  if (isCurated && skillMarketState.curatedCategories.length) {
+    const english = document.documentElement.lang === 'en'
+    const renderedIds = new Set()
+    for (const group of skillMarketState.curatedCategories) {
+      const groupItems = items.filter((item) => item.category === group.id)
+      if (!groupItems.length) continue
+      const wrap = document.createElement('div')
+      const head = document.createElement('div')
+      head.className = 'plugin-market-group-title'
+      const titleSpan = document.createElement('span')
+      titleSpan.textContent = (english && group.en) || group.zh || group.id
+      const countSpan = document.createElement('span')
+      countSpan.className = 'plugin-market-group-count'
+      countSpan.textContent = String(groupItems.length)
+      head.append(titleSpan, countSpan)
+      const grid = document.createElement('div')
+      grid.className = 'plugin-market-grid'
+      for (const item of groupItems) {
+        renderedIds.add(item.id)
+        grid.append(skillMarketCard(item, { toneOverride: group.tone || '' }))
+      }
+      wrap.append(head, grid)
+      skillMarketListEl.append(wrap)
+    }
+    const rest = items.filter((item) => !renderedIds.has(item.id))
+    if (rest.length) {
+      const grid = document.createElement('div')
+      grid.className = 'plugin-market-grid'
+      for (const item of rest) grid.append(skillMarketCard(item))
+      skillMarketListEl.append(grid)
+    }
+    return
+  }
+
   const grid = document.createElement('div')
   grid.className = 'plugin-market-grid'
   for (const item of items) grid.append(skillMarketCard(item))
   skillMarketListEl.append(grid)
 
-  if (skillMarketState.hasMore) {
+  if (!isCurated && skillMarketState.hasMore) {
     const moreBtn = document.createElement('button')
     moreBtn.type = 'button'
     moreBtn.className = 'ghost plugin-market-more'
@@ -1102,6 +1159,7 @@ function renderSkillMarket() {
 }
 
 async function loadSkillMarket({ refresh = false, append = false, page = 0 } = {}) {
+  const mode = skillSubTab === 'curated' ? 'curated' : 'market'
   const seq = ++skillMarketState.seq
   if (append) skillMarketState.loadingMore = true
   else {
@@ -1110,17 +1168,27 @@ async function loadSkillMarket({ refresh = false, append = false, page = 0 } = {
   }
   renderSkillMarket()
   try {
-    const params = new URLSearchParams({ mode: 'market', page: String(page), limit: '30' })
-    if (skillSearch.trim()) params.set('q', skillSearch.trim())
+    const params = new URLSearchParams({ mode })
+    if (mode === 'market') {
+      params.set('page', String(page))
+      params.set('limit', '30')
+      if (skillSearch.trim()) params.set('q', skillSearch.trim())
+    }
     if (refresh) params.set('refresh', '1')
     const data = await getJson(`/api/skill-market?${params.toString()}`)
     if (seq !== skillMarketState.seq) return
     const nextItems = Array.isArray(data?.items) ? data.items : []
-    skillMarketState.marketItems = append ? [...skillMarketState.marketItems, ...nextItems] : nextItems
-    skillMarketState.marketLoaded = true
-    skillMarketState.marketTotal = Number(data?.total) || 0
-    skillMarketState.page = Number(data?.page) || 0
-    skillMarketState.hasMore = Boolean(data?.hasMore)
+    if (mode === 'curated') {
+      skillMarketState.curatedCategories = Array.isArray(data?.categories) ? data.categories : []
+      skillMarketState.curatedItems = nextItems
+      skillMarketState.curatedLoaded = true
+    } else {
+      skillMarketState.marketItems = append ? [...skillMarketState.marketItems, ...nextItems] : nextItems
+      skillMarketState.marketLoaded = true
+      skillMarketState.marketTotal = Number(data?.total) || 0
+      skillMarketState.page = Number(data?.page) || 0
+      skillMarketState.hasMore = Boolean(data?.hasMore)
+    }
     skillMarketState.error = data?.error || ''
   } catch (error) {
     if (seq !== skillMarketState.seq) return
@@ -1172,13 +1240,15 @@ function renderSkills(data) {
 skillSubtabsEl?.addEventListener('click', (event) => {
   const btn = event.target.closest?.('[data-skill-subtab]')
   if (!btn) return
-  const next = btn.dataset.skillSubtab === 'market' ? 'market' : 'installed'
+  const raw = btn.dataset.skillSubtab
+  const next = raw === 'market' ? 'market' : raw === 'curated' ? 'curated' : 'installed'
   if (next === skillSubTab) return
   skillSubTab = next
   if (skillMarketErrorEl) skillMarketErrorEl.hidden = true
   renderSkillList()
   animateSubPane(next === 'installed' ? skillListEl : skillMarketPaneEl)
-  if (next === 'market' && (!skillMarketState.marketLoaded || skillSearch.trim())) void loadSkillMarket()
+  if (next === 'curated' && !skillMarketState.curatedLoaded) void loadSkillMarket()
+  else if (next === 'market' && (!skillMarketState.marketLoaded || skillSearch.trim())) void loadSkillMarket()
 })
 if (skillSearchEl) {
   skillSearchEl.oninput = () => {

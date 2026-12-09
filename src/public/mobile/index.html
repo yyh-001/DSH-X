@@ -642,7 +642,6 @@
     <div class="pair-container">
       <div id="pairTopbar" class="pair-topbar">
         <div class="pair-brand">
-          <span class="brand-mark" aria-hidden="true">DX</span>
           <h1>DSH-X</h1>
         </div>
         <div class="header-right">
@@ -815,6 +814,7 @@
         const activeHostId = lsGet('dshx_mobile_active_host_id')
         const hashParams = new URLSearchParams(String(window.location.hash || '').replace(/^#/, ''))
         const searchParams = new URLSearchParams(String(window.location.search || ''))
+        const hasHandoff = Boolean(hashParams.get('handoff'))
         const hasUrlPair = Boolean(
           hashParams.get('pair') || hashParams.get('code') || searchParams.get('pair') || searchParams.get('code') || searchParams.get('add') === '1'
         )
@@ -863,6 +863,10 @@
           if (launchesList && !launchesList.childElementCount) {
             launchesList.replaceChildren(makeSkeleton())
           }
+        } else if (hasHandoff) {
+          // 跨链路一次性交接兑换中：首帧暂不显示配对表单，避免兑换成功后重载前闪出配对页
+          if (shell) shell.hidden = true
+          if (pairView) pairView.hidden = true
         } else {
           if (shell) shell.hidden = true
           if (pairView) pairView.hidden = false

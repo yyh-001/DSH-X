@@ -10,6 +10,7 @@ import {
   DeviceAuthStore,
   IpRateLimiter,
   PairingManager,
+  SessionHandoffStore,
   WsTicketStore,
   buildClearDeviceCookie,
   buildDeviceCookie,
@@ -26,6 +27,7 @@ import {
   HEALTH_PATH,
   MOBILE_ROOT_PATH,
   PAIR_COMPLETE_PATH,
+  SESSION_HANDOFF_REDEEM_PATH,
   appendVaryHeader,
   compressBuffer,
   compressBufferSync,
@@ -57,6 +59,7 @@ const REMOTE_SECRET_KEY_FILE = 'remote-access-key'
 const GATEWAY_PORT_FILE = 'remote-gateway-port'
 const MAX_JSON_BODY_BYTES = 64 * 1024
 const WS_TICKET_TTL_MS = 30_000
+const HANDOFF_TICKET_TTL_MS = 30_000
 const DEFAULT_LOGS_LIMIT = 150
 const MAX_LOGS_LIMIT = 500
 const STATIC_COMPRESS_CACHE_MAX = 64
@@ -716,6 +719,7 @@ export function createRemoteAccessController({
   const stableHostId = getStableMachineId(appDir).slice(0, 16)
   const pairingManager = new PairingManager({ now })
   const wsTickets = new WsTicketStore({ ttlMs: WS_TICKET_TTL_MS, now })
+  const handoffTickets = new SessionHandoffStore({ ttlMs: HANDOFF_TICKET_TTL_MS, now })
   const pairRateLimiter = new IpRateLimiter({ windowMs: 60_000, maxRequests: 20, now })
 
   const discoveryEnabled = discoveryPort !== false
@@ -952,12 +956,14 @@ export function createRemoteAccessController({
     now,
     onDeviceRemoved: (deviceId) => {
       wsTickets.revokeDevice(deviceId)
+      handoffTickets.revokeDevice(deviceId)
       closeDeviceSseClients(deviceId)
       abortDeviceNoticeWaiters(deviceId, { unauthorized: true })
       for (const gw of activeGateways()) gw.disconnectDevice(deviceId)
     },
     onClearAll: () => {
       wsTickets.clearAll()
+      handoffTickets.clearAll()
       clearStateNotifyTimer()
       closeAllSseClients()
       closeAllNoticeWaiters({ unauthorized: true })
@@ -1739,6 +1745,44 @@ export function createRemoteAccessController({
       return true
     }
 
+    // 3a. 跨链路一次性交接兑换（公开 + IP 限流）：把同主机另一 Origin 签发的短票据换成本 Origin 的 HttpOnly Cookie
+    if (pathname === SESSION_HANDOFF_REDEEM_PATH) {
+      if (req.method !== 'POST') {
+        replyJson(405, { ok: false, error: 'method_not_allowed' })
+        return true
+      }
+      let body
+      try {
+        body = await readJsonBody(req)
+      } catch (err) {
+        replyJson(err.statusCode || 400, { ok: false, error: err.message })
+        return true
+      }
+      const ticket = typeof body.ticket === 'string' ? body.ticket : ''
+      if (!ticket.trim()) {
+        replyJson(400, { ok: false, error: '缺少交接票据' })
+        return true
+      }
+      const entry = handoffTickets.consume(ticket)
+      if (!entry) {
+        replyJson(401, { ok: false, error: '登录交接票据无效或已过期' })
+        return true
+      }
+      const device = deviceStore.validateToken(entry.deviceToken, { remoteIP: clientIP })
+      if (!device || device.deviceId !== entry.deviceId) {
+        replyJson(401, { ok: false, error: '设备会话已失效' })
+        return true
+      }
+      replyJson(200, {
+        ok: true,
+        device,
+        host: buildHostSummary(),
+      }, {
+        'set-cookie': buildDeviceCookie(entry.deviceToken, { secure: isSecure }),
+      })
+      return true
+    }
+
     // 4. 以下全部为已鉴权控制面 API（remote-gateway 已完成设备鉴权与非 GET CSRF 校验，此处做纵深兜底）
     if (!auth || !auth.deviceId) {
       replyJson(401, { ok: false, error: 'unauthorized' })
@@ -2353,6 +2397,27 @@ export function createRemoteAccessController({
         return true
       }
       replyJson(200, { ok: true, ticket, expiresInMs: WS_TICKET_TTL_MS })
+      return true
+    }
+
+    // 同主机跨链路切换（局域网 ↔ 公网隧道 ↔ 自定义域名）：为当前已鉴权设备签发 30s 一次性交接票据
+    if (pathname === '/_dshx/api/session/handoff' && req.method === 'POST') {
+      const extracted = extractDeviceToken(req)
+      if (!extracted || !extracted.token) {
+        replyJson(401, { ok: false, error: 'unauthorized' })
+        return true
+      }
+      const verified = deviceStore.validateToken(extracted.token, { remoteIP: clientIP })
+      if (!verified || verified.deviceId !== auth.deviceId) {
+        replyJson(401, { ok: false, error: 'unauthorized' })
+        return true
+      }
+      const ticket = handoffTickets.issue(auth.deviceId, extracted.token)
+      if (!ticket) {
+        replyJson(429, { ok: false, error: 'too_many_tickets' })
+        return true
+      }
+      replyJson(200, { ok: true, ticket, expiresInMs: HANDOFF_TICKET_TTL_MS })
       return true
     }
 
@@ -3135,6 +3200,7 @@ export function createRemoteAccessController({
       staticCompressCache.clear()
       deviceStore.flush()
       wsTickets.close()
+      handoffTickets.close()
     })
   }
 

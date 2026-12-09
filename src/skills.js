@@ -629,3 +629,90 @@ export function installSkillPackages(rootDir, packages, selected) {
   }
   return { installed: chosen.map((item) => item.name) }
 }
+
+/** 内置官方技能清单：随核心包分发，用户在「实例 → 技能 → 技能市场」按需离线装进指定实例。 */
+export const BUILTIN_SKILL_SOURCE = 'dsh-x/builtin'
+const BUILTIN_SKILL_CATALOG = Object.freeze([
+  Object.freeze({
+    skillId: 'dshx-cli',
+    name: 'dshx-cli',
+    title: 'dshx CLI 控制面',
+    titleEn: 'dshx CLI Control Plane',
+    description: '让 AI 直接通过内置 dshx JSON 命令行诊断故障、启停启动项、管理插件/MCP/技能、清理会话与操作远程设备。',
+    descriptionEn: 'Let AI use the built-in dshx JSON CLI to diagnose issues, start/stop launches, manage plugins/MCP/skills, clean sessions, and control remote devices.',
+    keywords: ['dshx', 'cli', 'dsh-x', 'doctor', 'status', 'diagnose', '诊断', '体检', '控制', '内置', '官方', 'builtin'],
+    sourceUrl: 'https://github.com/yyh-001/DSH-X',
+    pageUrl: 'https://github.com/yyh-001/DSH-X/tree/Staging/skills/dshx-cli',
+  }),
+])
+
+/** 定位随核心包或仓库分发的内置技能目录（打包后在 <core>/skills/<id>，源码运行时回退到 ../skills/<id>）。 */
+export function resolveBuiltinSkillDir(skillId, baseDir) {
+  const id = String(skillId || '').trim()
+  if (!id || !BUILTIN_SKILL_CATALOG.some((item) => item.skillId === id)) return ''
+  const candidates = [
+    join(baseDir, 'skills', id),
+    join(baseDir, '..', 'skills', id),
+  ]
+  for (const dir of candidates) {
+    if (existsSync(join(dir, 'SKILL.md'))) return dir
+  }
+  return ''
+}
+
+/** 构造可供技能市场置顶展示的内置官方技能条目（按关键词过滤，仅返回磁盘上实际存在的内置技能）。 */
+export function listBuiltinSkillMarketItems(baseDir, query = '') {
+  const needle = String(query || '').trim().toLowerCase()
+  const out = []
+  for (const meta of BUILTIN_SKILL_CATALOG) {
+    if (!resolveBuiltinSkillDir(meta.skillId, baseDir)) continue
+    if (needle) {
+      const hay = [
+        meta.skillId,
+        meta.name,
+        meta.title,
+        meta.titleEn,
+        meta.description,
+        meta.descriptionEn,
+        ...(meta.keywords || []),
+      ].join('\n').toLowerCase()
+      if (!needle.split(/\s+/).filter(Boolean).every((term) => hay.includes(term))) continue
+    }
+    out.push({
+      id: `${BUILTIN_SKILL_SOURCE}/${meta.skillId}`,
+      source: BUILTIN_SKILL_SOURCE,
+      skillId: meta.skillId,
+      name: meta.name,
+      title: meta.title,
+      titleEn: meta.titleEn,
+      description: meta.description,
+      descriptionEn: meta.descriptionEn,
+      icon: '',
+      installs: 0,
+      isOfficial: true,
+      builtin: true,
+      sourceUrl: meta.sourceUrl,
+      pageUrl: meta.pageUrl,
+    })
+  }
+  return out
+}
+
+/** 读取内置官方技能目录并交由 previewSkillFiles 校验打包，支持离线直接装进目标实例。 */
+export function prepareBuiltinSkillImport(skillId, baseDir) {
+  const dir = resolveBuiltinSkillDir(skillId, baseDir)
+  if (!dir) throw new Error(`内置技能「${skillId}」不可用`)
+  const files = []
+  const walk = (current, prefix) => {
+    for (const entry of readdirSync(current, { withFileTypes: true })) {
+      if (entry.name === '.git' || entry.name === 'node_modules') continue
+      const full = join(current, entry.name)
+      const rel = `${prefix}/${entry.name}`
+      const followed = entry.isSymbolicLink() ? statOrNull(full) : null
+      if (entry.isDirectory() || followed?.isDirectory() === true) walk(full, rel)
+      else if (entry.isFile() || followed?.isFile() === true) files.push({ path: rel, data: readFileSync(full) })
+    }
+  }
+  walk(dir, String(skillId).trim())
+  return previewSkillFiles(files)
+}

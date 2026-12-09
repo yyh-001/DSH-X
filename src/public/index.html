@@ -457,6 +457,7 @@
             <div class="environment-plugin-subbar tool-card-subbar">
               <div class="environment-plugin-subtabs" id="skillSubtabs" role="tablist" aria-label="技能视图" data-i18n-aria-label="技能视图">
                 <button type="button" class="environment-subtab is-active" role="tab" data-skill-subtab="installed" aria-selected="true"><span data-i18n="已安装">已安装</span><span class="environment-subtab-count" id="skillTotalCount">0</span></button>
+                <button type="button" class="environment-subtab" role="tab" data-skill-subtab="curated" aria-selected="false"><span data-i18n="技能精选">技能精选</span></button>
                 <button type="button" class="environment-subtab" role="tab" data-skill-subtab="market" aria-selected="false"><span data-i18n="技能市场">技能市场</span></button>
               </div>
               <div class="environment-market-tools">
@@ -1359,27 +1360,17 @@
                   </span>
                   <input type="checkbox" id="systemPath" />
                 </label>
-                <div class="set-row stacked">
+                <div class="set-row" id="proxyRow">
                   <div class="set-text">
                     <span class="set-name" data-i18n="网络代理">网络代理</span>
+                    <p class="hint" id="proxyHint"></p>
                   </div>
                   <div class="set-control">
-                    <select id="proxyMode"></select>
-                    <input id="proxyUrl" type="text" placeholder="http://127.0.0.1:7890" />
-                    <button class="ghost" id="proxyTest" type="button" data-i18n="测试">测试</button>
-                  </div>
-                  <p class="hint" id="proxyHint"></p>
-                </div>
-              </div>
-              <div class="set-label" data-i18n="AI 自检">AI 自检</div>
-              <div class="set-group">
-                <div class="set-row">
-                  <div class="set-text">
-                    <span class="set-name" data-i18n="让 AI 给 DSH-X 做体检">让 AI 给 DSH-X 做体检</span>
-                    <span class="set-desc" data-i18n="复制自检指令，发给 AI 检查 DSH-X。">复制自检指令，发给 AI 检查 DSH-X。</span>
-                  </div>
-                  <div class="set-control">
-                    <button class="ghost" id="copySelfcheckPrompt" type="button" data-i18n="复制自检请求">复制自检请求</button>
+                    <div class="proxy-head-actions">
+                      <select id="proxyMode"></select>
+                      <button class="ghost" id="proxyTest" type="button" data-i18n="测试">测试</button>
+                    </div>
+                    <input id="proxyUrl" type="text" placeholder="http://127.0.0.1:7890" hidden />
                   </div>
                 </div>
               </div>
@@ -1863,9 +1854,9 @@
             </div>
           </div>
           <div class="home-field" id="launchEnvField">
-            <!-- 自定义 / 编辑实例选用户目录（同引导页签的目录下拉面板）：触发器只显示「用户目录名 · 路径」，
-                 不再和下面的「用哪个实例」冲突；底下两个原生下拉仍留着当唯一真相源（回填、保存、恢复都读它们），只是藏起来。 -->
-            <label for="launchEnvPick" data-i18n="用户目录">用户目录</label>
+            <!-- 自定义 / 编辑实例选数据目录（同引导页签的目录下拉面板）：触发器只显示「数据目录名 · 路径」，
+                 不再和下面的「实例」冲突；底下两个原生下拉仍留着当唯一真相源（回填、保存、恢复都读它们），只是藏起来。 -->
+            <label for="launchEnvPick" data-i18n="数据">数据</label>
             <div class="project-device-control">
               <button type="button" class="project-device-trigger" id="launchEnvPick" aria-haspopup="listbox" aria-expanded="false" aria-controls="launchGuideDirPanel">
                 <svg class="project-device-kind-icon" id="launchEnvPickIcon" viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-folder"/></svg>
@@ -1873,14 +1864,14 @@
                 <svg class="project-device-caret" viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-chevron-down"/></svg>
               </button>
             </div>
-            <select id="launchDshHome" aria-label="dsh 用户目录" data-i18n-aria-label="dsh 用户目录" hidden></select>
+            <select id="launchDshHome" aria-label="数据" data-i18n-aria-label="数据" hidden></select>
             <select id="launchProfile" title="Profile" hidden></select>
           </div>
-          <!-- 启动项 = 实例 × 配置：实例定 DSH 版本和插件，选项由 environments-page.js 填。选了实例，下面的
+          <!-- 启动项 = 数据 × 实例：实例定 DSH 版本和插件，选项由 environments-page.js 填。选了实例，下面的
                版本那一组整个藏起来（版本跟着实例走）；「自定义」（值为空）才自己挑版本，保存时按配置现有的
                插件和挑的版本找到或生成一个实例（老启动项迁移也是这么来的）。 -->
           <div class="home-field" id="launchEnvironmentField">
-            <label for="launchEnvironmentPick" data-i18n="用哪个实例">用哪个实例</label>
+            <label for="launchEnvironmentPick" data-i18n="实例">实例</label>
             <div class="project-device-control">
               <button type="button" class="project-device-trigger" id="launchEnvironmentPick" aria-haspopup="listbox" aria-expanded="false" aria-controls="launchCopyPanel">
                 <svg class="project-device-kind-icon" id="launchEnvironmentPickIcon" viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-package"/></svg>
@@ -2225,7 +2216,7 @@
         </div>
         <div class="env-launch-grid-mid">
           <div class="environment-config-field">
-            <label for="envLaunchHomePick" data-i18n="用户目录">用户目录</label>
+            <label for="envLaunchHomePick" data-i18n="数据">数据</label>
             <div class="project-device-control">
               <button type="button" class="project-device-trigger" id="envLaunchHomePick" aria-haspopup="listbox" aria-expanded="false" aria-controls="envLaunchHomePanel">
                 <svg class="project-device-kind-icon" id="envLaunchHomePickIcon" viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-folder"/></svg>
@@ -2233,10 +2224,10 @@
                 <svg class="project-device-caret" viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-chevron-down"/></svg>
               </button>
             </div>
-            <select id="envLaunchHome" aria-label="用户目录" data-i18n-aria-label="用户目录" hidden></select>
+            <select id="envLaunchHome" aria-label="数据" data-i18n-aria-label="数据" hidden></select>
           </div>
           <div class="environment-config-field">
-            <label for="envLaunchEnvironmentPick" data-i18n="用哪个实例">用哪个实例</label>
+            <label for="envLaunchEnvironmentPick" data-i18n="实例">实例</label>
             <div class="project-device-control">
               <button type="button" class="project-device-trigger" id="envLaunchEnvironmentPick" aria-haspopup="listbox" aria-expanded="false" aria-controls="envLaunchEnvPanel">
                 <svg class="project-device-kind-icon" id="envLaunchEnvironmentPickIcon" viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-package"/></svg>
@@ -2244,7 +2235,7 @@
                 <svg class="project-device-caret" viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-chevron-down"/></svg>
               </button>
             </div>
-            <select id="envLaunchEnvironment" aria-label="用哪个实例" data-i18n-aria-label="用哪个实例" hidden></select>
+            <select id="envLaunchEnvironment" aria-label="实例" data-i18n-aria-label="实例" hidden></select>
           </div>
         </div>
         <div class="env-launch-toggles">
@@ -6932,7 +6923,6 @@
       { key: 'hideBigFish', input: document.getElementById('hideBigFish'), apply: window.setLauncherBigFishHidden },
     ]
     const pickDirEl = document.getElementById('pickDir')
-    const copySelfcheckEl = document.getElementById('copySelfcheckPrompt')
     const dataDirEl = document.getElementById('dataDir')
     const dataDirHint = document.getElementById('dataDirHint')
     const systemPathEl = document.getElementById('systemPath')
@@ -7597,38 +7587,6 @@
         } finally {
           field.remove()
         }
-      }
-    }
-    copySelfcheckEl.onclick = async () => {
-      copySelfcheckEl.disabled = true
-      try {
-        // 技能可能被装到自定义 DSH_HOME：路径从管理页的技能清单拿，AI 拿到就能直接跑
-        let script = '~/.dsh/skills/dsh-x-selfcheck/scripts/selfcheck.mjs'
-        try {
-          const data = await getJson('/api/skills')
-          const skill = (data.skills || []).find((item) => item.name === 'dsh-x-selfcheck')
-          if (skill?.file) {
-            const file = String(skill.file)
-            const dir = file.slice(0, Math.max(file.lastIndexOf('\\'), file.lastIndexOf('/')))
-            const sep = dir.includes('\\') ? '\\' : '/'
-            script = `${dir}${sep}scripts${sep}selfcheck.mjs`
-          }
-        } catch { /* 管理页读不到技能清单就退回默认位置，指令里已经让 AI 先确认 */ }
-        const prompt = [
-          t('请帮我自检本机 DSH-X（DeepSeek Harness 启动器）环境：先只读检查，不要改文件、不要重启 dsh。'),
-          '',
-          t('用 dsh-x-selfcheck 技能跑一次体检，命令：'),
-          `node "${script}" --json --port ${location.port || (location.protocol === 'https:' ? '443' : '80')}`,
-          '',
-          t('这个路径来自管理页的技能清单；如果找不到技能，先告诉我，别自己装或改环境。'),
-          '',
-          t('拿到报告后：先讲 FAIL 和 WARN（每条带证据、影响和该在哪修），再讲值得注意的 INFO；要改配置、补丁层或插件时先给方案，等我同意再动手。'),
-        ].join('\n')
-        await copyPlainText(prompt)
-      } catch (error) {
-        notify(t('复制失败：{error}', { error: error.message }))
-      } finally {
-        copySelfcheckEl.disabled = false
       }
     }
     webBindEl.onchange = () => queueSetting('webBind', webBindEl.value)

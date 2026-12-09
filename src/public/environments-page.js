@@ -1939,6 +1939,7 @@
   const syncDialogState = {
     pushOpen: false,
     pushBusy: false,
+    pushDeviceMenuOpen: false,
     pushEnvId: '',
     pushConnId: '',
     pushFromRemoteBanner: false,
@@ -1948,6 +1949,15 @@
   }
   let pushDialogEl = null
   let pullDialogEl = null
+
+  function setPushDeviceMenuOpen(open) {
+    const trigger = byId('environmentPushDeviceTrigger')
+    const panel = byId('environmentPushDevicePanel')
+    const next = Boolean(open) && !syncDialogState.pushBusy
+    syncDialogState.pushDeviceMenuOpen = next
+    if (panel) panel.hidden = !next
+    if (trigger) trigger.setAttribute('aria-expanded', String(next))
+  }
 
   function ensureSyncDialogs() {
     if (!document.body) return
@@ -1960,17 +1970,29 @@
               <button class="ghost icon-btn dialog-close" id="environmentPushClose" type="button" title="${escapeHtml(t('关闭'))}" aria-label="${escapeHtml(t('关闭'))}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-x"/></svg></button>
             </div>
             <p class="dialog-subtitle" id="environmentPushSubtitle"></p>
-            <div class="home-field" id="environmentPushEnvField" hidden>
-              <label for="environmentPushEnvSelect" id="environmentPushEnvLabel"></label>
-              <select id="environmentPushEnvSelect"></select>
-            </div>
-            <div class="home-field" id="environmentPushDeviceField">
-              <label id="environmentPushDeviceLabel"></label>
-              <div class="project-device-list env-sync-device-list" id="environmentPushDeviceList" role="listbox"></div>
-            </div>
-            <div class="home-field">
-              <label for="environmentPushName" id="environmentPushNameLabel"></label>
-              <input id="environmentPushName" type="text" autocomplete="off" />
+            <div class="env-sync-fields">
+              <div class="home-field" id="environmentPushEnvField" hidden>
+                <label for="environmentPushEnvSelect" id="environmentPushEnvLabel"></label>
+                <select id="environmentPushEnvSelect"></select>
+              </div>
+              <div class="home-field" id="environmentPushDeviceField">
+                <label for="environmentPushDeviceTrigger" id="environmentPushDeviceLabel"></label>
+                <div class="project-device-control">
+                  <button type="button" class="project-device-trigger" id="environmentPushDeviceTrigger" aria-haspopup="listbox" aria-expanded="false" aria-controls="environmentPushDevicePanel">
+                    <svg class="project-device-kind-icon" id="environmentPushDeviceIcon" viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-server"/></svg>
+                    <span class="project-device-label select-value" id="environmentPushDeviceValue"></span>
+                    <span class="project-device-status project-device-dot" id="environmentPushDeviceDot" aria-hidden="true" hidden></span>
+                    <svg class="project-device-caret" viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-chevron-down"/></svg>
+                  </button>
+                  <div class="project-device-panel env-sync-device-panel" id="environmentPushDevicePanel" hidden>
+                    <div class="project-device-list env-sync-device-list" id="environmentPushDeviceList" role="listbox"></div>
+                  </div>
+                </div>
+              </div>
+              <div class="home-field">
+                <label for="environmentPushName" id="environmentPushNameLabel"></label>
+                <input id="environmentPushName" type="text" autocomplete="off" />
+              </div>
             </div>
             <p class="hint profile-error" id="environmentPushError" role="alert" hidden></p>
             <div class="ask-actions">
@@ -1983,12 +2005,29 @@
       pushDialogEl = byId('environmentPushDialog')
       const closePush = () => {
         if (syncDialogState.pushBusy || !pushDialogEl || pushDialogEl.hidden) return
+        setPushDeviceMenuOpen(false)
         syncDialogState.pushOpen = false
         void hidePackDialog(pushDialogEl)
       }
-      trapPackDialog(pushDialogEl, closePush)
+      trapPackDialog(pushDialogEl, () => {
+        if (syncDialogState.pushDeviceMenuOpen) {
+          setPushDeviceMenuOpen(false)
+          byId('environmentPushDeviceTrigger')?.focus?.()
+          return
+        }
+        closePush()
+      })
       byId('environmentPushClose').onclick = closePush
       byId('environmentPushCancel').onclick = closePush
+      byId('environmentPushDeviceTrigger')?.addEventListener?.('click', (event) => {
+        event.stopPropagation?.()
+        setPushDeviceMenuOpen(!syncDialogState.pushDeviceMenuOpen)
+      })
+      pushDialogEl.addEventListener?.('click', (event) => {
+        if (!syncDialogState.pushDeviceMenuOpen) return
+        const control = byId('environmentPushDeviceField')?.querySelector?.('.project-device-control')
+        if (control && !control.contains?.(event.target)) setPushDeviceMenuOpen(false)
+      })
       byId('environmentPushForm').onsubmit = (event) => { event.preventDefault(); void submitPushDialog() }
     }
     if (!pullDialogEl) {
@@ -2000,9 +2039,11 @@
               <button class="ghost icon-btn dialog-close" id="environmentPullClose" type="button" title="${escapeHtml(t('关闭'))}" aria-label="${escapeHtml(t('关闭'))}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-x"/></svg></button>
             </div>
             <p class="dialog-subtitle" id="environmentPullSubtitle"></p>
-            <div class="home-field">
-              <label for="environmentPullName" id="environmentPullNameLabel"></label>
-              <input id="environmentPullName" type="text" autocomplete="off" />
+            <div class="env-sync-fields">
+              <div class="home-field">
+                <label for="environmentPullName" id="environmentPullNameLabel"></label>
+                <input id="environmentPullName" type="text" autocomplete="off" />
+              </div>
             </div>
             <p class="hint profile-error" id="environmentPullError" role="alert" hidden></p>
             <div class="ask-actions">
@@ -2069,36 +2110,71 @@
       }
     }
     const conns = safeConnectionsList()
+    if (conns.length && !conns.some((c) => c.id === syncDialogState.pushConnId)) {
+      syncDialogState.pushConnId = conns[0].id
+    } else if (!conns.length) {
+      syncDialogState.pushConnId = ''
+    }
+    const pickedConn = safeConnectionById(syncDialogState.pushConnId)
+    const devTrigger = byId('environmentPushDeviceTrigger')
+    const devIcon = byId('environmentPushDeviceIcon')
+    const devValue = byId('environmentPushDeviceValue')
+    const devDot = byId('environmentPushDeviceDot')
+    if (devTrigger) {
+      devTrigger.disabled = syncDialogState.pushBusy
+      devTrigger.classList?.toggle?.('is-placeholder', !pickedConn)
+    }
+    if (devValue) {
+      devValue.textContent = pickedConn
+        ? `${connectionDisplayName(pickedConn)}${connectionTargetText(pickedConn) ? ` · ${connectionTargetText(pickedConn)}` : ''}`
+        : t('暂无远程设备，点击添加')
+    }
+    if (devIcon) {
+      const iconId = !pickedConn ? 'lucide-server' : pickedConn.kind === 'wsl' ? 'lucide-box' : 'lucide-globe'
+      devIcon.querySelector?.('use')?.setAttribute?.('href', `/icons.svg#${iconId}`)
+    }
+    if (devDot) {
+      const pickedStatus = pickedConn ? connectionLiveStatus(pickedConn) : ''
+      const dotCls = pickedStatus === 'online' ? 'is-online' : (pickedStatus === 'preparing' || pickedStatus === 'awaiting-install') ? 'is-preparing' : pickedStatus === 'error' ? 'is-error' : ''
+      devDot.hidden = !dotCls
+      devDot.className = `project-device-status project-device-dot${dotCls ? ` ${dotCls}` : ''}`
+    }
     if (devList) {
+      const rows = []
       if (!conns.length) {
-        devList.innerHTML = `<p class="hint">${escapeHtml(t('还没有可用的远程设备。先添加一个 WSL 或 SSH 连接后再推送。'))}</p>${typeof openConnectionDialog === 'function' ? `<button class="ghost" type="button" data-push-add-device>${escapeHtml(t('添加远程设备'))}</button>` : ''}`
-        const addBtn = devList.querySelector('[data-push-add-device]')
-        if (addBtn) {
-          addBtn.onclick = () => {
-            syncDialogState.pushOpen = false
-            void hidePackDialog(pushDialogEl)
-            void openConnectionDialog()
-          }
-        }
+        rows.push(`<p class="env-sync-device-empty">${escapeHtml(t('还没有可用的远程设备。先添加一个 WSL 或 SSH 连接后再推送。'))}</p>`)
       } else {
-        if (!conns.some((c) => c.id === syncDialogState.pushConnId)) syncDialogState.pushConnId = conns[0].id
         const checkSvg = '<svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-check"/></svg>'
-        devList.innerHTML = conns.map((conn) => {
+        for (const conn of conns) {
           const selected = conn.id === syncDialogState.pushConnId
           const status = connectionLiveStatus(conn)
           const dotCls = status === 'online' ? 'is-online' : (status === 'preparing' || status === 'awaiting-install') ? 'is-preparing' : status === 'error' ? 'is-error' : ''
           const iconId = conn.kind === 'wsl' ? 'lucide-box' : 'lucide-globe'
-          return `<button class="project-device-option${selected ? ' is-selected' : ''}" type="button" role="option" aria-selected="${selected}" data-push-conn="${escapeHtml(conn.id)}" ${syncDialogState.pushBusy ? 'disabled' : ''}><span class="project-device-option-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#${iconId}"/></svg></span><span class="project-device-option-text"><strong>${escapeHtml(connectionDisplayName(conn))}</strong><small>${escapeHtml(connectionTargetText(conn))}</small></span><span class="project-device-option-state"><span class="project-device-dot${dotCls ? ` ${dotCls}` : ''}" aria-hidden="true"></span>${selected ? `<span class="project-device-check">${checkSvg}</span>` : ''}</span></button>`
-        }).join('')
-        devList.querySelectorAll('[data-push-conn]').forEach((btn) => {
-          btn.onclick = () => {
-            syncDialogState.pushConnId = btn.dataset.pushConn || ''
-            paintPushDialog()
-          }
-        })
+          rows.push(`<button class="project-device-option${selected ? ' is-selected' : ''}" type="button" role="option" aria-selected="${selected}" data-push-conn="${escapeHtml(conn.id)}" ${syncDialogState.pushBusy ? 'disabled' : ''}><span class="project-device-option-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#${iconId}"/></svg></span><span class="project-device-option-text"><strong>${escapeHtml(connectionDisplayName(conn))}</strong><small>${escapeHtml(connectionTargetText(conn))}</small></span><span class="project-device-option-state"><span class="project-device-dot${dotCls ? ` ${dotCls}` : ''}" aria-hidden="true"></span>${selected ? `<span class="project-device-check">${checkSvg}</span>` : ''}</span></button>`)
+        }
+      }
+      if (typeof openConnectionDialog === 'function') {
+        rows.push(`<button class="project-device-option is-add" type="button" role="option" data-push-add-device ${syncDialogState.pushBusy ? 'disabled' : ''}><span class="project-device-option-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-plus"/></svg></span><span class="project-device-option-text"><strong>${escapeHtml(t('添加远程设备…'))}</strong></span></button>`)
+      }
+      devList.innerHTML = rows.join('')
+      devList.querySelectorAll('[data-push-conn]').forEach((btn) => {
+        btn.onclick = () => {
+          syncDialogState.pushConnId = btn.dataset.pushConn || ''
+          setPushDeviceMenuOpen(false)
+          paintPushDialog()
+        }
+      })
+      const addBtn = devList.querySelector('[data-push-add-device]')
+      if (addBtn) {
+        addBtn.onclick = () => {
+          setPushDeviceMenuOpen(false)
+          syncDialogState.pushOpen = false
+          void hidePackDialog(pushDialogEl)
+          void openConnectionDialog()
+        }
       }
     }
-    const pickedConn = safeConnectionById(syncDialogState.pushConnId)
+    if (syncDialogState.pushBusy) setPushDeviceMenuOpen(false)
     if (submitBtn) {
       submitBtn.textContent = syncDialogState.pushBusy
         ? t('正在推送到 {device}…', { device: connectionDisplayName(pickedConn, syncDialogState.pushConnId) })
@@ -2118,6 +2194,7 @@
     syncDialogState.pushConnId = preselectConnId || safeConnectionsList()[0]?.id || ''
     syncDialogState.pushBusy = false
     syncDialogState.pushOpen = true
+    setPushDeviceMenuOpen(false)
     const nameInput = byId('environmentPushName')
     if (nameInput) nameInput.value = env?.name || ''
     const errEl = byId('environmentPushError')

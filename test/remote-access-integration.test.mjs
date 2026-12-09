@@ -2833,3 +2833,132 @@ test('桌面端反代改写器：rewriteDesktopAppHtml / Css / Js 正确补全 /
   assert.ok(js.includes('href="/_dshx/app/icons.svg#lucide-plus"'))
   assert.ok(js.includes("'/_dshx/app/icons.svg#lucide-server'"))
 })
+
+test('同主机跨链路切换一次性会话交接：签发、CSRF 防护、免重配种新 Cookie、防重放与吊销联动', async () => {
+  const appDir = mkdtempSync(join(SUITE_ROOT, 'handoff-'))
+  let settingsState = {
+    remoteAccess: safeRemoteAccess({ enabled: true, gatewayPort: 0, bindLan: false }),
+  }
+
+  const ctrl = createRemoteAccessController({
+    appDir,
+    publicDir: PUBLIC_DIR,
+    getSettings: () => settingsState,
+    updateSettings: async (next) => { settingsState = { ...settingsState, remoteAccess: next } },
+    getHostInfo: () => ({ hostName: 'Handoff-Box', version: '0.2.1-rc.8' }),
+    getInstances: () => [],
+    getLaunches: () => [],
+    startLaunch: async () => ({ started: false }),
+    stopInstance: async () => {},
+    getLogs: () => [],
+    pickLanAddressFn: () => '',
+  })
+
+  try {
+    await ctrl.start()
+    const status = ctrl.getStatus()
+    const gwOrigin = status.gateway.localUrl
+    assert.ok(gwOrigin, '网关应正常监听')
+
+    // 1. 未鉴权请求签发票据返回 401
+    const unauthHandoff = await fetch(`${gwOrigin}/_dshx/api/session/handoff`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({}),
+    })
+    assert.equal(unauthHandoff.status, 401)
+
+    // 2. 先配对一台设备拿到 Cookie
+    const pairing = ctrl.createPairing()
+    const pairRes = await fetch(`${gwOrigin}/_dshx/api/pair/complete`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ code: pairing.code, deviceName: 'Edge Laptop', platform: 'web' }),
+    })
+    assert.equal(pairRes.status, 200)
+    const pairBody = await pairRes.json()
+    const setCookie = String(pairRes.headers.get('set-cookie') || '')
+    const cookiePair = setCookie.split(';')[0]
+    assert.match(cookiePair, /^dsh-x-device=tok_/)
+
+    // 3. 跨站伪造 Origin 用 Cookie 请求签发必须被 CSRF 拦截（403）
+    const csrfBlocked = await fetch(`${gwOrigin}/_dshx/api/session/handoff`, {
+      method: 'POST',
+      headers: {
+        cookie: cookiePair,
+        origin: 'https://evil.example',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({}),
+    })
+    assert.equal(csrfBlocked.status, 403)
+
+    // 4. 同源有效 Cookie 请求签发一次性交接票据
+    const issueRes = await fetch(`${gwOrigin}/_dshx/api/session/handoff`, {
+      method: 'POST',
+      headers: {
+        cookie: cookiePair,
+        origin: gwOrigin,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ targetOrigin: 'https://demo.trycloudflare.com' }),
+    })
+    assert.equal(issueRes.status, 200)
+    const issued = await issueRes.json()
+    assert.equal(issued.ok, true)
+    assert.match(String(issued.ticket), /^[0-9a-f]{64}$/)
+
+    // 5. 模拟切到公网隧道新 Origin（请求不带旧 Cookie），使用 ticket 静默兑换新 Origin 的 Cookie
+    const redeemRes = await fetch(`${gwOrigin}/_dshx/api/session/handoff/redeem`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ticket: issued.ticket }),
+    })
+    assert.equal(redeemRes.status, 200)
+    const redeemed = await redeemRes.json()
+    assert.equal(redeemed.ok, true)
+    assert.equal(redeemed.device.deviceId, pairBody.device.deviceId, '应复用同一台已配对设备，不创建重复记录')
+    assert.equal(ctrl.listDevices().length, 1, '切换链路后设备数保持为 1')
+    const newCookiePair = String(redeemRes.headers.get('set-cookie') || '').split(';')[0]
+    assert.equal(newCookiePair, cookiePair)
+
+    // 6. 使用兑换出的 Cookie 访问 /_dshx/api/me 直接鉴权成功
+    const meRes = await fetch(`${gwOrigin}/_dshx/api/me`, {
+      headers: { cookie: newCookiePair },
+    })
+    assert.equal(meRes.status, 200)
+    assert.equal((await meRes.json()).device.deviceId, pairBody.device.deviceId)
+
+    // 7. 同一票据严禁二次重放（401）
+    const replayRes = await fetch(`${gwOrigin}/_dshx/api/session/handoff/redeem`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ticket: issued.ticket }),
+    })
+    assert.equal(replayRes.status, 401)
+
+    // 8. 签发新票据后若设备被吊销，尚未消费的票据必须立刻作废（401）
+    const issue2Res = await fetch(`${gwOrigin}/_dshx/api/session/handoff`, {
+      method: 'POST',
+      headers: {
+        cookie: cookiePair,
+        origin: gwOrigin,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({}),
+    })
+    assert.equal(issue2Res.status, 200)
+    const { ticket: ticket2 } = await issue2Res.json()
+    assert.equal(ctrl.revokeDevice(pairBody.device.deviceId).ok, true)
+
+    const revokedRedeem = await fetch(`${gwOrigin}/_dshx/api/session/handoff/redeem`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ticket: ticket2 }),
+    })
+    assert.equal(revokedRedeem.status, 401)
+  } finally {
+    await ctrl.stop()
+    rmSync(appDir, { recursive: true, force: true })
+  }
+})

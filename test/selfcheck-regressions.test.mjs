@@ -62,31 +62,9 @@ test('entry shape inspection never claims malformed YAML is valid', () => {
   assert.match(checks[0].join(' '), /语法.*未验证/)
 })
 
-test('copied selfcheck command binds the requesting manager port', async () => {
-  const start = html.indexOf('copySelfcheckEl.onclick = async () => {')
-  const handler = html.slice(start, html.indexOf('    webBindEl.onchange', start))
-  for (const port of ['55226', '55227']) {
-    let copied = ''
-    const context = {
-      copySelfcheckEl: {},
-      getJson: async () => {
-        return { skills: [] }
-      },
-      t: (text) => {
-        return text
-      },
-      location: { port, protocol: 'http:' },
-      copyPlainText: async (text) => {
-        copied = text
-      },
-      notify: () => {
-      },
-    }
-    vm.runInNewContext(handler, context)
-    await context.copySelfcheckEl.onclick()
-    assert.match(copied, new RegExp(`--port ${port}\\b`))
-    assert.equal(context.copySelfcheckEl.disabled, false)
-  }
+test('legacy copySelfcheckPrompt button is removed from settings page in favor of built-in dshx-cli skill', () => {
+  assert.equal(html.includes('id="copySelfcheckPrompt"'), false)
+  assert.equal(html.includes('copySelfcheckEl.onclick'), false)
 })
 
 test('incompatible plugin advice does not recommend downgrading Harness', () => {

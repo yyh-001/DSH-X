@@ -1,18 +1,24 @@
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 
 import {
+  BUILTIN_SKILL_SOURCE,
   createSkill,
   ensureProfileSkillsDir,
   exportSkillsEntries,
   importSkillsFromPack,
+  installSkillPackages,
+  listBuiltinSkillMarketItems,
   listSkills,
+  prepareBuiltinSkillImport,
   profileSkillsDir,
   readSkill,
   removeSkill,
+  resolveBuiltinSkillDir,
   setSkillEnabled,
   skillRoots,
   syncProfileSkills,
@@ -335,5 +341,42 @@ test('镜像导出与导入技能：打包 home/skills/* 并安全写入目标�
   } finally {
     rmSync(srcHome, { recursive: true, force: true })
     rmSync(dstHome, { recursive: true, force: true })
+  }
+})
+
+test('内置官方技能（dshx-cli）：可按关键词发现、离线装进指定实例且不污染其他实例', () => {
+  const srcRoot = join(dirname(fileURLToPath(import.meta.url)), '..', 'src')
+  const skillDir = resolveBuiltinSkillDir('dshx-cli', srcRoot)
+  assert.ok(skillDir && existsSync(join(skillDir, 'SKILL.md')), '源码目录回退应能定位 skills/dshx-cli/SKILL.md')
+  assert.equal(resolveBuiltinSkillDir('unknown-skill', srcRoot), '')
+
+  const allItems = listBuiltinSkillMarketItems(srcRoot, '')
+  assert.equal(allItems.length, 1)
+  assert.equal(allItems[0].skillId, 'dshx-cli')
+  assert.equal(allItems[0].source, BUILTIN_SKILL_SOURCE)
+  assert.equal(allItems[0].builtin, true)
+  assert.equal(listBuiltinSkillMarketItems(srcRoot, 'dshx doctor').length, 1)
+  assert.equal(listBuiltinSkillMarketItems(srcRoot, '完全不相关的词xyz').length, 0)
+
+  const home = mkdtempSync(join(tmpdir(), 'dsh-builtin-skill-'))
+  try {
+    const packages = prepareBuiltinSkillImport('dshx-cli', srcRoot)
+    assert.equal(packages.length, 1)
+    assert.equal(packages[0].name, 'dshx-cli')
+    assert.equal(packages[0].issue, '')
+
+    const workDir = ensureProfileSkillsDir(home, 'work')
+    const webDir = ensureProfileSkillsDir(home, 'web')
+    const res = installSkillPackages(workDir, packages, [packages[0].id])
+    assert.deepEqual(res.installed, ['dshx-cli'])
+
+    const workSkills = listSkills([{ key: 'dsh', dir: workDir }])
+    const webSkills = listSkills([{ key: 'dsh', dir: webDir }])
+    assert.equal(workSkills.length, 1)
+    assert.equal(workSkills[0].name, 'dshx-cli')
+    assert.equal(workSkills[0].frontmatterOk, true)
+    assert.equal(webSkills.length, 0, '只安装到目标实例 work，不污染其他实例 web')
+  } finally {
+    rmSync(home, { recursive: true, force: true })
   }
 })

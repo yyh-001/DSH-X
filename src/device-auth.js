@@ -40,6 +40,12 @@ const DEFAULT_WS_MAX_PER_DEVICE = 5
 const DEFAULT_WS_MAX_GLOBAL = 1000
 const DEFAULT_WS_GC_INTERVAL_MS = 30_000
 
+const HANDOFF_TICKET_BYTES = 32
+const DEFAULT_HANDOFF_TTL_MS = 30_000
+const DEFAULT_HANDOFF_MAX_PER_DEVICE = 5
+const DEFAULT_HANDOFF_MAX_GLOBAL = 200
+const DEFAULT_HANDOFF_GC_INTERVAL_MS = 30_000
+
 const DEFAULT_RATE_WINDOW_MS = 60_000
 const DEFAULT_RATE_MAX_REQUESTS = 20
 const DEFAULT_RATE_MAX_ENTRIES = 4096
@@ -534,6 +540,105 @@ export class WsTicketStore {
   }
 
   /** 停止后台 GC 定时器。 */
+  close() {
+    if (this._timer) {
+      clearInterval(this._timer)
+      this._timer = null
+    }
+  }
+}
+
+/**
+ * 同主机跨链路（局域网 ↔ 公网隧道 ↔ 自定义域名）一次性会话交接票据池（纯内存态）。
+ * 为什么需要它：
+ * - 浏览器 HttpOnly 会话 Cookie 严格按 Origin 隔离，用户从局域网点「切公网隧道」时，
+ *   新域名读不到旧 Origin 的 Cookie 会落回配对页；
+ * - 宿主机在同一进程内为已鉴权设备签发 30s 一次性高熵票据，经由 URL fragment（#handoff=，
+ *   不进代理/Cloudflare 日志）交给目标 Origin 兑换同一设备的 HttpOnly Cookie，既无需重配、
+ *   也不额外制造重复设备记录，且吊销设备时立即作废全部未消费票据。
+ */
+export class SessionHandoffStore {
+  constructor({
+    ttlMs = DEFAULT_HANDOFF_TTL_MS,
+    maxPerDevice = DEFAULT_HANDOFF_MAX_PER_DEVICE,
+    maxGlobal = DEFAULT_HANDOFF_MAX_GLOBAL,
+    gcIntervalMs = DEFAULT_HANDOFF_GC_INTERVAL_MS,
+    now = () => Date.now(),
+  } = {}) {
+    this._ttlMs = ttlMs
+    this._maxPerDevice = maxPerDevice
+    this._maxGlobal = maxGlobal
+    this._now = now
+    /** @type {Map<string, { deviceId: string, deviceToken: string, expiresAt: number }>} */
+    this._tickets = new Map()
+    /** @type {Map<string, Set<string>>} */
+    this._byDevice = new Map()
+    this._timer = null
+
+    if (gcIntervalMs > 0) {
+      this._timer = setInterval(() => this._purgeExpired(), gcIntervalMs)
+      this._timer.unref?.()
+    }
+  }
+
+  _deleteEntry(ticket, deviceId) {
+    this._tickets.delete(ticket)
+    const set = this._byDevice.get(deviceId)
+    if (set) {
+      set.delete(ticket)
+      if (set.size === 0) this._byDevice.delete(deviceId)
+    }
+  }
+
+  _purgeExpired() {
+    const now = this._now()
+    for (const [ticket, entry] of this._tickets) {
+      if (entry.expiresAt <= now) this._deleteEntry(ticket, entry.deviceId)
+    }
+  }
+
+  /** 为已鉴权设备签发 64 字符随机 hex 一次性交接票据；超限返回 null。 */
+  issue(deviceId, deviceToken) {
+    if (typeof deviceId !== 'string' || !deviceId) return null
+    if (typeof deviceToken !== 'string' || !deviceToken) return null
+    this._purgeExpired()
+    if (this._tickets.size >= this._maxGlobal) return null
+    const existing = this._byDevice.get(deviceId)
+    if (existing && existing.size >= this._maxPerDevice) return null
+
+    const ticket = randomBytes(HANDOFF_TICKET_BYTES).toString('hex')
+    const expiresAt = this._now() + this._ttlMs
+    this._tickets.set(ticket, { deviceId, deviceToken, expiresAt })
+    if (existing) existing.add(ticket)
+    else this._byDevice.set(deviceId, new Set([ticket]))
+    return ticket
+  }
+
+  /** 校验并立即消费票据；有效返回 `{ deviceId, deviceToken }`，无效或过期返回 null。 */
+  consume(ticket) {
+    if (typeof ticket !== 'string') return null
+    const normalized = ticket.trim().toLowerCase()
+    if (!/^[0-9a-f]{64}$/.test(normalized)) return null
+    const entry = this._tickets.get(normalized)
+    if (!entry) return null
+    this._deleteEntry(normalized, entry.deviceId)
+    if (entry.expiresAt <= this._now()) return null
+    return { deviceId: entry.deviceId, deviceToken: entry.deviceToken }
+  }
+
+  /** 吊销某台设备所有未消费的交接票据。 */
+  revokeDevice(deviceId) {
+    const set = this._byDevice.get(deviceId)
+    if (!set) return
+    for (const ticket of set) this._tickets.delete(ticket)
+    this._byDevice.delete(deviceId)
+  }
+
+  clearAll() {
+    this._tickets.clear()
+    this._byDevice.clear()
+  }
+
   close() {
     if (this._timer) {
       clearInterval(this._timer)

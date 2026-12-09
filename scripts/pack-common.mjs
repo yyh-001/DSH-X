@@ -72,6 +72,7 @@ const APP_FILES = [
   'desktop.js',
   'desktop-plugins.js',
   'curated-plugins.js',
+  'curated-skills.js',
   'recovery.js',
   'packs.js',
   'environments.js', 'environment-pack.js', 'environment-upstream.js',
@@ -180,6 +181,15 @@ export async function copyAppFiles(out) {
   // 整合包配方（packs/）：随安装包发，插件页的「内置整合包」就地安装，不用联网去 Release 拿。
   // 插件本身不随包发（仓库的 plugins/ 只是源码与发布源，插件都从 npm 装）。
   await cp(join(ROOT, 'src', 'packs'), join(out, 'packs'), { recursive: true })
+  // 内置官方技能（dshx-cli）与精选技能兜底清单：随核心包发，联网优先拉 GitHub 最新清单，离线也能按实例一键安装。
+  const builtinCliSkill = join(ROOT, 'skills', 'dshx-cli')
+  if (existsSync(builtinCliSkill)) {
+    await cp(builtinCliSkill, join(out, 'skills', 'dshx-cli'), { recursive: true })
+  }
+  const curatedSkillsManifest = join(ROOT, 'docs', 'curated-skills.json')
+  if (existsSync(curatedSkillsManifest)) {
+    await copyFile(curatedSkillsManifest, join(out, 'curated-skills.json'))
+  }
 }
 
 /**
