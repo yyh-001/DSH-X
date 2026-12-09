@@ -388,7 +388,9 @@ html[data-color-scheme="dark"] .env-device-bar.has-motion-indicator .motion-indi
   transform: translate3d(-2px, 0, 0);
 }
 
-.gear-btn:not(.active):hover svg {
+/* 仅齿轮与刷新图标悬停轻旋；安装/登出/主机切换等共用 .gear-btn 外观的图标保持端正 */
+#settingsEntry.gear-btn:not(.active):hover svg,
+#internalTabReload.gear-btn:hover svg {
   transform: rotate(22deg);
 }
 

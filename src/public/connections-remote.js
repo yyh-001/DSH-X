@@ -600,7 +600,12 @@
     closeSshImportPanel()
   })
   window.addEventListener('resize', () => { if (connectionSshImportOpen) positionSshImportPanel() })
-  window.addEventListener('scroll', () => { if (connectionSshImportOpen) closeSshImportPanel() }, true)
+  window.addEventListener('scroll', (event) => {
+    if (!connectionSshImportOpen) return
+    // 下拉列表自身内部滚动不能把自己关掉，只在外层页面/弹窗滚动时收起
+    if (connectionSshImportPanelEl?.contains?.(event.target)) return
+    closeSshImportPanel()
+  }, true)
   document.getElementById('connectionSshKeyBrowse')?.addEventListener('click', async () => {
     const picked = await pickFilePath('选择私钥', [{ name: t('所有文件'), extensions: ['*'] }])
     if (!picked.canceled && picked.path) connectionSshKeyPathEl.value = picked.path
@@ -1067,8 +1072,10 @@
     if (event.target.closest?.('.remote-device-menu')) return
     for (const menu of document.querySelectorAll('.remote-device-menu[open]')) menu.open = false
   })
-  window.addEventListener('scroll', () => {
-    for (const menu of document.querySelectorAll('.remote-device-menu[open]')) menu.open = false
+  window.addEventListener('scroll', (event) => {
+    for (const menu of document.querySelectorAll('.remote-device-menu[open]')) {
+      if (!menu.contains?.(event.target)) menu.open = false
+    }
   }, true)
 
   function openProjectDialog(project = null, options = {}) {
