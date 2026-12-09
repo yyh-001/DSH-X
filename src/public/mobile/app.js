@@ -10,6 +10,7 @@ import { detectInitialLang, linkTypeLabel, translate } from './i18n.js'
 import {
   buildCandidateEndpoints,
   buildHostFromFallback,
+  classifyEndpointType,
   getThemeColors,
   hostContainsOrigin,
   isGenuineDshxUnauthorized,
@@ -17,7 +18,9 @@ import {
   normalizeFontPreset,
   normalizeFontScale,
   normalizeOrigin,
+  normalizeThemeMode,
   normalizeThemePreset,
+  parseAppearanceJson,
   parseHostsJson,
   parsePairingText,
   parseQuickEndpointUpdate,
@@ -128,6 +131,7 @@ const state = {
   unifiedConsoleOpen: false,
   unifiedConsoleDismissed: false,
   addHostMode: false,
+  pairingInFlight: false,
   pendingUrlPair: null,
   deferredInstallPrompt: null,
   notifyState: {
@@ -226,6 +230,43 @@ function nextSessionGen() {
 function getActiveOrigin() {
   if (isNativeApp()) return normalizeOrigin(state.activeOrigin)
   return normalizeOrigin(window.location.origin)
+}
+
+function getHostCandidateEndpoints(host) {
+  if (!host) return []
+  // 原生 App 的 window.location.origin 为 Capacitor 内置的 https://localhost，必须显式传入实际活跃主机地址，
+  // 防止把 https://localhost 污染进测速候选列表与后台通知轮询队列。
+  const currentOrigin = isNativeApp()
+    ? (getActiveOrigin() || normalizeOrigin(host.activeEndpoint || ''))
+    : getActiveOrigin()
+  return buildCandidateEndpoints(host, currentOrigin)
+}
+
+function compareSemver(a, b) {
+  const parse = (raw) => {
+    const clean = String(raw || '').trim().replace(/^v/i, '')
+    const [core, pre = ''] = clean.split('-', 2)
+    const parts = core.split('.').map((n) => Number.parseInt(n, 10) || 0)
+    const rcMatch = pre.match(/^rc\.(\d+)$/i)
+    return {
+      major: parts[0] || 0,
+      minor: parts[1] || 0,
+      patch: parts[2] || 0,
+      isPre: Boolean(pre),
+      rc: rcMatch ? Number.parseInt(rcMatch[1], 10) : -1,
+      pre,
+    }
+  }
+  const va = parse(a)
+  const vb = parse(b)
+  for (const key of ['major', 'minor', 'patch']) {
+    if (va[key] !== vb[key]) return va[key] > vb[key] ? 1 : -1
+  }
+  if (!va.isPre && !vb.isPre) return 0
+  if (!va.isPre && vb.isPre) return 1
+  if (va.isPre && !vb.isPre) return -1
+  if (va.rc >= 0 && vb.rc >= 0 && va.rc !== vb.rc) return va.rc > vb.rc ? 1 : -1
+  return va.pre.localeCompare(vb.pre)
 }
 
 function getCurrentHostRecord() {
@@ -643,7 +684,7 @@ function handleSessionUnauthorized({ originToPrefill = '', hostId = '' } = {}) {
 // ===== 视图 1：离线 / 连接中重连卡片 =====
 function renderReconnectRoutes() {
   const host = getCurrentHostRecord()
-  const candidates = host ? buildCandidateEndpoints(host) : []
+  const candidates = getHostCandidateEndpoints(host)
   el.reconnectLanBtn.hidden = !isNativeApp()
   if (!candidates.length) {
     el.reconnectRoutesWrap.hidden = true
@@ -862,10 +903,18 @@ function showHubView() {
 
 async function syncNativeNotificationsForHost(host, { enabled, liveUpdatesEnabled } = {}) {
   const native = getNativeBridge()
-  if (!native || !host) return
-  const nextEnabled = enabled !== undefined ? Boolean(enabled) : Boolean(state.notifyState.enabled)
-  const nextLive = liveUpdatesEnabled !== undefined ? Boolean(liveUpdatesEnabled) : state.notifyState.liveUpdatesEnabled !== false
-  const origins = buildCandidateEndpoints(host).map((c) => c.url)
+  if (!native || !host) return null
+  // 未显式指定开关时先从原生层读取真实状态，避免冷启动时 state.notifyState.enabled=false 误关后台通知服务。
+  let cur = state.notifyState
+  if (enabled === undefined || liveUpdatesEnabled === undefined) {
+    cur = await native.getNotificationState().catch(() => state.notifyState)
+    state.notifyState = { ...state.notifyState, ...(cur || {}) }
+  }
+  const nextEnabled = enabled !== undefined ? Boolean(enabled) : Boolean(cur?.enabled)
+  const nextLive = liveUpdatesEnabled !== undefined
+    ? Boolean(liveUpdatesEnabled)
+    : cur?.liveUpdatesEnabled !== false
+  const origins = getHostCandidateEndpoints(host).map((c) => c.url)
   const res = await native.configureNotifications({
     enabled: nextEnabled,
     liveUpdatesEnabled: nextLive,
@@ -874,6 +923,7 @@ async function syncNativeNotificationsForHost(host, { enabled, liveUpdatesEnable
     origins,
   })
   state.notifyState = { ...state.notifyState, ...(res || {}) }
+  return state.notifyState
 }
 
 async function logoutCurrentHost(host) {
@@ -996,34 +1046,142 @@ function showPairView({ pairPayload = null, errorMessage = '', prefillServer = '
   }
 }
 
+function hasPairServerCandidate(parsed) {
+  return Boolean(
+    parsed?.serverUrl
+    || parsed?.endpoints?.lan
+    || parsed?.endpoints?.custom
+    || parsed?.endpoints?.tunnel
+    || normalizeOrigin(el.pairServerUrlInput?.value || '')
+    || getActiveOrigin(),
+  )
+}
+
+function setPairingBusy(busy) {
+  state.pairingInFlight = Boolean(busy)
+  if (el.pairSubmitBtn) {
+    el.pairSubmitBtn.disabled = state.pairingInFlight
+    el.pairSubmitBtn.textContent = state.pairingInFlight ? t('pairing') : t('pairSubmit')
+  }
+  if (el.pairScanQrBtn) {
+    el.pairScanQrBtn.disabled = state.pairingInFlight
+    const labelSpan = el.pairScanQrBtn.querySelector('span')
+    if (labelSpan) {
+      labelSpan.textContent = state.pairingInFlight ? t('pairing') : t('scanQr')
+    }
+  }
+}
+
+async function resolvePairTargetOrigin(candidates, pairEndpoints, expectedHostId) {
+  if (!candidates.length) return ''
+  if (candidates.length === 1) return candidates[0]
+  const native = getNativeBridge()
+  const probeCandidates = candidates.map((url) => ({
+    url,
+    type: classifyEndpointType(url, pairEndpoints),
+    isCurrent: false,
+  }))
+  const probeFn = (candidate) => probeSingleEndpoint(candidate, { nativeBridge: native || undefined })
+  return new Promise((resolve) => {
+    let settled = false
+    const finish = (url) => {
+      if (settled) return
+      settled = true
+      resolve(url)
+    }
+    void raceEndpointProbes(probeCandidates, probeFn, {
+      expectedHostId,
+      onFastFailover: (best) => {
+        if (best?.url) finish(best.url)
+      },
+    }).then((probeResults) => {
+      const fastest = rankProbeResults(
+        (probeResults || []).filter((r) => !expectedHostId || !r?.data?.hostId || r.data.hostId === expectedHostId),
+      )[0]
+      finish(fastest ? fastest.url : candidates[0])
+    }).catch(() => finish(candidates[0]))
+  })
+}
+
 async function submitPairForm() {
-  const code = String(el.pairCodeInput.value || '').trim().toUpperCase()
+  if (state.pairingInFlight) return false
+  const rawCode = String(el.pairCodeInput.value || '').trim()
+  const parsedPaste = rawCode.includes('://') || rawCode.includes('pair=') ? parsePairingText(rawCode) : null
+  const code = String(parsedPaste?.code || rawCode).trim()
+  if (parsedPaste && !state.pendingUrlPair) {
+    state.pendingUrlPair = parsedPaste
+  }
   const deviceName = String(el.pairDeviceNameInput.value || '').trim() || detectDefaultDeviceName()
   const rawServer = String(el.pairServerUrlInput.value || '').trim()
-  const targetOrigin = isNativeApp()
-    ? normalizeOrigin(rawServer)
-    : (normalizeOrigin(rawServer) || normalizeOrigin(window.location.origin))
 
   if (!code) {
+    setPairManualExpanded(true)
     el.pairError.textContent = t('pairCodeRequired')
     el.pairError.hidden = false
-    return
+    return false
   }
-  if (isNativeApp() && !targetOrigin) {
-    el.pairError.textContent = t('serverUrlRequired')
-    el.pairError.hidden = false
-    return
+
+  let targetServerOrigin = ''
+  if (rawServer) {
+    targetServerOrigin = normalizeOrigin(rawServer)
+    if (!targetServerOrigin) {
+      setPairManualExpanded(true)
+      el.pairError.textContent = t('invalidUrl')
+      el.pairError.hidden = false
+      return false
+    }
+    // 浏览器跨主机配对必须先跳到目标源发起同源 POST，否则无法为目标域种下 SameSite=Lax HttpOnly Cookie
+    if (!isNativeApp() && targetServerOrigin !== normalizeOrigin(window.location.origin)) {
+      const target = new URL('/_dshx/app/', targetServerOrigin)
+      const hashParams = new URLSearchParams()
+      hashParams.set('pair', code)
+      hashParams.set('name', deviceName)
+      target.hash = hashParams.toString()
+      window.location.href = target.toString()
+      return false
+    }
   }
 
   el.pairError.hidden = true
-  el.pairSubmitBtn.disabled = true
-  el.pairSubmitBtn.textContent = t('pairing')
+  setPairingBusy(true)
   try {
+    let targetOrigin = ''
+    const qrEndpoints = {
+      lan: parsedPaste?.endpoints?.lan || state.pendingUrlPair?.endpoints?.lan || '',
+      custom: parsedPaste?.endpoints?.custom || state.pendingUrlPair?.endpoints?.custom || '',
+      tunnel: parsedPaste?.endpoints?.tunnel || state.pendingUrlPair?.endpoints?.tunnel || '',
+    }
+    if (isNativeApp()) {
+      const candidates = [
+        targetServerOrigin,
+        parsedPaste?.serverUrl,
+        state.pendingUrlPair?.serverUrl,
+        qrEndpoints.lan,
+        qrEndpoints.custom,
+        qrEndpoints.tunnel,
+        getActiveOrigin(),
+      ]
+        .map(normalizeOrigin)
+        .filter((u, idx, arr) => u && arr.indexOf(u) === idx)
+
+      if (!candidates.length) {
+        setPairManualExpanded(true)
+        el.pairError.textContent = t('serverUrlRequired')
+        el.pairError.hidden = false
+        return false
+      }
+      const expectedPairHostId = String(parsedPaste?.hostId || state.pendingUrlPair?.hostId || '').trim()
+      targetOrigin = await resolvePairTargetOrigin(candidates, qrEndpoints, expectedPairHostId)
+    } else {
+      targetOrigin = targetServerOrigin || normalizeOrigin(window.location.origin)
+    }
+
+    const deviceKey = getOrCreateDeviceKey()
     const payload = {
       code,
       deviceName,
-      deviceKey: getOrCreateDeviceKey(),
-      platform: isNativeApp() ? 'android' : 'web',
+      deviceKey,
+      platform: isNativeApp() ? (getNativeBridge()?.platform || 'android') : 'web',
     }
     const res = await apiFetch('/_dshx/api/pair/complete', {
       method: 'POST',
@@ -1033,42 +1191,53 @@ async function submitPairForm() {
       timeoutMs: 12000,
     })
     const hostInfo = res.host || {}
-    const hostId = String(hostInfo.hostId || targetOrigin).trim()
+    const hostId = String(hostInfo.hostId || state.pendingUrlPair?.hostId || targetOrigin).trim()
     const token = String(res.token || '').trim()
     const merged = upsertSavedHost(state.hosts, {
       hostId,
-      hostName: hostInfo.hostName || t('defaultHostName'),
+      hostName: hostInfo.hostName || state.pendingUrlPair?.hostName || t('defaultHostName'),
       origin: targetOrigin,
       endpoints: {
-        lan: hostInfo.endpoints?.lan || '',
-        custom: hostInfo.endpoints?.custom || '',
-        tunnel: hostInfo.endpoints?.tunnel || '',
+        lan: hostInfo.endpoints?.lan || qrEndpoints.lan || '',
+        custom: hostInfo.endpoints?.custom || qrEndpoints.custom || '',
+        tunnel: hostInfo.endpoints?.tunnel || qrEndpoints.tunnel || state.health?.tunnel?.publicUrl || '',
       },
     }, targetOrigin)
     saveHosts(state.hosts)
     saveActiveHostId(merged.hostId)
+    syncNativeAppState({ deviceKey })
     state.activeOrigin = targetOrigin
     state.activeToken = token
     state.authenticated = true
     state.online = true
     state.addHostMode = false
+    state.pendingUrlPair = null
     state.unifiedConsoleDismissed = false
 
     if (isNativeApp()) {
-      if (token) await getNativeBridge().setHostToken(merged.hostId, token)
-      await syncNativeNotificationsForHost(merged, { enabled: true, liveUpdatesEnabled: true }).catch(() => {})
-      void getNativeBridge().prewarmSession({ origin: targetOrigin, token })
+      const native = getNativeBridge()
+      if (token) await native.setHostToken(merged.hostId, token)
+      // 若系统通知权限已授予，静默同步后台通知与实况胶囊配置；未授权时不在扫码跳转关键路径弹权限框阻塞进控制台。
+      const curNotify = await native.getNotificationState().catch(() => null)
+      if (curNotify?.granted) {
+        await syncNativeNotificationsForHost(merged, { enabled: true, liveUpdatesEnabled: true }).catch(() => {})
+      }
+      void native.prewarmSession({ origin: targetOrigin, token })
       void openNativeUnifiedConsole({ force: true })
     } else {
       enterBrowserUnifiedApp(targetOrigin)
     }
+    return true
   } catch (err) {
-    el.pairError.textContent = err?.data?.error || err?.message || t('pairFailed')
+    const msg = err?.status === 429 && err?.retryAfterSec
+      ? t('rateLimited', { s: err.retryAfterSec })
+      : (err?.data?.error || err?.message || t('pairFailed'))
+    el.pairError.textContent = msg
     el.pairError.hidden = false
     setPairManualExpanded(true)
+    return false
   } finally {
-    el.pairSubmitBtn.disabled = false
-    el.pairSubmitBtn.textContent = t('pairSubmit')
+    setPairingBusy(false)
   }
 }
 
@@ -1096,7 +1265,7 @@ async function connectAndEnterHost(host, { preferredOrigin = '', silent = false,
     state.activeToken = token
   }
 
-  const candidates = buildCandidateEndpoints(host)
+  const candidates = getHostCandidateEndpoints(host)
   if (preferredOrigin) {
     const clean = normalizeOrigin(preferredOrigin)
     if (clean && !candidates.some((c) => c.url === clean)) {
@@ -1381,7 +1550,7 @@ async function checkNativeApkUpdate({ silent = false } = {}) {
       const apk = assets.find((a) => /\.apk$/i.test(String(a?.name || '')))
       if (!apk?.browser_download_url) continue
       const tagVer = String(rel.tag_name || '').replace(/^v/i, '')
-      if (tagVer && tagVer !== current) {
+      if (tagVer && (!current || compareSemver(tagVer, current) > 0)) {
         const shaAsset = assets.find((a) => /\.apk\.sha256$/i.test(String(a?.name || '')))
         state.latestApkRelease = {
           version: tagVer,
@@ -1415,11 +1584,32 @@ async function installNativeApkUpdate() {
   el.appUpdateProgress.hidden = false
   el.appUpdateProgress.textContent = t('downloading')
   const off = native.onApkDownloadProgress((ev) => {
-    const pct = Number(ev?.percent || 0)
-    el.appUpdateProgress.textContent = `${t('downloading')} ${Math.max(0, Math.min(100, pct))}%`
+    if (ev?.phase === 'verifying') {
+      el.appUpdateProgress.textContent = t('appUpdateVerifying')
+      return
+    }
+    const pct = Number(ev?.percent)
+    el.appUpdateProgress.textContent = Number.isFinite(pct) && pct >= 0
+      ? t('appUpdateDownloading', { pct: Math.max(0, Math.min(100, pct)) })
+      : t('downloading')
   })
   try {
-    await native.downloadAndInstallApk({ url: rel.apkUrl })
+    let expectedSha256 = ''
+    if (rel.shaUrl) {
+      try {
+        const shaRes = await native.request(new URL(rel.shaUrl).origin, new URL(rel.shaUrl).pathname + new URL(rel.shaUrl).search, {
+          method: 'GET',
+          timeoutMs: 8000,
+        })
+        const rawText = typeof shaRes?.data === 'string' ? shaRes.data : ''
+        const match = rawText.match(/[0-9a-f]{64}/i)
+        if (match) expectedSha256 = match[0].toLowerCase()
+      } catch { /* SHA256 文件拉取失败时退回无预设校验 */ }
+    }
+    const res = await native.downloadAndInstallApk({ url: rel.apkUrl, expectedSha256 })
+    if (res?.needsPermission) {
+      showToast(t('appUpdateNeedsPermission'), { duration: 4000 })
+    }
   } catch (err) {
     showToast(err?.message || t('networkUnreachable'), { error: true })
   } finally {
@@ -1527,17 +1717,43 @@ function bindEvents() {
   el.pairScanQrBtn.onclick = async () => {
     const native = getNativeBridge()
     if (!native) return
+    el.pairError.hidden = true
     try {
       const res = await native.scanQr()
-      const raw = String(res?.content || res?.value || '').trim()
-      if (!raw) return
+      if (!res || res.cancelled) return
+      // DshxNativePlugin.handleQrResult 返回 { cancelled, text }，同时向后兼容 content / value
+      const raw = String(res.text || res.content || res.value || '').trim()
+      if (!raw) {
+        setPairManualExpanded(true)
+        el.pairError.textContent = t('qrInvalid')
+        el.pairError.hidden = false
+        showToast(t('qrInvalid'), { error: true })
+        return
+      }
       const parsed = parsePairingText(raw)
       if (parsed && parsed.code) {
-        showPairView({ pairPayload: parsed, autoSubmit: Boolean(parsed.serverUrl || parsed.endpoints?.lan || parsed.endpoints?.tunnel) })
+        state.pendingUrlPair = parsed
+        const canAuto = hasPairServerCandidate(parsed)
+        showPairView({ pairPayload: parsed, autoSubmit: canAuto })
+        if (!canAuto) {
+          setPairManualExpanded(true)
+          el.pairError.textContent = t('pairServerRequired')
+          el.pairError.hidden = false
+          el.pairServerUrlInput.focus()
+        }
       } else {
+        setPairManualExpanded(true)
+        el.pairError.textContent = t('qrInvalid')
+        el.pairError.hidden = false
         showToast(t('qrInvalid'), { error: true })
       }
-    } catch { /* 用户取消扫码 */ }
+    } catch (err) {
+      const msg = err?.message || t('scanQrFailed')
+      setPairManualExpanded(true)
+      el.pairError.textContent = msg
+      el.pairError.hidden = false
+      showToast(msg, { error: true })
+    }
   }
 
   el.pairForm.addEventListener('submit', (ev) => {
@@ -1573,6 +1789,18 @@ function bindEvents() {
 
   el.liveUpdatesTestBtn.onclick = async () => {
     try {
+      const host = getCurrentHostRecord()
+      if (isNativeApp() && host) {
+        const res = await syncNativeNotificationsForHost(host, {
+          enabled: true,
+          liveUpdatesEnabled: el.liveUpdatesToggle.checked,
+        })
+        await refreshNativeSettingsUI()
+        if (res && !res.granted) {
+          showToast(t('nativeNotifyPermDenied'), { error: true })
+          return
+        }
+      }
       await apiFetch('/_dshx/api/notices/test', { method: 'POST', timeoutMs: 5000 })
       showToast(t('liveUpdatesTestSent'))
     } catch {
@@ -1611,7 +1839,8 @@ function bindEvents() {
     native.onDeepLink((url) => {
       const parsed = parsePairingText(url)
       if (parsed && parsed.code) {
-        showPairView({ pairPayload: parsed, autoSubmit: Boolean(parsed.serverUrl || parsed.endpoints?.lan || parsed.endpoints?.tunnel) })
+        state.pendingUrlPair = parsed
+        showPairView({ pairPayload: parsed, autoSubmit: hasPairServerCandidate(parsed) })
       }
     })
     native.onNetworkChange((ev) => {
@@ -1628,7 +1857,7 @@ function bindEvents() {
         void connectAndEnterHost(host, {
           preferredOrigin: target.origin || '',
           pendingInstanceKey: target.instanceKey || '',
-          pendingInstanceTitle: target.instanceTitle || '',
+          pendingInstanceTitle: target.title || target.instanceTitle || '',
         })
       }
     })
@@ -1680,6 +1909,19 @@ async function bootstrap() {
   if (native) {
     const appState = await native.loadAppState().catch(() => null)
     if (appState) {
+      if (appState.deviceKey && !lsGet(STORAGE.deviceKey, '')) {
+        lsSet(STORAGE.deviceKey, appState.deviceKey)
+      }
+      if (appState.appearanceJson) {
+        const restored = parseAppearanceJson(appState.appearanceJson)
+        if (restored) {
+          if (restored.theme) { state.themeMode = normalizeThemeMode(restored.theme); lsSet(STORAGE.theme, state.themeMode) }
+          if (restored.themePreset) { state.themePreset = restored.themePreset; lsSet(STORAGE.themePreset, state.themePreset) }
+          if (restored.fontPreset) { state.fontPreset = restored.fontPreset; lsSet(STORAGE.fontPreset, state.fontPreset) }
+          if (restored.fontScale) { state.fontScale = restored.fontScale; lsSet(STORAGE.fontScale, state.fontScale) }
+          applyAppearance()
+        }
+      }
       if (!state.hosts.length && appState.hostsJson) {
         state.hosts = parseHostsJson(appState.hostsJson)
         if (state.hosts.length) lsSet(STORAGE.hosts, JSON.stringify(state.hosts))
@@ -1699,7 +1941,7 @@ async function bootstrap() {
       await connectAndEnterHost(host, {
         preferredOrigin: target?.origin || '',
         pendingInstanceKey: target?.instanceKey || '',
-        pendingInstanceTitle: target?.instanceTitle || '',
+        pendingInstanceTitle: target?.title || target?.instanceTitle || '',
       })
       void checkNativeApkUpdate({ silent: true })
       return

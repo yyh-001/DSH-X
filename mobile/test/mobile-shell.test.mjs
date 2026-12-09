@@ -1716,3 +1716,79 @@ test('Android 16 实况胶囊通知（Live Updates / 灵动岛）：权限声明
   assert.ok(bridgeSrc.includes('async openLiveUpdateSettings('))
   assert.ok(bridgeSrc.includes('liveUpdatesEnabled'))
 })
+
+test('原生扫码字段契约、多链路配对回退与冷启动通知目标透传回归校验', async () => {
+  const appJs = readFileSync(join(REPO_ROOT, 'src', 'public', 'mobile', 'app.js'), 'utf8')
+  const pluginJava = readFileSync(
+    join(MOBILE_DIR, 'native', 'android', 'java', 'com', 'dshx', 'mobile', 'DshxNativePlugin.java'),
+    'utf8',
+  )
+  const bridgeSrc = readFileSync(join(MOBILE_DIR, 'web-overlay', 'native-bridge.js'), 'utf8')
+
+  // 1. Java 插件 scanQr 返回 { cancelled, text }，前端必须优先读取 res.text 并跳过 cancelled
+  assert.ok(pluginJava.includes('ret.put("text", text != null ? text : "")'))
+  assert.ok(appJs.includes('if (!res || res.cancelled) return'), '扫码取消时应静默返回')
+  assert.ok(appJs.includes('res.text || res.content || res.value'), '扫码结果必须优先读取 DshxNativePlugin 返回的 res.text 字段')
+
+  // 2. 多链路 QR 配对竞速回退与禁止裸调 buildCandidateEndpoints(host) 导致 https://localhost 泄漏
+  assert.ok(appJs.includes('resolvePairTargetOrigin('), '多链路二维码配对必须竞速选择可达链路')
+  assert.ok(appJs.includes('getHostCandidateEndpoints('), '必须经由 getHostCandidateEndpoints 显式传入活跃 origin')
+  assert.equal(/buildCandidateEndpoints\(\s*host\s*\)/.test(appJs), false, '禁止省略 currentOrigin 导致 Capacitor https://localhost 污染候选链路')
+
+  // 3. 通知同步必须先读真实原生状态，防止冷启动覆盖关闭后台通知服务；通知点击读取 target.title
+  assert.ok(appJs.includes('native.getNotificationState()'), 'syncNativeNotificationsForHost 需在未指定开关时读取原生真实状态')
+  assert.ok(appJs.includes('target.title || target.instanceTitle'), '通知点击目标需读取 DshxNativePlugin 的 title 字段')
+
+  // 4. native-bridge.js 启动预读 consumeLaunchTarget 后必须缓存一次供 app.js 读取（且只消费一次）
+  let nativeCalls = 0
+  const storage = new Map()
+  const sandbox = {
+    window: {
+      Capacitor: {
+        isNativePlatform: () => true,
+        getPlatform: () => 'android',
+        Plugins: {
+          DshxNative: {
+            async consumeLaunchTarget() {
+              nativeCalls += 1
+              if (nativeCalls === 1) {
+                return {
+                  hasTarget: true,
+                  hostId: 'host-z',
+                  origin: 'https://z.example',
+                  instanceKey: '0.2.1@web',
+                  title: 'My Web',
+                  fromNotification: true,
+                }
+              }
+              return { hasTarget: false }
+            },
+            addListener() {
+              return { remove() {} }
+            },
+          },
+        },
+      },
+      addEventListener() {},
+      open() {},
+    },
+    localStorage: {
+      setItem(k, v) { storage.set(k, String(v)) },
+      getItem(k) { return storage.has(k) ? storage.get(k) : null },
+    },
+    document: { getElementById: () => null },
+    Event: class MockEvent { constructor(type) { this.type = type } },
+    performance: { now: () => 0 },
+    setTimeout,
+    clearTimeout,
+  }
+  sandbox.globalThis = sandbox
+  vm.runInNewContext(bridgeSrc, sandbox)
+  const first = await sandbox.window.DSHXNative.consumeLaunchTarget()
+  assert.equal(first.hasTarget, true, 'app.js 首次调用 consumeLaunchTarget 必须能拿到冷启动通知目标')
+  assert.equal(first.hostId, 'host-z')
+  assert.equal(first.instanceKey, '0.2.1@web')
+  assert.equal(first.title, 'My Web')
+  const second = await sandbox.window.DSHXNative.consumeLaunchTarget()
+  assert.equal(second.hasTarget, false, '第二次调用应遵守单次消费语义')
+})

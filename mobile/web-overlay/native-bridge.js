@@ -320,6 +320,12 @@
     },
 
     async consumeLaunchTarget() {
+      await initialLaunchTargetPromise
+      if (cachedInitialLaunchTarget) {
+        const target = cachedInitialLaunchTarget
+        cachedInitialLaunchTarget = null
+        return target
+      }
       if (!nativePlugin || typeof nativePlugin.consumeLaunchTarget !== 'function') {
         return { hasTarget: false }
       }
@@ -651,12 +657,21 @@
     }
   }
 
+  let cachedInitialLaunchTarget = null
+  const initialLaunchTargetPromise =
+    nativePlugin && typeof nativePlugin.consumeLaunchTarget === 'function'
+      ? Promise.resolve(nativePlugin.consumeLaunchTarget())
+          .then((target) => {
+            if (target && target.hasTarget) {
+              cachedInitialLaunchTarget = target
+              applyNotificationHostContext(target)
+            }
+            return target
+          })
+          .catch(() => ({ hasTarget: false }))
+      : Promise.resolve({ hasTarget: false })
+
   window.DSHXNative.onNotificationTarget(applyNotificationHostContext)
-  window.DSHXNative.consumeLaunchTarget()
-    .then((target) => {
-      if (target && target.hasTarget) applyNotificationHostContext(target)
-    })
-    .catch(() => {})
 
   // 网络从离线恢复时主动告知原生后台通知服务清零指数退避并立即补拉。
   if (typeof window.addEventListener === 'function') {
