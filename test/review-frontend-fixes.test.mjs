@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import test from 'node:test'
 import vm from 'node:vm'
 import { parseUrlPairing } from '../src/public/mobile/routes.js'
@@ -110,20 +110,26 @@ test('mobile/sw.js：install 使用 cache:reload；API 401 与 CLEAR_API_CACHE �
     return responsePromise
   }
 
-  // 2. 正常 200 写入 API 缓存
+  // 2. 正常 200 鉴权 API 绝不写入缓存（Network-First 不落缓存）
   fetchHandler = async () => new Response(JSON.stringify({ ok: true, device: { deviceId: 'dev-1' } }), {
     status: 200,
     headers: { 'Content-Type': 'application/json' },
   })
   const okRes = await dispatchFetch('https://demo.example/_dshx/api/me')
   assert.equal(okRes.status, 200)
-  assert.equal(store.has('dshx-mobile-api-v1'), true, '200 后应落入 API_CACHE')
+  assert.equal(store.has('dshx-mobile-api-v1'), false, '鉴权 API 响应绝不能落入 API_CACHE')
 
-  // 3. 任意 /_dshx/api/* 返回 401 时立即删除 API_CACHE
+  const okAppApiRes = await dispatchFetch('https://demo.example/_dshx/app/api/state')
+  assert.equal(okAppApiRes.status, 200)
+  assert.equal(store.has('dshx-mobile-api-v1'), false, '/_dshx/app/api/* 绝不能落入 API_CACHE')
+
+  // 3. 若存在历史遗留 API_CACHE，任意 /_dshx/api/* 返回 401 时立即删除
+  const legacyApiCache = await fakeCaches.open('dshx-mobile-api-v1')
+  await legacyApiCache.put('https://demo.example/_dshx/api/me', new Response('stale', { status: 200 }))
   fetchHandler = async () => new Response(JSON.stringify({ ok: false, error: 'Unauthorized' }), { status: 401 })
   const unauthRes = await dispatchFetch('https://demo.example/_dshx/api/instances')
   assert.equal(unauthRes.status, 401)
-  assert.equal(store.has('dshx-mobile-api-v1'), false, '401 后 API_CACHE 必须被立刻清除')
+  assert.equal(store.has('dshx-mobile-api-v1'), false, '401 后遗留 API_CACHE 必须被立刻清除')
 
   // 4. 紧接着断网请求 /_dshx/api/me 不能再用旧缓存冒充已登录
   fetchHandler = async () => { throw new Error('offline') }
@@ -132,32 +138,27 @@ test('mobile/sw.js：install 使用 cache:reload；API 401 与 CLEAR_API_CACHE �
   const offlineBody = await offlineRes.json()
   assert.equal(offlineBody.offline, true)
 
-  // 5. message { type: 'CLEAR_API_CACHE' } 也能立即清除 API_CACHE
+  // 5. message { type: 'CLEAR_API_CACHE' } 也能立即清除遗留 API_CACHE
   const apiCache = await fakeCaches.open('dshx-mobile-api-v1')
   await apiCache.put('https://demo.example/_dshx/api/me', new Response('stale', { status: 200 }))
   assert.equal(store.has('dshx-mobile-api-v1'), true)
   let msgPromise
   listeners.get('message')({ data: { type: 'CLEAR_API_CACHE' }, waitUntil(p) { msgPromise = p } })
   await msgPromise
-  assert.equal(store.has('dshx-mobile-api-v1'), false, 'CLEAR_API_CACHE 消息应删除 API_CACHE')
+  assert.equal(store.has('dshx-mobile-api-v1'), false, 'CLEAR_API_CACHE 消息应删除遗留 API_CACHE')
   assert.ok(deletedCaches.includes('dshx-mobile-api-v1'))
 })
 
-test('mobile/app.js：支持 #pair= 哈希优先解析、兼容 ?pair=、replaceState 清理与跨主机 hash 跳转', () => {
-  const appCode = read('../src/public/mobile/app.js')
+test('mobile/routes.js：支持 #pair= 哈希优先解析、兼容 ?pair= 与 replaceState 清理，且旧 mobile/{index.html,style.css,app.js} 已删除', () => {
+  for (const deprecated of ['index.html', 'style.css', 'app.js']) {
+    assert.equal(
+      existsSync(new URL(`../src/public/mobile/${deprecated}`, import.meta.url)),
+      false,
+      `已退役文件 src/public/mobile/${deprecated} 应已彻底删除`,
+    )
+  }
 
-  // 静态断言：跨主机跳转改用 hash，且三处退出/失效路径调用 clearMobileApiCache()
-  const submitFn = sliceBetween(appCode, 'async function handlePairSubmit(', '// ===== 渲染函数 =====')
-  assert.match(submitFn, /target\.hash = hashParams\.toString\(\)/, '跨主机跳转应通过 URL hash 传配对码')
-  assert.doesNotMatch(submitFn, /target\.searchParams\.set\('pair'/, '跨主机跳转不应再把配对码写进 query')
-
-  const unauthFn = sliceBetween(appCode, 'function handleSessionUnauthorized(', '// ===== 主机与多链路并发测速选路 =====')
-  assert.match(unauthFn, /clearMobileApiCache\(\)/)
-  const revokeSection = sliceBetween(appCode, 'async function revokeDevice(', '// ===== 配对视图与提交 =====')
-  assert.match(revokeSection, /if \(isSelf\) \{[\s\S]*?clearMobileApiCache\(\)/)
-  assert.match(revokeSection, /async function unpairSelf\(\) \{[\s\S]*?clearMobileApiCache\(\)/)
-
-  // 运行时测试 parseUrlPairing()（已拆分到独立原生 ES 模块 mobile/routes.js）
+  // 运行时测试 parseUrlPairing()（独立原生 ES 模块 mobile/routes.js）
   function runParse(href) {
     const urlObj = new URL(href)
     const replaced = []

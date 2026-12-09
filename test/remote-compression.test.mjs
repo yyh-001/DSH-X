@@ -571,59 +571,73 @@ test('remote-access 静态移动资产 ETag/304、br/gzip 压缩缓存与 sendJs
   try {
     const started = await ctrl.start()
     const port = started.gateway.port
-    const rawAppJs = readFileSync(join(PUBLIC_DIR, 'mobile', 'app.js'))
-    const rawStyleCss = readFileSync(join(PUBLIC_DIR, 'mobile', 'style.css'))
+    const rawRoutesJs = readFileSync(join(PUBLIC_DIR, 'mobile', 'routes.js'))
+    const rawI18nJs = readFileSync(join(PUBLIC_DIR, 'mobile', 'i18n.js'))
 
-    // 1. 静态资产 app.js：br 压缩 + 弱 ETag + Vary + 准确 Content-Length + 高压缩比
-    const appBr = await rawHttp(port, {
-      path: '/_dshx/m/app.js',
+    // 1. 静态资产 routes.js：br 压缩 + 弱 ETag + Vary + 准确 Content-Length + 高压缩比
+    const routesBr = await rawHttp(port, {
+      path: '/_dshx/m/routes.js',
       headers: { 'accept-encoding': 'gzip, deflate, br' },
     })
-    assert.equal(appBr.status, 200)
-    assert.equal(appBr.headers['content-encoding'], 'br')
-    assert.match(String(appBr.headers.vary), /Accept-Encoding/i)
-    assert.match(String(appBr.headers.etag), /^W\/"\d+-[\d.]+"$/)
-    assert.equal(Number(appBr.headers['content-length']), appBr.buffer.byteLength)
-    assert.ok(appBr.buffer.byteLength < rawAppJs.byteLength * 0.4, 'app.js brotli 体积应显著缩小')
-    assert.ok(brotliDecompressSync(appBr.buffer).equals(rawAppJs))
+    assert.equal(routesBr.status, 200)
+    assert.equal(routesBr.headers['content-encoding'], 'br')
+    assert.match(String(routesBr.headers.vary), /Accept-Encoding/i)
+    assert.match(String(routesBr.headers.etag), /^W\/"\d+-[\d.]+"$/)
+    assert.equal(Number(routesBr.headers['content-length']), routesBr.buffer.byteLength)
+    assert.ok(routesBr.buffer.byteLength < rawRoutesJs.byteLength * 0.4, 'routes.js brotli 体积应显著缩小')
+    assert.ok(brotliDecompressSync(routesBr.buffer).equals(rawRoutesJs))
 
     // 第二次请求命中压缩缓存，字节完全一致
-    const appBrCached = await rawHttp(port, {
-      path: '/_dshx/m/app.js',
+    const routesBrCached = await rawHttp(port, {
+      path: '/_dshx/m/routes.js',
       headers: { 'accept-encoding': 'br' },
     })
-    assert.equal(appBrCached.status, 200)
-    assert.equal(appBrCached.headers['content-encoding'], 'br')
-    assert.ok(appBrCached.buffer.equals(appBr.buffer))
+    assert.equal(routesBrCached.status, 200)
+    assert.equal(routesBrCached.headers['content-encoding'], 'br')
+    assert.ok(routesBrCached.buffer.equals(routesBr.buffer))
 
-    // 2. 静态资产 style.css：br;q=0 退回 gzip，且 ETag 稳定
-    const cssGzip = await rawHttp(port, {
-      path: '/_dshx/m/style.css',
+    // 2. 静态资产 i18n.js：br;q=0 退回 gzip，且 ETag 稳定
+    const i18nGzip = await rawHttp(port, {
+      path: '/_dshx/m/i18n.js',
       headers: { 'accept-encoding': 'br;q=0, gzip' },
     })
-    assert.equal(cssGzip.status, 200)
-    assert.equal(cssGzip.headers['content-encoding'], 'gzip')
-    assert.match(String(cssGzip.headers.vary), /Accept-Encoding/i)
-    assert.equal(Number(cssGzip.headers['content-length']), cssGzip.buffer.byteLength)
-    assert.ok(gunzipSync(cssGzip.buffer).equals(rawStyleCss))
+    assert.equal(i18nGzip.status, 200)
+    assert.equal(i18nGzip.headers['content-encoding'], 'gzip')
+    assert.match(String(i18nGzip.headers.vary), /Accept-Encoding/i)
+    assert.equal(Number(i18nGzip.headers['content-length']), i18nGzip.buffer.byteLength)
+    assert.ok(gunzipSync(i18nGzip.buffer).equals(rawI18nJs))
+
+    // 2b. 未配对桌面静态资产 /_dshx/app/theme.css 同样支持 br 压缩与 ETag/304
+    const desktopCssBr = await rawHttp(port, {
+      path: '/_dshx/app/theme.css',
+      headers: { 'accept-encoding': 'br' },
+    })
+    assert.equal(desktopCssBr.status, 200)
+    assert.equal(desktopCssBr.headers['content-encoding'], 'br')
+    assert.ok(desktopCssBr.headers.etag)
+    const desktopCss304 = await rawHttp(port, {
+      path: '/_dshx/app/theme.css',
+      headers: { 'if-none-match': desktopCssBr.headers.etag },
+    })
+    assert.equal(desktopCss304.status, 304)
 
     // 3. identity 请求返回原文但保留 ETag 与 Vary
-    const appPlain = await rawHttp(port, {
-      path: '/_dshx/m/app.js',
+    const routesPlain = await rawHttp(port, {
+      path: '/_dshx/m/routes.js',
       headers: { 'accept-encoding': 'br;q=0, gzip;q=0' },
     })
-    assert.equal(appPlain.status, 200)
-    assert.equal(appPlain.headers['content-encoding'], undefined)
-    assert.match(String(appPlain.headers.vary), /Accept-Encoding/i)
-    assert.equal(appPlain.headers.etag, appBr.headers.etag)
-    assert.ok(appPlain.buffer.equals(rawAppJs))
+    assert.equal(routesPlain.status, 200)
+    assert.equal(routesPlain.headers['content-encoding'], undefined)
+    assert.match(String(routesPlain.headers.vary), /Accept-Encoding/i)
+    assert.equal(routesPlain.headers.etag, routesBr.headers.etag)
+    assert.ok(routesPlain.buffer.equals(rawRoutesJs))
 
     // 4. ETag / If-None-Match -> 304（精确匹配、去 W/ 弱比较、多值列表、通配符与不匹配回退 200）
-    const etag = appBr.headers.etag
+    const etag = routesBr.headers.etag
     const strongForm = etag.slice(2)
     for (const inm of [etag, strongForm, `"other-tag", ${etag}`, '*']) {
       const res304 = await rawHttp(port, {
-        path: '/_dshx/m/app.js',
+        path: '/_dshx/m/routes.js',
         headers: { 'if-none-match': inm, 'accept-encoding': 'br, gzip' },
       })
       assert.equal(res304.status, 304, `If-None-Match=${inm} 应返回 304`)
@@ -634,23 +648,23 @@ test('remote-access 静态移动资产 ETag/304、br/gzip 压缩缓存与 sendJs
     }
 
     const resMismatch = await rawHttp(port, {
-      path: '/_dshx/m/app.js',
+      path: '/_dshx/m/routes.js',
       headers: { 'if-none-match': 'W/"0-0"', 'accept-encoding': 'br' },
     })
     assert.equal(resMismatch.status, 200)
     assert.equal(resMismatch.headers['content-encoding'], 'br')
 
     // 5. HEAD 永不压缩且返回原始字节数
-    const appHead = await rawHttp(port, {
+    const routesHead = await rawHttp(port, {
       method: 'HEAD',
-      path: '/_dshx/m/app.js',
+      path: '/_dshx/m/routes.js',
       headers: { 'accept-encoding': 'br, gzip' },
     })
-    assert.equal(appHead.status, 200)
-    assert.equal(appHead.headers['content-encoding'], undefined)
-    assert.equal(appHead.buffer.byteLength, 0)
-    assert.equal(Number(appHead.headers['content-length']), rawAppJs.byteLength)
-    assert.equal(appHead.headers.etag, etag)
+    assert.equal(routesHead.status, 200)
+    assert.equal(routesHead.headers['content-encoding'], undefined)
+    assert.equal(routesHead.buffer.byteLength, 0)
+    assert.equal(Number(routesHead.headers['content-length']), rawRoutesJs.byteLength)
+    assert.equal(routesHead.headers.etag, etag)
 
     // 6. 小文件 manifest.json (< 1024 B) 与 PNG 图标不压缩，但仍支持 ETag / 304
     const manifestRes = await rawHttp(port, {

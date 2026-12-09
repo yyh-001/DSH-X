@@ -536,8 +536,11 @@ function isPublicMobileAsset(pathname) {
 
 /** API 路径未鉴权时一律返回 401 JSON，不走浏览器 302 跳转。 */
 function isApiPath(pathname) {
-  return pathname.startsWith('/_dshx/api/')
+  return pathname === '/_dshx/api'
+    || pathname.startsWith('/_dshx/api/')
+    || pathname === '/_dshx/app/api'
     || pathname.startsWith('/_dshx/app/api/')
+    || pathname === '/api'
     || pathname.startsWith('/api/')
 }
 
@@ -1582,12 +1585,14 @@ export function startRemoteGateway(options = {}) {
       // 1d. 其余所有 `/_dshx/*`（含 `/_dshx/open/:key` 与 `/_dshx/api/*`）均强制设备鉴权
       const auth = await authenticateRequest(req)
       if (!auth || !auth.deviceId) {
-        // 统一入口 `/_dshx/app/` 的未配对浏览器导航：交由控制面在原地渲染配对页，
-        // 既不把地址栏跳到旧 `/_dshx/m/`，也避免部分内置浏览器 302 丢失 `#pair=` 片段
+        // 统一入口 `/_dshx/app/` 及其只读静态 UI 资产（严格排除 `/_dshx/app/api/*`）：
+        // 交由控制面按严格白名单只读放行（GET/HEAD），使未配对打开 `/_dshx/app/` 时直接渲染
+        // 同一份原版桌面端 UI 与配对弹窗；非白名单路径或写请求返回 false，由此处拒绝为 401/302。
         if (
           resolvedEntryPath === DESKTOP_APP_ROOT_PATH
-          && pathname === DESKTOP_APP_ROOT_PATH
-          && isBrowserHtmlNavigation(req, pathname)
+          && (req.method === 'GET' || req.method === 'HEAD')
+          && pathname.startsWith(DESKTOP_APP_ROOT_PATH)
+          && !isApiPath(pathname)
           && handleControlRequest
         ) {
           const ctx = {

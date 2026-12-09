@@ -4,19 +4,71 @@ import { fileURLToPath } from 'node:url'
 
 const MOBILE_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const REPO_ROOT = resolve(MOBILE_DIR, '..')
-const DEFAULT_SRC_MOBILE = join(REPO_ROOT, 'src', 'public', 'mobile')
-const DEFAULT_SRC_ICON = join(REPO_ROOT, 'src', 'public', 'icon.png')
+const DEFAULT_SRC_PUBLIC = join(REPO_ROOT, 'src', 'public')
+const DEFAULT_ROOT_PKG = join(REPO_ROOT, 'package.json')
 const DEFAULT_OVERLAY_BRIDGE = join(MOBILE_DIR, 'web-overlay', 'native-bridge.js')
 const DEFAULT_WWW_DIR = join(MOBILE_DIR, 'www')
 
-export const MOBILE_WEB_ASSETS = [
-  'style.css',
-  'app.js',
-  'i18n.js',
-  'routes.js',
-  'pwa-guide.js',
-  'manifest.json',
+export const DESKTOP_WEB_ASSETS = [
+  'launcher.css',
+  'theme.css',
+  'motion.css',
+  'mascot.css',
+  'launcher-boot.css',
+  'launcher-boot.js',
+  'motion.js',
+  'launch-list.js',
+  'i18n-en.js',
+  'icons.svg',
+  'favicon.ico',
+  'favicon.png',
+  'icon.png',
+  'background-character.webp',
+  'water.js',
+  'mascot.js',
+  'idle.js',
+  'diagnostics-repair.js',
+  'version-manager.js',
+  'launch-log-modal.js',
+  'connections-remote.js',
+  'guided-launch.js',
+  'profile-picker.js',
+  'env-launch-config.js',
+  'environments-page.js',
+  'mcp-skills-page.js',
+  'sessions-page.js',
+  'remote-access.js',
+  'remote-shell.js',
+  'internal-tabs.js',
+  'log-view.js',
+  'ui-helpers.js',
+  'booting.html',
+  'tab-window.html',
 ]
+
+export const MOBILE_WEB_ASSETS = DESKTOP_WEB_ASSETS
+
+export const DEFAULT_INDEX_PLACEHOLDERS = Object.freeze({
+  __APP_LANG__: 'zh',
+  __APP_THEME__: 'system',
+  __APP_THEME_PRESET__: 'ocean',
+  __APP_FONT_PRESET__: 'system',
+  __APP_FONT_SCALE__: 'default',
+  __APP_MASCOT_STYLE__: 'classic',
+  __APP_PANEL_TRANSPARENCY__: '15',
+  __APP_REDUCE_MOTION__: 'false',
+  __APP_HIDE_BACKGROUND__: 'false',
+  __APP_HIDE_BIG_FISH__: 'false',
+})
+
+function readRepoAppVersion(pkgPath = DEFAULT_ROOT_PKG) {
+  try {
+    const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'))
+    return String(pkg?.version || '').trim() || '0.0.0'
+  } catch {
+    return '0.0.0'
+  }
+}
 
 /**
  * 提取单个 JS 文件中通过相对路径引用的 ESM 模块说明符（`./...` 或 `../...`）。
@@ -511,7 +563,7 @@ function jsSeparatorBetween(prev, next) {
       prev.type === 'punct' &&
       prev.value === '}' &&
       next.type === 'word' &&
-      (next.value === 'else' || next.value === 'catch' || next.value === 'finally')
+      (next.value === 'catch' || next.value === 'finally')
     if (!canDropAfter && !canDropBefore && !canDropBeforeChain && !canDropBeforeClause) {
       return '\n'
     }
@@ -798,35 +850,52 @@ export function minifyJs(js) {
 }
 
 /**
- * 将网页版 `/_dshx/m/` 绝对资源引用改写为 Capacitor 本地包相对路径，并注入 `native-bridge.js`。
- * 保持原生 ESM 脚本加载顺序：native-bridge.js 必须在 app.js 之前同步挂上 window.DSHXNative。
+ * 转换桌面端 `src/public/index.html` 以供 Capacitor 本地包直接运行：
+ * - 替换 `__APP_VERSION__` 与 `__APP_*__` 服务端模板占位符为默认值；
+ * - 在 `<head>` 开头幂等注入 `<script src="/native-bridge.js"></script>`，
+ *   确保原生桥接、统一远程标志与 fetch/EventSource 垫片早于页面任意内联脚本生效。
  */
-export function transformIndexHtml(rawHtml) {
+export function transformIndexHtml(rawHtml, { appVersion = readRepoAppVersion() } = {}) {
   let html = String(rawHtml || '')
-  html = html.replaceAll('/_dshx/m/', './')
-  if (!html.includes('./native-bridge.js')) {
-    const appScriptTag = '<script type="module" src="./app.js"></script>'
-    if (html.includes(appScriptTag)) {
-      html = html.replace(
-        appScriptTag,
-        `<script src="./native-bridge.js"></script>\n  ${appScriptTag}`,
-      )
+  html = html.replaceAll('__APP_VERSION__', String(appVersion || '0.0.0'))
+  for (const [token, value] of Object.entries(DEFAULT_INDEX_PLACEHOLDERS)) {
+    html = html.replaceAll(token, value)
+  }
+  if (!/<script\b[^>]*\bsrc=["'](?:\.?\/)?native-bridge\.js["']/i.test(html)) {
+    const bridgeTag = '<script src="/native-bridge.js"></script>'
+    if (/<head\b[^>]*>/i.test(html)) {
+      html = html.replace(/<head\b[^>]*>/i, (match) => `${match}\n  ${bridgeTag}`)
     } else {
-      html = html.replace('</body>', '  <script src="./native-bridge.js"></script>\n</body>')
+      html = `${bridgeTag}\n${html}`
     }
   }
   return html
 }
 
+function syncMascotAssets(srcMascotDir, outMascotDir) {
+  if (!existsSync(srcMascotDir)) return
+  mkdirSync(outMascotDir, { recursive: true })
+  const entries = readdirSync(srcMascotDir, { withFileTypes: true })
+  for (const entry of entries) {
+    if (!entry.isFile()) continue
+    const lower = entry.name.toLowerCase()
+    if (!lower.endsWith('.webp') && !lower.endsWith('.svg')) continue
+    cpSync(join(srcMascotDir, entry.name), join(outMascotDir, entry.name))
+  }
+}
+
 export function syncWeb({
-  srcMobileDir = DEFAULT_SRC_MOBILE,
-  srcIconPath = DEFAULT_SRC_ICON,
+  srcPublicDir,
+  srcMobileDir,
+  rootPkgPath = DEFAULT_ROOT_PKG,
   overlayBridgePath = DEFAULT_OVERLAY_BRIDGE,
   outDir = DEFAULT_WWW_DIR,
   minify = true,
+  appVersion,
 } = {}) {
-  if (!existsSync(srcMobileDir)) {
-    throw new Error(`找不到手机端静态资源目录：${srcMobileDir}`)
+  const sourceDir = srcPublicDir ?? srcMobileDir ?? DEFAULT_SRC_PUBLIC
+  if (!existsSync(sourceDir)) {
+    throw new Error(`找不到前端静态资源目录：${sourceDir}`)
   }
   if (!existsSync(overlayBridgePath)) {
     throw new Error(`找不到原生桥接脚本：${overlayBridgePath}`)
@@ -835,8 +904,8 @@ export function syncWeb({
   rmSync(outDir, { recursive: true, force: true })
   mkdirSync(outDir, { recursive: true })
 
-  for (const name of MOBILE_WEB_ASSETS) {
-    const src = join(srcMobileDir, name)
+  for (const name of DESKTOP_WEB_ASSETS) {
+    const src = join(sourceDir, name)
     if (!existsSync(src)) continue
     const dest = join(outDir, name)
     if (minify && name.endsWith('.js')) {
@@ -848,16 +917,16 @@ export function syncWeb({
     }
   }
 
-  const indexSrc = join(srcMobileDir, 'index.html')
+  syncMascotAssets(join(sourceDir, 'mascot'), join(outDir, 'mascot'))
+
+  const indexSrc = join(sourceDir, 'index.html')
   if (!existsSync(indexSrc)) {
     throw new Error(`找不到 index.html：${indexSrc}`)
   }
-  const indexHtml = transformIndexHtml(readFileSync(indexSrc, 'utf8'))
+  const resolvedVersion = appVersion ?? readRepoAppVersion(rootPkgPath)
+  const indexHtml = transformIndexHtml(readFileSync(indexSrc, 'utf8'), { appVersion: resolvedVersion })
   writeFileSync(join(outDir, 'index.html'), indexHtml, 'utf8')
 
-  if (existsSync(srcIconPath)) {
-    cpSync(srcIconPath, join(outDir, 'icon.png'))
-  }
   const bridgeDest = join(outDir, 'native-bridge.js')
   if (minify) {
     writeFileSync(bridgeDest, minifyJs(readFileSync(overlayBridgePath, 'utf8')), 'utf8')
@@ -872,5 +941,5 @@ export function syncWeb({
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const { outDir } = syncWeb()
-  console.log(`Synced mobile web assets to ${outDir}`)
+  console.log(`Synced desktop web assets to ${outDir}`)
 }

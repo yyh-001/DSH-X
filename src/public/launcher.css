@@ -5573,15 +5573,28 @@ html.remote-desktop [data-home-open] { display: none; }
   flex: 0 0 auto;
 }
 .remote-host-card {
-  width: min(460px, calc(100vw - 24px));
+  --dialog-width: 480px;
+  width: min(var(--dialog-width), calc(100vw - 24px));
   display: flex;
   flex-direction: column;
   gap: 14px;
+}
+.remote-host-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 2px;
+  margin: -2px;
 }
 .remote-host-sub {
   margin: -8px 0 0;
   color: var(--muted);
   font-size: 12.5px;
+  line-height: 1.5;
 }
 .remote-shell-section {
   display: flex;
@@ -5592,10 +5605,18 @@ html.remote-desktop [data-home-open] { display: none; }
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 8px;
   font-size: 12px;
   font-weight: 600;
   color: var(--muted);
+}
+.remote-shell-section-actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
 }
 .remote-shell-list {
   display: flex;
@@ -5684,6 +5705,8 @@ html[data-color-scheme="dark"] .remote-shell-rtt.is-warn { color: #fbbf24; }
   padding: 0 10px;
   font-size: 12px;
   border-radius: 8px;
+  width: auto;
+  white-space: nowrap;
 }
 .remote-shell-del {
   width: 28px;
@@ -5706,10 +5729,207 @@ html[data-color-scheme="dark"] .remote-shell-rtt.is-warn { color: #fbbf24; }
   display: flex;
   align-items: center;
   justify-content: flex-end;
+  flex-wrap: wrap;
   gap: 8px;
-  padding-top: 6px;
+  padding-top: 8px;
   border-top: 1px solid var(--line);
 }
+
+/* 原生 App 专属设置区（嵌入 #remoteHostDialog，100% 复用桌面 .set-group / .set-row / .toggle 体系） */
+.remote-native-group {
+  border-radius: 14px;
+  box-shadow: none;
+}
+.remote-native-row {
+  padding: 12px 14px;
+  gap: 12px;
+}
+.remote-native-row .set-text {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.remote-native-row .set-name {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.remote-native-row .set-desc {
+  margin-top: 2px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+.remote-native-stack {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+}
+.remote-native-toggle-head {
+  margin: 0;
+  width: 100%;
+  gap: 12px;
+}
+.remote-native-inline-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.remote-native-ver-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.remote-native-row-ctrl {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+.remote-app-progress {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--accent);
+}
+
+/* 统一配对弹窗与标准表单域（复用桌面 .ask / .ask-card / .primary / .ghost） */
+.remote-pair-card {
+  --dialog-width: 440px;
+}
+.remote-pair-scan-btn {
+  min-height: 44px;
+  gap: 8px;
+  border-radius: 12px;
+}
+.remote-pair-scan-btn svg {
+  width: 18px;
+  height: 18px;
+  flex: 0 0 auto;
+}
+.remote-pair-notice {
+  padding: 9px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--accent-soft);
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+@supports (color: color-mix(in srgb, red, blue)) {
+  .remote-pair-notice {
+    border-color: color-mix(in srgb, var(--accent) 36%, var(--line));
+    background: color-mix(in srgb, var(--accent-soft) 72%, var(--card));
+  }
+}
+.remote-pair-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.field label {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--muted);
+  letter-spacing: 0;
+  line-height: 1.35;
+}
+.field input {
+  width: 100%;
+  min-width: 0;
+  height: 40px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--card);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 13.5px;
+  line-height: 1.4;
+  transition: border-color var(--motion-fast) var(--ease-standard), box-shadow var(--motion-fast) var(--ease-standard), background-color var(--motion-fast) var(--ease-standard);
+}
+.field input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-ring);
+}
+html[data-color-scheme="dark"] .field input {
+  background: var(--bg-subtle);
+}
+html[data-color-scheme="dark"] .field input:focus {
+  background: var(--card);
+}
+.remote-pair-lan-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+.remote-lan-chip {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.remote-pair-error {
+  margin: 0;
+  padding: 8px 11px;
+  border: 1px solid var(--danger-border);
+  border-radius: 9px;
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+.remote-pair-saved {
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+#remoteUpdateAddrDialog { z-index: 36; }
+#remotePairDialog { z-index: 35; }
+#remotePwaDialog { z-index: 36; }
+
+/* 轻提示气泡（原生双击返回、APK 更新、局域网发现、测试通知等非阻塞反馈） */
+.remote-toast {
+  position: fixed;
+  left: 50%;
+  bottom: calc(max(18px, env(safe-area-inset-bottom)) + 12px);
+  transform: translateX(-50%);
+  z-index: 80;
+  max-width: min(420px, calc(100vw - 32px));
+  padding: 9px 16px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--card-elevated);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.4;
+  text-align: center;
+  box-shadow: var(--shadow-lg);
+  pointer-events: none;
+}
+.remote-toast.is-error {
+  border-color: var(--danger-border);
+  background: var(--danger);
+  color: #ffffff;
+}
+
 .remote-pwa-intro {
   margin: -4px 0 0;
   color: var(--muted);
@@ -5768,37 +5988,71 @@ html[data-color-scheme="dark"] .remote-shell-rtt.is-warn { color: #fbbf24; }
   .launch-link-popover { display: none !important; }
 }
 
+/* 平板中等屏（641px–1024px）：保留双栏呼吸感与侧栏比例，同时兼容触控与刘海安全区 */
+@media (min-width: 641px) and (max-width: 1024px) {
+  header {
+    padding: max(14px, env(safe-area-inset-top)) max(20px, env(safe-area-inset-right)) 14px max(20px, env(safe-area-inset-left));
+  }
+  .remote-host-chip { max-width: 220px; }
+  main:not(.home) {
+    padding: 10px max(12px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+  }
+  .settings-body { padding: 20px 22px max(28px, env(safe-area-inset-bottom)); }
+  .pack-grid { grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); }
+  .ask {
+    padding: max(18px, env(safe-area-inset-top)) max(18px, env(safe-area-inset-right)) max(18px, env(safe-area-inset-bottom)) max(18px, env(safe-area-inset-left));
+  }
+  .ask-card[data-dialog-size=large],
+  .ask-card[data-dialog-size=xlarge] {
+    width: min(var(--dialog-width), 100%);
+  }
+}
+@media (min-width: 761px) and (max-width: 1024px) {
+  .settings-nav { flex: 0 0 184px; padding: 14px 10px 20px; }
+}
+
+/* 手机窄屏（<=640px）：安全区贴合、零横向溢出、舒适触控热区 */
 @media (max-width: 640px) {
   header {
     padding: max(12px, env(safe-area-inset-top)) max(14px, env(safe-area-inset-right)) 10px max(14px, env(safe-area-inset-left));
     gap: 8px;
   }
-  .brand-block { flex: 1 1 auto; gap: 6px; }
+  .brand-block { flex: 1 1 auto; min-width: 0; gap: 6px; overflow: hidden; }
   .brand { font-size: 18px; }
   /* 手机窄屏隐藏顶栏小版本号（设置→关于仍可查看），防止把主机胶囊与设置齿轮顶出屏幕 */
   .app-ver { display: none; }
-  .header-right { gap: 4px; }
-  .gear-btn { width: 34px; height: 34px; }
-  .app-shell-hosts-btn { height: 32px; padding: 0 9px !important; gap: 4px; font-size: 12px; }
-  .remote-host-chip { max-width: 100%; margin-left: 0; padding: 0 9px; gap: 5px; height: 30px; }
+  .header-right { gap: 4px; flex: 0 0 auto; }
+  .gear-btn { width: 36px; height: 36px; }
+  .app-shell-hosts-btn { height: 34px; padding: 0 9px !important; gap: 4px; font-size: 12px; }
+  .remote-host-chip { max-width: 100%; min-width: 0; margin-left: 0; padding: 0 10px; gap: 5px; height: 32px; }
   .remote-host-meta { display: none; }
+  .remote-offline-banner {
+    top: calc(max(12px, env(safe-area-inset-top)) + 50px);
+    flex-wrap: wrap;
+    justify-content: center;
+    row-gap: 6px;
+    border-radius: 16px;
+    padding: 8px 12px;
+  }
+  .remote-offline-text { white-space: normal; text-align: center; }
+
   /* 把外边距留在 #pane-control 内部而非 .settings-body 上，避免 .pane 的 overflow-x: hidden 把卡片四周投影硬裁成矩形块 */
   main.home .settings-body { padding: 0; }
   main.home #pane-control {
-    padding: 14px max(16px, env(safe-area-inset-right)) max(28px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+    padding: 14px max(14px, env(safe-area-inset-right)) max(28px, env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left));
   }
   /* 窄屏下主页卡片占满宽度，加号收入卡片底部作为显式按钮，不再向右悬出挤占空间 */
   #pane-control .card.home {
     width: 100%;
     margin-inline: auto;
-    padding: 16px 16px 14px;
+    padding: 16px 15px 14px;
     border-radius: 18px;
     box-shadow: var(--shadow-md);
   }
   #pane-control .launch-add {
     position: static;
     width: 100%;
-    height: 38px;
+    height: 40px;
     margin: 12px 0 0;
     padding: 0 12px;
     border-style: dashed;
@@ -5833,11 +6087,11 @@ html[data-color-scheme="dark"] .remote-shell-rtt.is-warn { color: #fbbf24; }
     padding: 14px 0;
   }
   .launch-app-icon { flex: 0 0 40px; width: 40px; height: 40px; border-radius: 11px; }
-  .launch-preset-copy { flex: 1 1 calc(100% - 56px); }
-  .launch-actions { width: 100%; justify-content: flex-end; gap: 8px; }
-  .launch-preset .launch-primary { min-width: 44px; height: 36px; }
+  .launch-preset-copy { flex: 1 1 calc(100% - 56px); min-width: 0; }
+  .launch-actions { width: 100%; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
+  .launch-preset .launch-primary { min-width: 46px; height: 38px; }
   .launch-actions .icon-btn,
-  .launch-edit { width: 36px; height: 36px; }
+  .launch-edit { width: 38px; height: 38px; }
 
   /* 设置页在手机端采用顶部单行横向滑动导航条，保留干净的整屏画布 */
   main:not(.home) {
@@ -5854,9 +6108,73 @@ html[data-color-scheme="dark"] .remote-shell-rtt.is-warn { color: #fbbf24; }
   .settings-nav::-webkit-scrollbar { display: none; }
   .nav-group { flex-wrap: nowrap; flex: 0 0 auto; }
   .nav-back { flex-basis: auto; flex: 0 0 auto; }
-  .nav-item { flex: 0 0 auto; white-space: nowrap; padding: 7px 12px; }
-  .settings-body { padding: 16px 14px max(28px, env(safe-area-inset-bottom)); }
+  .nav-item { flex: 0 0 auto; white-space: nowrap; min-height: 36px; padding: 7px 12px; }
+  .settings-body { padding: 14px 12px max(28px, env(safe-area-inset-bottom)); }
   main:not(.home) .pane { padding-right: 0; }
+
+  /* 子面板通用防溢出：标题动作栏、网格卡片、环境/插件/MCP/技能/数据/远程与日志 */
+  .pane-top { flex-wrap: wrap; gap: 10px; margin-bottom: 14px; }
+  .pane-actions { width: 100%; flex-wrap: wrap; justify-content: flex-end; }
+  .pack-grid { grid-template-columns: minmax(0, 1fr); }
+  .pack-detail-top { flex-wrap: wrap; row-gap: 8px; }
+  .pack-detail-actions { width: 100%; justify-content: flex-end; }
+  .environment-toolbar { flex-wrap: wrap; row-gap: 6px; }
+  .environment-tabs { width: 100%; }
+  .environment-tab-actions { width: 100%; justify-content: flex-end; padding-bottom: 6px; }
+  .environment-plugin-subbar { flex-direction: column; align-items: stretch; gap: 8px; }
+  .environment-plugin-subtabs { max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+  .environment-plugin-subtabs::-webkit-scrollbar { display: none; }
+  .environment-market-tools { flex: 1 1 auto; width: 100%; justify-content: stretch; }
+  .plugin-market-search { width: 100%; flex: 1 1 auto; }
+  .plugin-installed-list,
+  #mcpList,
+  #skillList,
+  .plugin-market-grid { grid-template-columns: minmax(0, 1fr); padding-right: 2px; }
+  .plugin-market-scroll { padding-right: 2px; }
+  .environment-config-version-row .ui-select,
+  .environment-config-history .ui-select { min-width: 0; width: 100%; flex: 1 1 100%; }
+  .environment-config-version-row .launch-channel-control { flex: 1 1 auto; }
+  .plugin-group > summary { padding-right: 112px; }
+  .plugin-group-tools { right: 10px; }
+  .remote-device-section-head { flex-wrap: wrap; gap: 8px; }
+  .remote-device-search { width: 100%; max-width: 100%; }
+  .sess-detail-toolbar { flex-wrap: wrap; gap: 8px; }
+  .ra-qr-frame { margin-inline: auto; }
+  .ra-copy-box { max-width: 100%; }
+  #log { padding: 12px; font-size: 11.5px; overflow-wrap: anywhere; word-break: break-word; }
+
+  /* 弹窗卡片统一适配窄屏与安全区（含日志弹窗、三栏选择窗、配对与主机管理弹窗） */
+  .ask {
+    --dialog-safe-area: max(24px, calc(env(safe-area-inset-top) + env(safe-area-inset-bottom) + 16px));
+    padding: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+  }
+  .ask-card {
+    width: 100%;
+    max-width: 100%;
+    padding: 18px 16px;
+    border-radius: 16px;
+  }
+  #ask .ask-card,
+  #launchLogDialog .ask-card,
+  #profilePickDialog .ask-card {
+    height: auto;
+    max-height: calc(100dvh - var(--dialog-safe-area));
+  }
+  .profile-pick { grid-template-columns: minmax(0, 1fr); }
+  .remote-host-card { width: 100%; gap: 12px; }
+  .remote-shell-row { flex-wrap: wrap; }
+  .remote-shell-row-actions { margin-left: auto; }
+  .remote-native-ver-head { flex-wrap: wrap; }
+  .remote-native-row-ctrl { margin-left: auto; }
+  .remote-shell-btn { min-height: 32px; padding: 0 11px; }
+  .remote-shell-footer { justify-content: stretch; }
+  .remote-shell-footer > button { flex: 1 1 auto; min-height: 38px; }
+}
+
+@media (max-width: 400px) {
+  .brand { font-size: 16.5px; }
+  .remote-host-chip { padding: 0 8px; font-size: 11px; }
+  .remote-shell-section-actions { width: 100%; justify-content: flex-start; }
 }
 
 

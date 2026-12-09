@@ -74,6 +74,19 @@ const SHARED_PUBLIC_VISUAL_FILES = new Set([
   'water.js',
   'background-character.webp',
 ])
+const UNPAIRED_DESKTOP_STATIC_FILES = new Set([
+  'launcher.css',
+  'theme.css',
+  'motion.css',
+  'mascot.css',
+  'launcher-boot.css',
+  'icons.svg',
+  'favicon.ico',
+  'favicon.png',
+  'icon.png',
+  'background-character.webp',
+])
+const SAFE_PUBLIC_ROOT_JS_RE = /^[a-z0-9._-]+\.js$/i
 const SAFE_MASCOT_ASSET_RE = /^[a-z0-9._-]+\.(?:webp|png|svg)$/i
 const VALID_VISUAL_THEMES = new Set(['light', 'dark', 'system'])
 const VALID_MASCOT_STYLES = new Set(['classic', 'big-fish', 'whale', 'sakura-cat', 'kitsune', 'cyber-fish'])
@@ -254,7 +267,10 @@ function writeJsonSecretAtomic(filePath, data) {
  * 懒加载脚本 `script.src = '/remote-access.js'` 与动态 `<use href="/icons.svg#...">`；
  * 在首行脚本里透明补齐 `/_dshx/app` 前缀后，原版桌面端代码几乎零改动即可直接跑在网关子路径下。
  */
-function buildDesktopAppBootstrapSnippet() {
+function buildDesktopAppBootstrapSnippet({ unpaired = false, addHost = false } = {}) {
+  const modeFlags = []
+  if (unpaired) modeFlags.push('window.__DSHX_REMOTE_UNPAIRED__=true;')
+  if (addHost) modeFlags.push('window.__DSHX_REMOTE_ADD_HOST__=true;')
   return [
     '<link rel="manifest" href="/_dshx/m/manifest.json?v=3" />',
     '<link rel="apple-touch-icon" href="/_dshx/m/icon-maskable.png" />',
@@ -262,6 +278,7 @@ function buildDesktopAppBootstrapSnippet() {
     '<meta name="mobile-web-app-capable" content="yes" />',
     '<meta name="apple-mobile-web-app-title" content="DSH-X" />',
     '<script>(function(){',
+    ...modeFlags,
     'var B="/_dshx/app";',
     'window.__DSHX_REMOTE_DESKTOP__=true;',
     'window.__DSHX_APP_BASE__=B;',
@@ -285,7 +302,7 @@ function buildDesktopAppBootstrapSnippet() {
 }
 
 /** 改写桌面管理页 HTML：补齐根相对资源前缀、安全区视口并注入引导垫片。 */
-export function rewriteDesktopAppHtml(html) {
+export function rewriteDesktopAppHtml(html, options = {}) {
   let out = String(html || '')
   // 先改写原版 HTML 里的根相对链接与内联模板图标路径，避免之后插入的引导脚本被二次替换
   out = out.replace(/(?<![-\w])(href|src)=(["'])\/(?!\/|_dshx\/)/gi, `$1=$2${DESKTOP_APP_PREFIX}/`)
@@ -294,7 +311,10 @@ export function rewriteDesktopAppHtml(html) {
     if (/viewport-fit\s*=/i.test(content)) return full
     return `<meta${pre}${content}, viewport-fit=cover${post}>`
   })
-  const snippet = buildDesktopAppBootstrapSnippet()
+  const snippet = buildDesktopAppBootstrapSnippet({
+    unpaired: Boolean(options?.unpaired),
+    addHost: Boolean(options?.addHost),
+  })
   if (/<head\b[^>]*>/i.test(out)) {
     return out.replace(/<head\b[^>]*>/i, (match) => `${match}${snippet}`)
   }
@@ -326,7 +346,7 @@ function stripDesktopAppEtagTag(ifNoneMatch) {
 }
 
 /**
- * 将配对载荷编码为与 `src/public/mobile/app.js`（`parseUrlPairing`）完全对齐的 base64url 字符串。
+ * 将配对载荷编码为与 `routes.js` / `remote-shell.js`（`parseUrlPairing`）完全对齐的 base64url 字符串。
  * 手机扫码后不仅拿到一次性 code，还能直接记住主机名与局域网/公网/自定义多条链路用于测速选路。
  */
 export function encodePairingPayload({ code, hostId = '', hostName = '', endpoints = {} }) {
@@ -1287,50 +1307,295 @@ export function createRemoteAccessController({
     return running.find((inst) => inst.key === key) || null
   }
 
-  async function serveMobileStatic(req, res, ctx) {
-    const { pathname, url, forcePairShell = false } = ctx
-    const ua = String(req.headers['user-agent'] || '')
-    const isNativeUa = /DSHXNativeApp\//i.test(ua)
-    const isLegacyStay = url.searchParams.get('legacy') === '1'
-    const isAddHostFlow = url.searchParams.get('add') === '1'
-    const secFetchMode = String(req.headers['sec-fetch-mode'] || '').toLowerCase()
-    const isBrowserNavigate = secFetchMode
-      ? secFetchMode === 'navigate'
-      : String(req.headers.accept || '').toLowerCase().includes('text/html')
+  function renderUnpairedDesktopHtml(rawHtml, { hostMeta, addHost = false } = {}) {
+    const escHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (ch) => ({
+      '&': '&amp;',
+      '<': '&lt;',
+      '>': '&gt;',
+      '"': '&quot;',
+      "'": '&#39;',
+    }[ch]))
+    const appVersion = escHtml(hostMeta?.version || '')
+    const appLang = hostMeta?.lang === 'en' ? 'en' : 'zh'
+    const appTheme = VALID_VISUAL_THEMES.has(hostMeta?.visual?.theme) ? hostMeta.visual.theme : 'system'
+    const appThemePreset = hostMeta?.appearance?.themePreset || 'ocean'
+    const appFontPreset = hostMeta?.appearance?.fontPreset || 'system'
+    const appFontScale = hostMeta?.appearance?.fontScale || 'default'
+    const appMascotStyle = VALID_MASCOT_STYLES.has(hostMeta?.visual?.mascotStyle) ? hostMeta.visual.mascotStyle : 'classic'
+    const appHideBg = String(Boolean(hostMeta?.visual?.hideBackground))
+    const appHideBigFish = String(Boolean(hostMeta?.visual?.hideBigFish))
+    const filled = String(rawHtml || '')
+      .replaceAll('__APP_VERSION__', appVersion)
+      .replaceAll('__APP_LANG__', appLang)
+      .replaceAll('__APP_THEME__', appTheme)
+      .replaceAll('__APP_THEME_PRESET__', appThemePreset)
+      .replaceAll('__APP_FONT_PRESET__', appFontPreset)
+      .replaceAll('__APP_FONT_SCALE__', appFontScale)
+      .replaceAll('__APP_MASCOT_STYLE__', appMascotStyle)
+      .replaceAll('__APP_PANEL_TRANSPARENCY__', '15')
+      .replaceAll('__APP_REDUCE_MOTION__', 'false')
+      .replaceAll('__APP_HIDE_BACKGROUND__', appHideBg)
+      .replaceAll('__APP_HIDE_BIG_FISH__', appHideBigFish)
+    return rewriteDesktopAppHtml(filled, { unpaired: true, addHost })
+  }
 
-    // 已配对浏览器直接导航访问 /_dshx/m 或 /_dshx/m/（即使再次点击曾用过的 ?pair= / #pair= 链接）时，
-    // 在服务端校验有效 Cookie 后 0ms 302 直达原版 /_dshx/app/：既不闪现旧页，也不会用过期一次性码误报配对失败；
-    // 若 Cookie 已失效/被吊销，validateToken 返回 null，自动落回配对页完成重新配对。
-    if (
-      !forcePairShell
-      && req.method === 'GET'
-      && (pathname === '/_dshx/m' || pathname === MOBILE_ROOT_PATH)
-      && !isNativeUa
-      && !isLegacyStay
-      && !isAddHostFlow
-      && isBrowserNavigate
-    ) {
-      const target = typeof getManagerTarget === 'function' ? getManagerTarget() : null
-      if (Number.isInteger(Number(target?.port)) && Number(target.port) > 0) {
-        const extracted = extractDeviceToken(req)
-        const authed = extracted?.source === 'cookie' ? deviceStore.validateToken(extracted.token) : null
-        if (authed) {
-          res.writeHead(302, {
-            location: DESKTOP_APP_ROOT_PATH,
-            'cache-control': 'no-store',
-            'x-frame-options': 'DENY',
-            'referrer-policy': 'no-referrer',
-            'x-content-type-options': 'nosniff',
-          })
-          res.end()
-          return true
-        }
-      }
+  /**
+   * 未配对状态下的统一桌面入口 `/_dshx/app/` 与白名单静态 UI 资产服务（仅允许只读 GET/HEAD）：
+   * - 直接从 `publicDir` 读取并改写桌面端 `index.html` 与样式/脚本/图标，绝不透传本机令牌，
+   *   也绝不放开 `/_dshx/app/api/*` 或任何非白名单路径；
+   * - 未命中白名单返回 `false`，交由网关外层按未鉴权请求拒绝（401 / 302）。
+   */
+  async function serveUnpairedDesktopApp(req, res, ctx) {
+    const { pathname, url } = ctx
+    if (pathname === DESKTOP_APP_PREFIX) {
+      const targetLocation = `${DESKTOP_APP_ROOT_PATH}${url.search || ''}`
+      res.writeHead(302, {
+        location: targetLocation,
+        'cache-control': 'no-store',
+        'x-frame-options': 'DENY',
+        'referrer-policy': 'no-referrer',
+        'x-content-type-options': 'nosniff',
+      })
+      res.end()
+      return true
     }
 
-    if (pathname === '/_dshx/m') {
-      const target = url.search ? `${MOBILE_ROOT_PATH}${url.search}` : MOBILE_ROOT_PATH
-      res.writeHead(302, { location: target, 'cache-control': 'no-store' })
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      sendJson(res, 401, { ok: false, error: 'unauthorized' }, {}, req)
+      return true
+    }
+
+    let rel = pathname.slice(DESKTOP_APP_ROOT_PATH.length)
+    try {
+      rel = decodeURIComponent(rel)
+    } catch {
+      sendJson(res, 400, { ok: false, error: 'invalid_path' }, {}, req)
+      return true
+    }
+    if (rel.includes('\0') || rel.includes('\\')) {
+      sendJson(res, 400, { ok: false, error: 'invalid_path' }, {}, req)
+      return true
+    }
+    if (rel && rel.split('/').some((seg) => seg === '..' || seg === '.')) {
+      sendJson(res, 403, { ok: false, error: 'forbidden' }, {}, req)
+      return true
+    }
+    const lowerRel = rel.toLowerCase()
+    if (lowerRel === 'api' || lowerRel.startsWith('api/')) {
+      sendJson(res, 401, { ok: false, error: 'unauthorized' }, {}, req)
+      return true
+    }
+
+    const publicRoot = resolve(publicDir)
+
+    // 1. 统一入口 HTML（`/_dshx/app/` 或 `/_dshx/app/index.html`）
+    if (!rel || lowerRel === 'index.html') {
+      const indexPath = resolve(publicRoot, 'index.html')
+      if (!existsSync(indexPath)) {
+        sendJson(res, 404, { ok: false, error: 'not_found' }, {}, req)
+        return true
+      }
+      let info
+      try {
+        info = statSync(indexPath)
+        const realRoot = realpathSync(publicRoot)
+        const realTarget = realpathSync(indexPath)
+        if (!info.isFile() || !isPathInside(realRoot, realTarget)) {
+          sendJson(res, 404, { ok: false, error: 'not_found' }, {}, req)
+          return true
+        }
+      } catch {
+        sendJson(res, 404, { ok: false, error: 'not_found' }, {}, req)
+        return true
+      }
+
+      const rawHtml = await readFile(indexPath, 'utf8')
+      const rendered = renderUnpairedDesktopHtml(rawHtml, {
+        hostMeta: resolveHostMeta(),
+        addHost: url.searchParams.get('add') === '1',
+      })
+      const plainBuf = Buffer.from(rendered, 'utf8')
+      const headers = {
+        'content-type': STATIC_MIME_TYPES['.html'],
+        'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
+        'referrer-policy': 'no-referrer',
+        'x-frame-options': 'DENY',
+      }
+      if (req.method === 'HEAD') {
+        headers['content-length'] = String(plainBuf.byteLength)
+        res.writeHead(200, headers)
+        res.end()
+        return true
+      }
+      let outBuf = plainBuf
+      if (plainBuf.byteLength >= COMPRESS_MIN_BYTES) {
+        headers.vary = appendVaryHeader(headers.vary)
+        const encoding = negotiateEncoding(req.headers['accept-encoding'])
+        if (encoding !== 'identity') {
+          outBuf = await compressBuffer(plainBuf, encoding, { staticAsset: false })
+          headers['content-encoding'] = encoding
+        }
+      }
+      if (res.destroyed || res.writableEnded) return true
+      headers['content-length'] = String(outBuf.byteLength)
+      res.writeHead(200, headers)
+      res.end(outBuf)
+      return true
+    }
+
+    // 2. 桌面静态 UI 资产白名单（CSS / 前端根脚本 / 图标 / 背景图 / mascot/*）
+    let filePath = ''
+    let allowedRealRoot = publicRoot
+    if (UNPAIRED_DESKTOP_STATIC_FILES.has(rel)) {
+      filePath = resolve(publicRoot, rel)
+    } else if (!rel.includes('/') && !rel.includes('..') && SAFE_PUBLIC_ROOT_JS_RE.test(rel)) {
+      filePath = resolve(publicRoot, rel)
+    } else if (rel.startsWith('mascot/')) {
+      const assetName = rel.slice('mascot/'.length)
+      if (!assetName || assetName.includes('/') || assetName.includes('..') || !SAFE_MASCOT_ASSET_RE.test(assetName)) {
+        return false
+      }
+      const mascotRoot = resolve(publicRoot, 'mascot')
+      filePath = resolve(mascotRoot, assetName)
+      allowedRealRoot = mascotRoot
+    } else {
+      return false
+    }
+
+    if (!filePath || !existsSync(filePath)) {
+      sendJson(res, 404, { ok: false, error: 'not_found' }, {}, req)
+      return true
+    }
+
+    let info
+    try {
+      info = statSync(filePath)
+      if (!info.isFile()) {
+        sendJson(res, 404, { ok: false, error: 'not_found' }, {}, req)
+        return true
+      }
+      const realRoot = realpathSync(allowedRealRoot)
+      const realTarget = realpathSync(filePath)
+      if (!isPathInside(realRoot, realTarget)) {
+        sendJson(res, 403, { ok: false, error: 'forbidden' }, {}, req)
+        return true
+      }
+    } catch {
+      sendJson(res, 404, { ok: false, error: 'not_found' }, {}, req)
+      return true
+    }
+
+    const ext = extname(filePath).toLowerCase()
+    const contentType = STATIC_MIME_TYPES[ext] || 'application/octet-stream'
+    const isCss = ext === '.css'
+    const isJs = ext === '.js'
+    const baseEtag = `W/"${info.size.toString(16)}-${info.mtimeMs.toString(16)}"`
+    const etag = (isCss || isJs) ? tagDesktopAppEtag(baseEtag) : baseEtag
+    const mayCompress = isCompressibleContentType(contentType)
+
+    const headers = {
+      'content-type': contentType,
+      'cache-control': 'private, no-cache',
+      etag,
+      'x-content-type-options': 'nosniff',
+      'referrer-policy': 'no-referrer',
+      'x-frame-options': 'DENY',
+    }
+    if (mayCompress && info.size >= COMPRESS_MIN_BYTES) {
+      headers.vary = appendVaryHeader(headers.vary)
+    }
+
+    if (etagMatchesIfNoneMatch(req.headers['if-none-match'], etag)) {
+      const notModifiedHeaders = {
+        etag,
+        'cache-control': headers['cache-control'],
+        'x-content-type-options': 'nosniff',
+        'referrer-policy': 'no-referrer',
+        'x-frame-options': 'DENY',
+      }
+      if (headers.vary) notModifiedHeaders.vary = headers.vary
+      res.writeHead(304, notModifiedHeaders)
+      res.end()
+      return true
+    }
+
+    let rawBuf
+    if (isCss) {
+      rawBuf = Buffer.from(rewriteDesktopAppCss(await readFile(filePath, 'utf8')), 'utf8')
+    } else if (isJs) {
+      rawBuf = Buffer.from(rewriteDesktopAppJs(await readFile(filePath, 'utf8')), 'utf8')
+    } else {
+      rawBuf = await readFile(filePath)
+    }
+    if (res.destroyed || res.writableEnded) return true
+
+    const compressible = mayCompress && rawBuf.byteLength >= COMPRESS_MIN_BYTES
+    if (compressible) {
+      headers.vary = appendVaryHeader(headers.vary)
+    }
+    if (req.method === 'HEAD') {
+      headers['content-length'] = String(rawBuf.byteLength)
+      res.writeHead(200, headers)
+      res.end()
+      return true
+    }
+
+    const encoding = compressible ? negotiateEncoding(req.headers['accept-encoding']) : 'identity'
+    if (encoding !== 'identity') {
+      const cacheKey = `desktopApp\0${resolve(filePath)}\0${info.mtimeMs}\0${info.size}\0${encoding}`
+      let compressed = getCachedStaticCompressed(cacheKey)
+      if (!compressed) {
+        compressed = await compressBuffer(rawBuf, encoding, { staticAsset: true })
+        if (rawBuf.byteLength <= STATIC_COMPRESS_MAX_CACHE_BYTES) {
+          setCachedStaticCompressed(cacheKey, compressed)
+        }
+      }
+      if (res.destroyed || res.writableEnded) return true
+      headers['content-encoding'] = encoding
+      headers['content-length'] = String(compressed.byteLength)
+      res.writeHead(200, headers)
+      res.end(compressed)
+      return true
+    }
+
+    headers['content-length'] = String(rawBuf.byteLength)
+    res.writeHead(200, headers)
+    res.end(rawBuf)
+    return true
+  }
+
+  async function serveMobileStatic(req, res, ctx) {
+    const { pathname, url } = ctx
+    const ua = String(req.headers['user-agent'] || '')
+
+    // 旧入口 `/_dshx/m`、`/_dshx/m/` 与 `/_dshx/m/index.html` 统一收口重定向到 `/_dshx/app/`
+    // （保留查询串，浏览器原生保留 #fragment；已配对用户若误点过期 ?pair= 则剥离一次性参数直达控制台）
+    if (pathname === '/_dshx/m' || pathname === MOBILE_ROOT_PATH || pathname === `${MOBILE_ROOT_PATH}index.html`) {
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        sendJson(res, 405, { ok: false, error: 'method_not_allowed' })
+        return true
+      }
+      let targetSearch = url.search || ''
+      if (targetSearch && url.searchParams.get('add') !== '1') {
+        const extracted = extractDeviceToken(req)
+        const authed = extracted?.source === 'cookie' ? deviceStore.validateToken(extracted.token) : null
+        if (authed && (url.searchParams.has('pair') || url.searchParams.has('code'))) {
+          const cleanParams = new URLSearchParams(url.searchParams)
+          cleanParams.delete('pair')
+          cleanParams.delete('code')
+          const qs = cleanParams.toString()
+          targetSearch = qs ? `?${qs}` : ''
+        }
+      }
+      const targetLocation = `${DESKTOP_APP_ROOT_PATH}${targetSearch}`
+      res.writeHead(302, {
+        location: targetLocation,
+        'cache-control': 'no-store',
+        'x-frame-options': 'DENY',
+        'referrer-policy': 'no-referrer',
+        'x-content-type-options': 'nosniff',
+      })
       res.end()
       return true
     }
@@ -1341,7 +1606,6 @@ export function createRemoteAccessController({
     }
 
     let rel = pathname.slice(MOBILE_ROOT_PATH.length)
-    if (!rel) rel = 'index.html'
     try {
       rel = decodeURIComponent(rel)
     } catch {
@@ -1501,9 +1765,9 @@ export function createRemoteAccessController({
 
     const headers = {
       'content-type': contentType,
-      // index.html 与 pill.js 严禁被 CDN/浏览器缓存，避免升级后旧版悬浮胶囊仍跳回 /_dshx/m/；其余资产标 private 防止 Cloudflare 边缘缓存陈旧脚本
-      'cache-control': (forcePairShell || rel === 'index.html' || rel === 'pill.js') ? 'no-store' : 'private, no-cache',
-      ...(forcePairShell ? {} : { etag }),
+      // pill.js 严禁被 CDN/浏览器缓存，避免升级后旧版悬浮胶囊仍跳回 /_dshx/m/；其余资产标 private 防止 Cloudflare 边缘缓存陈旧脚本
+      'cache-control': rel === 'pill.js' ? 'no-store' : 'private, no-cache',
+      etag,
       'x-content-type-options': 'nosniff',
       'referrer-policy': 'no-referrer',
       'x-frame-options': 'DENY',
@@ -1516,7 +1780,7 @@ export function createRemoteAccessController({
       headers['service-worker-allowed'] = '/'
     }
 
-    if (!forcePairShell && etagMatchesIfNoneMatch(req.headers['if-none-match'], etag)) {
+    if (etagMatchesIfNoneMatch(req.headers['if-none-match'], etag)) {
       const notModifiedHeaders = {
         etag,
         'cache-control': headers['cache-control'],
@@ -1714,8 +1978,9 @@ export function createRemoteAccessController({
             }
             try {
               const rawText = Buffer.concat(chunks, total).toString('utf8')
+              const addHost = pathname === DESKTOP_APP_ROOT_PATH && url.searchParams.get('add') === '1'
               const rewritten = isHtml
-                ? rewriteDesktopAppHtml(rawText)
+                ? rewriteDesktopAppHtml(rawText, { addHost })
                 : isCss
                   ? rewriteDesktopAppCss(rawText)
                   : rewriteDesktopAppJs(rawText)
@@ -1725,11 +1990,13 @@ export function createRemoteAccessController({
               // 防止 Cloudflare 等边缘 CDN 缓存反代后的桌面 CSS/JS 导致升级后新旧 HTML/CSS 错配；浏览器仍走 ETag/304 协商
               outHeaders['cache-control'] = isHtml ? 'no-store' : 'private, no-cache'
 
-              const encoding = outBuf.byteLength >= COMPRESS_MIN_BYTES ? negotiateEncoding(req) : null
-              if (encoding && isCompressibleContentType(contentType)) {
-                outBuf = await compressBuffer(outBuf, encoding, { isStatic: !isHtml })
+              const encoding = outBuf.byteLength >= COMPRESS_MIN_BYTES
+                ? negotiateEncoding(req.headers['accept-encoding'])
+                : 'identity'
+              if (encoding !== 'identity' && isCompressibleContentType(contentType)) {
+                outBuf = await compressBuffer(outBuf, encoding, { staticAsset: !isHtml })
                 outHeaders['content-encoding'] = encoding
-                appendVaryHeader(outHeaders, 'Accept-Encoding')
+                outHeaders.vary = appendVaryHeader(outHeaders.vary)
               }
               if (res.destroyed || res.writableEnded) {
                 done()
@@ -1802,19 +2069,19 @@ export function createRemoteAccessController({
     const { pathname, url, auth, clientIP, isSecure, activeInstanceKey } = ctx
     const replyJson = (status, payload, extraHeaders = {}) => sendJson(res, status, payload, extraHeaders, req)
 
-    // 1. 手机 PWA 静态壳（公开，兼作旧链接兼容层）
+    // 1. 手机 PWA 静态资产与旧入口重定向（公开：manifest.json / sw.js / pill.js / icon*.png 等）
     if (pathname === '/_dshx/m' || pathname.startsWith(MOBILE_ROOT_PATH)) {
       return serveMobileStatic(req, res, ctx)
     }
 
-    // 1a. 统一入口 `/_dshx/app/`：未配对浏览器导航或显式 ?add=1 时直接在原地渲染配对页，
-    // 避免地址栏跳到旧 `/_dshx/m/` 且杜绝部分内置浏览器 302 丢失 `#pair=` 片段；配对完成后原地刷新即进原版控制台。
+    // 1a. 统一入口 `/_dshx/app/*` 未配对只读静态外壳与静态 UI 资产白名单：
+    // 未配对直接返回同一份桌面端 `index.html`（注入 `__DSHX_REMOTE_UNPAIRED__` 与可选 `__DSHX_REMOTE_ADD_HOST__`）
+    // 及白名单 CSS/JS/图标/看板娘资产；严禁放开 `/_dshx/app/api/*` 或任何非白名单路径。
     if (
-      pathname === DESKTOP_APP_ROOT_PATH
-      && req.method === 'GET'
-      && (!auth || !auth.deviceId || url.searchParams.get('add') === '1')
+      (!auth || !auth.deviceId)
+      && (pathname === DESKTOP_APP_PREFIX || pathname.startsWith(DESKTOP_APP_ROOT_PATH))
     ) {
-      return serveMobileStatic(req, res, { ...ctx, pathname: MOBILE_ROOT_PATH, forcePairShell: true })
+      return serveUnpairedDesktopApp(req, res, ctx)
     }
 
     // 2. 公开健康检查与多链路测速端点（CORS 头已由 remote-gateway 写入）

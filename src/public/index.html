@@ -84,7 +84,7 @@
       })
     })()
   </script>
-  <link rel="stylesheet" href="/launcher.css?v=20261209d" />
+  <link rel="stylesheet" href="/launcher.css?v=20261209e" />
   <link rel="stylesheet" href="/mascot.css?v=20261209" />
   <link rel="stylesheet" href="/theme.css?v=20261209a" />
   <link rel="stylesheet" href="/motion.css?v=20261205" />
@@ -1425,19 +1425,74 @@
       <button type="button" class="ask-close" id="remoteHostClose" title="关闭" aria-label="关闭" data-i18n-title="关闭" data-i18n-aria-label="关闭">×</button>
       <h2 class="ask-title" id="remoteHostTitle" data-i18n="远程主机与链路">远程主机与链路</h2>
       <p class="remote-host-sub" id="remoteHostSubtitle"></p>
-      <div class="remote-shell-section">
-        <div class="remote-shell-section-head">
-          <span data-i18n="当前主机链路">当前主机链路</span>
-          <button type="button" class="ghost remote-shell-btn" id="remoteHostReprobe" data-i18n="重新测速">重新测速</button>
+      <div class="remote-host-body dialog-body">
+        <div class="remote-shell-section">
+          <div class="remote-shell-section-head">
+            <span data-i18n="当前主机链路">当前主机链路</span>
+            <div class="remote-shell-section-actions">
+              <button type="button" class="ghost remote-shell-btn" id="remoteHostLanBtn" hidden data-i18n="局域网发现">局域网发现</button>
+              <button type="button" class="ghost remote-shell-btn" id="remoteHostUpdateAddrBtn" data-i18n="更新地址">更新地址</button>
+              <button type="button" class="ghost remote-shell-btn" id="remoteHostReprobe" data-i18n="重新测速">重新测速</button>
+            </div>
+          </div>
+          <div class="remote-shell-list" id="remoteRoutesList"></div>
         </div>
-        <div class="remote-shell-list" id="remoteRoutesList"></div>
-      </div>
-      <div class="remote-shell-section">
-        <div class="remote-shell-section-head">
-          <span data-i18n="已保存的远程主机">已保存的远程主机</span>
-          <button type="button" class="ghost remote-shell-btn" id="remoteAddHostBtn" data-i18n="配对新主机">配对新主机</button>
+        <div class="remote-shell-section">
+          <div class="remote-shell-section-head">
+            <span data-i18n="已保存的远程主机">已保存的远程主机</span>
+            <button type="button" class="ghost remote-shell-btn" id="remoteAddHostBtn" data-i18n="配对新主机">配对新主机</button>
+          </div>
+          <div class="remote-shell-list" id="remoteSavedHostsList"></div>
         </div>
-        <div class="remote-shell-list" id="remoteSavedHostsList"></div>
+        <div class="remote-shell-section remote-native-section" id="remoteNativeSection" hidden>
+          <div class="remote-shell-section-head">
+            <span data-i18n="通知与系统设置">通知与系统设置</span>
+          </div>
+          <div class="set-group remote-native-group">
+            <label class="toggle set-row remote-native-row">
+              <span class="set-text">
+                <span class="set-name" data-i18n="后台任务通知">后台任务通知</span>
+                <span class="set-desc" id="remoteNotifyDesc" data-i18n="后台接收电脑端任务完成与审批确认提醒">后台接收电脑端任务完成与审批确认提醒</span>
+              </span>
+              <input type="checkbox" id="remoteNotifyToggle" />
+            </label>
+            <div class="set-row remote-native-row remote-native-stack">
+              <label class="toggle remote-native-toggle-head">
+                <span class="set-text">
+                  <span class="set-name" data-i18n="实况胶囊通知（灵动岛）">实况胶囊通知（灵动岛）</span>
+                  <span class="set-desc" id="remoteLiveUpdatesDesc" data-i18n="在状态栏胶囊与锁屏展示 AI 运行计时、待审批与完成进度">在状态栏胶囊与锁屏展示 AI 运行计时、待审批与完成进度</span>
+                </span>
+                <input type="checkbox" id="remoteLiveUpdatesToggle" />
+              </label>
+              <div class="remote-native-inline-actions">
+                <button type="button" class="ghost remote-shell-btn" id="remoteLiveUpdatesPermBtn" hidden data-i18n="实况通知权限">实况通知权限</button>
+                <button type="button" class="ghost remote-shell-btn" id="remoteLiveUpdatesTestBtn" data-i18n="测试实况通知">测试实况通知</button>
+              </div>
+            </div>
+            <div class="set-row remote-native-row">
+              <div class="set-text">
+                <div class="set-name" data-i18n="后台保活（忽略电池优化）">后台保活（忽略电池优化）</div>
+                <div class="set-desc" id="remoteBgDesc" data-i18n="允许应用在锁屏后保持通知连接，不被系统省电策略清理">允许应用在锁屏后保持通知连接，不被系统省电策略清理</div>
+              </div>
+              <div class="remote-native-row-ctrl">
+                <button type="button" class="ghost remote-shell-btn" id="remoteBgPermBtn" data-i18n="去设置">去设置</button>
+              </div>
+            </div>
+            <div class="set-row remote-native-row remote-native-stack">
+              <div class="remote-native-ver-head">
+                <div class="set-text">
+                  <div class="set-name" data-i18n="应用版本与更新">应用版本与更新</div>
+                  <div class="set-desc" id="remoteAppVerDesc">DSH-X Android</div>
+                </div>
+                <div class="remote-native-row-ctrl">
+                  <button type="button" class="ghost remote-shell-btn" id="remoteAppCheckBtn" data-i18n="检查更新">检查更新</button>
+                  <button type="button" class="primary remote-shell-btn" id="remoteAppInstallBtn" hidden data-i18n="下载并安装">下载并安装</button>
+                </div>
+              </div>
+              <p class="remote-app-progress" id="remoteAppProgress" hidden role="status" aria-live="polite"></p>
+            </div>
+          </div>
+        </div>
       </div>
       <div class="remote-shell-footer">
         <button type="button" class="ghost" id="remoteInstallPwaBtn" hidden data-i18n="安装应用">安装应用</button>
@@ -1445,6 +1500,63 @@
       </div>
     </div>
   </div>
+  <div class="ask" id="remotePairDialog" hidden>
+    <div class="ask-card remote-host-card remote-pair-card" role="dialog" aria-modal="true" aria-labelledby="remotePairTitle">
+      <button type="button" class="ask-close" id="remotePairClose" hidden title="关闭" aria-label="关闭" data-i18n-title="关闭" data-i18n-aria-label="关闭">×</button>
+      <h2 class="ask-title" id="remotePairTitle" data-i18n="连接 DSH-X 主机">连接 DSH-X 主机</h2>
+      <p class="remote-host-sub" id="remotePairSubtitle" data-i18n="在主机端「远程 → 远程访问」扫码或输入一次性配对码">在主机端「远程 → 远程访问」扫码或输入一次性配对码</p>
+      <div class="remote-host-body dialog-body">
+        <button type="button" class="primary remote-pair-scan-btn" id="remotePairScanQrBtn" hidden>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><rect x="7" y="7" width="4" height="4" rx="1"/><rect x="13" y="7" width="4" height="4" rx="1"/><rect x="7" y="13" width="4" height="4" rx="1"/><path d="M13 13h4v4h-4z"/></svg>
+          <span data-i18n="扫码配对">扫码配对</span>
+        </button>
+        <div class="remote-pair-notice" id="remotePairAutoNotice" hidden role="status" aria-live="polite"></div>
+        <form class="remote-pair-form" id="remotePairForm">
+          <div class="field" id="remotePairServerGroup">
+            <div class="field-head">
+              <label for="remotePairServerInput" data-i18n="主机地址">主机地址</label>
+              <button type="button" class="ghost remote-shell-btn" id="remotePairLanBtn" hidden data-i18n="局域网发现">局域网发现</button>
+            </div>
+            <input id="remotePairServerInput" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="例如：http://192.168.1.10:3334 或 https://your.domain" data-placeholder-i18n="例如：http://192.168.1.10:3334 或 https://your.domain" />
+            <div class="remote-pair-lan-chips" id="remotePairLanChips" hidden></div>
+          </div>
+          <div class="field">
+            <label for="remotePairCodeInput" data-i18n="配对码">配对码</label>
+            <input id="remotePairCodeInput" type="text" autocomplete="off" spellcheck="false" placeholder="输入一次性配对码，或直接粘贴完整扫码链接" data-placeholder-i18n="输入一次性配对码，或直接粘贴完整扫码链接" />
+          </div>
+          <div class="field">
+            <label for="remotePairDeviceNameInput" data-i18n="设备名称">设备名称</label>
+            <input id="remotePairDeviceNameInput" type="text" maxlength="48" autocomplete="off" placeholder="例如：我的手机 / 平板" data-placeholder-i18n="例如：我的手机 / 平板" />
+          </div>
+          <p class="remote-pair-error" id="remotePairError" hidden role="alert"></p>
+          <button type="submit" class="primary" id="remotePairSubmitBtn" data-i18n="立即配对">立即配对</button>
+        </form>
+        <div class="remote-shell-section remote-pair-saved" id="remotePairSavedHosts" hidden>
+          <div class="remote-shell-section-head">
+            <span data-i18n="或切换到已保存的主机">或切换到已保存的主机</span>
+          </div>
+          <div class="remote-shell-list" id="remotePairSavedHostsList"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="ask" id="remoteUpdateAddrDialog" hidden>
+    <form class="ask-card remote-host-card" id="remoteUpdateAddrForm" role="dialog" aria-modal="true" aria-labelledby="remoteUpdateAddrTitle" data-dialog-size="small">
+      <button type="button" class="ask-close" id="remoteUpdateAddrClose" title="关闭" aria-label="关闭" data-i18n-title="关闭" data-i18n-aria-label="关闭">×</button>
+      <h2 class="ask-title" id="remoteUpdateAddrTitle" data-i18n="更新主机地址">更新主机地址</h2>
+      <p class="remote-host-sub" data-i18n="粘贴新的隧道链接、局域网地址或扫码链接，将自动校验并免重扫重连">粘贴新的隧道链接、局域网地址或扫码链接，将自动校验并免重扫重连</p>
+      <div class="field">
+        <label for="remoteUpdateAddrInput" data-i18n="主机地址">主机地址</label>
+        <input id="remoteUpdateAddrInput" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://xxx.trycloudflare.com 或 http://192.168.x.x:3790" data-placeholder-i18n="https://xxx.trycloudflare.com 或 http://192.168.x.x:3790" />
+      </div>
+      <p class="remote-pair-error" id="remoteUpdateAddrError" hidden role="alert"></p>
+      <div class="ask-actions">
+        <button type="button" class="ghost" id="remoteUpdateAddrCancel" data-i18n="取消">取消</button>
+        <button type="submit" class="primary" id="remoteUpdateAddrSubmit" data-i18n="校验并更新">校验并更新</button>
+      </div>
+    </form>
+  </div>
+  <div class="remote-toast" id="remoteToast" hidden role="status" aria-live="polite"></div>
   <div class="ask" id="remotePwaDialog" hidden>
     <div class="ask-card remote-host-card" role="dialog" aria-modal="true" aria-labelledby="remotePwaTitle">
       <button type="button" class="ask-close" id="remotePwaClose" title="关闭" aria-label="关闭" data-i18n-title="关闭" data-i18n-aria-label="关闭">×</button>
@@ -2367,7 +2479,7 @@
   <script>
     // ---- 界面双语：字典按中文原文做 key，没翻到的原样显示中文（不会漏、不会崩） ----
     const LANG = '__APP_LANG__'
-    const EN_DICT_URL = '/i18n-en.js?v=20261125e'
+    const EN_DICT_URL = '/i18n-en.js?v=20261209e'
     let enDictPromise = null
 
     function currentEnDict() {
@@ -2465,6 +2577,7 @@
         () => environmentState.repaint?.(),
         () => globalThis.remoteAccessUi?.repaint?.(),
         () => globalThis.sessionsUi?.repaint?.(),
+        () => globalThis.dshxRemoteShell?.repaint?.(),
       ]
       for (const paint of painters) {
         try { paint() } catch { /* 这一块还没初始化 */ }
@@ -3077,20 +3190,36 @@
     // 清掉查询串时得留住 window=1 与远程反代子路径前缀，否则一刷新就退回浏览器模式或跳出 /_dshx/app/
     const appBasePath = typeof window.__DSHX_APP_BASE__ === 'string' ? window.__DSHX_APP_BASE__.replace(/\/+$/, '') : ''
     const homePath = inAppWindow ? `${appBasePath}/?window=${launchQuery.get('window')}` : `${appBasePath}/`
-    const isRemoteDesktopMode = () => Boolean(globalThis.__DSHX_REMOTE_DESKTOP__)
+    const isNativeShell = () => Boolean(globalThis.__DSHX_NATIVE_SHELL__ || window.DSHXNative?.isNative)
+    const isRemoteDesktopMode = () => Boolean(globalThis.__DSHX_REMOTE_DESKTOP__ || isNativeShell())
     const remoteKeyByUrl = new Map()
     // 运行壳能力探测：Electron 壳开放原生窗口/对话框能力；移动 App 壳开放切主机/扫码与原生返回；无壳则默认网页版
-    const isMobileAppShell = () => Boolean(window.DSHXAppShell || /DSHXNativeApp\//i.test(String(navigator.userAgent || '')))
+    const isMobileAppShell = () => Boolean(isNativeShell() || window.DSHXAppShell || /DSHXNativeApp\//i.test(String(navigator.userAgent || '')))
+    if (isRemoteDesktopMode()) document.documentElement.classList.add('remote-desktop')
     if (isMobileAppShell()) document.documentElement.classList.add('mobile-app-shell')
+    // 远程未鉴权或原生 App 尚未建立活跃主机连接时，首屏跳过 401 数据请求并放行原版加载动画，由 remote-shell.js 弹出 #remotePairDialog
+    const isRemoteAwaitingAuth = () => Boolean(
+      globalThis.__DSHX_REMOTE_UNPAIRED__
+      || (isNativeShell() && !window.DSHXNative?.getActiveSession?.()?.origin),
+    )
     const appShellHostsBtnEl = document.getElementById('appShellHostsBtn')
-    if (appShellHostsBtnEl && isMobileAppShell()) {
-      appShellHostsBtnEl.hidden = false
-      appShellHostsBtnEl.onclick = () => {
-        if (typeof window.DSHXAppShell?.openHosts === 'function') {
-          window.DSHXAppShell.openHosts()
-          return
+    if (appShellHostsBtnEl) {
+      if (isNativeShell()) {
+        // 原生 App 模式由顶栏 #remoteHostChip 直接打开 #remoteHostDialog，隐藏冗余 #appShellHostsBtn 保持顶栏简洁
+        appShellHostsBtnEl.hidden = true
+      } else if (isMobileAppShell()) {
+        appShellHostsBtnEl.hidden = false
+        appShellHostsBtnEl.onclick = () => {
+          if (typeof window.dshxRemoteShell?.openHostDialog === 'function') {
+            window.dshxRemoteShell.openHostDialog()
+            return
+          }
+          if (typeof window.DSHXAppShell?.openHosts === 'function') {
+            window.DSHXAppShell.openHosts()
+            return
+          }
+          reloadRemoteEntry()
         }
-        location.replace('/_dshx/m/')
       }
     }
     const isCompactRemoteViewport = () => {
@@ -3105,7 +3234,11 @@
     }
     function remoteOpenUrlForKey(remoteKey) {
       const clean = String(remoteKey || '').trim()
-      return clean ? `${location.origin}/_dshx/open/${encodeURIComponent(clean)}` : ''
+      if (!clean) return ''
+      const origin = isNativeShell()
+        ? String(window.DSHXNative?.getActiveSession?.()?.origin || '').replace(/\/+$/, '')
+        : location.origin
+      return origin ? `${origin}/_dshx/open/${encodeURIComponent(clean)}` : `/_dshx/open/${encodeURIComponent(clean)}`
     }
     function remoteOpenUrlForInstance(live, fallbackUrl = '') {
       if (!isRemoteDesktopMode()) return ''
@@ -3120,12 +3253,17 @@
       return ''
     }
     const reloadRemoteEntry = () => {
+      if (isNativeShell()) {
+        if (location.pathname === '/' && !location.search && !location.hash) location.reload()
+        else location.replace('/')
+        return
+      }
       if (location.pathname === '/_dshx/app/' && !location.search && !location.hash) location.reload()
       else location.replace('/_dshx/app/')
     }
     const remoteLogoutBtnEl = document.getElementById('remoteLogoutBtn')
     if (remoteLogoutBtnEl && isRemoteDesktopMode()) {
-      // 原生移动 App 顶栏已展示「主机」按钮，退出配对收敛进主机弹窗内避免窄屏顶栏拥挤，且退出后交回原生壳清理 KeyStore 凭证
+      // 原生移动 App 退出配对收敛进 #remoteHostDialog 避免窄屏顶栏拥挤，且退出后交由 remote-shell.js 原地清理凭证并弹配对弹窗
       remoteLogoutBtnEl.hidden = isMobileAppShell()
       remoteLogoutBtnEl.onclick = async () => {
         const ok = await appConfirm(
@@ -3137,7 +3275,13 @@
         try {
           await fetch('/_dshx/api/logout', { method: 'POST', credentials: 'same-origin' })
         } catch {
-          // 忽略网络异常，强制回到配对页
+          // 忽略网络异常，强制原地清理凭据并弹配对弹窗
+        } finally {
+          remoteLogoutBtnEl.disabled = false
+        }
+        if (typeof window.dshxRemoteShell?.handleUnauthorized === 'function') {
+          window.dshxRemoteShell.handleUnauthorized({ reason: 'logout' })
+          return
         }
         if (typeof window.DSHXAppShell?.openHosts === 'function') {
           window.DSHXAppShell.openHosts()
@@ -3145,15 +3289,21 @@
         }
         reloadRemoteEntry()
       }
-      // 仅在远程模式下按需挂载主机切换与链路测速脚本，本机桌面端零额外请求
+    }
+    if (isRemoteDesktopMode()) {
+      // 远程桌面模式与原生 App 模式统一挂载全端远程/原生中枢脚本（支持未鉴权状态），本机桌面端零额外请求
       const remoteShellScript = document.createElement('script')
-      remoteShellScript.src = '/remote-shell.js?v=20261209d'
+      remoteShellScript.src = '/remote-shell.js?v=20261209e'
       remoteShellScript.defer = true
       document.body.append(remoteShellScript)
       window.addEventListener('dshx:remote-reconnected', () => {
         if (launcherGone) return
-        listenEvents()
-        getJson('/api/state').then(applyState).catch(() => {})
+        if (typeof window.dshxReloadConsoleState === 'function') {
+          window.dshxReloadConsoleState()
+        } else {
+          listenEvents()
+          getJson('/api/state').then(applyState).catch(() => {})
+        }
       })
     }
     let launchFollowed = false
@@ -3720,11 +3870,26 @@
     navItems.forEach((item) => { item.onclick = () => showPane(item.dataset.pane, item.dataset.category) })
     // 供移动 App 壳物理返回键调用：优先关闭最顶层弹窗，再从设置/子页回主启动页，返回 false 时交给原生壳处理
     window.__dshxHandleAppBack = () => {
+      if (!confirmDialogEl.hidden) {
+        settleConfirm(false)
+        return true
+      }
+      if (!noticeEl.hidden) {
+        resetRepairPlan()
+        void hideDialog(noticeEl)
+        return true
+      }
       const openDialog = [...document.querySelectorAll('.ask:not([hidden])')].pop()
       if (openDialog) {
-        const closeBtn = openDialog.querySelector('.ask-close, [data-dialog-close]')
+        const closeBtn = openDialog.querySelector('.ask-close:not([hidden]), .dialog-close:not([hidden]), [data-dialog-close]:not([hidden])')
         if (closeBtn) {
           closeBtn.click()
+          return true
+        }
+        if (openDialog.id === 'remotePairDialog') return false
+        const cancelBtn = openDialog.querySelector('button.ghost:not([hidden])')
+        if (cancelBtn) {
+          cancelBtn.click()
           return true
         }
       }
@@ -4646,12 +4811,54 @@
       return t('局域网访问没能开启（{address}），详见日志。', { address: error.address })
     }
 
-    async function openInstance(url, presentation, remoteKey = '') {
+    function extractRemoteKeyFromUrl(rawUrl) {
+      const text = String(rawUrl || '').trim()
+      if (!text) return ''
+      const match = text.match(/\/_dshx\/open\/([^/?#]+)/i)
+      if (!match) return ''
+      try {
+        return decodeURIComponent(match[1])
+      } catch {
+        return match[1]
+      }
+    }
+
+    async function openInstance(url, presentation, remoteKey = '', instanceTitle = '') {
       if (!url && !remoteKey) return
       if (typeof isRemoteDesktopMode === 'function' && isRemoteDesktopMode()) {
+        let resolvedKey = String(remoteKey || '').trim() || extractRemoteKeyFromUrl(url)
+        let resolvedTitle = String(instanceTitle || '').trim()
+        if (!resolvedKey && url) {
+          const cachedKey = remoteKeyByUrl.get(url)
+          if (cachedKey) resolvedKey = cachedKey
+          else {
+            const matched = (state.instances || []).find((item) => item && item.url === url && item.remoteKey)
+            if (matched) {
+              resolvedKey = String(matched.remoteKey || '').trim()
+              if (!resolvedTitle) resolvedTitle = String(matched.name || matched.profile || '').trim()
+            }
+          }
+        }
+        if (!resolvedTitle && resolvedKey) {
+          const matched = (state.instances || []).find((item) => item && item.remoteKey === resolvedKey)
+          if (matched) resolvedTitle = String(matched.name || matched.profile || '').trim()
+        }
+        // 原生 App 模式优先交由 remote-shell.js 通过 DSHXNative.openDshInstance 唤起独立 DshWebViewActivity，绝不把 https://localhost/ 跳走
+        if (typeof window.dshxRemoteShell?.openInstance === 'function') {
+          const handled = await window.dshxRemoteShell.openInstance({
+            url: String(url || ''),
+            remoteKey: resolvedKey,
+            title: resolvedTitle,
+          })
+          if (handled) return
+        }
+        if (isNativeShell()) {
+          notify(t('当前实例尚未就绪，请稍后重试'))
+          return
+        }
         let target = ''
-        if (remoteKey) {
-          target = remoteOpenUrlForKey(remoteKey)
+        if (resolvedKey) {
+          target = remoteOpenUrlForKey(resolvedKey)
         } else if (typeof url === 'string' && (url.startsWith('/_dshx/') || url.startsWith(`${location.origin}/_dshx/`))) {
           target = url
         } else {
@@ -5024,7 +5231,7 @@
               const targetUrl = typeof safeExternalHref === 'function'
                 ? safeExternalHref(live.url)
                 : (/^https?:\/\//i.test(String(live.url || '').trim()) ? String(live.url).trim() : '')
-              if (targetUrl || live.remoteKey) await openInstance(targetUrl, undefined, live.remoteKey || '')
+              if (targetUrl || live.remoteKey) await openInstance(targetUrl, undefined, live.remoteKey || '', entry.name || '')
               return
             }
             if (!remote && state.installing && !installedList().includes(version) && !versionInstalls.has(version)) return
@@ -5101,7 +5308,7 @@
           }
         })
         launchPresetsEl.querySelectorAll('[data-orphan-open]').forEach((button) => {
-          button.onclick = () => { void openInstance(button.dataset.orphanOpen, undefined, button.dataset.orphanRemoteKey || '') }
+          button.onclick = () => { void openInstance(button.dataset.orphanOpen, undefined, button.dataset.orphanRemoteKey || '', button.dataset.orphanTitle || '') }
         })
       }
       if (hasActiveUpgrade) paintLaunchUpgradeProgress()
@@ -5253,7 +5460,7 @@
           <span class="launch-actions">
             <button class="icon-btn launch-action launch-stop" type="button" data-orphan-stop data-version="${escapeHtml(item.version)}" data-profile="${escapeHtml(item.profile)}" data-home="${escapeHtml(home)}" title="${escapeHtml(t('停止'))}" aria-label="${escapeHtml(t('停止'))}" ${action || busy ? 'disabled' : ''}>
               <svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-square"/></svg></button>
-            ${item.url ? `<button class="primary icon-btn launch-primary" type="button" data-orphan-open="${escapeHtml(item.url)}" data-orphan-remote-key="${escapeHtml(item.remoteKey || '')}" title="${escapeHtml(t('打开'))}" aria-label="${escapeHtml(t('打开'))}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-external-link"/></svg></button>` : ''}
+            ${item.url ? `<button class="primary icon-btn launch-primary" type="button" data-orphan-open="${escapeHtml(item.url)}" data-orphan-remote-key="${escapeHtml(item.remoteKey || '')}" data-orphan-title="${escapeHtml(`${item.profile} · ${item.version}`)}" title="${escapeHtml(t('打开'))}" aria-label="${escapeHtml(t('打开'))}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-external-link"/></svg></button>` : ''}
           </span>
         </div>`
       }).join('')
@@ -5452,8 +5659,8 @@
       const data = await post('/api/start', { version, profile }, { launchId })
       if (data.url && data.remoteKey) remoteKeyByUrl.set(data.url, data.remoteKey)
       // 进度页会自己跳进 dsh；只有它没能打开（弹窗拦截、手机单页模式、外部浏览器不可用）时才在这里兜底。
-      if (data.url && !(await bootPage)) await openInstance(data.url)
-      else if (data.remoteKey && !(await bootPage)) await openInstance('', undefined, data.remoteKey)
+      if (data.url && !(await bootPage)) await openInstance(data.url, undefined, data.remoteKey || '', entry?.name || '')
+      else if (data.remoteKey && !(await bootPage)) await openInstance('', undefined, data.remoteKey, entry?.name || '')
     }
 
     async function startVersion(version, profile = launchProfile, presetPort = null, launchId = '') {
@@ -6030,7 +6237,9 @@
               const res = await fetch('/api/state', { cache: 'no-store' })
               if (res.status === 401 && isRemoteDesktopMode()) {
                 closeEventSource()
-                if (typeof window.DSHXAppShell?.openHosts === 'function') {
+                if (typeof window.dshxRemoteShell?.handleUnauthorized === 'function') {
+                  window.dshxRemoteShell.handleUnauthorized({ reason: 'revoked' })
+                } else if (typeof window.DSHXAppShell?.openHosts === 'function') {
                   window.DSHXAppShell.openHosts()
                 } else {
                   reloadRemoteEntry()
@@ -6062,7 +6271,12 @@
     function getJson(path, options = {}) {
       return fetch(path, { cache: 'no-store', headers: apiScopeHeaders(path, options) }).then(async (res) => {
         const data = await res.json().catch(() => ({}))
-        if (!res.ok) throw new Error(t(data.error || res.statusText || `HTTP ${res.status}`))
+        if (!res.ok) {
+          const error = new Error(t(data.error || res.statusText || `HTTP ${res.status}`))
+          error.status = res.status
+          error.data = data
+          throw error
+        }
         return data
       })
     }
@@ -6130,27 +6344,80 @@
       }
     }
 
-    Promise.race([
-      getJson('/api/state'),
-      new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 2500)),
-    ]).then((data) => {
-      latestState = data
-      if (!deferredScriptsReady) needsPostDeferStateSync = true
-      applyState(data)
-    }).catch(() => {
+    // 供 remote-shell.js 在原生 App 配对完成、切换主机或断连重连后零刷新原地拉取状态与建立 SSE
+    window.dshxCloseEventSource = () => closeEventSource()
+    window.dshxResetConsoleState = () => {
+      closeEventSource()
+      remoteKeyByUrl.clear()
+      state.instances = []
+      state.launchPresets = []
+      state.running = null
+      state.loaded = true
+      launchHomeMarkup = ''
+      if (hintEl) hintEl.textContent = ''
+      if (settingsHint) settingsHint.textContent = ''
+      render()
+    }
+    window.dshxReloadConsoleState = () => {
+      if (launcherGone) return
+      globalThis.__DSHX_REMOTE_UNPAIRED__ = false
+      if (isRemoteAwaitingAuth()) return
+      if (hintEl) hintEl.textContent = ''
+      if (settingsHint) settingsHint.textContent = ''
+      listenEvents()
+      getJson('/api/state').then((data) => {
+        latestState = data
+        if (!deferredScriptsReady) needsPostDeferStateSync = true
+        applyState(data)
+      }).catch(() => {})
+      getJson('/api/remote').then((data) => {
+        remote = data
+        if (!userPicked) picked = preferredPick()
+        render()
+      }).catch(() => {})
+      getJson('/api/self').then(applySelfUpdate).catch(() => {})
+      loadSettings()
+    }
+
+    if (isRemoteAwaitingAuth()) {
       state.loaded = true
       render()
-      maybeLaunch()
-    }).finally(() => {
       globalThis.launcherBoot?.markReady('state')
-      listenEvents()
-    })
+    } else {
+      let initialUnauthorized = false
+      Promise.race([
+        getJson('/api/state'),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 2500)),
+      ]).then((data) => {
+        latestState = data
+        if (!deferredScriptsReady) needsPostDeferStateSync = true
+        applyState(data)
+      }).catch((error) => {
+        if (error?.status === 401 && isRemoteDesktopMode()) {
+          initialUnauthorized = true
+          globalThis.__DSHX_REMOTE_UNPAIRED__ = true
+          state.loaded = true
+          render()
+          window.dshxRemoteShell?.handleUnauthorized?.({ reason: 'revoked' })
+          return
+        }
+        state.loaded = true
+        render()
+        maybeLaunch()
+      }).finally(() => {
+        globalThis.launcherBoot?.markReady('state')
+        if (!initialUnauthorized) listenEvents()
+      })
 
-    getJson('/api/remote').then((data) => {
-      remote = data
-      if (!userPicked) picked = preferredPick()
-      render()
-    }).catch((error) => { hintEl.textContent = error.message })
+      getJson('/api/remote').then((data) => {
+        remote = data
+        if (!userPicked) picked = preferredPick()
+        render()
+      }).catch((error) => {
+        if (error?.status === 401 && isRemoteDesktopMode()) return
+        hintEl.textContent = error.message
+      })
+    }
 
     const selfUpdateEl = document.getElementById('selfUpdate')
     const appVerEl = document.getElementById('appVer')
@@ -6453,7 +6720,9 @@
       }
     }
 
-    getJson('/api/self').then(applySelfUpdate).catch(() => {})
+    if (!isRemoteAwaitingAuth()) {
+      getJson('/api/self').then(applySelfUpdate).catch(() => {})
+    }
 
     // ---- 启动时检测到新版本：先问用户，定下来之前不自动启动 dsh ----
     const askEl = document.getElementById('ask')
@@ -7298,6 +7567,10 @@
     }
 
     function loadSettings() {
+      if (isRemoteAwaitingAuth()) {
+        globalThis.launcherBoot?.markReady('settings')
+        return Promise.resolve()
+      }
       if (settingsLoadPromise) return settingsLoadPromise
       if (settingSaveRunning || (settingsLoaded && (pendingSettings.size || argsSaveTimer))) return Promise.resolve()
       settingsLoadPromise = getJson('/api/settings').then((data) => {
@@ -7306,6 +7579,7 @@
         settingsLoaded = true
         if (pendingSettings.size) flushSettings()
       }).catch((error) => {
+        if (error?.status === 401 && isRemoteDesktopMode()) return
         settingsHint.textContent = error.message
       }).finally(() => {
         settingsLoadPromise = null

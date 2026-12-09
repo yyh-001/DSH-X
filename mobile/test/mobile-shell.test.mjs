@@ -8,6 +8,8 @@ import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
 
 import {
+  DEFAULT_INDEX_PLACEHOLDERS,
+  DESKTOP_WEB_ASSETS,
   MOBILE_WEB_ASSETS,
   extractRelativeEsmSpecifiers,
   minifyCss,
@@ -28,29 +30,49 @@ import {
 const MOBILE_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const REPO_ROOT = resolve(MOBILE_DIR, '..')
 
-test('transformIndexHtml: 将 /_dshx/m/ 重写为相对路径并在 app.js 前注入 native-bridge.js', () => {
+test('transformIndexHtml: 替换桌面端模板占位符并在 <head> 开头幂等注入 /native-bridge.js', () => {
   const input = [
-    '<link rel="stylesheet" href="/_dshx/m/style.css" />',
-    '<link rel="icon" type="image/png" href="/_dshx/m/icon.png" />',
-    '<script type="module" src="/_dshx/m/app.js"></script>',
+    '<!DOCTYPE html>',
+    '<html lang="zh-CN" data-lang="__APP_LANG__" data-theme="__APP_THEME__" data-theme-preset="__APP_THEME_PRESET__" data-font-preset="__APP_FONT_PRESET__" data-font-scale="__APP_FONT_SCALE__" data-mascot-style="__APP_MASCOT_STYLE__" data-panel-transparency="__APP_PANEL_TRANSPARENCY__" data-reduce-motion="__APP_REDUCE_MOTION__" data-hide-background="__APP_HIDE_BACKGROUND__" data-hide-big-fish="__APP_HIDE_BIG_FISH__">',
+    '<head>',
+    '  <meta charset="utf-8" />',
+    '  <script>window.__inlineBoot = true</script>',
+    '  <link rel="stylesheet" href="/launcher.css" />',
+    '</head>',
+    '<body><span id="appVer">__APP_VERSION__</span></body>',
+    '</html>',
   ].join('\n')
 
-  const once = transformIndexHtml(input)
-  assert.equal(once.includes('/_dshx/m/'), false)
-  assert.ok(once.includes('./style.css'))
-  assert.ok(once.includes('./icon.png'))
+  const once = transformIndexHtml(input, { appVersion: '9.8.7-rc.1' })
+  assert.ok(once.includes('<span id="appVer">9.8.7-rc.1</span>'))
+  for (const [token, expected] of Object.entries(DEFAULT_INDEX_PLACEHOLDERS)) {
+    assert.equal(once.includes(token), false, `占位符 ${token} 必须已替换`)
+    assert.ok(once.includes(expected), `应写入默认值 ${expected}`)
+  }
+  assert.ok(once.includes('data-lang="zh"'))
+  assert.ok(once.includes('data-theme="system"'))
+  assert.ok(once.includes('data-theme-preset="ocean"'))
+  assert.ok(once.includes('data-font-preset="system"'))
+  assert.ok(once.includes('data-font-scale="default"'))
+  assert.ok(once.includes('data-mascot-style="classic"'))
+  assert.ok(once.includes('data-panel-transparency="15"'))
+  assert.ok(once.includes('data-reduce-motion="false"'))
+  assert.ok(once.includes('data-hide-background="false"'))
+  assert.ok(once.includes('data-hide-big-fish="false"'))
 
-  const bridgeIdx = once.indexOf('<script src="./native-bridge.js"></script>')
-  const appIdx = once.indexOf('<script type="module" src="./app.js"></script>')
-  assert.ok(bridgeIdx >= 0 && appIdx > bridgeIdx, 'native-bridge.js 必须在 app.js 之前加载')
+  const headIdx = once.indexOf('<head>')
+  const bridgeIdx = once.indexOf('<script src="/native-bridge.js"></script>')
+  const inlineIdx = once.indexOf('<script>window.__inlineBoot = true</script>')
+  assert.ok(bridgeIdx > headIdx && inlineIdx > bridgeIdx, '/native-bridge.js 必须位于 <head> 开头且早于内联脚本')
 
   // 重复执行必须幂等，不重复注入 script 标签
-  const twice = transformIndexHtml(once)
+  const twice = transformIndexHtml(once, { appVersion: '9.8.7-rc.1' })
   assert.equal(twice, once)
 })
 
-test('syncWeb: 完整复制统一轻壳 ESM 模块与原生桥接脚本（已移除旧版 manage.js），并拦截静态与动态缺失导入', () => {
-  assert.equal(MOBILE_WEB_ASSETS.includes('manage.js'), false, '旧版四栏 manage.js 已彻底删除，不应再进入 MOBILE_WEB_ASSETS')
+test('syncWeb: 同步完整桌面端 src/public/ + mascot/*.webp|.svg + /native-bridge.js，并拦截静态与动态缺失 ESM 导入', () => {
+  assert.equal(MOBILE_WEB_ASSETS, DESKTOP_WEB_ASSETS)
+  assert.equal(DESKTOP_WEB_ASSETS.includes('background-character.png'), false, '不应打包大体积冗余 background-character.png')
   assert.deepEqual(
     extractRelativeEsmSpecifiers([
       "import { a } from './i18n.js'",
@@ -61,26 +83,34 @@ test('syncWeb: 完整复制统一轻壳 ESM 模块与原生桥接脚本（已移
     ['./extra.js?v=1', './i18n.js', './pwa-guide.js', './routes.js'],
   )
 
+  const rootVersion = JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf8')).version
   const tempOut = mkdtempSync(join(tmpdir(), 'dshx-mobile-www-'))
   try {
     syncWeb({ outDir: tempOut })
-    for (const file of [
-      'index.html',
-      'style.css',
-      'app.js',
-      'i18n.js',
-      'routes.js',
-      'pwa-guide.js',
-      'manifest.json',
-      'icon.png',
-      'native-bridge.js',
-    ]) {
-      assert.equal(existsSync(join(tempOut, file)), true, `应生成 ${file}`)
+    for (const file of ['index.html', 'native-bridge.js', ...DESKTOP_WEB_ASSETS]) {
+      assert.equal(existsSync(join(tempOut, file)), true, `应生成桌面端静态文件 ${file}`)
     }
+    assert.equal(existsSync(join(tempOut, 'background-character.png')), false, '产物中不应包含冗余 background-character.png')
     assert.equal(existsSync(join(tempOut, 'manage.js')), false, '产物中不应残留旧版 manage.js')
+
+    // 校验 mascot 目录仅同步 .webp 与 .svg，跳过大体积 .png
+    const mascotDir = join(tempOut, 'mascot')
+    assert.equal(existsSync(mascotDir), true, '应生成 mascot 目录')
+    const mascotFiles = readdirSync(mascotDir)
+    assert.ok(mascotFiles.some((f) => f.endsWith('.webp')), 'mascot 目录应包含 .webp 资源')
+    assert.ok(mascotFiles.some((f) => f.endsWith('.svg')), 'mascot 目录应包含 .svg 资源')
+    assert.equal(
+      mascotFiles.some((f) => f.toLowerCase().endsWith('.png')),
+      false,
+      'mascot 目录不应打包大体积 .png 资源',
+    )
+    assert.equal(existsSync(join(mascotDir, 'head-v9.webp')), true)
+    assert.equal(existsSync(join(mascotDir, 'style-big-fish.webp')), true)
+
     const html = readFileSync(join(tempOut, 'index.html'), 'utf8')
-    assert.ok(html.includes('./native-bridge.js'))
-    assert.equal(html.includes('/_dshx/m/'), false)
+    assert.ok(html.includes('<script src="/native-bridge.js"></script>'))
+    assert.ok(html.includes(rootVersion), 'index.html 应已替换仓库根 package.json 版本号')
+    assert.equal(/__APP_[A-Z0-9_]+__/.test(html), false, 'index.html 不应残留任何 __APP_*__ 占位符')
     assert.doesNotThrow(() => verifyBundledEsmImports(tempOut))
   } finally {
     rmSync(tempOut, { recursive: true, force: true })
@@ -90,12 +120,10 @@ test('syncWeb: 完整复制统一轻壳 ESM 模块与原生桥接脚本（已移
   const tempSrc = mkdtempSync(join(tmpdir(), 'dshx-mobile-src-broken-'))
   const tempBrokenOut = mkdtempSync(join(tmpdir(), 'dshx-mobile-www-broken-'))
   try {
-    writeFileSync(join(tempSrc, 'index.html'), '<script type="module" src="/_dshx/m/app.js"></script>', 'utf8')
-    writeFileSync(join(tempSrc, 'style.css'), 'body{}', 'utf8')
-    writeFileSync(join(tempSrc, 'manifest.json'), '{}', 'utf8')
-    writeFileSync(join(tempSrc, 'app.js'), "import { foo } from './missing-module.js'\nconsole.log(foo)\n", 'utf8')
+    writeFileSync(join(tempSrc, 'index.html'), '<head></head><body>__APP_VERSION__</body>', 'utf8')
+    writeFileSync(join(tempSrc, 'remote-shell.js'), "import { foo } from './missing-module.js'\nconsole.log(foo)\n", 'utf8')
     assert.throws(
-      () => syncWeb({ srcMobileDir: tempSrc, outDir: tempBrokenOut }),
+      () => syncWeb({ srcPublicDir: tempSrc, outDir: tempBrokenOut }),
       /missing-module\.js/,
       '缺失被静态 ESM 引用的本地模块时 syncWeb 必须失败',
     )
@@ -108,16 +136,14 @@ test('syncWeb: 完整复制统一轻壳 ESM 模块与原生桥接脚本（已移
   const tempDynSrc = mkdtempSync(join(tmpdir(), 'dshx-mobile-src-dyn-broken-'))
   const tempDynOut = mkdtempSync(join(tmpdir(), 'dshx-mobile-www-dyn-broken-'))
   try {
-    writeFileSync(join(tempDynSrc, 'index.html'), '<script type="module" src="/_dshx/m/app.js"></script>', 'utf8')
-    writeFileSync(join(tempDynSrc, 'style.css'), 'body{}', 'utf8')
-    writeFileSync(join(tempDynSrc, 'manifest.json'), '{}', 'utf8')
+    writeFileSync(join(tempDynSrc, 'index.html'), '<head></head><body>__APP_VERSION__</body>', 'utf8')
     writeFileSync(
-      join(tempDynSrc, 'app.js'),
+      join(tempDynSrc, 'remote-shell.js'),
       "export async function openManage() { return import('./missing-lazy-manage.js') }\n",
       'utf8',
     )
     assert.throws(
-      () => syncWeb({ srcMobileDir: tempDynSrc, outDir: tempDynOut }),
+      () => syncWeb({ srcPublicDir: tempDynSrc, outDir: tempDynOut }),
       /missing-lazy-manage\.js/,
       '缺失动态 import() 目标时 syncWeb 必须失败',
     )
@@ -261,7 +287,6 @@ test('Android 原生 Java 覆盖层与桥接脚本结构完整', () => {
   const noticeJava = readFileSync(join(javaDir, 'NoticeSyncService.java'), 'utf8')
   const storeJava = readFileSync(join(javaDir, 'SecureTokenStore.java'), 'utf8')
   const bridgeJs = readFileSync(join(MOBILE_DIR, 'web-overlay', 'native-bridge.js'), 'utf8')
-  const mobileAppJs = readFileSync(join(REPO_ROOT, 'src', 'public', 'mobile', 'app.js'), 'utf8')
   const pillJs = readFileSync(join(REPO_ROOT, 'src', 'public', 'mobile', 'pill.js'), 'utf8')
 
   assert.equal(existsSync(join(javaDir, 'FloatingWindowService.java')), false, 'FloatingWindowService.java 必须已彻底删除')
@@ -341,16 +366,14 @@ test('Android 原生 Java 覆盖层与桥接脚本结构完整', () => {
   assert.equal(bridgeJs.includes('getFloatingWindowState'), false)
   assert.equal(bridgeJs.includes('requestOverlayPermission'), false)
   assert.equal(bridgeJs.includes('setFloatingWindowEnabled'), false)
-  assert.ok(mobileAppJs.includes('getNativeBridge'))
-  assert.ok(mobileAppJs.includes('openNativeDshInstance'))
-  assert.ok(mobileAppJs.includes('syncNativeNotificationsForHost'))
-  assert.ok(mobileAppJs.includes('refreshNativeSettingsUI'))
-  assert.equal(mobileAppJs.includes('refreshFloatingWindowState'), false, 'app.js 不应残留悬浮窗逻辑')
-  assert.ok(mobileAppJs.includes('prewarmSession'))
-  assert.ok(mobileAppJs.includes('onNetworkChange'))
-  assert.ok(mobileAppJs.includes('checkNativeApkUpdate'))
-  assert.ok(mobileAppJs.includes('submitPairForm'))
-  assert.ok(mobileAppJs.includes('openLiveUpdateSettings'))
+  assert.ok(bridgeJs.includes('window.__DSHX_REMOTE_DESKTOP__ = true'))
+  assert.ok(bridgeJs.includes("window.__DSHX_APP_BASE__ = ''"))
+  assert.ok(bridgeJs.includes('window.__DSHX_NATIVE_SHELL__ = true'))
+  assert.ok(bridgeJs.includes('setActiveSession('))
+  assert.ok(bridgeJs.includes('getActiveSession('))
+  assert.ok(bridgeJs.includes('clearActiveSession('))
+  assert.ok(pluginJava.includes('call.getString("path")'), 'DshxNativePlugin.startEventStream 必须支持可选 path 参数')
+  assert.ok(pluginJava.includes('isValidEventStreamPath(cleanPath)'), 'DshxNativePlugin.startEventStream 必须校验 path 安全性')
 
   const prepareJs = readFileSync(join(MOBILE_DIR, 'scripts', 'prepare-android.mjs'), 'utf8')
   assert.equal(prepareJs.includes("copyFileSync(APP_ICON_SRC, join(nodpiDir, 'dshx_bubble.png'))"), false, 'prepare-android 不再打包悬浮球图标')
@@ -1446,15 +1469,50 @@ test('Wave 12 native-bridge.js 运行时：Keep-Alive httpRequest 优先与降�
     assert.equal(ghRes.status, 200)
     assert.deepEqual(plain(ghRes.data), { via: 'native-pool' })
 
-    // 2. SSE 事件流：start/stop/onServerEvent + 空参数拦截 + 取消订阅
+    // 2. SSE 事件流：start/stop/onServerEvent + 默认/自定义 path + 非法 path 与空参数拦截 + 取消订阅
     assert.deepEqual(
       plain(await native.startEventStream({ origin: 'http://192.168.1.50:3456', token: 'tok-sse' })),
       { ok: true },
     )
+    assert.deepEqual(
+      plain(
+        await native.startEventStream({
+          origin: 'http://192.168.1.50:3456',
+          token: 'tok-sse',
+          path: '/_dshx/app/api/events',
+        }),
+      ),
+      { ok: true },
+    )
     assert.deepEqual(plain(await native.startEventStream({ origin: '', token: 'tok-sse' })), { ok: false })
+    assert.deepEqual(
+      plain(await native.startEventStream({ origin: 'http://192.168.1.50:3456', token: 'tok-sse', path: '/api/events' })),
+      { ok: false },
+    )
+    assert.deepEqual(
+      plain(
+        await native.startEventStream({
+          origin: 'http://192.168.1.50:3456',
+          token: 'tok-sse',
+          path: '/_dshx/../api/events',
+        }),
+      ),
+      { ok: false },
+    )
+    assert.deepEqual(
+      plain(
+        await native.startEventStream({
+          origin: 'http://192.168.1.50:3456',
+          token: 'tok-sse',
+          path: '/_dshx/api/events\nX-Injected: 1',
+        }),
+      ),
+      { ok: false },
+    )
     assert.deepEqual(plain(await native.stopEventStream()), { ok: true })
     assert.deepEqual(plain(sseCalls), [
-      ['start', { origin: 'http://192.168.1.50:3456', token: 'tok-sse' }],
+      ['start', { origin: 'http://192.168.1.50:3456', token: 'tok-sse', path: '/_dshx/api/events' }],
+      ['start', { origin: 'http://192.168.1.50:3456', token: 'tok-sse', path: '/_dshx/app/api/events' }],
       ['stop'],
     ])
 
@@ -1568,6 +1626,9 @@ test('Wave 12 sync-web.mjs 词法压缩器：CSS/JS 边界语法安全、体积�
       const ternaryDot = a ? .5 : 0
       let count = 2
       const gtCheck = count-- > 0
+      let bracelessObj
+      if (a > 0) bracelessObj = { ok: 1 }
+      else bracelessObj = { ok: 2 }
       if (a > 0) /ok/.test(s)
       const nested = \`head \${{
         val: div1 / 2,
@@ -1581,7 +1642,7 @@ test('Wave 12 sync-web.mjs 词法压缩器：CSS/JS 边界语法安全、体积�
       }
       /* multi-line
          comment */
-      return { alpha, beta, urlRe, str, div1, div2, div3, unaryPlus, unaryMinus, ternaryDot, gtCheck, nested, asi: asiA + asiB, und: brokenReturn() }
+      return { alpha, beta, urlRe, str, div1, div2, div3, unaryPlus, unaryMinus, ternaryDot, gtCheck, bracelessObj, nested, asi: asiA + asiB, und: brokenReturn() }
     }
   `
   const jsMin = minifyJs(jsSample)
@@ -1619,21 +1680,21 @@ test('Wave 12 sync-web.mjs 词法压缩器：CSS/JS 边界语法安全、体积�
 
   // 3. 校验真实 syncWeb() 产物 *.js 全部通过 node --check、导入完整，且较源文件有显著压缩（不依赖预先存在的 mobile/www）
   const wwwDir = mkdtempSync(join(tmpdir(), 'dshx-mobile-minify-www-'))
-  const srcMobileDir = join(REPO_ROOT, 'src', 'public', 'mobile')
+  const srcPublicDir = join(REPO_ROOT, 'src', 'public')
   try {
     syncWeb({ outDir: wwwDir })
     assert.doesNotThrow(() => verifyBundledEsmImports(wwwDir))
 
     const jsFiles = readdirSync(wwwDir).filter((name) => name.endsWith('.js'))
-    assert.ok(jsFiles.length >= 5, 'syncWeb 产物应包含全部 5 个同步后的 JS 文件')
+    assert.ok(jsFiles.length >= 20, `syncWeb 产物应包含全部桌面端与桥接 JS 文件（实际 ${jsFiles.length}）`)
     for (const name of jsFiles) {
       execFileSync(process.execPath, ['--check', join(wwwDir, name)], { stdio: 'pipe' })
     }
 
     let srcTotal = 0
     let wwwTotal = 0
-    for (const name of ['style.css', 'app.js', 'i18n.js', 'routes.js', 'pwa-guide.js']) {
-      srcTotal += readFileSync(join(srcMobileDir, name), 'utf8').length
+    for (const name of ['launcher.css', 'theme.css', 'mascot.js', 'remote-shell.js', 'mcp-skills-page.js']) {
+      srcTotal += readFileSync(join(srcPublicDir, name), 'utf8').length
       wwwTotal += readFileSync(join(wwwDir, name), 'utf8').length
     }
     assert.ok(wwwTotal < srcTotal * 0.9, `syncWeb 压缩后应至少缩减 10%（实际 ${wwwTotal}/${srcTotal}）`)
@@ -1647,7 +1708,6 @@ test('统一原版控制台接入：Android App WebView 直开 /_dshx/app/、壳
   const webViewJava = readFileSync(join(javaDir, 'DshWebViewActivity.java'), 'utf8')
   const pluginJava = readFileSync(join(javaDir, 'DshxNativePlugin.java'), 'utf8')
   const bridgeSrc = readFileSync(join(MOBILE_DIR, 'web-overlay', 'native-bridge.js'), 'utf8')
-  const appJs = readFileSync(join(REPO_ROOT, 'src', 'public', 'mobile', 'app.js'), 'utf8')
 
   // 1. DshWebViewActivity 支持 targetPath=/_dshx/app/ 统一控制台模式、自动隐藏冗余顶栏、安全同源 JS 桥接与物理返回键协同
   assert.ok(webViewJava.includes('EXTRA_TARGET_PATH = "targetPath"'))
@@ -1661,7 +1721,6 @@ test('统一原版控制台接入：Android App WebView 直开 /_dshx/app/、壳
   // 2. DshxNativePlugin 透传 targetPath，native-bridge.js 暴露 openUnifiedConsole
   assert.ok(pluginJava.includes('DshWebViewActivity.EXTRA_TARGET_PATH'))
   assert.ok(bridgeSrc.includes('async openUnifiedConsole('))
-  assert.ok(appJs.includes('async function openNativeUnifiedConsole('))
 
   const calls = []
   const sandbox = {
@@ -1717,29 +1776,18 @@ test('Android 16 实况胶囊通知（Live Updates / 灵动岛）：权限声明
   assert.ok(bridgeSrc.includes('liveUpdatesEnabled'))
 })
 
-test('原生扫码字段契约、多链路配对回退与冷启动通知目标透传回归校验', async () => {
-  const appJs = readFileSync(join(REPO_ROOT, 'src', 'public', 'mobile', 'app.js'), 'utf8')
+test('原生扫码字段契约与冷启动通知目标透传回归校验', async () => {
   const pluginJava = readFileSync(
     join(MOBILE_DIR, 'native', 'android', 'java', 'com', 'dshx', 'mobile', 'DshxNativePlugin.java'),
     'utf8',
   )
   const bridgeSrc = readFileSync(join(MOBILE_DIR, 'web-overlay', 'native-bridge.js'), 'utf8')
 
-  // 1. Java 插件 scanQr 返回 { cancelled, text }，前端必须优先读取 res.text 并跳过 cancelled
+  // 1. Java 插件 scanQr 返回 { cancelled, text }
   assert.ok(pluginJava.includes('ret.put("text", text != null ? text : "")'))
-  assert.ok(appJs.includes('if (!res || res.cancelled) return'), '扫码取消时应静默返回')
-  assert.ok(appJs.includes('res.text || res.content || res.value'), '扫码结果必须优先读取 DshxNativePlugin 返回的 res.text 字段')
+  assert.ok(pluginJava.includes('ret.put("cancelled", false)'))
 
-  // 2. 多链路 QR 配对竞速回退与禁止裸调 buildCandidateEndpoints(host) 导致 https://localhost 泄漏
-  assert.ok(appJs.includes('resolvePairTargetOrigin('), '多链路二维码配对必须竞速选择可达链路')
-  assert.ok(appJs.includes('getHostCandidateEndpoints('), '必须经由 getHostCandidateEndpoints 显式传入活跃 origin')
-  assert.equal(/buildCandidateEndpoints\(\s*host\s*\)/.test(appJs), false, '禁止省略 currentOrigin 导致 Capacitor https://localhost 污染候选链路')
-
-  // 3. 通知同步必须先读真实原生状态，防止冷启动覆盖关闭后台通知服务；通知点击读取 target.title
-  assert.ok(appJs.includes('native.getNotificationState()'), 'syncNativeNotificationsForHost 需在未指定开关时读取原生真实状态')
-  assert.ok(appJs.includes('target.title || target.instanceTitle'), '通知点击目标需读取 DshxNativePlugin 的 title 字段')
-
-  // 4. native-bridge.js 启动预读 consumeLaunchTarget 后必须缓存一次供 app.js 读取（且只消费一次）
+  // 2. native-bridge.js 启动预读 consumeLaunchTarget 后必须缓存一次供前端读取（且只消费一次）
   let nativeCalls = 0
   const storage = new Map()
   const sandbox = {
@@ -1791,4 +1839,541 @@ test('原生扫码字段契约、多链路配对回退与冷启动通知目标�
   assert.equal(first.title, 'My Web')
   const second = await sandbox.window.DSHXNative.consumeLaunchTarget()
   assert.equal(second.hasTarget, false, '第二次调用应遵守单次消费语义')
+})
+
+test('DshxNativePlugin.startEventStream: 支持可选 path 参数与严格前缀/字符校验', () => {
+  const pluginJava = readFileSync(
+    join(MOBILE_DIR, 'native', 'android', 'java', 'com', 'dshx', 'mobile', 'DshxNativePlugin.java'),
+    'utf8',
+  )
+  const sseBlock = pluginJava.slice(
+    pluginJava.indexOf('public void startEventStream(PluginCall call)'),
+    pluginJava.indexOf('public void stopEventStream(PluginCall call)'),
+  )
+  assert.ok(sseBlock.includes('call.getString("path")'), '应读取可选 path 参数')
+  assert.ok(sseBlock.includes('"/_dshx/api/events"'), '缺省 path 应回落为 /_dshx/api/events')
+  assert.ok(sseBlock.includes('isValidEventStreamPath(cleanPath)'), '必须调用路径校验方法')
+  assert.ok(sseBlock.includes('String eventsUrl = cleanOrigin + cleanPath;'), '应将 cleanOrigin 与 cleanPath 拼接')
+  assert.ok(sseBlock.includes('!path.startsWith("/_dshx/")'), '必须限制 path 以 /_dshx/ 开头')
+  assert.ok(sseBlock.includes('path.contains("..")'), '必须拦截路径穿越 ..')
+  assert.ok(sseBlock.includes('containsCrLf(path)'), '必须拦截换行符')
+  assert.ok(sseBlock.includes('Character.isWhitespace(ch)'), '必须拦截任意空白字符')
+})
+
+test('native-bridge.js 运行时：启动标志注入、setActiveSession 与 window.fetch 透明代理垫片', async () => {
+  const rawBridgeSrc = readFileSync(join(MOBILE_DIR, 'web-overlay', 'native-bridge.js'), 'utf8')
+  const minBridgeSrc = minifyJs(rawBridgeSrc)
+  const plain = (value) => JSON.parse(JSON.stringify(value))
+
+  // 非原生浏览器环境绝不注入标志、DSHXNative 或改写 fetch/EventSource
+  const browserOriginalFetch = () => 'browser-fetch'
+  const browserOriginalEs = function BrowserEs() {}
+  const browserClasses = new Set()
+  const browserSandbox = {
+    window: {
+      Capacitor: { isNativePlatform: () => false },
+      fetch: browserOriginalFetch,
+      EventSource: browserOriginalEs,
+      location: { origin: 'https://dsh.example.com' },
+    },
+    document: {
+      documentElement: {
+        classList: {
+          add(...names) {
+            names.forEach((n) => browserClasses.add(n))
+          },
+        },
+      },
+      getElementById: () => null,
+    },
+  }
+  browserSandbox.globalThis = browserSandbox
+  vm.runInNewContext(rawBridgeSrc, browserSandbox)
+  assert.equal(browserSandbox.window.DSHXNative, undefined)
+  assert.equal(browserSandbox.window.__DSHX_REMOTE_DESKTOP__, undefined)
+  assert.equal(browserSandbox.window.__DSHX_NATIVE_SHELL__, undefined)
+  assert.equal(browserSandbox.window.fetch, browserOriginalFetch)
+  assert.equal(browserSandbox.window.EventSource, browserOriginalEs)
+  assert.equal(browserClasses.size, 0)
+
+  for (const [label, bridgeSrc] of [
+    ['source', rawBridgeSrc],
+    ['minified', minBridgeSrc],
+  ]) {
+    const nativeHttpCalls = []
+    const passthroughCalls = []
+    const rootClasses = new Set()
+    let nextNativeHttpImpl = async (opts) => ({
+      status: 200,
+      data: JSON.stringify({ ok: true, url: opts.url }),
+      headers: { 'content-type': 'application/json; charset=utf-8', 'x-custom': 'yes' },
+    })
+
+    const sandbox = {
+      window: {
+        Capacitor: {
+          isNativePlatform: () => true,
+          getPlatform: () => 'android',
+          Plugins: {
+            DshxNative: {
+              async consumeLaunchTarget() {
+                return { hasTarget: false }
+              },
+              addListener() {
+                return { remove() {} }
+              },
+              async httpRequest(opts) {
+                nativeHttpCalls.push(opts)
+                return nextNativeHttpImpl(opts)
+              },
+            },
+          },
+        },
+        location: { origin: 'https://localhost' },
+        fetch: async (input, init) => {
+          passthroughCalls.push([input, init])
+          return new Response('local-static-asset', { status: 200, headers: { 'content-type': 'text/plain' } })
+        },
+        Response,
+        Headers,
+        Request,
+        addEventListener() {},
+        open() {},
+      },
+      location: { origin: 'https://localhost' },
+      document: {
+        documentElement: {
+          classList: {
+            add(...names) {
+              names.forEach((n) => rootClasses.add(n))
+            },
+          },
+        },
+        getElementById: () => null,
+      },
+      localStorage: { setItem() {}, getItem: () => null },
+      URL,
+      URLSearchParams,
+      Response,
+      Headers,
+      Request,
+      Event: class MockEvent {
+        constructor(type) {
+          this.type = type
+        }
+      },
+      performance: { now: () => 100 },
+      setTimeout,
+      clearTimeout,
+    }
+    sandbox.globalThis = sandbox
+    vm.runInNewContext(bridgeSrc, sandbox)
+
+    // 1. 启动即注入统一远程+原生标志与 html class
+    assert.equal(sandbox.window.__DSHX_REMOTE_DESKTOP__, true, `${label}: 应注入 __DSHX_REMOTE_DESKTOP__`)
+    assert.equal(sandbox.window.__DSHX_APP_BASE__, '', `${label}: 应注入 __DSHX_APP_BASE__=''`)
+    assert.equal(sandbox.window.__DSHX_NATIVE_SHELL__, true, `${label}: 应注入 __DSHX_NATIVE_SHELL__`)
+    assert.equal(rootClasses.has('remote-desktop'), true, `${label}: html 应添加 remote-desktop`)
+    assert.equal(rootClasses.has('mobile-app-shell'), true, `${label}: html 应添加 mobile-app-shell`)
+
+    const native = sandbox.window.DSHXNative
+    assert.deepEqual(plain(native.getActiveSession()), { hostId: '', origin: '', token: '' })
+
+    // 2. 未配对（无 activeOrigin）时：/api/* 与 /_dshx/api/* 直接返回 401 unpaired JSON，本地静态资源放行原始 fetch
+    const unpairedApi = await sandbox.window.fetch('/api/state')
+    assert.equal(unpairedApi.status, 401)
+    assert.equal(unpairedApi.ok, false)
+    assert.deepEqual(await unpairedApi.json(), { ok: false, error: 'unpaired' })
+
+    const unpairedMe = await sandbox.window.fetch('/_dshx/api/me')
+    assert.equal(unpairedMe.status, 401)
+    assert.deepEqual(await unpairedMe.json(), { ok: false, error: 'unpaired' })
+    assert.equal(nativeHttpCalls.length, 0, `${label}: 未配对时不应发起原生 HTTP 请求`)
+
+    for (const staticPath of ['/launcher.css', '/icons.svg', '/mascot/head-v9.webp', '/icon.png', '/i18n-en.js']) {
+      const staticRes = await sandbox.window.fetch(staticPath)
+      assert.equal(staticRes.status, 200)
+      assert.equal(await staticRes.text(), 'local-static-asset')
+    }
+    assert.equal(passthroughCalls.length, 5, `${label}: 本地静态资源必须全部放行原始 fetch`)
+    assert.equal(nativeHttpCalls.length, 0)
+
+    // 3. 设置活跃会话并验证规范化与防御性拷贝
+    const session = native.setActiveSession({
+      hostId: ' host-1 ',
+      origin: 'http://192.168.1.50:3456/',
+      token: ' tok-secret ',
+    })
+    assert.deepEqual(plain(session), {
+      hostId: 'host-1',
+      origin: 'http://192.168.1.50:3456',
+      token: 'tok-secret',
+    })
+    session.token = 'tampered'
+    assert.equal(native.getActiveSession().token, 'tok-secret', `${label}: getActiveSession 应返回副本防止外部篡改`)
+
+    // 4. /api/... 自动映射为 /_dshx/app/api/...，保留查询串、请求体与自定义头
+    const stateRes = await sandbox.window.fetch('/api/plugins?profile=default')
+    assert.equal(stateRes.status, 200)
+    assert.equal(stateRes.headers.get('x-custom'), 'yes')
+    assert.deepEqual(await stateRes.json(), {
+      ok: true,
+      url: 'http://192.168.1.50:3456/_dshx/app/api/plugins?profile=default',
+    })
+    assert.equal(nativeHttpCalls[0].headers.Authorization, 'Bearer tok-secret')
+
+    const postRes = await sandbox.window.fetch('/api/start', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-dsh-connection': 'remote-a' },
+      body: JSON.stringify({ id: 'inst-1' }),
+    })
+    assert.equal(postRes.status, 200)
+    assert.equal(nativeHttpCalls[1].url, 'http://192.168.1.50:3456/_dshx/app/api/start')
+    assert.equal(nativeHttpCalls[1].method, 'POST')
+    assert.equal(nativeHttpCalls[1].headers['x-dsh-connection'], 'remote-a')
+    assert.equal(nativeHttpCalls[1].data, '{"id":"inst-1"}')
+
+    // 5. /_dshx/api/... 直接转发到宿主机对应路径
+    const meRes = await sandbox.window.fetch('/_dshx/api/me', { cache: 'no-store' })
+    assert.equal(meRes.status, 200)
+    assert.equal(nativeHttpCalls[2].url, 'http://192.168.1.50:3456/_dshx/api/me')
+    assert.equal(nativeHttpCalls[2].headers.Authorization, 'Bearer tok-secret')
+
+    // 6. 非 JSON 文本响应与 204 空响应体均正确构造标准 Response
+    nextNativeHttpImpl = async () => ({
+      status: 200,
+      data: 'line-1\nline-2\n',
+      headers: { 'content-type': 'text/plain; charset=utf-8' },
+    })
+    const logRes = await sandbox.window.fetch('/api/logs/export')
+    assert.equal(logRes.status, 200)
+    assert.equal(logRes.headers.get('content-type'), 'text/plain; charset=utf-8')
+    assert.equal(await logRes.text(), 'line-1\nline-2\n')
+
+    nextNativeHttpImpl = async () => ({ status: 204, data: '', headers: {} })
+    const noContentRes = await sandbox.window.fetch('/api/ping', { method: 'POST' })
+    assert.equal(noContentRes.status, 204)
+    assert.equal(noContentRes.ok, true)
+    assert.equal(await noContentRes.text(), '')
+
+    // 7. 有 origin 无 token 时：公开健康接口放行，需鉴权接口直接返回 401
+    nextNativeHttpImpl = async () => ({ status: 200, data: JSON.stringify({ ok: true }), headers: {} })
+    native.setActiveSession({ hostId: 'host-1', origin: 'http://192.168.1.50:3456', token: '' })
+    const pubHealth = await sandbox.window.fetch('/_dshx/api/health')
+    assert.equal(pubHealth.status, 200)
+    assert.equal('Authorization' in nativeHttpCalls[nativeHttpCalls.length - 1].headers, false)
+    const needTokenRes = await sandbox.window.fetch('/_dshx/api/me')
+    assert.equal(needTokenRes.status, 401)
+    assert.deepEqual(await needTokenRes.json(), { ok: false, error: 'unpaired' })
+
+    // 8. 跨域请求放行原始 fetch，绝不泄露 Bearer Token
+    const prevPassthroughCount = passthroughCalls.length
+    await sandbox.window.fetch('https://example.com/api/other')
+    assert.equal(passthroughCalls.length, prevPassthroughCount + 1)
+
+    // 9. clearActiveSession 清空会话后 /api/* 再次返回 401
+    native.clearActiveSession()
+    assert.deepEqual(plain(native.getActiveSession()), { hostId: '', origin: '', token: '' })
+    const clearedRes = await sandbox.window.fetch('/api/state')
+    assert.equal(clearedRes.status, 401)
+    assert.deepEqual(await clearedRes.json(), { ok: false, error: 'unpaired' })
+  }
+})
+
+test('native-bridge.js 运行时：window.EventSource 透明桥接原生 SSE 与未配对静默守卫', async () => {
+  const rawBridgeSrc = readFileSync(join(MOBILE_DIR, 'web-overlay', 'native-bridge.js'), 'utf8')
+  const minBridgeSrc = minifyJs(rawBridgeSrc)
+  const plain = (value) => JSON.parse(JSON.stringify(value))
+
+  for (const [label, bridgeSrc] of [
+    ['source', rawBridgeSrc],
+    ['minified', minBridgeSrc],
+  ]) {
+    const sseCalls = []
+    const nativeListeners = new Map()
+    const origEsCalls = []
+    let removedListeners = 0
+
+    class MockOriginalEventSource {
+      constructor(url, opts) {
+        origEsCalls.push([url, opts])
+        this.url = url
+        this.readyState = 0
+      }
+      close() {
+        this.readyState = 2
+      }
+    }
+
+    const sandbox = {
+      window: {
+        Capacitor: {
+          isNativePlatform: () => true,
+          getPlatform: () => 'android',
+          Plugins: {
+            DshxNative: {
+              async consumeLaunchTarget() {
+                return { hasTarget: false }
+              },
+              addListener(name, fn) {
+                nativeListeners.set(name, fn)
+                return {
+                  remove() {
+                    removedListeners += 1
+                    if (nativeListeners.get(name) === fn) nativeListeners.delete(name)
+                  },
+                }
+              },
+              async startEventStream(opts) {
+                sseCalls.push(['start', opts])
+                return { ok: true }
+              },
+              async stopEventStream() {
+                sseCalls.push(['stop'])
+                return { ok: true }
+              },
+            },
+          },
+        },
+        location: { origin: 'https://localhost' },
+        EventSource: MockOriginalEventSource,
+        Event: class MockEvent {
+          constructor(type) {
+            this.type = type
+          }
+        },
+        MessageEvent: class MockMessageEvent {
+          constructor(type, init = {}) {
+            this.type = type
+            this.data = init.data ?? ''
+            this.origin = init.origin ?? ''
+          }
+        },
+        addEventListener() {},
+        open() {},
+      },
+      location: { origin: 'https://localhost' },
+      document: { getElementById: () => null },
+      localStorage: { setItem() {}, getItem: () => null },
+      URL,
+      performance: { now: () => 100 },
+      setTimeout,
+      clearTimeout,
+    }
+    sandbox.globalThis = sandbox
+    vm.runInNewContext(bridgeSrc, sandbox)
+
+    const native = sandbox.window.DSHXNative
+
+    // 1. 未配对时创建 EventSource('/api/events')：不启动流、不注册监听、不触发 onerror 报错风暴
+    let unpairedErrors = 0
+    const unpairedEs = new sandbox.window.EventSource('/api/events')
+    unpairedEs.onerror = () => {
+      unpairedErrors += 1
+    }
+    await new Promise((r) => setImmediate(r))
+    assert.equal(unpairedEs.readyState, 2, `${label}: 未配对时 readyState 应为 CLOSED`)
+    assert.equal(sseCalls.length, 0, `${label}: 未配对时不应调用 startEventStream`)
+    assert.equal(unpairedErrors, 0, `${label}: 未配对时不应触发 onerror 报错风暴`)
+    unpairedEs.close()
+    assert.equal(sseCalls.length, 0)
+
+    // 2. 配对后：EventSource('/api/events') 透传 path=/_dshx/app/api/events，完整派发 open / state / message / error
+    native.setActiveSession({ hostId: 'h1', origin: 'http://192.168.1.50:3456', token: 'tok-sse' })
+    const es = new sandbox.window.EventSource('/api/events')
+    assert.equal(es.readyState, 0, `${label}: 启动后应为 CONNECTING`)
+    assert.deepEqual(plain(sseCalls[0]), [
+      'start',
+      { origin: 'http://192.168.1.50:3456', token: 'tok-sse', path: '/_dshx/app/api/events' },
+    ])
+
+    let openCount = 0
+    const statePayloads = []
+    const messagePayloads = []
+    let onmessageCount = 0
+    let errorCount = 0
+
+    es.onopen = () => {
+      openCount += 1
+    }
+    const onState = (ev) => {
+      statePayloads.push({ type: ev.type, data: ev.data, origin: ev.origin })
+    }
+    es.addEventListener('state', onState)
+    es.onmessage = (ev) => {
+      onmessageCount += 1
+      messagePayloads.push(ev.data)
+    }
+    es.addEventListener('message', (ev) => {
+      messagePayloads.push(`listener:${ev.data}`)
+    })
+    es.onerror = () => {
+      errorCount += 1
+    }
+
+    const emit = nativeListeners.get('serverEvent')
+    assert.equal(typeof emit, 'function')
+
+    // open 事件
+    emit({ event: 'open', origin: 'http://192.168.1.50:3456' })
+    assert.equal(es.readyState, 1, `${label}: 收到 open 后 readyState 应为 OPEN`)
+    assert.equal(openCount, 1)
+
+    // 具名 state 事件（不触发 onmessage）
+    emit({ event: 'state', data: '{"running":2}', origin: 'http://192.168.1.50:3456' })
+    assert.deepEqual(statePayloads, [
+      { type: 'state', data: '{"running":2}', origin: 'http://192.168.1.50:3456' },
+    ])
+    assert.equal(onmessageCount, 0)
+
+    // 跨主机旧 origin 的脏事件必须被忽略
+    emit({ event: 'state', data: '{"stale":true}', origin: 'http://10.0.0.99:3456' })
+    assert.equal(statePayloads.length, 1)
+
+    // removeEventListener 生效
+    es.removeEventListener('state', onState)
+    emit({ event: 'state', data: '{"running":3}', origin: 'http://192.168.1.50:3456' })
+    assert.equal(statePayloads.length, 1)
+
+    // 默认 message 事件同时触发 onmessage 与 addEventListener('message')
+    emit({ event: 'message', data: 'ping', origin: 'http://192.168.1.50:3456' })
+    assert.equal(onmessageCount, 1)
+    assert.deepEqual(messagePayloads, ['ping', 'listener:ping'])
+
+    // close() 释放监听并停止原生 SSE 流
+    es.close()
+    assert.equal(es.readyState, 2)
+    await new Promise((r) => setImmediate(r))
+    assert.equal(removedListeners, 1)
+    assert.deepEqual(plain(sseCalls[1]), ['stop'])
+
+    // 3. /_dshx/app/api/events 同样桥接，且 401 错误立即关闭而不制造重试风暴
+    const es2 = new sandbox.window.EventSource('/_dshx/app/api/events')
+    let es2Errors = 0
+    es2.onerror = (ev) => {
+      es2Errors += 1
+      assert.equal(ev.status, 401)
+    }
+    nativeListeners.get('serverEvent')({ event: 'error', status: 401, origin: 'http://192.168.1.50:3456' })
+    assert.equal(es2Errors, 1)
+    assert.equal(es2.readyState, 2, `${label}: 401 错误应关闭 NativeEventSource`)
+
+    // 4. clearActiveSession 自动关闭活跃 NativeEventSource
+    const es3 = new sandbox.window.EventSource('/api/events')
+    assert.equal(es3.readyState, 0)
+    native.clearActiveSession()
+    assert.equal(es3.readyState, 2)
+
+    // 5. 非 DSH-X 路径回落原始 EventSource
+    const otherEs = new sandbox.window.EventSource('https://other.example/stream')
+    assert.equal(origEsCalls.length, 1)
+    assert.equal(otherEs.url, 'https://other.example/stream')
+  }
+})
+
+test('native-bridge.js 运行时：DSHXNative.request 保留原始 text 与 DSHXNative.fetchText 读取纯文本 SHA-256 校验文件', async () => {
+  const rawBridgeSrc = readFileSync(join(MOBILE_DIR, 'web-overlay', 'native-bridge.js'), 'utf8')
+  const minBridgeSrc = minifyJs(rawBridgeSrc)
+  const plain = (value) => JSON.parse(JSON.stringify(value))
+  const shaLine = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  dsh-x-mobile.apk\n'
+
+  for (const [label, bridgeSrc] of [
+    ['source', rawBridgeSrc],
+    ['minified', minBridgeSrc],
+  ]) {
+    const nativeHttpCalls = []
+    const capHttpCalls = []
+    let nextResponse = { status: 200, data: shaLine, headers: { 'content-type': 'text/plain; charset=utf-8' } }
+
+    function bootSandbox({ useNativeHttp = true } = {}) {
+      const sandbox = {
+        window: {
+          Capacitor: {
+            isNativePlatform: () => true,
+            getPlatform: () => 'android',
+            Plugins: {
+              CapacitorHttp: {
+                async request(opts) {
+                  capHttpCalls.push(opts)
+                  return nextResponse
+                },
+              },
+              DshxNative: {
+                async consumeLaunchTarget() {
+                  return { hasTarget: false }
+                },
+                addListener() {
+                  return { remove() {} }
+                },
+                ...(useNativeHttp
+                  ? {
+                      async httpRequest(opts) {
+                        nativeHttpCalls.push(opts)
+                        return nextResponse
+                      },
+                    }
+                  : {}),
+              },
+            },
+          },
+          location: { origin: 'https://localhost' },
+          addEventListener() {},
+          open() {},
+        },
+        location: { origin: 'https://localhost' },
+        document: { getElementById: () => null },
+        localStorage: { setItem() {}, getItem: () => null },
+        URL,
+        performance: { now: () => 100 },
+        setTimeout,
+        clearTimeout,
+      }
+      sandbox.globalThis = sandbox
+      vm.runInNewContext(bridgeSrc, sandbox)
+      return sandbox.window.DSHXNative
+    }
+
+    const native = bootSandbox({ useNativeHttp: true })
+
+    // 1. DSHXNative.request 对纯文本响应保留原始 text，同时保持 data: null 兼容
+    const reqTextRes = await native.request('https://github.com', '/yyh-001/DSH-X/releases/download/v1.0.0/app.apk.sha256')
+    assert.equal(reqTextRes.status, 200, `${label}: request 状态码应为 200`)
+    assert.equal(reqTextRes.data, null, `${label}: 非 JSON 文本响应 data 应保持 null`)
+    assert.equal(reqTextRes.text, shaLine, `${label}: request 应返回原始纯文本 text`)
+    assert.equal(reqTextRes.retryAfterSec, 0)
+
+    // 2. DSHXNative.request 对 JSON 字符串同时返回解析后的 data 与原始 text；对对象响应 text 为空串
+    nextResponse = { status: 200, data: '{"ok":true}', headers: {} }
+    const reqJsonRes = await native.request('http://192.168.1.50:3456', '/_dshx/api/health')
+    assert.deepEqual(plain(reqJsonRes.data), { ok: true })
+    assert.equal(reqJsonRes.text, '{"ok":true}')
+
+    nextResponse = { status: 200, data: { ok: true }, headers: {} }
+    const reqObjRes = await native.request('http://192.168.1.50:3456', '/_dshx/api/health')
+    assert.deepEqual(plain(reqObjRes.data), { ok: true })
+    assert.equal(reqObjRes.text, '')
+
+    // 3. DSHXNative.fetchText 使用 Accept: text/plain, */* 与指定超时，返回 { status, text }
+    nextResponse = { status: 200, data: shaLine, headers: { 'content-type': 'text/plain' } }
+    const shaUrl = 'https://github.com/yyh-001/DSH-X/releases/download/v1.0.0/dsh-x-mobile.apk.sha256'
+    const textRes = await native.fetchText(shaUrl, 8000)
+    const lastCall = nativeHttpCalls[nativeHttpCalls.length - 1]
+    assert.equal(lastCall.url, shaUrl)
+    assert.equal(lastCall.method, 'GET')
+    assert.equal(lastCall.headers.Accept, 'text/plain, */*', `${label}: fetchText 必须发送 Accept: text/plain, */*`)
+    assert.equal(lastCall.headers['User-Agent'], 'DSH-X-Mobile')
+    assert.equal(lastCall.connectTimeout, 8000)
+    assert.equal(lastCall.readTimeout, 8000)
+    assert.equal(lastCall.responseType, 'text')
+    assert.deepEqual(plain(textRes), { status: 200, text: shaLine })
+
+    // 4. 默认超时为 10000ms 且支持回退到 CapacitorHttp
+    const legacyNative = bootSandbox({ useNativeHttp: false })
+    const legacyTextRes = await legacyNative.fetchText(shaUrl)
+    const capCall = capHttpCalls[capHttpCalls.length - 1]
+    assert.equal(capCall.headers.Accept, 'text/plain, */*')
+    assert.equal(capCall.connectTimeout, 10000)
+    assert.equal(capCall.readTimeout, 10000)
+    assert.deepEqual(plain(legacyTextRes), { status: 200, text: shaLine })
+  }
 })

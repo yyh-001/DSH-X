@@ -523,7 +523,7 @@ public class DshxNativePlugin extends Plugin {
         }
     }
 
-    /** 启动原生前台 SSE 事件流（GET <origin>/_dshx/api/events），实时向前端分发 serverEvent。 */
+    /** 启动原生前台 SSE 事件流（默认 GET <origin>/_dshx/api/events，支持可选 path 如 /_dshx/app/api/events），实时向前端分发 serverEvent。 */
     @PluginMethod
     public void startEventStream(PluginCall call) {
         String origin = safeTrim(call.getString("origin", ""));
@@ -534,8 +534,14 @@ public class DshxNativePlugin extends Plugin {
             call.reject("Invalid origin or missing token");
             return;
         }
+        String rawPath = call.getString("path");
+        String cleanPath = (rawPath == null || rawPath.isEmpty()) ? "/_dshx/api/events" : rawPath;
+        if (!isValidEventStreamPath(cleanPath)) {
+            call.reject("Invalid event stream path");
+            return;
+        }
         String cleanOrigin = stripTrailingSlashes(origin);
-        String eventsUrl = cleanOrigin + "/_dshx/api/events";
+        String eventsUrl = cleanOrigin + cleanPath;
 
         final long gen = abortActiveSseStream();
         JSObject ret = new JSObject();
@@ -546,6 +552,22 @@ public class DshxNativePlugin extends Plugin {
             sseExecutor.execute(() -> runEventStreamLoop(gen, origin, eventsUrl, token));
         } catch (Exception ignored) {
         }
+    }
+
+    private static boolean isValidEventStreamPath(String path) {
+        if (path == null || !path.startsWith("/_dshx/")) {
+            return false;
+        }
+        if (path.contains("..") || path.indexOf('\\') >= 0 || path.indexOf('#') >= 0 || containsCrLf(path)) {
+            return false;
+        }
+        for (int i = 0; i < path.length(); i++) {
+            char ch = path.charAt(i);
+            if (Character.isWhitespace(ch) || ch < 0x20 || ch == 0x7f) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** 停止当前原生前台 SSE 事件流并释放底层连接。 */

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import test from 'node:test'
 import vm from 'node:vm'
 
@@ -494,7 +494,7 @@ test('mobile/routes.js：raceEndpointProbes 快速故障转移、hostId 隔离�
   assert.deepEqual(cancelledHits, [])
 })
 
-test('mobile/sw.js：/_dshx/m/* 采用 Stale-While-Revalidate，/_dshx/api/* 保持网络优先且绝不拦截上游路径', async () => {
+test('mobile/sw.js：缓存桌面端 /_dshx/app/ 核心外壳（SWR），API 强制 Network-First 不落缓存且绝不拦截根路径', async () => {
   const swCode = readFileSync(new URL('../src/public/mobile/sw.js', import.meta.url), 'utf8')
   const listeners = new Map()
   const store = new Map() // cacheName -> Map(url -> Response)
@@ -514,7 +514,11 @@ test('mobile/sw.js：/_dshx/m/* 采用 Stale-While-Revalidate，/_dshx/api/* 保
       async put(req, res) {
         m.set(keyOf(req), res.clone())
       },
-      async addAll() {},
+      async addAll(items) {
+        for (const item of items) {
+          m.set(keyOf(item), new Response('precached', { status: 200 }))
+        }
+      },
     }
   }
 
@@ -522,6 +526,7 @@ test('mobile/sw.js：/_dshx/m/* 采用 Stale-While-Revalidate，/_dshx/api/* 保
   const bgFetchDeferred = new Promise((resolve) => {
     releaseBgFetch = resolve
   })
+  let offlineMode = false
   const fetchedUrls = []
 
   const sandbox = {
@@ -543,15 +548,28 @@ test('mobile/sw.js：/_dshx/m/* 采用 Stale-While-Revalidate，/_dshx/api/* 保
     fetch: async (req) => {
       const url = typeof req === 'string' ? req : req.url
       fetchedUrls.push(url)
-      if (url.endsWith('/_dshx/m/app.js')) {
+      if (offlineMode) throw new Error('Network offline')
+      if (url.includes('/_dshx/app/remote-shell.js')) {
         await bgFetchDeferred
         return new Response('console.log("v2")', { status: 200, headers: { 'Content-Type': 'application/javascript' } })
       }
+      if (url.includes('/_dshx/app/launcher.css')) {
+        return new Response('body{color:blue}', { status: 200, headers: { 'Content-Type': 'text/css' } })
+      }
+      if (url.endsWith('/_dshx/app/')) {
+        return new Response('<html>desktop-v2</html>', { status: 200, headers: { 'Content-Type': 'text/html' } })
+      }
+      if (url.includes('/_dshx/app/?add=1')) {
+        return new Response('<html>desktop-add-host</html>', { status: 200, headers: { 'Content-Type': 'text/html' } })
+      }
       if (url.endsWith('/_dshx/m/')) {
-        return new Response('<html>v2</html>', { status: 200, headers: { 'Content-Type': 'text/html' } })
+        return new Response('', { status: 302, headers: { Location: '/_dshx/app/' } })
       }
       if (url.endsWith('/_dshx/api/instances')) {
         return new Response(JSON.stringify({ ok: true, live: true }), { status: 200 })
+      }
+      if (url.endsWith('/_dshx/app/api/state')) {
+        return new Response(JSON.stringify({ ok: true, instances: [] }), { status: 200 })
       }
       return new Response('not found', { status: 404 })
     },
@@ -565,74 +583,147 @@ test('mobile/sw.js：/_dshx/m/* 采用 Stale-While-Revalidate，/_dshx/api/* 保
   sandbox.globalThis = sandbox
   vm.runInNewContext(swCode, sandbox)
 
+  const onActivate = listeners.get('activate')
   const onFetch = listeners.get('fetch')
+  assert.equal(typeof onActivate, 'function')
   assert.equal(typeof onFetch, 'function')
 
-  // 预置旧缓存
-  const shellCache = await sandbox.caches.open('dshx-mobile-shell-v12')
-  await shellCache.put('https://box.example.com/_dshx/m/app.js', new Response('console.log("v1")', { status: 200 }))
-  await shellCache.put('https://box.example.com/_dshx/m/', new Response('<html>v1</html>', { status: 200 }))
+  // 0. activate 清理旧版壳缓存（v12）与旧 API 缓存
+  await sandbox.caches.open('dshx-mobile-shell-v12')
+  await sandbox.caches.open('dshx-mobile-api-v1')
+  const shellCache = await sandbox.caches.open('dshx-mobile-shell-v13')
+  let activatePromise
+  onActivate({ waitUntil(p) { activatePromise = p } })
+  await activatePromise
+  assert.equal(store.has('dshx-mobile-shell-v12'), false, 'activate 应清理旧版 v12 缓存')
+  assert.equal(store.has('dshx-mobile-api-v1'), false, 'activate 应清理旧版 API 缓存')
+  assert.equal(store.has('dshx-mobile-shell-v13'), true)
 
-  // 1. 静态壳命中缓存时应 0ms 立即返回 v1，并通过 waitUntil 后台静默刷新为 v2
+  // 预置旧缓存
+  await shellCache.put('https://box.example.com/_dshx/app/remote-shell.js', new Response('console.log("v1")', { status: 200 }))
+  await shellCache.put('https://box.example.com/_dshx/app/launcher.css', new Response('body{color:red}', { status: 200 }))
+  await shellCache.put('https://box.example.com/_dshx/app/', new Response('<html>desktop-v1</html>', { status: 200 }))
+
+  // 1. 桌面端静态 JS 命中缓存时应 0ms 立即返回 v1，并通过 waitUntil 后台静默刷新为 v2
   let respondPromise = null
   const waitUntilTasks = []
   onFetch({
-    request: new Request('https://box.example.com/_dshx/m/app.js', { method: 'GET' }),
+    request: new Request('https://box.example.com/_dshx/app/remote-shell.js', { method: 'GET' }),
     respondWith(p) { respondPromise = p },
     waitUntil(p) { waitUntilTasks.push(p) },
   })
-  assert.ok(respondPromise, '/_dshx/m/app.js 必须由 SW 接管')
+  assert.ok(respondPromise, '/_dshx/app/remote-shell.js 必须由 SW 接管')
   const immediateRes = await respondPromise
   assert.equal(await immediateRes.text(), 'console.log("v1")', '应立即返回缓存的 v1，不等待网络响应')
   assert.equal(waitUntilTasks.length, 1, '后台刷新必须注册到 event.waitUntil')
 
   releaseBgFetch()
   await Promise.all(waitUntilTasks)
-  const refreshed = await shellCache.match('https://box.example.com/_dshx/m/app.js')
+  const refreshed = await shellCache.match('https://box.example.com/_dshx/app/remote-shell.js')
   assert.equal(await refreshed.text(), 'console.log("v2")', '后台刷新完成后缓存应更新为 v2')
 
-  // 2. 带 ?pair= 查询参数的壳页导航命中无参缓存，且不得将一次性配对链接写入 CacheStorage
+  // 1b. 带版本号查询串的桌面静态资源（?v=20261209d）直接命中无参预缓存键，并在后台更新无参键
+  let cssResp = null
+  const cssWait = []
+  onFetch({
+    request: new Request('https://box.example.com/_dshx/app/launcher.css?v=20261209d', { method: 'GET' }),
+    respondWith(p) { cssResp = p },
+    waitUntil(p) { cssWait.push(p) },
+  })
+  assert.equal(await (await cssResp).text(), 'body{color:red}')
+  await Promise.all(cssWait)
+  assert.equal(await (await shellCache.match('https://box.example.com/_dshx/app/launcher.css')).text(), 'body{color:blue}')
+  assert.equal([...store.get('dshx-mobile-shell-v13').keys()].some((k) => k.includes('?v=')), false)
+
+  // 2. 带 ?pair= 查询参数的非导航拉取命中无参 /_dshx/app/ 缓存，且绝不把一次性配对链接写入 CacheStorage
   let pairResp = null
   const pairWait = []
   onFetch({
-    request: new Request('https://box.example.com/_dshx/m/?pair=SECRET_ONE_TIME', { method: 'GET' }),
+    request: new Request('https://box.example.com/_dshx/app/?pair=SECRET_ONE_TIME', { method: 'GET' }),
     respondWith(p) { pairResp = p },
     waitUntil(p) { pairWait.push(p) },
   })
   const pairNavRes = await pairResp
-  assert.equal(await pairNavRes.text(), '<html>v1</html>')
+  assert.equal(await pairNavRes.text(), '<html>desktop-v1</html>')
   await Promise.all(pairWait)
-  const shellKeys = [...store.get('dshx-mobile-shell-v12').keys()]
+  const shellKeys = [...store.get('dshx-mobile-shell-v13').keys()]
   assert.equal(shellKeys.some((k) => k.includes('SECRET_ONE_TIME')), false, '绝不能将 ?pair= 参数写入静态缓存')
 
-  // 2b. 浏览器顶层导航（mode === 'navigate'）到旧 /_dshx/m/ 时采用网络优先，确保已配对服务端 302 直达 /_dshx/app/ 不被旧缓存吞掉
+  // 2b. 顶层导航（mode === 'navigate'）在线走 Network-First；?add=1 不覆盖无参 /_dshx/app/ 缓存；断网回退缓存
   let navResp = null
   onFetch({
-    request: { url: 'https://box.example.com/_dshx/m/', method: 'GET', mode: 'navigate' },
+    request: { url: 'https://box.example.com/_dshx/app/', method: 'GET', mode: 'navigate' },
     respondWith(p) { navResp = p },
     waitUntil() {},
   })
-  const liveNavRes = await navResp
-  assert.equal(await liveNavRes.text(), '<html>v2</html>', 'navigate 请求必须网络优先返回实时服务端响应')
+  assert.equal(await (await navResp).text(), '<html>desktop-v2</html>')
 
-  // 3. /_dshx/api/instances 保持网络优先
-  const apiCache = await sandbox.caches.open('dshx-mobile-api-v1')
-  await apiCache.put('https://box.example.com/_dshx/api/instances', new Response(JSON.stringify({ ok: true, live: false }), { status: 200 }))
-  let apiResp = null
+  let addNavResp = null
   onFetch({
-    request: new Request('https://box.example.com/_dshx/api/instances', { method: 'GET' }),
-    respondWith(p) { apiResp = p },
+    request: { url: 'https://box.example.com/_dshx/app/?add=1', method: 'GET', mode: 'navigate' },
+    respondWith(p) { addNavResp = p },
     waitUntil() {},
   })
-  const apiData = await (await apiResp).json()
-  assert.equal(apiData.live, true, '/_dshx/api/* 必须保持网络优先')
+  assert.equal(await (await addNavResp).text(), '<html>desktop-add-host</html>')
+  assert.equal(await (await shellCache.match('https://box.example.com/_dshx/app/')).text(), '<html>desktop-v2</html>', '?add=1 不应覆盖普通外壳缓存')
 
-  // 4. 根路径 /、/_dshx/app/*、/_dshx/open/* 与 SSE /_dshx/api/events 绝不拦截
+  offlineMode = true
+  let offlineAppNav = null
+  onFetch({
+    request: { url: 'https://box.example.com/_dshx/app/', method: 'GET', mode: 'navigate' },
+    respondWith(p) { offlineAppNav = p },
+    waitUntil() {},
+  })
+  assert.equal(await (await offlineAppNav).text(), '<html>desktop-v2</html>', '断网访问 /_dshx/app/ 应渲染预缓存原版桌面 UI')
+
+  let offlineLegacyNav = null
+  onFetch({
+    request: { url: 'https://box.example.com/_dshx/m/', method: 'GET', mode: 'navigate' },
+    respondWith(p) { offlineLegacyNav = p },
+    waitUntil() {},
+  })
+  assert.equal(await (await offlineLegacyNav).text(), '<html>desktop-v2</html>', '断网访问旧 /_dshx/m/ 也应回退原版桌面 UI')
+  offlineMode = false
+
+  // 3. /_dshx/api/* 与 /_dshx/app/api/* 走 Network-First 且绝不缓存任何鉴权响应；断网返回 503 offline JSON
+  for (const apiUrl of [
+    'https://box.example.com/_dshx/api/instances',
+    'https://box.example.com/_dshx/app/api/state',
+  ]) {
+    let apiResp = null
+    onFetch({
+      request: new Request(apiUrl, { method: 'GET' }),
+      respondWith(p) { apiResp = p },
+      waitUntil() {},
+    })
+    const liveRes = await apiResp
+    assert.equal(liveRes.status, 200)
+    assert.equal(store.has('dshx-mobile-api-v1'), false, `${apiUrl} 绝不能落入 API 缓存`)
+    assert.equal(await shellCache.match(apiUrl), undefined, `${apiUrl} 绝不能落入外壳缓存`)
+
+    offlineMode = true
+    let offApiResp = null
+    onFetch({
+      request: new Request(apiUrl, { method: 'GET' }),
+      respondWith(p) { offApiResp = p },
+      waitUntil() {},
+    })
+    const offRes = await offApiResp
+    assert.equal(offRes.status, 503)
+    assert.equal((await offRes.json()).offline, true)
+    offlineMode = false
+  }
+
+  // 4. 非 /_dshx/ 根路径、/_dshx/open/*、SSE（/_dshx/api/events 与 /_dshx/app/api/events）、sw.js / pill.js / booting 绝不拦截
   for (const passthroughUrl of [
     'https://box.example.com/',
-    'https://box.example.com/_dshx/app/',
+    'https://box.example.com/api/ping',
     'https://box.example.com/_dshx/open/0.2.1%40dev',
     'https://box.example.com/_dshx/api/events',
+    'https://box.example.com/_dshx/app/api/events',
+    'https://box.example.com/_dshx/m/sw.js',
+    'https://box.example.com/_dshx/m/pill.js',
+    'https://box.example.com/_dshx/app/booting?version=0.2.1',
   ]) {
     let intercepted = false
     onFetch({
@@ -916,75 +1007,26 @@ test('Wave 10：routes.js 外观预设规范化、6 套明暗色板与日志关�
   assert.deepEqual(filterLogLines(sampleLogs, 'missing'), [])
 })
 
-test('Wave 10：index.html Frame-0 首帧完整水合 6 套色彩主题 × 明暗底色 + 4 套字体 + 3 档密度', () => {
-  const html = readFileSync(new URL('../src/public/mobile/index.html', import.meta.url), 'utf8')
-  const inlineScripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1])
-  const [themeScript] = inlineScripts
-  assert.equal(themeScript.includes('innerHTML'), false)
-  assert.equal(themeScript.includes('/_dshx/m/'), false)
-
-  const runHead = (ls = {}, systemDark = false) => {
-    const docEl = { dataset: {}, style: {} }
-    const metaAttrs = {}
-    const sandbox = {
-      localStorage: {
-        getItem: (k) => (Object.prototype.hasOwnProperty.call(ls, k) ? ls[k] : null),
-      },
-      document: {
-        documentElement: docEl,
-        getElementById: (id) =>
-          id === 'metaThemeColor' ? { setAttribute: (k, v) => { metaAttrs[k] = String(v) } } : null,
-      },
-      window: {
-        matchMedia: () => ({ matches: systemDark }),
-      },
-    }
-    sandbox.globalThis = sandbox
-    vm.runInNewContext(themeScript, sandbox)
-    return { docEl, metaContent: metaAttrs.content }
+test('退役清理：src/public/mobile/{index.html,style.css,app.js} 已彻底删除，桌面端 index.html 为唯一 UI', () => {
+  for (const removed of ['index.html', 'style.css', 'app.js']) {
+    assert.equal(
+      existsSync(new URL(`../src/public/mobile/${removed}`, import.meta.url)),
+      false,
+      `已退役的第二套移动端文件 src/public/mobile/${removed} 必须已彻底删除`
+    )
   }
-
-  for (const preset of THEME_PRESETS) {
-    const lightRun = runHead({
-      dshx_mobile_theme: 'light',
-      dshx_mobile_theme_preset: preset,
-      dshx_mobile_font_preset: 'editorial',
-      dshx_mobile_font_scale: 'comfortable',
-    })
-    assert.equal(lightRun.docEl.dataset.colorScheme, 'light')
-    assert.equal(lightRun.docEl.dataset.themePreset, preset)
-    assert.equal(lightRun.docEl.dataset.fontPreset, 'editorial')
-    assert.equal(lightRun.docEl.dataset.fontScale, 'comfortable')
-    assert.equal(lightRun.docEl.style.backgroundColor, THEME_PALETTES[preset].light.bg)
-    assert.equal(lightRun.metaContent, THEME_PALETTES[preset].light.bg)
-
-    const darkRun = runHead({
-      dshx_mobile_theme: 'dark',
-      dshx_mobile_theme_preset: preset,
-      dshx_mobile_font_preset: 'mono',
-      dshx_mobile_font_scale: 'compact',
-    })
-    assert.equal(darkRun.docEl.dataset.colorScheme, 'dark')
-    assert.equal(darkRun.docEl.dataset.themePreset, preset)
-    assert.equal(darkRun.docEl.dataset.fontPreset, 'mono')
-    assert.equal(darkRun.docEl.dataset.fontScale, 'compact')
-    assert.equal(darkRun.docEl.style.backgroundColor, THEME_PALETTES[preset].dark.bg)
-    assert.equal(darkRun.metaContent, THEME_PALETTES[preset].dark.bg)
+  for (const kept of ['manifest.json', 'sw.js', 'pill.js', 'icon.png', 'icon-192.png']) {
+    assert.equal(
+      existsSync(new URL(`../src/public/mobile/${kept}`, import.meta.url)),
+      true,
+      `PWA/胶囊资产 src/public/mobile/${kept} 必须保留`
+    )
   }
-
-  // 非法本地值安全回退默认预设
-  const dirty = runHead({
-    dshx_mobile_theme: 'bogus',
-    dshx_mobile_theme_preset: 'rainbow',
-    dshx_mobile_font_preset: 'papyrus',
-    dshx_mobile_font_scale: 'giant',
-  }, true)
-  assert.equal(dirty.docEl.dataset.theme, 'auto')
-  assert.equal(dirty.docEl.dataset.colorScheme, 'dark')
-  assert.equal(dirty.docEl.dataset.themePreset, 'ocean')
-  assert.equal(dirty.docEl.dataset.fontPreset, 'system')
-  assert.equal(dirty.docEl.dataset.fontScale, 'default')
-  assert.equal(dirty.docEl.style.backgroundColor, THEME_PALETTES.ocean.dark.bg)
+  assert.equal(
+    existsSync(new URL('../src/public/index.html', import.meta.url)),
+    true,
+    '桌面端唯一入口 src/public/index.html 必须存在'
+  )
 })
 
 test('Wave 11：routes.js parseQuickEndpointUpdate 精准提取裸地址、完整扫码链接与多链路端点', () => {
@@ -1113,94 +1155,34 @@ test('Wave 12：routes.js classifyLogLine 精准分级 error / warn / success / 
   }
 })
 
-test('mobile/sw.js：SHELL_CORE_URLS 预缓存统一轻壳模块、升级至 v12 且不再包含已删除的 manage.js', () => {
+test('mobile/sw.js：SHELL_CORE_URLS 升级至 v13 并预缓存统一桌面端 /_dshx/app/ 核心外壳', () => {
   const sw = readFileSync(new URL('../src/public/mobile/sw.js', import.meta.url), 'utf8')
-  assert.match(sw, /SHELL_CACHE = 'dshx-mobile-shell-v12'/)
-  for (const url of ['/_dshx/m/app.js', '/_dshx/m/i18n.js', '/_dshx/m/routes.js', '/_dshx/m/pwa-guide.js']) {
+  assert.match(sw, /SHELL_CACHE = 'dshx-mobile-shell-v13'/)
+  const expectedCore = [
+    '/_dshx/app/',
+    '/_dshx/app/launcher.css',
+    '/_dshx/app/theme.css',
+    '/_dshx/app/motion.css',
+    '/_dshx/app/mascot.css',
+    '/_dshx/app/launcher-boot.css',
+    '/_dshx/app/launcher-boot.js',
+    '/_dshx/app/motion.js',
+    '/_dshx/app/launch-list.js',
+    '/_dshx/app/remote-shell.js',
+    '/_dshx/app/water.js',
+    '/_dshx/app/mascot.js',
+    '/_dshx/app/icons.svg',
+    '/_dshx/m/manifest.json',
+  ]
+  for (const url of expectedCore) {
     assert.ok(sw.includes(`'${url}'`), `SW 必须预缓存 ${url}`)
   }
-  assert.equal(sw.includes('manage.js'), false, 'SW 不应再预缓存已删除的旧版 manage.js')
-})
-
-test('mobile/index.html：首帧主题底色脚本与 Frame-0 路由预判无 XSS/路径污染，且彻底移除旧版四栏 #consoleShell', () => {
-  const html = readFileSync(new URL('../src/public/mobile/index.html', import.meta.url), 'utf8')
-  const css = readFileSync(new URL('../src/public/mobile/style.css', import.meta.url), 'utf8')
-  const appJs = readFileSync(new URL('../src/public/mobile/app.js', import.meta.url), 'utf8')
-  const inlineScripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1])
-  assert.ok(inlineScripts.length >= 2, 'index.html 应包含 <head> 主题防闪脚本与 Frame-0 预启动脚本')
-  const [themeScript, prebootScript] = inlineScripts
-
-  assert.equal(prebootScript.includes('innerHTML'), false, 'Frame-0 脚本严禁使用 innerHTML')
-  assert.equal(prebootScript.includes('/_dshx/m/'), false, 'Frame-0 脚本不得包含 /_dshx/m/，避免 Capacitor 路径替换污染')
-  assert.equal(appJs.includes('innerHTML'), false, 'mobile/app.js 严禁使用 innerHTML')
-  assert.equal(appJs.includes('window.prompt'), false, 'mobile/app.js 严禁使用 window.prompt')
-  assert.ok(html.includes('<script type="module" src="/_dshx/m/app.js"></script>'))
-
-  // 彻底删除旧版四栏控制台（#consoleShell / 底栏 / manage.js / 旧四面板）
-  for (const legacy of ['id="consoleShell"', 'id="panel-instances"', 'id="panel-manage"', 'id="panel-logs"', 'id="panel-settings"', 'class="tab-bar"', 'manage.js']) {
-    assert.equal(html.includes(legacy), false, `mobile/index.html 不应残留旧版四栏元素 ${legacy}`)
+  for (const deprecated of ['/_dshx/m/style.css', '/_dshx/m/app.js', 'manage.js']) {
+    assert.equal(sw.includes(deprecated), false, `SW 不应再预缓存已删除的 ${deprecated}`)
   }
-  assert.equal(css.includes('#consoleShell'), false, 'mobile/style.css 不应残留旧版 #consoleShell 样式')
-  assert.equal(appJs.includes('manage.js'), false, 'mobile/app.js 不应再引用已删除的 manage.js')
-
-  const runFrame0 = ({ ls = {}, href = 'https://box.example.com/_dshx/m/', isNative = false, dark = false } = {}) => {
-    const makeEl = (id, { hidden = false } = {}) => ({
-      id,
-      hidden,
-      textContent: '',
-      attrs: {},
-      setAttribute(k, v) { this.attrs[k] = String(v) },
-    })
-    const els = {
-      metaThemeColor: makeEl('metaThemeColor'),
-      pairView: makeEl('pairView', { hidden: true }),
-      reconnectView: makeEl('reconnectView', { hidden: true }),
-      pairScanQrBtn: makeEl('pairScanQrBtn', { hidden: true }),
-      pairManualToggle: makeEl('pairManualToggle', { hidden: true }),
-      pairForm: makeEl('pairForm', { hidden: false }),
-      reconnectHostBadge: makeEl('reconnectHostBadge'),
-    }
-    const u = new URL(href)
-    const docEl = { lang: 'zh-CN', dataset: {}, style: {} }
-    const sandbox = {
-      URL,
-      URLSearchParams,
-      localStorage: { getItem: (k) => (Object.prototype.hasOwnProperty.call(ls, k) ? ls[k] : null) },
-      document: { documentElement: docEl, getElementById: (id) => els[id] || null },
-      window: {
-        location: { origin: u.origin, hash: u.hash, search: u.search, href: u.href },
-        matchMedia: () => ({ matches: dark }),
-        Capacitor: isNative ? { isNativePlatform: () => true } : undefined,
-      },
-    }
-    sandbox.globalThis = sandbox
-    vm.runInNewContext(themeScript, sandbox)
-    vm.runInNewContext(prebootScript, sandbox)
-    return { docEl, els }
-  }
-
-  // 1. 已有保存主机时 Frame-0 直接展示统一重连卡（不再闪现旧四栏壳）
-  const paired = runFrame0({
-    ls: {
-      dshx_mobile_hosts_v1: JSON.stringify([{ hostId: 'h1', hostName: 'Office PC', activeEndpoint: 'https://box.example.com' }]),
-      dshx_mobile_active_host_id: 'h1',
-    },
-  })
-  assert.equal(paired.els.reconnectView.hidden, false)
-  assert.equal(paired.els.pairView.hidden, true)
-  assert.equal(paired.els.reconnectHostBadge.textContent, 'Office PC')
-
-  // 2. 原生 App 首次未配对时展示扫码配对卡且折叠手动表单
-  const nativeFresh = runFrame0({ isNative: true })
-  assert.equal(nativeFresh.els.pairView.hidden, false)
-  assert.equal(nativeFresh.els.reconnectView.hidden, true)
-  assert.equal(nativeFresh.els.pairScanQrBtn.hidden, false)
-  assert.equal(nativeFresh.els.pairManualToggle.hidden, false)
-  assert.equal(nativeFresh.els.pairForm.hidden, true)
 })
 
 test('PWA 透明圆角图标资产完整，电脑/平板不挂载悬浮窗、手机端正常挂载并指向 /_dshx/app/', () => {
-  const html = readFileSync(new URL('../src/public/mobile/index.html', import.meta.url), 'utf8')
   const manifest = JSON.parse(readFileSync(new URL('../src/public/mobile/manifest.json', import.meta.url), 'utf8'))
   const anyIcon512 = manifest.icons.find((i) => i.purpose === 'any' && i.sizes === '512x512')
   const anyIcon192 = manifest.icons.find((i) => i.purpose === 'any' && i.sizes === '192x192')
@@ -1208,7 +1190,7 @@ test('PWA 透明圆角图标资产完整，电脑/平板不挂载悬浮窗、手
   assert.equal(anyIcon512?.src, '/_dshx/m/icon-rounded-512.png')
   assert.equal(anyIcon192?.src, '/_dshx/m/icon-rounded-192.png')
   assert.equal(maskableIcon?.src, '/_dshx/m/icon-maskable.png')
-  assert.ok(html.includes('rel="apple-touch-icon" href="/_dshx/m/icon-maskable.png"'))
+  assert.equal(manifest.start_url, '/_dshx/app/')
   const roundedPng = readFileSync(new URL('../src/public/mobile/icon.png', import.meta.url))
   assert.equal(roundedPng.readUInt32BE(16), 512)
   assert.equal(roundedPng.readUInt32BE(20), 512)
@@ -1219,7 +1201,6 @@ test('PWA 透明圆角图标资产完整，电脑/平板不挂载悬浮窗、手
   assert.equal(roundedPng192[25], 6)
 
   const pillCode = readFileSync(new URL('../src/public/mobile/pill.js', import.meta.url), 'utf8')
-  const appJs = readFileSync(new URL('../src/public/mobile/app.js', import.meta.url), 'utf8')
 
   function runPill({ width, height, ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }) {
     const appended = []
@@ -1282,19 +1263,12 @@ test('PWA 透明圆角图标资产完整，电脑/平板不挂载悬浮窗、手
   mobileRun.win.innerHeight = 800
   mobileRun.listeners.get('resize')?.()
   assert.equal(mobileRun.appended[0].hidden, true)
-
-  assert.ok(appJs.includes("window.location.replace('/_dshx/app/')"))
-  assert.ok(appJs.includes('if (me?.device && !isDifferentHost)'))
-  assert.match(appJs, /addEventListener\?\.\('controllerchange'[\s\S]*window\.location\.reload\(\)/)
 })
 
-test('统一原版桌面 UI：断连原地重连、无旧四栏残留、窄屏适配、Android 16 实况胶囊与跨链路交接', () => {
+test('统一原版桌面 UI：断连原地重连、无旧移动壳残留、窄屏适配与跨链路交接', () => {
   const indexHtml = readFileSync(new URL('../src/public/index.html', import.meta.url), 'utf8')
   const launcherCss = readFileSync(new URL('../src/public/launcher.css', import.meta.url), 'utf8')
   const remoteShellJs = readFileSync(new URL('../src/public/remote-shell.js', import.meta.url), 'utf8')
-  const mobileHtml = readFileSync(new URL('../src/public/mobile/index.html', import.meta.url), 'utf8')
-  const mobileCss = readFileSync(new URL('../src/public/mobile/style.css', import.meta.url), 'utf8')
-  const mobileAppJs = readFileSync(new URL('../src/public/mobile/app.js', import.meta.url), 'utf8')
 
   // 1. 保持原版极简无底栏画布，同时提供移动 App 返回协同与断连原地重连条
   assert.equal(indexHtml.includes('id="mobileTabbar"'), false)
@@ -1307,42 +1281,22 @@ test('统一原版桌面 UI：断连原地重连、无旧四栏残留、窄屏�
   assert.ok(launcherCss.includes('.remote-offline-banner'))
 
   // 2. 壳能力探测与远程专属功能
-  assert.ok(indexHtml.includes('id="appShellHostsBtn"'))
   assert.ok(indexHtml.includes('id="remoteHostChip"'))
   assert.ok(indexHtml.includes('id="remoteHostDialog"'))
   assert.ok(indexHtml.includes('id="remoteInstallBtn"'))
   assert.ok(indexHtml.includes('id="remotePwaDialog"'))
   assert.ok(indexHtml.includes('/remote-shell.js'))
-  assert.ok(indexHtml.includes('remoteLogoutBtnEl.hidden = isMobileAppShell()'))
   assert.ok(remoteShellJs.includes('dshx_mobile_hosts_v1'))
   assert.ok(remoteShellJs.includes('/_dshx/api/health'))
   assert.ok(remoteShellJs.includes('beforeinstallprompt'))
   assert.ok(remoteShellJs.includes("serviceWorker.register('/_dshx/m/sw.js', { scope: '/_dshx/' })"))
   assert.ok(launcherCss.includes('.remote-host-chip'))
-  assert.ok(launcherCss.includes('.app-ver { display: none; }'))
   assert.ok(launcherCss.includes('@supports (color: color-mix(in srgb, red, blue))'))
 
-  // 3. 轻壳配对/离线重连/原生主机中心复用原版背景，包含 Android 16 实况胶囊设置入口
-  assert.ok(mobileHtml.includes('class="backdrop dshx-pair-backdrop"'))
-  assert.ok(mobileHtml.includes('class="water-surface"'))
-  assert.ok(mobileHtml.includes('id="reconnectView"'))
-  assert.ok(mobileHtml.includes('id="hubView"'))
-  assert.ok(mobileHtml.includes('id="liveUpdatesToggle"'))
-  assert.ok(mobileHtml.includes('id="liveUpdatesPermBtn"'))
-  assert.ok(mobileHtml.includes('id="liveUpdatesTestBtn"'))
-  assert.ok(mobileCss.includes('.dshx-pair-backdrop'))
-  assert.ok(mobileCss.includes('backdrop-filter: blur(12px)'))
-  assert.ok(mobileCss.includes('.pwa-banner.warn'))
-  assert.equal(mobileCss.includes('var(--surface)'), false)
-  assert.equal(mobileCss.includes('var(--border-strong)'), false)
-  assert.ok(mobileAppJs.includes("t('openConsole')"))
-  assert.ok(mobileAppJs.includes('openLiveUpdateSettings'))
-  assert.ok(mobileAppJs.includes('/_dshx/api/pair/complete'))
-
-  // 4. 跨链路一次性 #handoff= 交接完整闭环
+  // 3. 跨链路一次性 #handoff= 交接完整闭环，且旧第二套移动 UI 文件不再存在
   assert.ok(remoteShellJs.includes('/_dshx/api/session/handoff'))
   assert.ok(remoteShellJs.includes('#handoff='))
-  assert.ok(mobileAppJs.includes('/_dshx/api/session/handoff/redeem'))
-  assert.ok(mobileAppJs.includes('consumeUrlHandoffTicket'))
-  assert.ok(mobileHtml.includes("hashParams.get('handoff')"))
+  assert.equal(existsSync(new URL('../src/public/mobile/index.html', import.meta.url)), false)
+  assert.equal(existsSync(new URL('../src/public/mobile/style.css', import.meta.url)), false)
+  assert.equal(existsSync(new URL('../src/public/mobile/app.js', import.meta.url)), false)
 })
