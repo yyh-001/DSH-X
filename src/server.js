@@ -36,6 +36,7 @@ import {
   patchPathOf,
   pluginsNamedInFailure,
   readPatchState,
+  readPluginDetail,
   readPluginPackageMeta,
   removeBundleMounted,
   setPluginEnabled,
@@ -892,6 +893,7 @@ async function ensureRemoteAccess() {
             if (!targets.length) return { results: [] }
             pushLog(`开始检测 ${targets.length} 个 MCP 服务器（会真起进程/连端点）…`)
             const rawResults = await probeMcpServers(targets, probeTimeout())
+            recordMcpProbeResults(targetProfile, rawResults)
             const passed = rawResults.filter((item) => item.ok).length
             const failed = rawResults.filter((item) => !item.ok)
             pushLog(`MCP 检测完成：${passed} 台在线${failed.length ? `，${failed.length} 台有问题（${failed.map((item) => `${item.serverName}:${item.stage}`).join('、')}）` : ''}`)
@@ -6576,9 +6578,80 @@ function probeEnv() {
   return env
 }
 
+/** 内存缓存每个 (home, profile) 最近一次 MCP 探测结果，供 GET /api/mcp 与 GET /api/mcp/detail 回填就绪灯。 */
+const mcpProbeCache = new Map()
+const MCP_PROBE_CACHE_MAX_SCOPES = 64
+
+function mcpProbeScopeKey(profile = PROFILE_NAME) {
+  return `${fileManager.pathKey(homeDir())}\0${profile}`
+}
+
+function recordMcpProbeResults(profile, results) {
+  if (!Array.isArray(results) || !results.length) return
+  const key = mcpProbeScopeKey(profile)
+  let bucket = mcpProbeCache.get(key)
+  if (!bucket) {
+    bucket = new Map()
+    mcpProbeCache.set(key, bucket)
+    while (mcpProbeCache.size > MCP_PROBE_CACHE_MAX_SCOPES) {
+      const oldest = mcpProbeCache.keys().next().value
+      mcpProbeCache.delete(oldest)
+    }
+  } else {
+    mcpProbeCache.delete(key)
+    mcpProbeCache.set(key, bucket)
+  }
+  const nowTs = Date.now()
+  for (const item of results) {
+    if (!item || typeof item !== 'object') continue
+    const entry = { ...item, probedAt: Number(item.probedAt) || nowTs }
+    if (entry.id) bucket.set(String(entry.id), entry)
+    if (entry.serverName) bucket.set(String(entry.serverName), entry)
+  }
+}
+
+function getMcpProbeResults(profile = PROFILE_NAME) {
+  const bucket = mcpProbeCache.get(mcpProbeScopeKey(profile))
+  if (!bucket || !bucket.size) return {}
+  return Object.fromEntries(bucket.entries())
+}
+
+function lookupMcpProbeResult(profile, { id = '', serverName = '' } = {}) {
+  const bucket = mcpProbeCache.get(mcpProbeScopeKey(profile))
+  if (!bucket) return null
+  if (id && bucket.has(String(id))) return bucket.get(String(id))
+  if (serverName && bucket.has(String(serverName))) return bucket.get(String(serverName))
+  return null
+}
+
+function forgetMcpProbeResult(profile, { id = '', serverName = '' } = {}) {
+  const bucket = mcpProbeCache.get(mcpProbeScopeKey(profile))
+  if (!bucket) return
+  if (id) bucket.delete(String(id))
+  if (serverName) bucket.delete(String(serverName))
+}
+
+/** 缓存插件市场最近返回过的条目（按包名索引），供 GET /api/plugins/detail 快速读取元数据。 */
+const pluginMarketEntryCache = new Map()
+const PLUGIN_MARKET_ENTRY_CACHE_MAX = 2000
+
+function rememberPluginMarketEntries(entries) {
+  if (!Array.isArray(entries)) return
+  for (const item of entries) {
+    if (!item || typeof item !== 'object' || !item.name) continue
+    const key = String(item.name)
+    if (pluginMarketEntryCache.has(key)) pluginMarketEntryCache.delete(key)
+    pluginMarketEntryCache.set(key, item)
+    while (pluginMarketEntryCache.size > PLUGIN_MARKET_ENTRY_CACHE_MAX) {
+      const oldest = pluginMarketEntryCache.keys().next().value
+      pluginMarketEntryCache.delete(oldest)
+    }
+  }
+}
+
 /**
  * MCP 状态检测：对每台服务器真起一次进程 / 真连一次端点，走 MCP initialize 握手。
- * 结果只回给页面，不落盘——它是"现在这一下通不通"，不是配置的一部分。
+ * 结果只回给页面并在服务端内存中按 home + profile 短暂缓存，不落盘。
  */
 async function probeMcpServers(targets, timeoutMs, onResult) {
   const { probeMcpServer } = await loadMcpModule()
@@ -6593,11 +6666,13 @@ async function probeMcpServers(targets, timeoutMs, onResult) {
       const result = server.broken
         ? {
           serverName: server.serverName,
+          id: String(server.id || ''),
           transport: server.transport,
           ok: false,
           stage: 'broken',
           detail: server.error || '条目损坏，无法检测',
           ms: 0,
+          probedAt: Date.now(),
         }
         : await probeMcpServer(server, { timeoutMs, env: probeEnv(), cwd: profileDir(), clientName: `dsh-x ${APP_VERSION}` })
       results[index] = result
@@ -7368,6 +7443,86 @@ async function handleApi(req, res, url) {
     }
     return
   }
+  if (req.method === 'GET' && url.pathname === '/api/plugins/detail') {
+    try {
+      const name = String(url.searchParams.get('name') || '').trim()
+      if (!name) throw new Error('缺少插件名 name 参数')
+      const rawProfile = String(url.searchParams.get('profile') || '').trim()
+      const profile = safeProfile(rawProfile || PROFILE_NAME)
+      const rawEnvId = String(url.searchParams.get('envId') || '').trim()
+      const envId = rawEnvId ? safeEnvironmentId(rawEnvId) : ''
+      const source = String(url.searchParams.get('source') || '').trim()
+      const stored = loadSettingsSync()
+      const lang = stored.lang === 'en' ? 'en' : 'zh'
+
+      let envSpec = ''
+      let inEnvironment = null
+      if (envId) {
+        const env = environmentStore().get(envId)
+        if (env) {
+          const eff = effectivePlugins(env)
+          inEnvironment = Object.hasOwn(eff.dependencies, name)
+          envSpec = eff.dependencies[name] || ''
+        }
+      }
+
+      let curatedPlugin = null
+      if (source === 'curated' || curatedPluginsClientInstance) {
+        try {
+          const loaded = await (curatedPluginsClientInstance || await ensureCuratedPluginsClient()).load()
+          curatedPlugin = (loaded.curated || []).find((item) => item.name === name) || null
+        } catch {
+          // 精选清单读取失败不影响插件详情返回
+        }
+      }
+
+      let marketEntry = pluginMarketEntryCache.get(name) || null
+      if (!marketEntry && (source === 'market' || pluginMarketClientInstance)) {
+        try {
+          const sources = safePluginMarketSources(stored.pluginMarketSources)
+          if (sources.length) {
+            const client = pluginMarketClientInstance || await ensurePluginMarketClient()
+            const queried = await client.query(sources, { q: name, lang, limit: 30 })
+            rememberPluginMarketEntries(queried.entries)
+            marketEntry = (queried.entries || []).find((item) => item.name === name) || pluginMarketEntryCache.get(name) || null
+          }
+        } catch {
+          // 市场索引查询失败静默降级
+        }
+      }
+
+      const desktopHit = [...DESKTOP_PLUGINS, COMPUTER_USE_PLUGIN].find((item) => item.name === name) || null
+      const desktopEnhance = desktopHit
+        ? {
+            name: desktopHit.name,
+            spec: desktopHit.spec,
+            installSpec: `${desktopHit.name}@${desktopHit.spec}`,
+            label: desktopHit.label,
+            minDsh: desktopHit.minDsh,
+          }
+        : null
+
+      const detail = await readPluginDetail({
+        dshHome: homeDir(),
+        profile,
+        envId,
+        name,
+        source,
+        lang,
+        curatedPlugin,
+        marketEntry,
+        desktopEnhance,
+        envSpec,
+        inEnvironment,
+        registryUrl: currentRegistry(),
+        updateSource: UPDATE_SOURCE,
+      })
+      send(res, 200, detail)
+    } catch (error) {
+      send(res, 400, { error: error instanceof Error ? error.message : String(error) })
+    }
+    return
+  }
   if (req.method === 'GET' && url.pathname === '/api/plugins') {
     // 浏览插件的 profile 与启动默认值分开；查看另一份配置不能偷偷改变启动行为。
     const profile = safeProfile(url.searchParams.get('profile') || PROFILE_NAME)
@@ -7692,6 +7847,7 @@ async function handleApi(req, res, url) {
           refresh,
         }))
         ;[marketResult, curatedResult] = await Promise.all([marketPromise, curatedPromise])
+        rememberPluginMarketEntries(marketResult.entries)
       }
       send(res, 200, {
         ...marketResult,
@@ -8687,7 +8843,40 @@ async function handleApi(req, res, url) {
   if (req.method === 'GET' && url.pathname === '/api/mcp') {
     const { listMcpServers } = await loadMcpModule()
     const targetProfile = targetMcpProfile(url, null)
-    send(res, 200, { ...listMcpServers(patchFileFor(targetProfile)), profile: targetProfile })
+    send(res, 200, {
+      ...listMcpServers(patchFileFor(targetProfile)),
+      profile: targetProfile,
+      probeResults: getMcpProbeResults(targetProfile),
+    })
+    return
+  }
+  if (req.method === 'GET' && url.pathname === '/api/mcp/detail') {
+    try {
+      const { readMcpServerDetail } = await loadMcpModule()
+      const targetProfile = targetMcpProfile(url, null)
+      const serverName = String(url.searchParams.get('serverName') || '').trim()
+      const id = String(url.searchParams.get('id') || '').trim()
+      if (!serverName && !id) {
+        send(res, 400, { error: '缺少 serverName 或 id 参数' })
+        return
+      }
+      const stored = loadSettingsSync()
+      const lang = stored.lang === 'en' ? 'en' : 'zh'
+      const detail = readMcpServerDetail(patchFileFor(targetProfile), { serverName, id }, { lang })
+      const probe = lookupMcpProbeResult(targetProfile, {
+        id: detail.server?.id || id,
+        serverName: detail.server?.serverName || serverName,
+      })
+      send(res, 200, {
+        ...detail,
+        probe,
+        profile: targetProfile,
+      })
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      const status = /没有找到|不存在/.test(message) ? 404 : 400
+      send(res, status, { error: message })
+    }
     return
   }
   if (req.method === 'GET' && url.pathname === '/api/mcp-market') {
@@ -8709,43 +8898,90 @@ async function handleApi(req, res, url) {
     return
   }
   if (req.method === 'POST' && url.pathname === '/api/mcp/save') {
-    const { listMcpServers, saveMcpServer } = await loadMcpModule()
-    const targetProfile = targetMcpProfile(url, body)
-    const patch = patchFileFor(targetProfile)
-    const result = await editProfile(targetProfile, () => saveMcpServer(patch, body))
-    const extras = [
-      result.repaired ? '覆盖了损坏区块' : '',
-      ...(result.warnings || []),
-    ].filter(Boolean)
-    pushLog(`MCP 服务器 ${body.serverName} 已保存（${body.transport === 'streamable-http' ? 'http' : 'stdio'}）${extras.length ? ` · ${extras.join('；')}` : ''}`)
-    send(res, 200, {
-      ok: true,
-      warnings: result.warnings || [],
-      repaired: result.repaired === true,
-      ...listMcpServers(patch),
-      profile: targetProfile,
-    })
+    try {
+      const { listMcpServers, saveMcpServer } = await loadMcpModule()
+      const targetProfile = targetMcpProfile(url, body)
+      const patch = patchFileFor(targetProfile)
+      const spec = {
+        ...body,
+        forceReplace: body.forceReplace === true,
+        adoptToInsert: body.adoptToInsert === true,
+      }
+      const result = await editProfile(targetProfile, () => saveMcpServer(patch, spec))
+      forgetMcpProbeResult(targetProfile, { id: result.id || body.id, serverName: result.serverName || body.serverName })
+      const extras = [
+        result.repaired ? '覆盖了损坏区块' : '',
+        result.migratedToInsert ? '已转为标准 insert 托管条目' : '',
+        ...(result.warnings || []),
+      ].filter(Boolean)
+      pushLog(`MCP 服务器 ${body.serverName} 已保存（${body.transport === 'streamable-http' ? 'http' : 'stdio'}）${extras.length ? ` · ${extras.join('；')}` : ''}`)
+      send(res, 200, {
+        ok: true,
+        warnings: result.warnings || [],
+        repaired: result.repaired === true,
+        adopted: result.adopted === true,
+        migratedToInsert: result.migratedToInsert === true,
+        id: result.id || '',
+        ...listMcpServers(patch),
+        profile: targetProfile,
+        probeResults: getMcpProbeResults(targetProfile),
+      })
+    } catch (error) {
+      send(res, 400, { error: error instanceof Error ? error.message : String(error) })
+    }
+    return
+  }
+  if (req.method === 'POST' && url.pathname === '/api/mcp/save-raw') {
+    try {
+      const { listMcpServers, saveMcpRawYaml } = await loadMcpModule()
+      const targetProfile = targetMcpProfile(url, body)
+      const patch = patchFileFor(targetProfile)
+      const result = await editProfile(targetProfile, () => saveMcpRawYaml(patch, {
+        id: body.id,
+        serverName: body.serverName,
+        rawYaml: body.rawYaml,
+      }))
+      forgetMcpProbeResult(targetProfile, { id: result.id || body.id, serverName: result.serverName || body.serverName })
+      pushLog(`MCP 服务器 ${result.serverName || body.serverName || body.id} 原始 YAML 已保存`)
+      send(res, 200, {
+        ok: true,
+        patchPath: result.patchPath,
+        ...listMcpServers(patch),
+        profile: targetProfile,
+        probeResults: getMcpProbeResults(targetProfile),
+      })
+    } catch (error) {
+      send(res, 400, { error: error instanceof Error ? error.message : String(error) })
+    }
     return
   }
   if (req.method === 'POST' && url.pathname === '/api/mcp/probe') {
-    // 真起进程 / 真连端点：一次一台或指定的几台，结果按入参顺序返回
+    // 真起进程 / 真连端点：一次一台或指定的几台，结果按入参顺序返回并写入内存探测缓存
     const { listMcpServers } = await loadMcpModule()
     const targetProfile = targetMcpProfile(url, body)
     const { servers } = listMcpServers(patchFileFor(targetProfile))
-    const wanted = Array.isArray(body.serverNames) && body.serverNames.length
+    const wantedNames = Array.isArray(body.serverNames) && body.serverNames.length
       ? new Set(body.serverNames.map((name) => String(name)))
       : null
-    const targets = servers.filter((server) => !wanted || wanted.has(server.serverName))
+    const wantedIds = Array.isArray(body.ids) && body.ids.length
+      ? new Set(body.ids.map((id) => String(id)))
+      : (typeof body.id === 'string' && body.id.trim() ? new Set([body.id.trim()]) : null)
+    const targets = servers.filter((server) => {
+      if (wantedIds) return wantedIds.has(String(server.id || ''))
+      if (wantedNames) return wantedNames.has(server.serverName)
+      return true
+    })
     if (!targets.length) {
-      send(res, 200, { ok: true, results: [] })
+      send(res, 200, { ok: true, results: [], probeResults: getMcpProbeResults(targetProfile) })
       return
     }
     pushLog(`开始检测 ${targets.length} 个 MCP 服务器（会真起进程/连端点）…`)
     const results = await probeMcpServers(targets, probeTimeout(body.timeoutMs))
+    recordMcpProbeResults(targetProfile, results)
     const passed = results.filter((item) => item.ok).length
     const failed = results.filter((item) => !item.ok)
     pushLog(`MCP 检测完成：${passed} 台在线${failed.length ? `，${failed.length} 台有问题（${failed.map((item) => `${item.serverName}:${item.stage}`).join('、')}）` : ''}`)
-    send(res, 200, { ok: true, results })
+    send(res, 200, { ok: true, results, probeResults: getMcpProbeResults(targetProfile) })
     return
   }
   if (req.method === 'POST' && url.pathname === '/api/mcp/toggle') {
@@ -8756,7 +8992,13 @@ async function handleApi(req, res, url) {
     // id 一起传：补丁层里 serverName 重复时也能精确开关点的那一条
     const result = await editProfile(targetProfile, () => setMcpEnabled(patch, { serverName: name, id: body.id }, body.enabled !== false))
     pushLog(`MCP 服务器 ${name} → ${body.enabled !== false ? '启用' : '停用'}${result.changed ? '' : '（无变化）'}`)
-    send(res, 200, { ok: true, changed: result.changed, ...listMcpServers(patch), profile: targetProfile })
+    send(res, 200, {
+      ok: true,
+      changed: result.changed,
+      ...listMcpServers(patch),
+      profile: targetProfile,
+      probeResults: getMcpProbeResults(targetProfile),
+    })
     return
   }
   if (req.method === 'POST' && url.pathname === '/api/mcp/remove') {
@@ -8765,8 +9007,14 @@ async function handleApi(req, res, url) {
     const patch = patchFileFor(targetProfile)
     const name = String(body.serverName || '')
     await editProfile(targetProfile, () => removeMcpServer(patch, { serverName: name, id: body.id }))
+    forgetMcpProbeResult(targetProfile, { id: body.id, serverName: name })
     pushLog(`MCP 服务器 ${name} 已删除`)
-    send(res, 200, { ok: true, ...listMcpServers(patch), profile: targetProfile })
+    send(res, 200, {
+      ok: true,
+      ...listMcpServers(patch),
+      profile: targetProfile,
+      probeResults: getMcpProbeResults(targetProfile),
+    })
     return
   }
   if (req.method === 'GET' && url.pathname === '/api/skills') {
@@ -8886,6 +9134,43 @@ async function handleApi(req, res, url) {
       pushLog(`技能安装完成：${result.installed.join('、')}`)
       send(res, 200, { ok: true, ...result, ...skillsPayload(skillProfile), profile: skillProfile || PROFILE_NAME })
     } catch (error) { send(res, 400, { error: error.message }) }
+    return
+  }
+  if (req.method === 'GET' && url.pathname === '/api/skills/market-detail') {
+    try {
+      const source = String(url.searchParams.get('source') || '').trim()
+      const skillId = String(url.searchParams.get('skillId') || '').trim()
+      const ref = String(url.searchParams.get('ref') || '').trim()
+      if (!source || !skillId) throw new Error('缺少 source 或 skillId 参数')
+      const { fetchMarketSkillDetail } = await loadToolMarketsModule()
+      const detail = await fetchMarketSkillDetail({ source, skillId, ref }, {
+        baseDir: ROOT,
+        updateSource: UPDATE_SOURCE,
+      })
+      // 若已加载精选技能清单，顺手补齐本地化标题/简介/分类/徽章，离线降级时卡片信息依然完整
+      if (curatedSkillsClientInstance) {
+        try {
+          const loaded = await curatedSkillsClientInstance.load()
+          const hit = (loaded.curated || []).find((item) => item.source === detail.source && item.skillId === detail.skillId)
+          if (hit) {
+            if (hit.title && (!detail.title || detail.title === detail.skillId)) detail.title = hit.title
+            if (hit.titleEn && !detail.titleEn) detail.titleEn = hit.titleEn
+            if (hit.description && !detail.description) detail.description = hit.description
+            if (hit.descriptionEn && !detail.descriptionEn) detail.descriptionEn = hit.descriptionEn
+            if (hit.category) detail.category = hit.category
+            if (hit.badge) detail.badge = hit.badge
+            if (hit.badgeEn) detail.badgeEn = hit.badgeEn
+            if (hit.stars) detail.stars = hit.stars
+            if (hit.pageUrl && !detail.matchedPath) detail.pageUrl = hit.pageUrl
+          }
+        } catch {
+          // 忽略精选元数据补全失败
+        }
+      }
+      send(res, 200, detail)
+    } catch (error) {
+      send(res, 400, { error: error instanceof Error ? error.message : String(error) })
+    }
     return
   }
   if (req.method === 'GET' && url.pathname === '/api/skills/detail') {

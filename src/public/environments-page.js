@@ -748,8 +748,8 @@
     ].filter(Boolean)
     const updateButton = hasUpdate ? `<button class="plugin-update" type="button" data-upgrade-plugin="${escapeHtml(plugin.name)}" aria-label="${escapeHtml(`${plugin.name} ${t('更新到 {latest}', { latest: updateInfo.latest })}`)}" ${busy ? 'disabled' : ''}><span class="update-label">${escapeHtml(t('更新到 {latest}', { latest: updateInfo.latest }))}</span></button>` : ''
     const subMeta = `${versionBadge}${updateButton}${tags.map((tag) => `<span class="plugin-status plugin-market-tag${tag === t('官方组件') ? ' is-official' : ''}">${escapeHtml(tag)}</span>`).join('')}`
-    // 双列卡片排版：上区放图标、名称/版本标签与开关/移除，下区展示插件简介，有更新时把升级胶囊并入版本行
-    return `<div class="plugin-item"><div class="toggle plugin-row pack-row plugin-market-card plugin-installed-card${disabled ? ' off' : ''}" title="${escapeHtml(`${plugin.name}${plugin.description ? `\n${plugin.description}` : ''}`)}">
+    // 双列卡片排版：上区放图标、名称/版本标签与开关/移除，下区展示插件简介，有更新时把升级胶囊并入版本行；整卡可点击打开详情弹窗
+    return `<div class="plugin-item"><div class="toggle plugin-row pack-row plugin-market-card plugin-installed-card is-clickable${disabled ? ' off' : ''}" tabindex="0" data-plugin-detail="${escapeHtml(plugin.name)}" title="${escapeHtml(`${plugin.name}${plugin.description ? `\n${plugin.description}` : ''}`)}">
       <div class="plugin-installed-head">
         ${iconHtml}
         <div class="plugin-market-meta">
@@ -870,7 +870,8 @@
       el.upgrade.classList?.toggle('is-update', updatableCount > 0)
     }
     el.plugins.querySelectorAll('[data-upgrade-plugin]').forEach((button) => {
-      button.onclick = () => {
+      button.onclick = (event) => {
+        event?.stopPropagation?.()
         const name = button.dataset.upgradePlugin
         void run(() => post('/api/environments/plugins/upgrade', { id: env.id, name }), {
           after: (result) => {
@@ -889,12 +890,16 @@
       }
     })
     el.plugins.querySelectorAll('input[data-toggle-plugin]').forEach((input) => {
+      input.onclick = (event) => { event?.stopPropagation?.() }
       input.onchange = () => {
         void togglePluginSwitch(env.id, input.dataset.togglePlugin, input.checked, input)
       }
     })
     el.plugins.querySelectorAll('[data-remove-plugin]').forEach((button) => {
-      button.onclick = () => run(() => post('/api/environments/plugins/remove', { id: env.id, name: button.dataset.removePlugin }))
+      button.onclick = (event) => {
+        event?.stopPropagation?.()
+        return run(() => post('/api/environments/plugins/remove', { id: env.id, name: button.dataset.removePlugin }))
+      }
     })
     const users = usedBy.map((entry) => entry.name).join('、')
     const written = applied.map((item) => item.profile).join('、')
@@ -1567,7 +1572,7 @@
     }
     return map
   }
-  function marketCardHtml(item, installedMap, { localizeDesktop = false, tone = '', index = 0 } = {}) {
+  function marketCardHtml(item, installedMap, { localizeDesktop = false, tone = '', index = 0, source = 'curated' } = {}) {
     const name = String(item.name || '')
     // 精选清单带了英文字段（titleEn / descriptionEn）就在英文界面用它，没带才退回中文原文
     const english = document.documentElement.lang === 'en'
@@ -1596,12 +1601,12 @@
     const subText = item.officialTag || item.stars ? '' : (version ? `v${version}` : (item.author || ''))
     const installSpec = String(item.installSpec || (version ? `${name}@${version}` : name))
     const isInstalling = busy && marketState.installingSpec === installSpec
-    // 市场页签聚焦浏览与安装：已装插件展示状态标识，开关/卸载在「已安装」子页签操作。
+    // 市场页签聚焦浏览与安装：已装插件展示状态标识，开关/卸载在「已安装」子页签操作；点击卡片主体弹出详情与 README。
     const rightControl = existing
       ? `<span class="plugin-market-installed"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-check"/></svg><span>${escapeHtml(t('已安装'))}</span></span>`
       : `<button class="ghost plugin-market-install${isInstalling ? ' is-installing' : ''}" type="button" data-market-install="${escapeHtml(installSpec)}" ${busy ? 'disabled' : ''}>${escapeHtml(t(isInstalling ? '安装中…' : '安装'))}</button>`
     const delayIdx = Math.min(index, 12)
-    return `<div class="plugin-market-card${existing ? ' is-installed' : ''}" style="--i:${delayIdx}" title="${escapeHtml(`${name}${desc ? `\n${desc}` : ''}`)}">${iconHtml}<div class="plugin-market-meta"><div class="plugin-market-name"><span>${escapeHtml(title)}</span>${badge}${subText ? `<span class="plugin-market-sub">${escapeHtml(subText)}</span>` : ''}</div>${desc ? `<div class="plugin-market-desc">${escapeHtml(desc)}</div>` : ''}</div>${rightControl}</div>`
+    return `<div class="plugin-market-card is-clickable${existing ? ' is-installed' : ''}" tabindex="0" data-plugin-market-detail="${escapeHtml(name)}" data-plugin-detail-source="${escapeHtml(source)}" style="--i:${delayIdx}" title="${escapeHtml(`${name}${desc ? `\n${desc}` : ''}`)}">${iconHtml}<div class="plugin-market-meta"><div class="plugin-market-name"><span>${escapeHtml(title)}</span>${badge}${subText ? `<span class="plugin-market-sub">${escapeHtml(subText)}</span>` : ''}</div>${desc ? `<div class="plugin-market-desc">${escapeHtml(desc)}</div>` : ''}</div>${rightControl}</div>`
   }
   function filterLocalCards(items, q, localize = false) {
     const terms = String(q || '').trim().toLowerCase().split(/\s+/).filter(Boolean)
@@ -1702,7 +1707,7 @@
       } else {
         const matches = filterLocalCards(marketState.indexEntries, marketState.q)
         if (matches.length) {
-          sections.push(`<div class="plugin-market-grid">${matches.map((item) => marketCardHtml(item, installedMap, { index: cardIdx++ })).join('')}</div>`)
+          sections.push(`<div class="plugin-market-grid">${matches.map((item) => marketCardHtml(item, installedMap, { index: cardIdx++, source: 'market' })).join('')}</div>`)
           if (marketState.indexNextOffset !== null) {
             sections.push(`<button type="button" class="ghost plugin-market-more" data-market-more="1" ${marketState.indexLoading ? 'disabled' : ''}>${escapeHtml(t('加载更多'))}</button>`)
           }
@@ -1894,7 +1899,376 @@
       el.addCategories.scrollLeft += delta
     }, { passive: false })
   }
+  function findMarketPluginByName(name, source = '') {
+    const clean = String(name || '')
+    if (!clean) return null
+    if (source === 'market') {
+      return marketState.indexEntries.find((item) => item.name === clean)
+        || marketState.curated.find((item) => item.name === clean)
+        || marketState.desktopEnhance.find((item) => item.name === clean)
+        || null
+    }
+    return marketState.desktopEnhance.find((item) => item.name === clean)
+      || marketState.curated.find((item) => item.name === clean)
+      || marketState.indexEntries.find((item) => item.name === clean)
+      || null
+  }
+
+  function normalizePluginRepoUrl(value) {
+    if (!value) return ''
+    let raw = ''
+    if (typeof value === 'string') raw = value.trim()
+    else if (typeof value === 'object' && typeof value.url === 'string') raw = value.url.trim()
+    if (!raw) return ''
+    raw = raw.replace(/^git\+/, '').replace(/\.git$/i, '')
+    if (/^github:/i.test(raw)) raw = `https://github.com/${raw.slice(7)}`
+    return typeof safeExternalHref === 'function' ? safeExternalHref(raw) : (/^https?:\/\//i.test(raw) ? raw : '')
+  }
+
+  async function openPluginDetailModal({ name, source = 'installed', installedPlugin = null, marketItem = null } = {}) {
+    const modal = globalThis.toolDetailModal
+    const pkgName = String(name || installedPlugin?.name || marketItem?.name || '').trim()
+    if (!modal?.el || !pkgName) return
+    const seq = modal.nextSeq()
+    modal.reset()
+
+    const english = document.documentElement?.lang === 'en'
+    let remoteData = null
+    const localMarket = marketItem || findMarketPluginByName(pkgName, source)
+
+    const currentInstalled = () => {
+      const env = opened()
+      const map = installedPluginMap(env)
+      return map.get(pkgName) || (env?.plugins || []).find((item) => item.name === pkgName) || (source === 'installed' ? installedPlugin : null)
+    }
+
+    const paintPluginDetail = ({ readmeLoading = false, readmeError = '' } = {}) => {
+      if (!modal.isCurrent(seq)) return
+      const env = opened()
+      const inst = currentInstalled()
+      const isBundleChild = Boolean(inst && !(env?.plugins || []).some((item) => item.name === pkgName))
+      const isOfficial = Boolean(inst?.official || localMarket?.officialTag)
+      const isDisabled = Boolean(inst && !inst.official && inst.enabled === false)
+      const upgradable = Boolean(inst && (inst.upgradable ?? (!inst.official && !inst.local && typeof exactVersionSpec === 'function' && exactVersionSpec(inst.spec))))
+      const updateInfo = (env?.id && typeof pluginUpdates !== 'undefined' ? pluginUpdates[env.id]?.[pkgName] : null) || null
+      const hasUpdate = Boolean(upgradable && updateInfo?.available && updateInfo.latest)
+
+      const visual = pluginVisualMeta(pkgName)
+      const realIcon = remoteData?.icon || inst?.icon || (typeof localMarket?.icon === 'string' && !localMarket.icon.startsWith('lucide-') ? localMarket.icon : '') || marketState.marketIcons[pkgName] || ''
+      const fallbackIcon = (typeof localMarket?.icon === 'string' && localMarket.icon.startsWith('lucide-') ? localMarket.icon : '') || visual.icon || 'lucide-package'
+      const iconHost = byId('toolDetailIcon')
+      if (iconHost) {
+        iconHost.innerHTML = renderPluginIconHtml({ realIcon, fallbackIcon, tone: localMarket?.tone || visual.tone })
+        iconHost.querySelector?.('img')?.addEventListener?.('error', handleIconImageError, { once: true })
+      }
+
+      const isDesktopEnhance = marketState.desktopEnhance.some((d) => d.name === pkgName)
+      const localTitle = isDesktopEnhance
+        ? t(localMarket?.title || pkgName)
+        : ((english && localMarket?.titleEn) || localMarket?.title || pkgName)
+      const titleText = ((english && remoteData?.titleEn) || remoteData?.title) || localTitle || pkgName
+      const titleEl = byId('toolDetailTitle')
+      if (titleEl) titleEl.textContent = titleText
+
+      const verRaw = remoteData?.version || inst?.spec || localMarket?.version || localMarket?.spec || ''
+      const verText = verRaw ? (String(verRaw).startsWith('v') || String(verRaw).includes('/') ? String(verRaw) : `v${verRaw}`) : ''
+      const verEl = byId('toolDetailVersion')
+      if (verEl) {
+        verEl.textContent = verText
+        verEl.hidden = !verText
+      }
+
+      const badgesEl = byId('toolDetailBadges')
+      if (badgesEl) {
+        badgesEl.textContent = ''
+        const badgeList = []
+        if (isOfficial) badgeList.push({ label: inst?.official ? t('官方组件') : t('官方'), tone: 'is-official' })
+        else if (localMarket?.stars === 5) badgeList.push({ label: t('推荐'), tone: 'is-star' })
+        if (remoteData?.badge && !isOfficial) badgeList.push({ label: remoteData.badge })
+        if (remoteData?.sourceTag || localMarket?.sourceTag) badgeList.push({ label: remoteData?.sourceTag || localMarket.sourceTag })
+        if (inst?.local) badgeList.push({ label: t('本地路径') })
+        if (inst?.offline) badgeList.push({ label: t('离线文件') })
+        if (inst?.origin === LOCAL_ORIGIN) badgeList.push({ label: t('本地改动') })
+        if (isDisabled) badgeList.push({ label: t('已禁用') })
+        else if (inst) badgeList.push({ label: t('已安装'), tone: 'is-ready' })
+        if (hasUpdate) badgeList.push({ label: t('可更新至 {latest}', { latest: updateInfo.latest }), tone: 'is-official' })
+        for (const badge of badgeList) {
+          const span = document.createElement('span')
+          span.className = `plugin-status plugin-market-tag${badge.tone ? ` ${badge.tone}` : ''}`
+          span.textContent = badge.label
+          badgesEl.append(span)
+        }
+        badgesEl.hidden = !badgeList.length
+      }
+
+      const subEl = byId('toolDetailSub')
+      if (subEl) {
+        subEl.textContent = pkgName
+        subEl.hidden = titleText === pkgName
+      }
+
+      const repoUrl = normalizePluginRepoUrl(remoteData?.repository || remoteData?.homepage || localMarket?.repository || localMarket?.homepage)
+      const extEl = byId('toolDetailExternal')
+      if (extEl) {
+        if (repoUrl) {
+          extEl.href = repoUrl
+          extEl.hidden = false
+        } else {
+          extEl.hidden = true
+        }
+      }
+
+      const localDesc = isDesktopEnhance
+        ? t(localMarket?.description || '')
+        : ((english && localMarket?.descriptionEn) || localMarket?.description || inst?.description || '')
+      const fullDesc = ((english && remoteData?.descriptionEn) || remoteData?.description) || localDesc || ''
+      const descEl = byId('toolDetailDesc')
+      if (descEl) {
+        descEl.textContent = fullDesc
+        descEl.hidden = !fullDesc
+      }
+
+      const authorRaw = remoteData?.author ?? localMarket?.author
+      const authorText = typeof authorRaw === 'string'
+        ? authorRaw
+        : (authorRaw && typeof authorRaw === 'object' ? (authorRaw.name || '') : '')
+      const metaEl = byId('toolDetailMeta')
+      if (metaEl) {
+        metaEl.textContent = ''
+        const entries = [
+          { label: t('包名'), value: pkgName, mono: true },
+          verRaw ? { label: t('版本'), value: String(verRaw), mono: true } : null,
+          authorText ? { label: t('作者'), value: authorText } : null,
+          remoteData?.license ? { label: t('许可证'), value: String(remoteData.license) } : null,
+          repoUrl ? { label: t('项目地址'), value: repoUrl, mono: true, wide: true } : null,
+          remoteData?.pkgDir ? { label: t('安装目录'), value: String(remoteData.pkgDir), mono: true, wide: true } : null,
+        ].filter(Boolean)
+        for (const entry of entries) {
+          const cell = document.createElement('div')
+          cell.className = `tool-detail-meta-item${entry.wide ? ' is-wide' : ''}`
+          const lbl = document.createElement('span')
+          lbl.className = 'tool-detail-meta-label'
+          lbl.textContent = entry.label
+          const val = document.createElement(entry.mono ? 'code' : 'span')
+          val.className = `tool-detail-meta-value${entry.mono ? ' is-mono' : ''}`
+          val.textContent = entry.value
+          cell.append(lbl, val)
+          metaEl.append(cell)
+        }
+        metaEl.hidden = !entries.length
+      }
+
+      const highlightsEl = byId('toolDetailHighlights')
+      if (highlightsEl) {
+        highlightsEl.textContent = ''
+        const keywords = Array.isArray(remoteData?.keywords) ? remoteData.keywords.filter(Boolean) : []
+        if (keywords.length) {
+          const head = document.createElement('div')
+          head.className = 'tool-detail-section-head'
+          const headTitle = document.createElement('span')
+          headTitle.className = 'tool-detail-section-title'
+          headTitle.textContent = t('标签')
+          head.append(headTitle)
+          const wrap = document.createElement('div')
+          wrap.className = 'tool-detail-chips'
+          for (const kw of keywords.slice(0, 16)) {
+            const chip = document.createElement('span')
+            chip.className = 'tool-detail-chip'
+            chip.textContent = String(kw)
+            wrap.append(chip)
+          }
+          highlightsEl.append(head, wrap)
+          highlightsEl.hidden = false
+        } else {
+          highlightsEl.hidden = true
+        }
+      }
+
+      const docSection = byId('toolDetailDocSection')
+      const docTitle = byId('toolDetailDocTitle')
+      const docStatus = byId('toolDetailDocStatus')
+      const docContent = byId('toolDetailDocContent')
+      if (docSection && docContent) {
+        docSection.hidden = false
+        if (docTitle) docTitle.textContent = 'README'
+        if (readmeLoading) {
+          if (docStatus) { docStatus.textContent = t('正在读取插件详情与说明文档…'); docStatus.hidden = false }
+          docContent.textContent = t('正在读取…')
+        } else {
+          if (docStatus) {
+            if (remoteData?.readmeTruncated) {
+              docStatus.textContent = t('内容较长，已截断展示')
+              docStatus.hidden = false
+            } else {
+              docStatus.hidden = true
+            }
+          }
+          // 严格通过 textContent 渲染外部 README 文本，防止恶意插件包注入 HTML/脚本
+          docContent.textContent = readmeError
+            ? t('读取说明文档失败：{error}', { error: readmeError })
+            : (remoteData?.readme || t('暂无 README 说明文档。'))
+        }
+      }
+
+      const footer = byId('toolDetailFooter')
+      if (footer) {
+        footer.textContent = ''
+        const closeBtn = document.createElement('button')
+        closeBtn.type = 'button'
+        closeBtn.className = 'ghost'
+        closeBtn.textContent = t('关闭')
+        closeBtn.onclick = () => modal.close()
+
+        const errEl = byId('toolDetailError')
+        const showModalError = (msg) => {
+          if (errEl) { errEl.textContent = msg; errEl.hidden = !msg }
+        }
+
+        if (inst && env && !inst.official && !isBundleChild) {
+          const removeBtn = document.createElement('button')
+          removeBtn.type = 'button'
+          removeBtn.className = 'ghost danger'
+          removeBtn.disabled = busy
+          removeBtn.textContent = t('移除')
+          removeBtn.onclick = async () => {
+            showModalError('')
+            removeBtn.disabled = true
+            let ok = false
+            await run(() => post('/api/environments/plugins/remove', { id: env.id, name: pkgName }), {
+              after: () => { ok = true },
+              onError: (error) => showModalError(error.message),
+            })
+            if (ok && modal.isCurrent(seq)) modal.close()
+            else paintPluginDetail()
+          }
+
+          const toggleBtn = document.createElement('button')
+          toggleBtn.type = 'button'
+          toggleBtn.className = 'ghost'
+          toggleBtn.disabled = busy || remoteData?.toggleable === false
+          toggleBtn.textContent = isDisabled ? t('启用') : t('禁用')
+          toggleBtn.onclick = async () => {
+            showModalError('')
+            toggleBtn.disabled = true
+            await run(() => post('/api/environments/plugins/toggle', { id: env.id, name: pkgName, enabled: isDisabled }), {
+              onError: (error) => showModalError(error.message),
+            })
+            paintPluginDetail()
+          }
+
+          footer.append(removeBtn, toggleBtn)
+          if (hasUpdate) {
+            const upgradeBtn = document.createElement('button')
+            upgradeBtn.type = 'button'
+            upgradeBtn.className = 'primary'
+            upgradeBtn.disabled = busy
+            upgradeBtn.textContent = t('更新到 {latest}', { latest: updateInfo.latest })
+            upgradeBtn.onclick = async () => {
+              showModalError('')
+              upgradeBtn.disabled = true
+              await run(() => post('/api/environments/plugins/upgrade', { id: env.id, name: pkgName }), {
+                after: (result) => {
+                  if (typeof pluginUpdates !== 'undefined' && pluginUpdates[env.id]) {
+                    for (const item of result?.upgraded || []) {
+                      pluginUpdates[env.id][item.name] = { current: item.to, latest: item.to, available: false }
+                    }
+                    if (!(result?.upgraded?.length) && !(result?.failed?.length) && pluginUpdates[env.id][pkgName]) {
+                      pluginUpdates[env.id][pkgName] = { ...pluginUpdates[env.id][pkgName], available: false }
+                    }
+                  }
+                  const failed = (result?.failed || []).map((item) => `${item.name}：${item.error}`).join('\n')
+                  if (failed) showModalError(failed)
+                },
+                onError: (error) => showModalError(error.message),
+              })
+              paintPluginDetail()
+            }
+            footer.append(closeBtn, upgradeBtn)
+          } else {
+            footer.append(closeBtn)
+          }
+        } else if (inst) {
+          const badge = document.createElement('span')
+          badge.className = 'plugin-market-installed'
+          badge.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-check"/></svg><span>${escapeHtml(t('已安装'))}</span>`
+          footer.append(badge, closeBtn)
+        } else if (env) {
+          const specVer = remoteData?.version || localMarket?.version || localMarket?.spec || ''
+          const installSpec = String(remoteData?.installSpec || localMarket?.installSpec || (specVer ? `${pkgName}@${specVer}` : pkgName))
+          const installBtn = document.createElement('button')
+          installBtn.type = 'button'
+          installBtn.className = 'primary'
+          installBtn.disabled = busy
+          installBtn.textContent = (busy && marketState.installingSpec === installSpec) ? t('安装中…') : t('安装')
+          installBtn.onclick = async () => {
+            showModalError('')
+            installBtn.disabled = true
+            installBtn.textContent = t('安装中…')
+            marketState.installingSpec = installSpec
+            await run(() => post('/api/environments/plugins/add', { id: env.id, spec: installSpec }), {
+              after: () => { marketState.installingSpec = '' },
+              onError: (error) => {
+                marketState.installingSpec = ''
+                showModalError(error.message)
+              },
+            })
+            paintPluginDetail()
+          }
+          footer.append(closeBtn, installBtn)
+        } else {
+          footer.append(closeBtn)
+        }
+      }
+    }
+
+    modal.open()
+    paintPluginDetail({ readmeLoading: true })
+
+    try {
+      const env = opened()
+      const params = new URLSearchParams({ name: pkgName, source })
+      if (env?.targetProfile) params.set('profile', env.targetProfile)
+      if (env?.id) params.set('envId', env.id)
+      const scopeOpts = env?.targetHome ? { launchId: '', home: env.targetHome } : {}
+      const data = await getJson(`/api/plugins/detail?${params.toString()}`, scopeOpts)
+      if (!modal.isCurrent(seq)) return
+      remoteData = data && typeof data === 'object' ? data : null
+      paintPluginDetail({ readmeLoading: false })
+    } catch (error) {
+      if (!modal.isCurrent(seq)) return
+      paintPluginDetail({ readmeLoading: false, readmeError: error instanceof Error ? error.message : String(error) })
+    }
+  }
+
+  if (el.plugins) {
+    const openInstalledCard = (card) => {
+      const name = card?.dataset?.pluginDetail
+      if (!name) return
+      const env = opened()
+      const plugin = (env?.plugins || []).find((item) => item.name === name) || null
+      void openPluginDetailModal({ name, source: 'installed', installedPlugin: plugin })
+    }
+    el.plugins.addEventListener?.('click', (event) => {
+      if (event.target?.closest?.('button, a, input, select, textarea, label')) return
+      const card = event.target?.closest?.('[data-plugin-detail]')
+      if (card) openInstalledCard(card)
+    })
+    el.plugins.addEventListener?.('keydown', (event) => {
+      if (event.key !== 'Enter' && event.key !== ' ') return
+      const card = event.target?.matches?.('[data-plugin-detail]') ? event.target : null
+      if (!card) return
+      event.preventDefault()
+      openInstalledCard(card)
+    })
+  }
   if (el.addMarket) {
+    const openMarketCard = (card) => {
+      const name = card?.dataset?.pluginMarketDetail
+      if (!name) return
+      const source = card.dataset.pluginDetailSource || (pluginSubTab === 'market' ? 'market' : 'curated')
+      const marketItem = findMarketPluginByName(name, source)
+      void openPluginDetailModal({ name, source, marketItem })
+    }
     el.addMarket.onclick = (event) => {
       const moreBtn = event.target.closest?.('[data-market-more]')
       if (moreBtn && marketState.indexNextOffset !== null && !marketState.indexLoading) {
@@ -1903,9 +2277,21 @@
       }
       const installBtn = event.target.closest?.('[data-market-install]')
       if (installBtn && !installBtn.disabled) {
+        event.stopPropagation?.()
         submitAddPlugin(installBtn.dataset.marketInstall, { fromMarketCard: true })
+        return
       }
+      if (event.target?.closest?.('button, a, input, select, textarea, label')) return
+      const card = event.target.closest?.('[data-plugin-market-detail]')
+      if (card) openMarketCard(card)
     }
+    el.addMarket.addEventListener?.('keydown', (event) => {
+      if (event.key !== 'Enter' && event.key !== ' ') return
+      const card = event.target?.matches?.('[data-plugin-market-detail]') ? event.target : null
+      if (!card) return
+      event.preventDefault()
+      openMarketCard(card)
+    })
   }
   el.addForm.onsubmit = (event) => {
     event.preventDefault()

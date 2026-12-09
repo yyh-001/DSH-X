@@ -22,6 +22,14 @@ const mcpMarketErrorEl = document.getElementById('mcpMarketError')
 const mcpProbeEl = document.getElementById('mcpProbe')
 const mcpRefreshEl = document.getElementById('mcpRefresh')
 const mcpDialogEl = document.getElementById('mcpDialog')
+const mcpDialogCloseEl = document.getElementById('mcpDialogClose')
+const mcpDialogBannerEl = document.getElementById('mcpDialogBanner')
+const mcpDialogModesEl = document.getElementById('mcpDialogModes')
+const mcpFormPaneEl = document.getElementById('mcpFormPane')
+const mcpPresetHintsEl = document.getElementById('mcpPresetHints')
+const mcpRawPaneEl = document.getElementById('mcpRawPane')
+const mcpRawPathEl = document.getElementById('mcpRawPath')
+const mcpRawYamlEl = document.getElementById('mcpRawYaml')
 const mcpDialogNoteEl = document.getElementById('mcpDialogNote')
 const mcpNameEl = document.getElementById('mcpName')
 const mcpTransportEl = document.getElementById('mcpTransport')
@@ -33,7 +41,10 @@ const mcpTimeoutEl = document.getElementById('mcpTimeout')
 let mcpServers = []
 let mcpSubTab = 'installed'
 let mcpSearch = ''
+const mcpProbeMap = new Map()
+const mcpProbingKeys = new Set()
 const mcpMarketState = {
+  curatedCategories: [],
   curatedItems: [],
   curatedLoaded: false,
   registryItems: [],
@@ -48,6 +59,284 @@ const mcpMarketState = {
 }
 
 const transportLabel = (value) => value === 'streamable-http' ? 'HTTP' : 'stdio'
+const isEnglishUi = () => typeof document !== 'undefined' && document.documentElement?.lang === 'en'
+
+function mcpServerKeys(server) {
+  const keys = []
+  if (server?.id) keys.push(String(server.id))
+  if (server?.serverName) keys.push(String(server.serverName))
+  return keys
+}
+
+function storeMcpProbeResult(result) {
+  if (!result || typeof result !== 'object') return
+  if (result.id) mcpProbeMap.set(String(result.id), result)
+  if (result.serverName) mcpProbeMap.set(String(result.serverName), result)
+}
+
+function clearMcpProbeFor(server) {
+  for (const key of mcpServerKeys(server)) mcpProbeMap.delete(key)
+}
+
+function hydrateMcpProbes(probeResults) {
+  if (!probeResults) return
+  if (Array.isArray(probeResults)) {
+    for (const item of probeResults) storeMcpProbeResult(item)
+    return
+  }
+  if (typeof probeResults === 'object') {
+    for (const [key, item] of Object.entries(probeResults)) {
+      if (!item || typeof item !== 'object') continue
+      mcpProbeMap.set(String(key), item)
+      storeMcpProbeResult(item)
+    }
+  }
+}
+
+function getMcpProbe(server) {
+  for (const key of mcpServerKeys(server)) {
+    const found = mcpProbeMap.get(key)
+    if (found) return found
+  }
+  return null
+}
+
+function mcpReadinessStatus(server) {
+  if (server?.disabled) return 'disabled'
+  if (mcpServerKeys(server).some((key) => mcpProbingKeys.has(key))) return 'probing'
+  if (server?.broken) return 'error'
+  const probe = getMcpProbe(server)
+  if (probe?.ok === true) return 'ready'
+  if (probe?.ok === false) return 'error'
+  return 'unknown'
+}
+
+function mcpStatusLabel(status, probe) {
+  if (status === 'ready') {
+    return probe?.ms != null ? t('就绪 · {ms}ms', { ms: probe.ms }) : t('就绪')
+  }
+  if (status === 'probing') return t('探测中…')
+  if (status === 'error') {
+    const detail = probe?.detail || probe?.stage || ''
+    return detail ? t('异常：{detail}', { detail }) : t('未就绪 / 探测异常')
+  }
+  if (status === 'disabled') return t('已停用')
+  return t('未探测')
+}
+
+function createIconNode({ iconUrl = '', fallbackIcon = 'lucide-terminal', tone = 'blue' } = {}) {
+  const iconEl = document.createElement('div')
+  const safeIcon = safeIconUrl(iconUrl)
+  iconEl.className = `plugin-market-icon tone-${tone}${safeIcon ? ` has-image${isAvatarIconUrl(safeIcon) ? ' has-avatar' : ''}` : ''}`
+  if (safeIcon) {
+    const img = document.createElement('img')
+    img.src = safeIcon
+    img.alt = ''
+    img.loading = 'lazy'
+    img.referrerPolicy = 'no-referrer'
+    img.onerror = () => {
+      iconEl.classList.remove('has-image', 'has-avatar')
+      iconEl.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#${fallbackIcon}"/></svg>`
+    }
+    iconEl.append(img)
+  } else {
+    iconEl.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#${fallbackIcon}"/></svg>`
+  }
+  return iconEl
+}
+
+function createMcpIconWithDot({ iconUrl = '', fallbackIcon = 'lucide-terminal', tone = 'blue', status = 'unknown', probe = null } = {}) {
+  const wrap = document.createElement('div')
+  wrap.className = 'mcp-icon-wrap'
+  const iconEl = createIconNode({ iconUrl, fallbackIcon, tone })
+  const dot = document.createElement('span')
+  dot.className = 'mcp-status-dot'
+  dot.dataset.mcpStatus = status
+  const label = mcpStatusLabel(status, probe)
+  dot.title = label
+  dot.setAttribute('aria-label', label)
+  wrap.append(iconEl, dot)
+  return wrap
+}
+
+function formatStarsBadge(stars) {
+  if (stars === null || stars === undefined || stars === '') return ''
+  if (typeof stars === 'number') {
+    if (!Number.isFinite(stars) || stars <= 0) return ''
+    return stars >= 1000 ? `★ ${(stars / 1000).toFixed(stars >= 10000 ? 0 : 1)}k` : `★ ${stars}`
+  }
+  const text = String(stars).trim()
+  if (!text) return ''
+  return text.startsWith('★') ? text : `★ ${text}`
+}
+
+function bindCardActivation(card, onOpen) {
+  card.classList.add('is-clickable')
+  card.tabIndex = 0
+  card.addEventListener('click', (event) => {
+    if (event.target?.closest?.('button, a, input, select, textarea, label')) return
+    onOpen(card)
+  })
+  card.addEventListener('keydown', (event) => {
+    if (event.target !== card) return
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault()
+      onOpen(card)
+    }
+  })
+}
+
+function normalizeMcpEnvHints(item) {
+  const list = []
+  if (Array.isArray(item?.env)) {
+    for (const entry of item.env) {
+      if (!entry || !entry.key) continue
+      const labelParts = [entry.label, entry.hint && entry.hint !== entry.label ? entry.hint : ''].filter(Boolean)
+      list.push({
+        key: String(entry.key),
+        label: labelParts.join(' — ') || String(entry.description || ''),
+        required: entry.required !== false,
+        placeholder: String(entry.placeholder || ''),
+      })
+    }
+  } else if (Array.isArray(item?.envHints)) {
+    for (const entry of item.envHints) {
+      const key = String(entry?.key || entry?.name || '').trim()
+      if (!key) continue
+      const labelParts = [entry?.label || entry?.description, entry?.hint && entry.hint !== entry.description ? entry.hint : ''].filter(Boolean)
+      list.push({
+        key,
+        label: labelParts.join(' — '),
+        required: entry?.required !== undefined ? Boolean(entry.required) : (entry?.isRequired !== false),
+        placeholder: String(entry?.placeholder || ''),
+      })
+    }
+  }
+  return list
+}
+
+function normalizeMcpHeadersHints(item) {
+  if (Array.isArray(item?.headerHints)) {
+    return item.headerHints
+      .filter((entry) => entry && (entry.key || entry.name))
+      .map((entry) => ({
+        key: String(entry.key || entry.name).trim(),
+        label: String(entry.label || entry.description || entry.hint || ''),
+        placeholder: String(entry.placeholder || ''),
+        required: entry.required !== undefined ? Boolean(entry.required) : Boolean(entry.isRequired || entry.isSecret),
+      }))
+  }
+  const raw = item?.headers || item?.installConfig?.headers
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    return Object.entries(raw).map(([key, value]) => {
+      const valStr = String(value ?? '')
+      const trimmed = valStr.trim()
+      const isAuthHeader = /^authorization$/i.test(key) || /api[-_]?key|token|secret/i.test(key)
+      const isPlaceholder = /YOUR_|REPLACE_|TOKEN|KEY|SECRET|<[^>]+>|\{[^}]+\}/i.test(valStr)
+        || /^Bearer\s*$/i.test(trimmed)
+        || (isAuthHeader && !trimmed)
+      return {
+        key,
+        label: '',
+        placeholder: valStr,
+        required: isPlaceholder,
+      }
+    })
+  }
+  return []
+}
+
+function resolveMcpInstallConfig(item) {
+  const cfg = item?.installConfig || {}
+  const transport = cfg.transport || item?.transport || 'stdio'
+  const isHttp = transport === 'streamable-http'
+  const command = cfg.command || item?.command || ''
+  const args = Array.isArray(cfg.args) ? cfg.args : (Array.isArray(item?.args) ? item.args : [])
+  const url = cfg.url || item?.url || ''
+  const rawEnvHints = normalizeMcpEnvHints(item)
+  const rawHeadersHints = normalizeMcpHeadersHints(item)
+  let envHints = rawEnvHints
+  let headersHints = rawHeadersHints
+
+  if (isHttp) {
+    // streamable-http 无本机进程环境变量：将 env 中描述的请求头（如 github 的 Authorization）归并去重到 headersHints
+    const merged = rawHeadersHints.map((entry) => ({ ...entry }))
+    const byLower = new Map(merged.map((entry) => [entry.key.toLowerCase(), entry]))
+    for (const entry of rawEnvHints) {
+      const existing = byLower.get(entry.key.toLowerCase())
+      if (existing) {
+        existing.label = entry.label || existing.label
+        existing.required = Boolean(existing.required || entry.required)
+        existing.placeholder = entry.placeholder || existing.placeholder
+      } else {
+        const added = {
+          key: entry.key,
+          label: entry.label || '',
+          placeholder: entry.placeholder || '',
+          required: Boolean(entry.required),
+        }
+        merged.push(added)
+        byLower.set(entry.key.toLowerCase(), added)
+      }
+    }
+    headersHints = merged
+    envHints = []
+  }
+
+  const envObj = (!isHttp && cfg.env && typeof cfg.env === 'object' && !Array.isArray(cfg.env))
+    ? { ...cfg.env }
+    : {}
+  if (!isHttp) {
+    // 仅给 stdio 必填项补空键名以便表单定位，绝不写入占位符示例值，也不把可选项（required: false）塞进一键安装载荷
+    for (const hint of envHints) {
+      if (hint.required === true && !(hint.key in envObj)) {
+        envObj[hint.key] = ''
+      }
+    }
+  }
+  const headersObj = (cfg.headers && typeof cfg.headers === 'object' && !Array.isArray(cfg.headers))
+    ? { ...cfg.headers }
+    : ((item?.headers && typeof item.headers === 'object' && !Array.isArray(item.headers)) ? { ...item.headers } : {})
+  const hasRequiredEnv = envHints.some((hint) => hint.required)
+  const hasPlaceholderHeaders = headersHints.some((hint) => hint.required)
+  const hasPlaceholderArgs = args.some((arg) => /YOUR_|<[^>]+>|\$\{[A-Z0-9_]+\}/i.test(String(arg)))
+  const needsConfig = Boolean(item?.needsConfig) || hasRequiredEnv || hasPlaceholderHeaders || hasPlaceholderArgs || (!command && !url)
+  return {
+    serverName: cfg.name || item?.name || '',
+    transport,
+    command,
+    args,
+    url,
+    env: envObj,
+    headers: headersObj,
+    envHints,
+    headersHints,
+    needsConfig,
+  }
+}
+
+function mcpCategoryTitle(categoryId) {
+  if (!categoryId) return ''
+  const found = mcpMarketState.curatedCategories.find((group) => group.id === categoryId)
+  if (!found) return ''
+  return (isEnglishUi() && found.en) || found.zh || found.id
+}
+
+function findCuratedMcpMeta(server) {
+  const target = String(server?.serverName || '').trim().toLowerCase()
+  if (!target) return null
+  return mcpMarketState.curatedItems.find((item) => {
+    const name = String(item.name || item.installConfig?.name || '').trim().toLowerCase()
+    const id = String(item.id || '').trim().toLowerCase()
+    return name === target || id === target
+  }) || null
+}
+
+function findInstalledMcpByName(name) {
+  const target = String(name || '').trim().toLowerCase()
+  if (!target) return null
+  return mcpServers.find((server) => String(server.serverName || '').trim().toLowerCase() === target) || null
+}
 const setMcpHint = (text) => {
   mcpHintEl.textContent = text || ''
   mcpHintEl.hidden = !text || (mcpSubTab !== 'installed' && text === t('检测会真的起进程或连端点，可能需要几秒。'))
@@ -67,18 +356,25 @@ function mcpRow(server) {
   // 与已安装插件复用同一套双列卡片样式与紧凑开关/操作条
   row.className = `toggle plugin-row pack-row plugin-market-card plugin-installed-card mcp-card${server.disabled ? ' off' : ''}`
   const isHttp = server.transport === 'streamable-http'
+  const probe = getMcpProbe(server)
+  const status = mcpReadinessStatus(server)
   const timeoutText = !server.broken && server.toolCallTimeoutMs ? `${server.toolCallTimeoutMs}ms` : ''
   const summary = server.broken ? (server.error || t('补丁层里这行读不出来，删掉重加一次即可')) : (server.command || server.url || '')
-  row.title = [server.serverName, server.transport, summary, timeoutText].filter(Boolean).join(' · ')
+  row.title = [server.serverName, transportLabel(server.transport), mcpStatusLabel(status, probe), summary].filter(Boolean).join(' · ')
 
   const head = document.createElement('div')
   head.className = 'plugin-installed-head'
 
-  const iconWrap = document.createElement('div')
   const iconTone = server.broken ? 'amber' : isHttp ? 'cyan' : toneForCardName(server.serverName)
   const iconId = server.broken ? 'lucide-triangle-alert' : isHttp ? 'lucide-globe' : 'lucide-terminal'
-  iconWrap.className = `plugin-market-icon tone-${iconTone}`
-  iconWrap.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#${iconId}"/></svg>`
+  const curatedMeta = findCuratedMcpMeta(server)
+  const iconWrap = createMcpIconWithDot({
+    iconUrl: server.icon || curatedMeta?.icon || '',
+    fallbackIcon: iconId,
+    tone: iconTone,
+    status,
+    probe,
+  })
 
   const meta = document.createElement('div')
   meta.className = 'plugin-market-meta'
@@ -89,38 +385,23 @@ function mcpRow(server) {
   name.textContent = server.serverName
   nameRow.append(name)
 
+  // 头部副行保持极简（仅传输方式 + 超时或探测耗时），次要状态标签下沉到独立折行行 .mcp-card-badges，防止裁切碰撞右侧操作按钮
   const subRow = document.createElement('div')
   subRow.className = 'plugin-installed-sub'
   const transportTag = document.createElement('span')
   transportTag.className = `plugin-status plugin-market-tag${isHttp ? ' is-official' : ''}`
   transportTag.textContent = transportLabel(server.transport)
   subRow.append(transportTag)
-  if (timeoutText) {
+  if (status === 'ready' && probe?.ms != null) {
+    const latencyEl = document.createElement('span')
+    latencyEl.className = 'plugin-version plugin-market-sub'
+    latencyEl.textContent = `${probe.ms}ms`
+    subRow.append(latencyEl)
+  } else if (timeoutText) {
     const timeoutEl = document.createElement('span')
     timeoutEl.className = 'plugin-version plugin-market-sub'
     timeoutEl.textContent = timeoutText
     subRow.append(timeoutEl)
-  }
-  if (server.source === 'profile') {
-    const sourceTag = document.createElement('span')
-    sourceTag.className = 'plugin-status plugin-market-tag'
-    sourceTag.textContent = t('配置文件')
-    sourceTag.title = t('来自 profile 的 cordis.patch.yml（手写或别的工具写的），不是 DSH-X 添加的')
-    subRow.append(sourceTag)
-  }
-  if (server.source === 'profile' && server.inserted === false) {
-    const topTag = document.createElement('span')
-    topTag.className = 'plugin-status plugin-market-tag is-warn'
-    topTag.textContent = t('顶层条目')
-    topTag.title = t('顶层条目只覆盖已有 id；新增 MCP 服务器要写在 insert 里，这一条在 dsh 里可能不会生效')
-    subRow.append(topTag)
-  }
-  if (server.broken || server.disabled || server.opaque) {
-    const stateTag = document.createElement('span')
-    stateTag.className = `plugin-status plugin-market-tag${server.broken || server.opaque ? ' is-warn' : ''}`
-    stateTag.textContent = server.broken ? t('条目损坏') : server.opaque ? t('无法表单编辑') : t('已停用')
-    if (server.broken || server.opaque) stateTag.title = server.error || server.opaque
-    subRow.append(stateTag)
   }
   meta.append(nameRow, subRow)
 
@@ -132,6 +413,7 @@ function mcpRow(server) {
   toggle.disabled = server.broken === true || server.toggleable === false
   toggle.setAttribute('aria-label', t('启用 {name}', { name: server.serverName }))
   if (server.toggleable === false) toggle.title = server.opaque || t('这一条的 disabled 写法表单接不住，只能改原文')
+  toggle.onclick = (event) => { event.stopPropagation() }
   toggle.onchange = async () => {
     const enabled = toggle.checked
     if (typeof markSwitchPending === 'function') markSwitchPending(toggle, enabled)
@@ -159,21 +441,26 @@ function mcpRow(server) {
   const edit = document.createElement('button')
   edit.type = 'button'
   edit.className = 'ghost icon-btn'
-  edit.title = edit.ariaLabel = t('编辑')
+  const needsMigrationOrRaw = server.editable === false || server.opaque || (server.source === 'profile' && server.inserted === false)
+  edit.title = edit.ariaLabel = needsMigrationOrRaw
+    ? t('编辑配置（支持转为托管或直接编辑原始 YAML）')
+    : t('编辑')
   edit.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-pencil"/></svg>'
-  // 手写条目里有表单接不住的写法（!!js、锚点…）时不给表单入口：硬改写会静默丢配置
-  edit.disabled = server.editable === false
-  if (edit.disabled) edit.title = server.error || server.opaque || t('这条只能开关、检测或删除，改配置请编辑原文')
-  edit.onclick = () => openMcpDialog(server)
+  edit.onclick = (event) => {
+    event.stopPropagation()
+    openMcpDialog(server)
+  }
   const remove = document.createElement('button')
   remove.type = 'button'
   remove.className = 'ghost icon-btn card-danger-btn'
   remove.title = remove.ariaLabel = t('删除')
   remove.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-trash-2"/></svg>'
-  remove.onclick = async () => {
+  remove.onclick = async (event) => {
+    event.stopPropagation()
     remove.disabled = true
     try {
       const data = await post('/api/mcp/remove', withToolProfile({ serverName: server.serverName, id: server.id }), toolScopeOptions())
+      clearMcpProbeFor(server)
       mcpServers = data.servers || []
       renderMcp()
       setMcpHint(t('已删除 {name}。dsh 在跑会热加载。', { name: server.serverName }))
@@ -183,12 +470,48 @@ function mcpRow(server) {
   head.append(iconWrap, meta, actions)
   row.append(head)
 
+  const badgeNodes = []
+  const pushBadge = (text, extraClass = '', tip = '') => {
+    const tag = document.createElement('span')
+    tag.className = `plugin-status plugin-market-tag${extraClass ? ` ${extraClass}` : ''}`
+    tag.textContent = text
+    if (tip) tag.title = tip
+    badgeNodes.push(tag)
+  }
+  if (server.source === 'profile') {
+    pushBadge(t('配置文件'), '', t('来自 profile 的 cordis.patch.yml（手写或别的工具写的），不是 DSH-X 添加的'))
+  }
+  if (server.source === 'profile' && server.inserted === false) {
+    pushBadge(t('未生效（顶层）'), 'is-warn', t('顶层条目只覆盖已有 id；新增 MCP 服务器要写在 insert 里，点编辑可一键转为生效托管条目'))
+  }
+  if (server.broken) {
+    pushBadge(t('条目损坏'), 'is-warn', server.error || '')
+  } else if (server.opaque || server.editable === false) {
+    pushBadge(t('无法表单编辑'), 'is-warn', server.opaque || server.error || t('包含表单无法直接解析的 YAML 语法，点编辑可查看原始 YAML 或转为托管'))
+  }
+  if (server.disabled) {
+    pushBadge(t('已停用'))
+  } else if (status === 'probing') {
+    pushBadge(t('探测中…'), 'is-official')
+  } else if (status === 'error' && !server.broken) {
+    pushBadge(t('探测异常'), 'is-danger', probe?.detail || probe?.stage || '')
+  } else if (status === 'ready' && Array.isArray(probe?.tools) && probe.tools.length) {
+    pushBadge(t('{n} 个工具', { n: probe.tools.length }), 'is-ready')
+  }
+  if (badgeNodes.length) {
+    const badgesRow = document.createElement('div')
+    badgesRow.className = 'mcp-card-badges'
+    badgesRow.append(...badgeNodes)
+    row.append(badgesRow)
+  }
+
   if (summary) {
     const desc = document.createElement('div')
     desc.className = 'plugin-desc plugin-market-desc plugin-installed-desc'
     desc.textContent = summary
     row.append(desc)
   }
+  bindCardActivation(row, () => openMcpDetailModal({ server }))
   return row
 }
 
@@ -198,64 +521,126 @@ function isMcpInstalled(item) {
   return mcpServers.some((server) => String(server.serverName || '').trim().toLowerCase() === target)
 }
 
-function mcpMarketCard(item) {
+async function installOrConfigureMcpMarketItem(item, { onComplete } = {}) {
+  const cfg = resolveMcpInstallConfig(item)
+  if (cfg.needsConfig) {
+    const noteText = typeof item.configHint === 'string'
+      ? item.configHint
+      : (item.configHint && typeof item.configHint === 'object'
+          ? ((isEnglishUi() ? item.configHint.en || item.configHint.zh : item.configHint.zh || item.configHint.en) || '')
+          : '')
+    openMcpDialog({
+      serverName: cfg.serverName,
+      transport: cfg.transport,
+      command: cfg.command,
+      args: cfg.args,
+      env: cfg.env,
+      url: cfg.url,
+      headers: cfg.headers,
+    }, {
+      fromPreset: true,
+      note: noteText,
+      envHints: cfg.envHints,
+      headersHints: cfg.headersHints,
+    })
+    return { openedDialog: true }
+  }
+  mcpMarketState.installingId = item.id
+  renderMcpMarket()
+  try {
+    const payload = {
+      serverName: cfg.serverName,
+      transport: cfg.transport || 'stdio',
+      ...(cfg.command ? { command: cfg.command, args: cfg.args || [] } : {}),
+      ...(cfg.url ? { url: cfg.url } : {}),
+      ...(cfg.env && Object.keys(cfg.env).length ? { env: cfg.env } : {}),
+      ...(cfg.headers && Object.keys(cfg.headers).length ? { headers: cfg.headers } : {}),
+    }
+    const data = await post('/api/mcp/save', withToolProfile(payload), toolScopeOptions())
+    mcpServers = data.servers || []
+    if (mcpTotalCountEl) mcpTotalCountEl.textContent = String(mcpServers.length)
+    setMcpHint(t('{name} 已保存，dsh 在跑会热加载。', { name: payload.serverName }))
+    if (typeof onComplete === 'function') onComplete(data)
+    return { installed: true, data }
+  } catch (error) {
+    if (mcpMarketErrorEl) {
+      mcpMarketErrorEl.textContent = error.message
+      mcpMarketErrorEl.hidden = false
+    } else {
+      setMcpHint(error.message)
+    }
+    throw error
+  } finally {
+    mcpMarketState.installingId = ''
+    renderMcpMarket()
+  }
+}
+
+function mcpMarketCard(item, { toneOverride = '', index = 0 } = {}) {
   const installed = isMcpInstalled(item)
   const installing = mcpMarketState.installingId === item.id
   const busy = Boolean(mcpMarketState.installingId)
-  const isHttp = item.transport === 'streamable-http'
-  const tone = isHttp ? 'cyan' : toneForCardName(item.name || item.title)
-  const fallbackIcon = isHttp ? 'lucide-globe' : 'lucide-terminal'
+  const english = isEnglishUi()
+  const cfg = resolveMcpInstallConfig(item)
+  const isHttp = cfg.transport === 'streamable-http'
+  const tone = toneOverride || item.tone || (isHttp ? 'cyan' : toneForCardName(item.name || item.title))
+  const explicitLucide = typeof item.icon === 'string' && /^lucide-[a-z0-9-]+$/i.test(item.icon) ? item.icon : ''
+  const fallbackIcon = explicitLucide || (isHttp ? 'lucide-globe' : 'lucide-terminal')
+  const displayTitle = (english && (item.displayNameEn || item.titleEn)) || item.displayName || item.title || item.name
+  const displaySummary = (english && (item.summaryEn || item.descriptionEn)) || item.summary || item.description || ''
+  const badgeLabel = (english && item.badgeEn) || item.badge || ''
+
   const card = document.createElement('div')
   card.className = `plugin-market-card${installed ? ' is-installed' : ''}`
-  card.title = [item.title || item.name, item.description].filter(Boolean).join('\n')
+  card.style.setProperty('--i', String(Math.min(index, 12)))
+  card.title = [displayTitle, displaySummary].filter(Boolean).join('\n')
 
-  const iconWrap = document.createElement('div')
-  const safeIcon = safeIconUrl(item.icon)
-  iconWrap.className = `plugin-market-icon tone-${tone}${safeIcon ? ` has-image${isAvatarIconUrl(safeIcon) ? ' has-avatar' : ''}` : ''}`
-  if (safeIcon) {
-    const img = document.createElement('img')
-    img.src = safeIcon
-    img.alt = ''
-    img.loading = 'lazy'
-    img.referrerPolicy = 'no-referrer'
-    img.onerror = () => {
-      iconWrap.classList.remove('has-image', 'has-avatar')
-      iconWrap.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#${fallbackIcon}"/></svg>`
-    }
-    iconWrap.append(img)
-  } else {
-    iconWrap.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#${fallbackIcon}"/></svg>`
-  }
+  const iconWrap = createIconNode({
+    iconUrl: explicitLucide ? '' : item.icon,
+    fallbackIcon,
+    tone,
+  })
 
   const meta = document.createElement('div')
   meta.className = 'plugin-market-meta'
   const nameRow = document.createElement('div')
   nameRow.className = 'plugin-market-name'
   const titleEl = document.createElement('span')
-  titleEl.textContent = item.title || item.name
+  titleEl.textContent = displayTitle
   nameRow.append(titleEl)
-  if (item.badge) {
+  if (badgeLabel) {
     const badgeEl = document.createElement('span')
-    badgeEl.className = `plugin-status plugin-market-tag${item.needsConfig ? '' : ' is-official'}`
-    badgeEl.textContent = item.badge
+    const badgeTone = (badgeLabel === '官方' || badgeLabel === 'Official')
+      ? ' is-official'
+      : (badgeLabel === '推荐' || badgeLabel === 'Recommended' || badgeLabel === 'Featured')
+        ? ' is-star'
+        : (!cfg.needsConfig || badgeLabel === '免配置' || badgeLabel === 'Zero-config')
+          ? ' is-ready'
+          : ''
+    badgeEl.className = `plugin-status plugin-market-tag${badgeTone}`
+    badgeEl.textContent = badgeLabel
     nameRow.append(badgeEl)
   }
   const subEl = document.createElement('div')
   subEl.className = 'plugin-market-sub'
-  const subParts = [transportLabel(item.transport), item.packageName || item.id]
+  const starsText = formatStarsBadge(item.stars)
+  const subParts = [transportLabel(cfg.transport)]
+  if (starsText) subParts.push(starsText)
+  if (item.requires) subParts.push(item.requires)
+  else if (item.packageName) subParts.push(item.packageName)
   if (item.version) subParts.push(`v${item.version}`)
   subEl.textContent = subParts.filter(Boolean).join(' · ')
   meta.append(nameRow, subEl)
-  if (item.description) {
+  if (displaySummary) {
     const desc = document.createElement('div')
     desc.className = 'plugin-market-desc'
-    desc.textContent = item.description
+    desc.textContent = displaySummary
     meta.append(desc)
   }
 
   const cardActions = document.createElement('div')
   cardActions.className = 'tool-market-card-actions'
-  const href = safeExternalHref(item.homepage)
+  const href = safeExternalHref(item.repo || item.homepage)
   if (href) {
     const link = document.createElement('a')
     link.className = 'ghost icon-btn plugin-market-link'
@@ -265,6 +650,7 @@ function mcpMarketCard(item) {
     link.title = t('官方网站')
     link.setAttribute('aria-label', t('官方网站'))
     link.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-external-link"/></svg>'
+    link.onclick = (event) => { event.stopPropagation() }
     cardActions.append(link)
   }
   if (installed) {
@@ -277,54 +663,15 @@ function mcpMarketCard(item) {
     action.type = 'button'
     action.className = `ghost plugin-market-install${installing ? ' is-installing' : ''}`
     action.disabled = busy
-    action.textContent = installing ? t('正在安装…') : (item.needsConfig ? t('配置并安装') : t('安装'))
-    action.onclick = async () => {
-      const cfg = item.installConfig || {}
-      if (item.needsConfig || (!cfg.command && !cfg.url)) {
-        openMcpDialog({
-          serverName: cfg.name || item.name,
-          transport: cfg.transport || item.transport || 'stdio',
-          command: cfg.command || '',
-          args: cfg.args || [],
-          env: cfg.env || {},
-          url: cfg.url || '',
-          headers: cfg.headers || {},
-        }, {
-          fromPreset: true,
-          note: item.configHint || (item.envHints?.length ? `${item.envHints.map((e) => e.name).join('、')}` : ''),
-        })
-        return
-      }
-      mcpMarketState.installingId = item.id
-      renderMcpMarket()
-      try {
-        const payload = {
-          serverName: cfg.name || item.name,
-          transport: cfg.transport || 'stdio',
-          ...(cfg.command ? { command: cfg.command, args: cfg.args || [] } : {}),
-          ...(cfg.url ? { url: cfg.url } : {}),
-          ...(cfg.env && Object.keys(cfg.env).length ? { env: cfg.env } : {}),
-          ...(cfg.headers && Object.keys(cfg.headers).length ? { headers: cfg.headers } : {}),
-        }
-        const data = await post('/api/mcp/save', withToolProfile(payload), toolScopeOptions())
-        mcpServers = data.servers || []
-        if (mcpTotalCountEl) mcpTotalCountEl.textContent = String(mcpServers.length)
-        setMcpHint(t('{name} 已保存，dsh 在跑会热加载。', { name: payload.serverName }))
-      } catch (error) {
-        if (mcpMarketErrorEl) {
-          mcpMarketErrorEl.textContent = error.message
-          mcpMarketErrorEl.hidden = false
-        } else {
-          setMcpHint(error.message)
-        }
-      } finally {
-        mcpMarketState.installingId = ''
-        renderMcpMarket()
-      }
+    action.textContent = installing ? t('正在安装…') : (cfg.needsConfig ? t('配置并安装') : t('安装'))
+    action.onclick = (event) => {
+      event.stopPropagation()
+      void installOrConfigureMcpMarketItem(item).catch(() => {})
     }
     cardActions.append(action)
   }
   card.append(iconWrap, meta, cardActions)
+  bindCardActivation(card, () => openMcpDetailModal({ marketItem: item }))
   return card
 }
 
@@ -336,7 +683,12 @@ function renderMcpMarket() {
   const terms = mcpSearch.trim().toLowerCase().split(/\s+/).filter(Boolean)
   const items = !isRegistry && terms.length
     ? rawItems.filter((item) => {
-        const hay = `${item.title || ''}\n${item.name || ''}\n${item.description || ''}\n${item.packageName || ''}`.toLowerCase()
+        const hay = [
+          item.displayName, item.displayNameEn, item.title, item.titleEn, item.name,
+          item.summary, item.summaryEn, item.description, item.descriptionEn,
+          item.packageName, item.badge, item.badgeEn, item.requires, item.category,
+          ...(Array.isArray(item.toolsPreview) ? item.toolsPreview : []),
+        ].filter(Boolean).join('\n').toLowerCase()
         return terms.every((term) => hay.includes(term))
       })
     : rawItems
@@ -359,9 +711,46 @@ function renderMcpMarket() {
     mcpMarketListEl.append(empty)
     return
   }
+
+  if (!isRegistry && mcpMarketState.curatedCategories.length) {
+    const english = isEnglishUi()
+    const renderedIds = new Set()
+    let cardIdx = 0
+    for (const group of mcpMarketState.curatedCategories) {
+      const groupItems = items.filter((item) => item.category === group.id)
+      if (!groupItems.length) continue
+      const wrap = document.createElement('div')
+      const head = document.createElement('div')
+      head.className = 'plugin-market-group-title'
+      const titleSpan = document.createElement('span')
+      titleSpan.textContent = (english && group.en) || group.zh || group.id
+      const countSpan = document.createElement('span')
+      countSpan.className = 'plugin-market-group-count'
+      countSpan.textContent = String(groupItems.length)
+      head.append(titleSpan, countSpan)
+      const grid = document.createElement('div')
+      grid.className = 'plugin-market-grid'
+      for (const item of groupItems) {
+        renderedIds.add(item.id)
+        grid.append(mcpMarketCard(item, { toneOverride: group.tone || '', index: cardIdx++ }))
+      }
+      wrap.append(head, grid)
+      mcpMarketListEl.append(wrap)
+    }
+    const rest = items.filter((item) => !renderedIds.has(item.id))
+    if (rest.length) {
+      const grid = document.createElement('div')
+      grid.className = 'plugin-market-grid'
+      for (const item of rest) grid.append(mcpMarketCard(item, { index: cardIdx++ }))
+      mcpMarketListEl.append(grid)
+    }
+    return
+  }
+
   const grid = document.createElement('div')
   grid.className = 'plugin-market-grid'
-  for (const item of items) grid.append(mcpMarketCard(item))
+  let cardIdx = 0
+  for (const item of items) grid.append(mcpMarketCard(item, { index: cardIdx++ }))
   mcpMarketListEl.append(grid)
 
   if (isRegistry && mcpMarketState.nextCursor) {
@@ -393,6 +782,7 @@ async function loadMcpMarket({ refresh = false, append = false, cursor = '' } = 
     if (seq !== mcpMarketState.seq) return
     const nextItems = Array.isArray(data?.items) ? data.items : []
     if (mode === 'curated') {
+      mcpMarketState.curatedCategories = Array.isArray(data?.categories) ? data.categories : []
       mcpMarketState.curatedItems = nextItems
       mcpMarketState.curatedLoaded = true
     } else {
@@ -481,6 +871,7 @@ async function loadMcp() {
     const data = await getJson(`/api/mcp${query}`, toolScopeOptions())
     if (seq !== mcpLoadSeq) return
     mcpServers = data.servers || []
+    hydrateMcpProbes(data.probeResults)
     renderMcp()
     requestAnimationFrame(() => globalThis.syncSubtabPill?.(mcpSubtabsEl))
   } catch (error) {
@@ -496,8 +887,147 @@ function syncMcpRows() {
 }
 
 let mcpOriginalCommand = null
-function openMcpDialog(server, { fromPreset = false, note = '' } = {}) {
+const mcpDialogState = {
+  isEdit: false,
+  mode: 'form',
+  server: null,
+  forceReplace: false,
+  adoptToInsert: false,
+  rawLoaded: false,
+  rawLoading: false,
+  detailSeq: 0,
+}
+
+function setMcpDialogMode(nextMode) {
+  const mode = nextMode === 'raw' ? 'raw' : 'form'
+  mcpDialogState.mode = mode
+  if (mcpDialogModesEl) {
+    mcpDialogModesEl.querySelectorAll('[data-mcp-mode]').forEach((btn) => {
+      const active = btn.dataset.mcpMode === mode
+      btn.classList.toggle('is-active', active)
+      btn.setAttribute('aria-selected', String(active))
+    })
+  }
+  if (mcpFormPaneEl) mcpFormPaneEl.hidden = mode !== 'form'
+  if (mcpRawPaneEl) mcpRawPaneEl.hidden = mode !== 'raw'
+  const saveBtn = document.getElementById('mcpSave')
+  if (saveBtn) {
+    if (mode === 'raw') {
+      saveBtn.textContent = t('保存原始 YAML')
+      saveBtn.disabled = mcpDialogState.rawLoading
+    } else if (mcpDialogState.adoptToInsert || mcpDialogState.forceReplace) {
+      saveBtn.textContent = t('转为托管并保存')
+      saveBtn.disabled = false
+    } else {
+      saveBtn.textContent = t('保存')
+      saveBtn.disabled = false
+    }
+  }
+}
+
+function renderMcpPresetHints(envHints, headersHints) {
+  if (!mcpPresetHintsEl) return
+  mcpPresetHintsEl.textContent = ''
+  const envList = Array.isArray(envHints) ? envHints : []
+  const hdrList = Array.isArray(headersHints) ? headersHints : []
+  if (!envList.length && !hdrList.length) {
+    mcpPresetHintsEl.hidden = true
+    return
+  }
+  const heading = document.createElement('div')
+  heading.className = 'mcp-preset-hints-title'
+  heading.textContent = t('配置参数说明')
+  mcpPresetHintsEl.append(heading)
+  const list = document.createElement('ul')
+  list.className = 'mcp-preset-hints-list'
+  for (const item of envList) {
+    const li = document.createElement('li')
+    const keyEl = document.createElement('code')
+    keyEl.textContent = item.key
+    const badgeEl = document.createElement('span')
+    badgeEl.className = `plugin-market-tag${item.required ? ' is-warn' : ''}`
+    badgeEl.textContent = item.required ? t('必填') : t('可选')
+    li.append(keyEl, badgeEl)
+    const descText = [item.label, item.placeholder ? t('示例：{example}', { example: item.placeholder }) : ''].filter(Boolean).join(' · ')
+    if (descText) {
+      const textEl = document.createElement('span')
+      textEl.className = 'mcp-preset-hint-desc'
+      textEl.textContent = descText
+      li.append(textEl)
+    }
+    list.append(li)
+  }
+  for (const item of hdrList) {
+    const li = document.createElement('li')
+    const keyEl = document.createElement('code')
+    keyEl.textContent = item.key
+    const badgeEl = document.createElement('span')
+    badgeEl.className = `plugin-market-tag${item.required ? ' is-warn' : ''}`
+    badgeEl.textContent = item.required ? t('必填请求头') : t('可选请求头')
+    li.append(keyEl, badgeEl)
+    const descText = [item.label, item.placeholder ? t('示例：{example}', { example: item.placeholder }) : ''].filter(Boolean).join(' · ')
+    if (descText) {
+      const textEl = document.createElement('span')
+      textEl.className = 'mcp-preset-hint-desc'
+      textEl.textContent = descText
+      li.append(textEl)
+    }
+    list.append(li)
+  }
+  mcpPresetHintsEl.append(list)
+  mcpPresetHintsEl.hidden = false
+}
+
+async function fetchMcpRawDetailForDialog(server, seq) {
+  mcpDialogState.rawLoading = true
+  if (mcpRawPathEl) {
+    mcpRawPathEl.textContent = t('正在读取原始 YAML…')
+    mcpRawPathEl.hidden = false
+  }
+  if (mcpDialogState.mode === 'raw') {
+    const saveBtn = document.getElementById('mcpSave')
+    if (saveBtn) saveBtn.disabled = true
+  }
+  try {
+    const params = new URLSearchParams()
+    if (server.serverName) params.set('serverName', server.serverName)
+    if (server.id) params.set('id', server.id)
+    if (instanceToolScope.profile) params.set('profile', instanceToolScope.profile)
+    const data = await getJson(`/api/mcp/detail?${params.toString()}`, toolScopeOptions())
+    if (seq !== mcpDialogState.detailSeq) return
+    mcpDialogState.rawLoaded = true
+    if (mcpRawYamlEl) mcpRawYamlEl.value = typeof data?.rawYaml === 'string' ? data.rawYaml : ''
+    if (mcpRawPathEl) {
+      mcpRawPathEl.textContent = data?.patchPath ? t('配置文件：{path}', { path: data.patchPath }) : ''
+      mcpRawPathEl.hidden = !mcpRawPathEl.textContent
+    }
+    if (data?.probe) storeMcpProbeResult(data.probe)
+  } catch (error) {
+    if (seq !== mcpDialogState.detailSeq) return
+    if (mcpRawPathEl) {
+      mcpRawPathEl.textContent = t('读取原始 YAML 失败：{error}', { error: error.message })
+      mcpRawPathEl.hidden = false
+    }
+  } finally {
+    if (seq === mcpDialogState.detailSeq) {
+      mcpDialogState.rawLoading = false
+      setMcpDialogMode(mcpDialogState.mode)
+    }
+  }
+}
+
+function openMcpDialog(server, { fromPreset = false, note = '', envHints = null, headersHints = null, preferredMode = '' } = {}) {
   const isEdit = Boolean(server) && !fromPreset
+  const isOpaque = Boolean(isEdit && (server.editable === false || server.opaque || server.broken))
+  const isTopLevel = Boolean(isEdit && server.source === 'profile' && server.inserted === false)
+  mcpDialogState.isEdit = isEdit
+  mcpDialogState.server = isEdit ? server : null
+  mcpDialogState.forceReplace = isOpaque
+  mcpDialogState.adoptToInsert = isTopLevel || isOpaque
+  mcpDialogState.rawLoaded = false
+  mcpDialogState.rawLoading = false
+  const detailSeq = ++mcpDialogState.detailSeq
+
   mcpDialogEl.dataset.edit = isEdit ? server.serverName : ''
   // serverName 可能重复（手写条目的 serverName 不强制唯一），编辑时带上 id 才能精确定位
   mcpDialogEl.dataset.editId = isEdit ? (server.id || '') : ''
@@ -517,7 +1047,36 @@ function openMcpDialog(server, { fromPreset = false, note = '' } = {}) {
   const hasHeaders = Boolean(server?.headers && Object.keys(server.headers).length)
   mcpHeadersEl.value = hasHeaders ? JSON.stringify(server.headers) : ''
   mcpTimeoutEl.value = server?.toolCallTimeoutMs ?? ''
-  resetMcpAdvanced(Boolean(hasHeaders || envEntries.length || server?.toolCallTimeoutMs))
+  const hasHints = Boolean((Array.isArray(envHints) && envHints.length) || (Array.isArray(headersHints) && headersHints.length))
+  resetMcpAdvanced(Boolean(hasHeaders || envEntries.length || server?.toolCallTimeoutMs || hasHints))
+  renderMcpPresetHints(fromPreset ? envHints : null, fromPreset ? headersHints : null)
+
+  if (mcpDialogBannerEl) {
+    let bannerText = ''
+    if (isOpaque && isTopLevel) {
+      bannerText = t('这条配置写在顶层（在 dsh 中不会生效），且包含表单无法直接解析的高级写法。您可以切到「原始 YAML 编辑」保留原语法，或在「表单编辑（转为托管）」中核对参数并保存为标准托管条目。')
+    } else if (isOpaque) {
+      bannerText = t('这条配置包含表单无法直接解析的语法（{reason}）。建议在「原始 YAML 编辑」中直接修改以保留高级写法，或用表单重新保存覆盖为标准托管条目。', { reason: server.opaque || server.error || t('自定义 YAML 语法') })
+    } else if (isTopLevel) {
+      bannerText = t('这条配置位于配置文件顶层（未写入 insert 块），在 dsh 中可能不会生效。保存表单将自动转为生效的托管条目，或切换到「原始 YAML 编辑」手动调整。')
+    }
+    mcpDialogBannerEl.textContent = bannerText
+    mcpDialogBannerEl.hidden = !bannerText
+  }
+
+  if (mcpDialogModesEl) {
+    mcpDialogModesEl.hidden = !isEdit
+    const formTabBtn = mcpDialogModesEl.querySelector('[data-mcp-mode="form"]')
+    if (formTabBtn) {
+      formTabBtn.textContent = (isOpaque || isTopLevel) ? t('表单编辑（转为托管）') : t('表单编辑')
+    }
+  }
+  if (mcpRawYamlEl) mcpRawYamlEl.value = ''
+  if (mcpRawPathEl) {
+    mcpRawPathEl.textContent = ''
+    mcpRawPathEl.hidden = true
+  }
+
   if (note) {
     mcpDialogNoteEl.textContent = note
     mcpDialogNoteEl.hidden = false
@@ -525,16 +1084,67 @@ function openMcpDialog(server, { fromPreset = false, note = '' } = {}) {
     mcpDialogNoteEl.hidden = true
   }
   syncMcpRows()
+  const initialMode = isEdit ? (preferredMode || (isOpaque ? 'raw' : 'form')) : 'form'
+  setMcpDialogMode(initialMode)
+  if (isEdit) void fetchMcpRawDetailForDialog(server, detailSeq)
   showDialog(mcpDialogEl)
-  if (!isEdit && !fromPreset) mcpNameEl.focus()
-  else if (fromPreset && envEntries.length && mcpEnvEl) mcpEnvEl.focus()
+  if (!isEdit && !fromPreset) {
+    mcpNameEl.focus()
+  } else if (fromPreset) {
+    if (mcpTransportEl.value === 'streamable-http') {
+      if ((hasHeaders || (Array.isArray(headersHints) && headersHints.length)) && mcpHeadersEl) mcpHeadersEl.focus()
+      else mcpUrlEl?.focus?.()
+    } else if (envEntries.length && mcpEnvEl) {
+      mcpEnvEl.focus()
+    } else {
+      mcpCommandEl?.focus?.()
+    }
+  } else if (initialMode === 'raw' && mcpRawYamlEl) {
+    mcpRawYamlEl.focus()
+  }
 }
 
-const closeMcpDialog = () => { void hideDialog(mcpDialogEl) }
+const closeMcpDialog = () => {
+  mcpDialogState.detailSeq += 1
+  void hideDialog(mcpDialogEl)
+}
 const noteInDialog = (text) => { mcpDialogNoteEl.textContent = text; mcpDialogNoteEl.hidden = !text }
 
 async function saveMcp() {
   const button = document.getElementById('mcpSave')
+  const targetName = mcpDialogEl.dataset.edit || mcpNameEl.value.trim()
+  const targetId = mcpDialogEl.dataset.editId || ''
+
+  if (mcpDialogState.mode === 'raw') {
+    const rawYaml = String(mcpRawYamlEl?.value || '')
+    if (!rawYaml.trim()) {
+      noteInDialog(t('原始 YAML 不能为空'))
+      return
+    }
+    button.disabled = true
+    noteInDialog('')
+    try {
+      const payload = {
+        ...(targetId ? { id: targetId } : {}),
+        ...(targetName ? { serverName: targetName } : {}),
+        rawYaml,
+      }
+      const data = await post('/api/mcp/save-raw', withToolProfile(payload), toolScopeOptions())
+      clearMcpProbeFor({ id: targetId, serverName: targetName })
+      if (data?.probeResults) hydrateMcpProbes(data.probeResults)
+      mcpServers = data.servers || []
+      closeMcpDialog()
+      renderMcp()
+      const notes = [...(data.warnings || [])]
+      setMcpHint(notes.length ? notes.join('；') : t('{name} 已保存，dsh 在跑会热加载。', { name: targetName || t('MCP 服务器') }))
+    } catch (error) {
+      noteInDialog(error.message)
+    } finally {
+      button.disabled = false
+    }
+    return
+  }
+
   const name = mcpNameEl.value.trim()
   const transport = mcpTransportEl.value
   const headers = mcpHeadersEl.value.trim()
@@ -557,13 +1167,15 @@ async function saveMcp() {
   }
   const spec = {
     serverName: mcpDialogEl.dataset.edit || name,
-    ...(mcpDialogEl.dataset.editId ? { id: mcpDialogEl.dataset.editId } : {}),
+    ...(targetId ? { id: targetId } : {}),
     transport,
     commandLine: transport === 'stdio' ? mcpCommandEl.value.trim() : undefined,
     ...(transport === 'stdio' && envLines !== undefined ? { env: envLines } : {}),
     url: transport === 'stdio' ? '' : mcpUrlEl.value.trim(),
     headers: transport === 'stdio' || !headers ? undefined : JSON.parse(headers),
     toolCallTimeoutMs: mcpTimeoutEl.value.trim() || undefined,
+    ...(mcpDialogState.forceReplace ? { forceReplace: true } : {}),
+    ...(mcpDialogState.adoptToInsert ? { adoptToInsert: true } : {}),
   }
   if (transport === 'stdio' && mcpOriginalCommand && mcpCommandEl.value === mcpOriginalCommand.line) {
     delete spec.commandLine
@@ -571,8 +1183,11 @@ async function saveMcp() {
     spec.args = mcpOriginalCommand.args
   }
   button.disabled = true
+  noteInDialog('')
   try {
     const data = await post('/api/mcp/save', withToolProfile(spec), toolScopeOptions())
+    clearMcpProbeFor({ id: targetId, serverName: spec.serverName })
+    if (data?.probeResults) hydrateMcpProbes(data.probeResults)
     mcpServers = data.servers || []
     closeMcpDialog()
     renderMcp()
@@ -587,6 +1202,12 @@ async function saveMcp() {
 
 document.getElementById('mcpAdd').onclick = () => openMcpDialog(null)
 document.getElementById('mcpCancel').onclick = closeMcpDialog
+if (mcpDialogCloseEl) mcpDialogCloseEl.onclick = closeMcpDialog
+mcpDialogModesEl?.addEventListener('click', (event) => {
+  const btn = event.target.closest?.('[data-mcp-mode]')
+  if (!btn) return
+  setMcpDialogMode(btn.dataset.mcpMode)
+})
 trapPackDialog(mcpDialogEl, closeMcpDialog)
 mcpTransportEl.onchange = syncMcpRows
 document.getElementById('mcpSave').onclick = saveMcp
@@ -617,19 +1238,525 @@ document.getElementById('mcpRefresh').onclick = () => {
   if (mcpSubTab === 'installed') void loadMcp()
   else void loadMcpMarket({ refresh: true })
 }
+
+async function probeSingleMcp(server, { onStart } = {}) {
+  const keys = mcpServerKeys(server)
+  for (const key of keys) mcpProbingKeys.add(key)
+  renderMcp()
+  if (typeof onStart === 'function') onStart()
+  try {
+    const data = await post(
+      '/api/mcp/probe',
+      withToolProfile({ serverNames: [server.serverName], ...(server.id ? { id: server.id } : {}) }),
+      toolScopeOptions(),
+    )
+    const results = Array.isArray(data?.results) ? data.results : []
+    for (const item of results) storeMcpProbeResult(item)
+    return results.find((item) => (server.id && item.id === server.id) || item.serverName === server.serverName) || results[0] || null
+  } finally {
+    for (const key of keys) mcpProbingKeys.delete(key)
+    renderMcp()
+  }
+}
+
 document.getElementById('mcpProbe').onclick = async () => {
   const button = document.getElementById('mcpProbe')
   button.disabled = true
+  const activeKeys = []
+  for (const server of mcpServers) {
+    if (server.disabled || server.broken) continue
+    for (const key of mcpServerKeys(server)) {
+      mcpProbingKeys.add(key)
+      activeKeys.push(key)
+    }
+  }
+  renderMcp()
   setMcpHint(t('正在检测（真起进程 / 真连端点）…'))
   try {
     const data = await post('/api/mcp/probe', withToolProfile({}), toolScopeOptions())
     const results = data.results || []
+    for (const item of results) storeMcpProbeResult(item)
     const ok = results.filter((item) => item.ok).length
     const failed = results.filter((item) => !item.ok)
     setMcpHint(failed.length
       ? t('{ok} 台可用，{bad} 台有问题：{list}', { ok, bad: failed.length, list: failed.map((item) => `${item.serverName}（${item.detail || item.stage}）`).join('；') })
       : t('{ok} 台都可用。', { ok }))
-  } catch (error) { setMcpHint(error.message) } finally { button.disabled = false }
+  } catch (error) {
+    setMcpHint(error.message)
+  } finally {
+    for (const key of activeKeys) mcpProbingKeys.delete(key)
+    button.disabled = false
+    renderMcp()
+  }
+}
+
+// ---- 统一详情弹窗渲染工具（MCP & 市场技能） ----
+function appendDetailBadges(container, badges) {
+  if (!container) return
+  container.textContent = ''
+  if (!badges.length) {
+    container.hidden = true
+    return
+  }
+  for (const item of badges) {
+    const span = document.createElement('span')
+    span.className = `plugin-status plugin-market-tag${item.tone ? ` ${item.tone}` : ''}`
+    span.textContent = item.label
+    if (item.title) span.title = item.title
+    container.append(span)
+  }
+  container.hidden = false
+}
+
+function appendDetailMetaGrid(container, entries) {
+  if (!container) return
+  container.textContent = ''
+  const valid = entries.filter((entry) => entry && entry.value)
+  if (!valid.length) {
+    container.hidden = true
+    return
+  }
+  for (const entry of valid) {
+    const cell = document.createElement('div')
+    cell.className = `tool-detail-meta-item${entry.wide ? ' is-wide' : ''}`
+    const label = document.createElement('span')
+    label.className = 'tool-detail-meta-label'
+    label.textContent = entry.label
+    const val = document.createElement(entry.mono ? 'code' : 'span')
+    val.className = `tool-detail-meta-value${entry.mono ? ' is-mono' : ''}`
+    val.textContent = entry.value
+    cell.append(label, val)
+    container.append(cell)
+  }
+  container.hidden = false
+}
+
+function appendDetailChipsSection(container, titleText, chips) {
+  if (!container) return
+  container.textContent = ''
+  const list = Array.isArray(chips) ? chips.filter(Boolean) : []
+  if (!list.length) {
+    container.hidden = true
+    return
+  }
+  const head = document.createElement('div')
+  head.className = 'tool-detail-section-head'
+  const title = document.createElement('span')
+  title.className = 'tool-detail-section-title'
+  title.textContent = titleText
+  head.append(title)
+  const wrap = document.createElement('div')
+  wrap.className = 'tool-detail-chips'
+  for (const text of list) {
+    const chip = document.createElement('span')
+    chip.className = 'tool-detail-chip'
+    chip.textContent = String(text)
+    wrap.append(chip)
+  }
+  container.append(head, wrap)
+  container.hidden = false
+}
+
+function appendMcpConfigHintsSection(container, { envHints = [], headersHints = [], installedEnv = null, installedHeaders = null } = {}) {
+  if (!container) return
+  container.textContent = ''
+  const rows = []
+  for (const item of envHints) {
+    rows.push({
+      key: item.key,
+      badge: item.required ? t('必填环境变量') : t('可选环境变量'),
+      warn: item.required,
+      desc: [item.label, item.placeholder ? t('示例：{example}', { example: item.placeholder }) : ''].filter(Boolean).join(' · '),
+    })
+  }
+  if (!envHints.length && installedEnv && typeof installedEnv === 'object') {
+    for (const key of Object.keys(installedEnv)) {
+      rows.push({
+        key,
+        badge: t('环境变量'),
+        warn: false,
+        desc: installedEnv[key] ? '••••••' : t('未设置'),
+      })
+    }
+  }
+  for (const item of headersHints) {
+    rows.push({
+      key: item.key,
+      badge: item.required ? t('必填请求头') : t('可选请求头'),
+      warn: item.required,
+      desc: [item.label, item.placeholder ? t('示例：{example}', { example: item.placeholder }) : ''].filter(Boolean).join(' · '),
+    })
+  }
+  if (!headersHints.length && installedHeaders && typeof installedHeaders === 'object') {
+    for (const key of Object.keys(installedHeaders)) {
+      rows.push({
+        key,
+        badge: t('请求头'),
+        warn: false,
+        desc: installedHeaders[key] ? '••••••' : '',
+      })
+    }
+  }
+  if (!rows.length) {
+    container.hidden = true
+    return
+  }
+  const head = document.createElement('div')
+  head.className = 'tool-detail-section-head'
+  const title = document.createElement('span')
+  title.className = 'tool-detail-section-title'
+  title.textContent = t('环境变量与请求头配置')
+  head.append(title)
+  const list = document.createElement('div')
+  list.className = 'tool-detail-kv-list'
+  for (const row of rows) {
+    const item = document.createElement('div')
+    item.className = 'tool-detail-kv-row'
+    const keyEl = document.createElement('code')
+    keyEl.textContent = row.key
+    const badgeEl = document.createElement('span')
+    badgeEl.className = `plugin-market-tag${row.warn ? ' is-warn' : ''}`
+    badgeEl.textContent = row.badge
+    item.append(keyEl, badgeEl)
+    if (row.desc) {
+      const descEl = document.createElement('span')
+      descEl.className = 'tool-detail-kv-desc'
+      descEl.textContent = row.desc
+      item.append(descEl)
+    }
+    list.append(item)
+  }
+  container.append(head, list)
+  container.hidden = false
+}
+
+async function openMcpDetailModal({ server = null, marketItem = null } = {}) {
+  const modal = globalThis.toolDetailModal
+  if (!modal?.el) return
+  const seq = modal.nextSeq()
+  modal.reset()
+
+  const english = isEnglishUi()
+  let activeServer = server || (marketItem ? findInstalledMcpByName(marketItem.name || marketItem.installConfig?.name) : null)
+  let curatedMeta = marketItem || (activeServer ? findCuratedMcpMeta(activeServer) : null)
+  let patchPath = ''
+  let rawYaml = ''
+
+  const paintMcpDetail = () => {
+    if (!modal.isCurrent(seq)) return
+    const cfg = curatedMeta ? resolveMcpInstallConfig(curatedMeta) : null
+    const transport = activeServer?.transport || cfg?.transport || 'stdio'
+    const isHttp = transport === 'streamable-http'
+    const probe = activeServer ? getMcpProbe(activeServer) : null
+    const status = activeServer ? mcpReadinessStatus(activeServer) : 'unknown'
+    const iconTone = activeServer?.broken ? 'amber' : (curatedMeta?.tone || (isHttp ? 'cyan' : toneForCardName(activeServer?.serverName || curatedMeta?.name || '')))
+    const explicitLucide = typeof curatedMeta?.icon === 'string' && /^lucide-[a-z0-9-]+$/i.test(curatedMeta.icon) ? curatedMeta.icon : ''
+    const fallbackIcon = activeServer?.broken ? 'lucide-triangle-alert' : (explicitLucide || (isHttp ? 'lucide-globe' : 'lucide-terminal'))
+    const iconHost = document.getElementById('toolDetailIcon')
+    if (iconHost) {
+      iconHost.textContent = ''
+      if (activeServer) {
+        iconHost.append(createMcpIconWithDot({
+          iconUrl: activeServer.icon || (explicitLucide ? '' : curatedMeta?.icon || ''),
+          fallbackIcon,
+          tone: iconTone,
+          status,
+          probe,
+        }))
+      } else {
+        iconHost.append(createIconNode({
+          iconUrl: explicitLucide ? '' : curatedMeta?.icon || '',
+          fallbackIcon,
+          tone: iconTone,
+        }))
+      }
+    }
+
+    const titleText = activeServer
+      ? (curatedMeta ? `${activeServer.serverName} · ${(english && (curatedMeta.displayNameEn || curatedMeta.titleEn)) || curatedMeta.displayName || curatedMeta.title || activeServer.serverName}` : activeServer.serverName)
+      : ((english && (curatedMeta?.displayNameEn || curatedMeta?.titleEn)) || curatedMeta?.displayName || curatedMeta?.title || curatedMeta?.name || '')
+    const titleEl = document.getElementById('toolDetailTitle')
+    if (titleEl) titleEl.textContent = titleText
+
+    const verEl = document.getElementById('toolDetailVersion')
+    const starsText = formatStarsBadge(curatedMeta?.stars)
+    const verText = curatedMeta?.version ? `v${curatedMeta.version}` : starsText
+    if (verEl) {
+      verEl.textContent = verText
+      verEl.hidden = !verText
+    }
+
+    const badges = []
+    badges.push({ label: transportLabel(transport), tone: isHttp ? 'is-official' : '' })
+    const catTitle = mcpCategoryTitle(curatedMeta?.category)
+    if (catTitle) badges.push({ label: catTitle })
+    const curatedBadge = (english && curatedMeta?.badgeEn) || curatedMeta?.badge || ''
+    if (curatedBadge) {
+      const bTone = (curatedBadge === '官方' || curatedBadge === 'Official') ? 'is-official' : (curatedBadge === '推荐' || curatedBadge === 'Recommended' || curatedBadge === 'Featured') ? 'is-star' : 'is-ready'
+      badges.push({ label: curatedBadge, tone: bTone })
+    }
+    if (activeServer?.source === 'profile') badges.push({ label: t('配置文件') })
+    if (activeServer?.source === 'profile' && activeServer.inserted === false) badges.push({ label: t('未生效（顶层）'), tone: 'is-warn' })
+    if (activeServer?.broken) badges.push({ label: t('条目损坏'), tone: 'is-warn' })
+    else if (activeServer?.opaque || activeServer?.editable === false) badges.push({ label: t('无法表单编辑'), tone: 'is-warn' })
+    if (activeServer?.disabled) badges.push({ label: t('已停用') })
+    appendDetailBadges(document.getElementById('toolDetailBadges'), badges)
+
+    const subEl = document.getElementById('toolDetailSub')
+    const subText = patchPath || curatedMeta?.packageName || curatedMeta?.id || ''
+    if (subEl) {
+      subEl.textContent = subText
+      subEl.hidden = !subText
+    }
+
+    const extEl = document.getElementById('toolDetailExternal')
+    const extHref = safeExternalHref(curatedMeta?.repo || curatedMeta?.homepage)
+    if (extEl) {
+      if (extHref) {
+        extEl.href = extHref
+        extEl.hidden = false
+      } else {
+        extEl.hidden = true
+      }
+    }
+
+    const descEl = document.getElementById('toolDetailDesc')
+    const fullDesc = (english && (curatedMeta?.descriptionEn || curatedMeta?.summaryEn))
+      || curatedMeta?.description || curatedMeta?.summary
+      || (activeServer?.broken ? (activeServer.error || t('补丁层里这行读不出来，删掉重加一次即可')) : '')
+    if (descEl) {
+      descEl.textContent = fullDesc
+      descEl.hidden = !fullDesc
+    }
+
+    const cmdText = activeServer?.command
+      ? [activeServer.command, ...(activeServer.args || [])].join(' ')
+      : (cfg?.command ? [cfg.command, ...(cfg.args || [])].join(' ') : '')
+    const urlText = activeServer?.url || cfg?.url || ''
+    const metaEntries = [
+      { label: t('连接方式'), value: isHttp ? t('远程地址 (Streamable HTTP)') : t('本机命令 (stdio)') },
+      cmdText ? { label: t('启动命令'), value: cmdText, mono: true, wide: true } : null,
+      urlText ? { label: t('服务地址'), value: urlText, mono: true, wide: true } : null,
+      activeServer?.toolCallTimeoutMs ? { label: t('超时时间'), value: `${activeServer.toolCallTimeoutMs} ms` } : null,
+      starsText ? { label: t('GitHub 星标'), value: starsText } : null,
+      curatedMeta?.requires ? { label: t('前置依赖'), value: curatedMeta.requires } : null,
+      patchPath ? { label: t('配置文件'), value: patchPath, mono: true, wide: true } : null,
+    ]
+    appendDetailMetaGrid(document.getElementById('toolDetailMeta'), metaEntries)
+
+    const probeSection = document.getElementById('toolDetailProbeSection')
+    if (probeSection) {
+      probeSection.textContent = ''
+      if (activeServer) {
+        const box = document.createElement('div')
+        box.className = 'tool-detail-probe-card'
+        const top = document.createElement('div')
+        top.className = 'tool-detail-probe-top'
+        const statusWrap = document.createElement('div')
+        statusWrap.className = 'tool-detail-probe-status'
+        const dot = document.createElement('span')
+        dot.className = 'mcp-status-dot is-inline'
+        dot.dataset.mcpStatus = status
+        const statusText = document.createElement('strong')
+        statusText.textContent = mcpStatusLabel(status, probe)
+        statusWrap.append(dot, statusText)
+        if (probe?.serverInfo?.name) {
+          const infoEl = document.createElement('span')
+          infoEl.className = 'tool-detail-probe-meta'
+          infoEl.textContent = [probe.serverInfo.name, probe.serverInfo.version].filter(Boolean).join(' ')
+          statusWrap.append(infoEl)
+        }
+        const probeBtn = document.createElement('button')
+        probeBtn.type = 'button'
+        probeBtn.className = 'ghost tool-detail-probe-btn'
+        probeBtn.disabled = status === 'probing' || Boolean(activeServer.disabled) || Boolean(activeServer.broken)
+        probeBtn.textContent = status === 'probing' ? t('探测中…') : t('立即探测')
+        probeBtn.onclick = async () => {
+          const errorEl = document.getElementById('toolDetailError')
+          if (errorEl) { errorEl.textContent = ''; errorEl.hidden = true }
+          try {
+            await probeSingleMcp(activeServer, { onStart: paintMcpDetail })
+          } catch (error) {
+            if (modal.isCurrent(seq) && errorEl) {
+              errorEl.textContent = error.message
+              errorEl.hidden = false
+            }
+          } finally {
+            paintMcpDetail()
+          }
+        }
+        top.append(statusWrap, probeBtn)
+        box.append(top)
+
+        if (status === 'error' && (probe?.detail || probe?.stderr)) {
+          const errLine = document.createElement('p')
+          errLine.className = 'tool-detail-probe-err'
+          errLine.textContent = probe.detail || probe.stderr
+          box.append(errLine)
+        }
+        if (Array.isArray(probe?.tools) && probe.tools.length) {
+          const toolsLabel = document.createElement('div')
+          toolsLabel.className = 'tool-detail-probe-sub'
+          toolsLabel.textContent = t('已发现 {n} 个工具', { n: probe.tools.length })
+          const chips = document.createElement('div')
+          chips.className = 'tool-detail-chips'
+          for (const toolName of probe.tools) {
+            const chip = document.createElement('span')
+            chip.className = 'tool-detail-chip is-mono'
+            chip.textContent = typeof toolName === 'string' ? toolName : (toolName?.name || '')
+            if (chip.textContent) chips.append(chip)
+          }
+          box.append(toolsLabel, chips)
+        }
+        probeSection.append(box)
+        probeSection.hidden = false
+      } else {
+        probeSection.hidden = true
+      }
+    }
+
+    const previewTools = (english && Array.isArray(curatedMeta?.toolsPreviewEn) && curatedMeta.toolsPreviewEn.length)
+      ? curatedMeta.toolsPreviewEn
+      : (Array.isArray(curatedMeta?.toolsPreview) ? curatedMeta.toolsPreview : [])
+    appendDetailChipsSection(document.getElementById('toolDetailHighlights'), t('核心能力亮点'), previewTools)
+
+    appendMcpConfigHintsSection(document.getElementById('toolDetailConfigHints'), {
+      envHints: cfg?.envHints || [],
+      headersHints: cfg?.headersHints || [],
+      installedEnv: activeServer?.env || null,
+      installedHeaders: activeServer?.headers || null,
+    })
+
+    const yamlBox = document.getElementById('toolDetailYamlBox')
+    const yamlContent = document.getElementById('toolDetailYamlContent')
+    if (yamlBox && yamlContent) {
+      if (activeServer && rawYaml) {
+        yamlContent.textContent = rawYaml
+        yamlBox.hidden = false
+      } else {
+        yamlBox.hidden = true
+      }
+    }
+
+    const footer = document.getElementById('toolDetailFooter')
+    if (footer) {
+      footer.textContent = ''
+      if (activeServer) {
+        const removeBtn = document.createElement('button')
+        removeBtn.type = 'button'
+        removeBtn.className = 'ghost danger'
+        removeBtn.textContent = t('删除')
+        removeBtn.onclick = async () => {
+          removeBtn.disabled = true
+          try {
+            const data = await post('/api/mcp/remove', withToolProfile({ serverName: activeServer.serverName, id: activeServer.id }), toolScopeOptions())
+            clearMcpProbeFor(activeServer)
+            mcpServers = data.servers || []
+            renderMcp()
+            setMcpHint(t('已删除 {name}。dsh 在跑会热加载。', { name: activeServer.serverName }))
+            modal.close()
+          } catch (error) {
+            const errEl = document.getElementById('toolDetailError')
+            if (errEl) { errEl.textContent = error.message; errEl.hidden = false }
+            removeBtn.disabled = false
+          }
+        }
+
+        const toggleBtn = document.createElement('button')
+        toggleBtn.type = 'button'
+        toggleBtn.className = 'ghost'
+        toggleBtn.disabled = activeServer.broken === true || activeServer.toggleable === false
+        toggleBtn.textContent = activeServer.disabled ? t('启用') : t('停用')
+        toggleBtn.onclick = async () => {
+          toggleBtn.disabled = true
+          try {
+            const nextEnabled = Boolean(activeServer.disabled)
+            const data = await post('/api/mcp/toggle', withToolProfile({ serverName: activeServer.serverName, id: activeServer.id, enabled: nextEnabled }), toolScopeOptions())
+            mcpServers = data.servers || []
+            activeServer = mcpServers.find((item) => (activeServer.id && item.id === activeServer.id) || item.serverName === activeServer.serverName) || activeServer
+            renderMcp()
+            paintMcpDetail()
+          } catch (error) {
+            const errEl = document.getElementById('toolDetailError')
+            if (errEl) { errEl.textContent = error.message; errEl.hidden = false }
+            toggleBtn.disabled = activeServer.broken === true || activeServer.toggleable === false
+          }
+        }
+
+        const editBtn = document.createElement('button')
+        editBtn.type = 'button'
+        editBtn.className = 'primary'
+        editBtn.textContent = t('编辑')
+        editBtn.onclick = async () => {
+          const target = activeServer
+          await modal.closeAsync()
+          openMcpDialog(target)
+        }
+
+        const closeBtn = document.createElement('button')
+        closeBtn.type = 'button'
+        closeBtn.className = 'ghost'
+        closeBtn.textContent = t('关闭')
+        closeBtn.onclick = () => modal.close()
+        footer.append(removeBtn, toggleBtn, closeBtn, editBtn)
+      } else if (curatedMeta) {
+        const closeBtn = document.createElement('button')
+        closeBtn.type = 'button'
+        closeBtn.className = 'ghost'
+        closeBtn.textContent = t('关闭')
+        closeBtn.onclick = () => modal.close()
+
+        const installBtn = document.createElement('button')
+        installBtn.type = 'button'
+        installBtn.className = 'primary'
+        const isInstalling = mcpMarketState.installingId === curatedMeta.id
+        installBtn.disabled = Boolean(mcpMarketState.installingId)
+        installBtn.textContent = isInstalling ? t('正在安装…') : (cfg?.needsConfig ? t('配置并安装') : t('安装'))
+        installBtn.onclick = async () => {
+          if (cfg?.needsConfig) {
+            await modal.closeAsync()
+            void installOrConfigureMcpMarketItem(curatedMeta)
+            return
+          }
+          installBtn.disabled = true
+          installBtn.textContent = t('正在安装…')
+          try {
+            await installOrConfigureMcpMarketItem(curatedMeta)
+            activeServer = findInstalledMcpByName(cfg?.serverName || curatedMeta.name)
+            paintMcpDetail()
+          } catch (error) {
+            const errEl = document.getElementById('toolDetailError')
+            if (errEl) { errEl.textContent = error.message; errEl.hidden = false }
+            installBtn.disabled = false
+            installBtn.textContent = t('安装')
+          }
+        }
+        footer.append(closeBtn, installBtn)
+      }
+    }
+  }
+
+  modal.open()
+  paintMcpDetail()
+
+  if (activeServer) {
+    try {
+      const params = new URLSearchParams()
+      if (activeServer.serverName) params.set('serverName', activeServer.serverName)
+      if (activeServer.id) params.set('id', activeServer.id)
+      if (instanceToolScope.profile) params.set('profile', instanceToolScope.profile)
+      const data = await getJson(`/api/mcp/detail?${params.toString()}`, toolScopeOptions())
+      if (!modal.isCurrent(seq)) return
+      if (data?.server) activeServer = { ...activeServer, ...data.server }
+      if (data?.patchPath) patchPath = data.patchPath
+      if (typeof data?.rawYaml === 'string') rawYaml = data.rawYaml
+      if (data?.probe) storeMcpProbeResult(data.probe)
+      if (data?.curatedMeta && !curatedMeta) curatedMeta = data.curatedMeta
+      paintMcpDetail()
+    } catch {
+      // 详情补充拉取失败时保留已渲染的基础信息，不打断查看
+    }
+  }
 }
 
 // ---- 技能：~/.dsh/skills 与 ~/.agents/skills ----
@@ -678,6 +1805,16 @@ async function openSkillDetail(skill, origin) {
   const request = ++skillDetailRequest
   skillDetailOrigin = origin
   document.getElementById('skillDetailTitle').textContent = skill.name || skill.dirName
+  const badgesEl = document.getElementById('skillDetailBadges')
+  if (badgesEl) {
+    const badges = [
+      { label: skill.root === 'agents' ? '.agents' : '.dsh', tone: skill.root === 'agents' ? 'is-official' : '' },
+      ...(skill.linked ? [{ label: t('符号链接') }] : []),
+      ...(!skill.frontmatterOk ? [{ label: t('frontmatter 有问题'), tone: 'is-warn' }] : []),
+      ...(skill.disableModelInvocation ? [{ label: t('已停用') }] : []),
+    ]
+    appendDetailBadges(badgesEl, badges)
+  }
   document.getElementById('skillDetailPath').textContent = skill.file || skill.relPath
   document.getElementById('skillDetailDescription').textContent = skill.description || skill.frontmatterIssue || ''
   skillDetailContentEl.textContent = t('正在读取…')
@@ -888,10 +2025,12 @@ function skillRow(skill) {
     </div>
     ${truncated ? `<button type="button" class="skill-open-desc" title="${escapeHtml(full)}"><span class="plugin-desc plugin-installed-desc">${escapeHtml(truncated)}</span></button>` : ''}`
   const detail = row.querySelector('.skill-open')
-  detail.onclick = () => openSkillDetail(skill, detail)
+  detail.onclick = (event) => { event.stopPropagation(); void openSkillDetail(skill, detail) }
   const detailDesc = row.querySelector('.skill-open-desc')
-  if (detailDesc) detailDesc.onclick = () => openSkillDetail(skill, detail)
+  if (detailDesc) detailDesc.onclick = (event) => { event.stopPropagation(); void openSkillDetail(skill, detail) }
+  bindCardActivation(row, () => { void openSkillDetail(skill, detail) })
   const input = row.querySelector('input')
+  input.onclick = (event) => { event.stopPropagation() }
   input.onchange = async () => {
     const enabled = input.checked
     if (typeof markSwitchPending === 'function') markSwitchPending(input, enabled)
@@ -916,7 +2055,8 @@ function skillRow(skill) {
     }
   }
   const remove = row.querySelector('.skill-delete')
-  remove.onclick = async () => {
+  remove.onclick = async (event) => {
+    event.stopPropagation()
     remove.disabled = true
     try {
       if (!await appConfirm(t(skill.linked ? '移除技能「{name}」的链接？原始文件会保留。' : '删除技能「{name}」及其目录内的资源？此操作无法撤销。', { name: displayName }), { title: t('删除技能 {name}', { name: displayName }) })) return
@@ -950,6 +2090,198 @@ function formatInstallsBadge(count) {
   return String(n)
 }
 
+async function installSkillMarketItem(item, displayTitle) {
+  skillMarketState.installingKey = item.id
+  if (skillMarketErrorEl) skillMarketErrorEl.hidden = true
+  renderSkillMarket()
+  try {
+    const data = await post('/api/skills/market-install', withToolProfile({
+      source: item.source,
+      skillId: item.skillId,
+      ...(item.ref ? { ref: item.ref } : {}),
+      root: 'dsh',
+    }), toolScopeOptions())
+    skillMarketState.installingKey = ''
+    renderSkills(data)
+    skillHintEl.textContent = t('已安装技能 {name}，dsh 在跑会热加载。', { name: displayTitle })
+    return data
+  } catch (error) {
+    skillMarketState.installingKey = ''
+    if (skillMarketErrorEl) {
+      skillMarketErrorEl.textContent = error.message
+      skillMarketErrorEl.hidden = false
+    } else {
+      skillHintEl.textContent = error.message
+    }
+    renderSkillMarket()
+    throw error
+  }
+}
+
+async function openSkillMarketDetail(item, { toneOverride = '' } = {}) {
+  const modal = globalThis.toolDetailModal
+  if (!modal?.el) return
+  const seq = modal.nextSeq()
+  modal.reset()
+
+  const english = isEnglishUi()
+  const displayTitle = (english && item.titleEn) || item.title || item.skillId
+  const displayDesc = (english && item.descriptionEn) || item.description || ''
+  const isBuiltin = Boolean(item.builtin || item.source === 'dsh-x/builtin')
+  const isOpenAi = item.source === 'openai/skills'
+  const tone = toneOverride || (isBuiltin ? 'blue' : isOpenAi ? 'indigo' : toneForCardName(item.skillId))
+  const explicitLucide = typeof item.icon === 'string' && /^lucide-[a-z0-9-]+$/i.test(item.icon) ? item.icon : ''
+  const iconId = explicitLucide || (isBuiltin ? 'lucide-terminal' : (isOpenAi || item.isOfficial ? 'lucide-sparkles' : 'lucide-book-open'))
+  const badgeLabel = (english && item.badgeEn) || item.badge || (isBuiltin ? t('内置') : isOpenAi ? 'OpenAI' : (item.isOfficial ? t('官方') : ''))
+  const installText = formatInstallsBadge(item.installs)
+
+  const iconHost = document.getElementById('toolDetailIcon')
+  if (iconHost) {
+    iconHost.textContent = ''
+    iconHost.append(createIconNode({ iconUrl: explicitLucide ? '' : item.icon, fallbackIcon: iconId, tone }))
+  }
+  const titleEl = document.getElementById('toolDetailTitle')
+  if (titleEl) titleEl.textContent = displayTitle
+
+  const badges = []
+  if (badgeLabel) {
+    badges.push({ label: badgeLabel, tone: (isBuiltin || item.isOfficial || isOpenAi) ? 'is-official' : '' })
+  }
+  if (installText) badges.push({ label: t('{n} 次安装', { n: installText }) })
+  appendDetailBadges(document.getElementById('toolDetailBadges'), badges)
+
+  const subEl = document.getElementById('toolDetailSub')
+  if (subEl) {
+    subEl.textContent = isBuiltin ? t('DSH-X 官方内置') : `${item.source} / ${item.skillId}`
+    subEl.hidden = false
+  }
+
+  const extEl = document.getElementById('toolDetailExternal')
+  const extHref = safeExternalHref(item.pageUrl || item.sourceUrl)
+  if (extEl) {
+    if (extHref) {
+      extEl.href = extHref
+      extEl.hidden = false
+    } else {
+      extEl.hidden = true
+    }
+  }
+
+  const descEl = document.getElementById('toolDetailDesc')
+  if (descEl) {
+    descEl.textContent = displayDesc
+    descEl.hidden = !displayDesc
+  }
+
+  appendDetailMetaGrid(document.getElementById('toolDetailMeta'), [
+    { label: t('技能来源'), value: isBuiltin ? t('DSH-X 官方内置') : item.source },
+    { label: t('技能标识'), value: item.skillId, mono: true },
+    item.ref ? { label: t('分支 / 版本'), value: item.ref, mono: true } : null,
+    installText ? { label: t('安装量'), value: installText } : null,
+  ])
+
+  const docSection = document.getElementById('toolDetailDocSection')
+  const docTitle = document.getElementById('toolDetailDocTitle')
+  const docStatus = document.getElementById('toolDetailDocStatus')
+  const docContent = document.getElementById('toolDetailDocContent')
+  if (docSection && docContent) {
+    docSection.hidden = false
+    if (docTitle) docTitle.textContent = 'SKILL.md'
+    if (docStatus) {
+      docStatus.textContent = t('正在读取 SKILL.md…')
+      docStatus.hidden = false
+    }
+    docContent.textContent = t('正在读取…')
+  }
+
+  const paintFooter = () => {
+    const footer = document.getElementById('toolDetailFooter')
+    if (!footer) return
+    footer.textContent = ''
+    const installedNow = isSkillInstalled(item)
+    const closeBtn = document.createElement('button')
+    closeBtn.type = 'button'
+    closeBtn.className = 'ghost'
+    closeBtn.textContent = t('关闭')
+    closeBtn.onclick = () => modal.close()
+    if (installedNow) {
+      const installedBadge = document.createElement('span')
+      installedBadge.className = 'plugin-market-installed'
+      installedBadge.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-check"/></svg><span>${escapeHtml(t('已安装'))}</span>`
+      footer.append(installedBadge, closeBtn)
+      return
+    }
+    const installBtn = document.createElement('button')
+    installBtn.type = 'button'
+    installBtn.className = 'primary'
+    const isInstalling = skillMarketState.installingKey === item.id
+    installBtn.disabled = Boolean(skillMarketState.installingKey)
+    installBtn.textContent = isInstalling ? t('正在安装…') : t('安装')
+    installBtn.onclick = async () => {
+      installBtn.disabled = true
+      installBtn.textContent = t('正在安装…')
+      try {
+        await installSkillMarketItem(item, displayTitle)
+        if (modal.isCurrent(seq)) paintFooter()
+      } catch (error) {
+        if (modal.isCurrent(seq)) {
+          const errEl = document.getElementById('toolDetailError')
+          if (errEl) { errEl.textContent = error.message; errEl.hidden = false }
+          paintFooter()
+        }
+      }
+    }
+    footer.append(closeBtn, installBtn)
+  }
+
+  paintFooter()
+  modal.open()
+
+  try {
+    const params = new URLSearchParams({ source: item.source, skillId: item.skillId })
+    if (item.ref) params.set('ref', item.ref)
+    const data = await getJson(`/api/skills/market-detail?${params.toString()}`, toolScopeOptions())
+    if (!modal.isCurrent(seq)) return
+    if (docStatus) {
+      if (data?.truncated) {
+        docStatus.textContent = t('内容较长，已截断展示')
+        docStatus.hidden = false
+      } else {
+        docStatus.hidden = true
+      }
+    }
+    const remoteTitle = (english && data?.titleEn) || data?.title || ''
+    if (remoteTitle && titleEl && !item.title) titleEl.textContent = remoteTitle
+    const remoteDesc = (english && data?.descriptionEn) || data?.description || ''
+    if (remoteDesc && !displayDesc && descEl) {
+      descEl.textContent = remoteDesc
+      descEl.hidden = false
+    }
+    if (data?.whenToUse) {
+      appendDetailMetaGrid(document.getElementById('toolDetailMeta'), [
+        { label: t('技能来源'), value: isBuiltin ? t('DSH-X 官方内置') : item.source },
+        { label: t('技能标识'), value: item.skillId, mono: true },
+        item.ref ? { label: t('分支 / 版本'), value: item.ref, mono: true } : null,
+        installText ? { label: t('安装量'), value: installText } : null,
+        { label: t('适用场景'), value: String(data.whenToUse), wide: true },
+      ])
+    }
+    const remoteHref = safeExternalHref(data?.pageUrl || data?.sourceUrl)
+    if (extEl && extEl.hidden && remoteHref) {
+      extEl.href = remoteHref
+      extEl.hidden = false
+    }
+    // 严格通过 textContent 写入外部 SKILL.md，杜绝任何 HTML/脚本注入
+    if (docContent) {
+      docContent.textContent = data?.content || (data?.error ? t('读取 SKILL.md 失败：{error}', { error: data.error }) : t('暂无 SKILL.md 内容。'))
+    }
+  } catch (error) {
+    if (!modal.isCurrent(seq)) return
+    if (docStatus) docStatus.hidden = true
+    if (docContent) docContent.textContent = t('读取 SKILL.md 失败：{error}', { error: error.message })
+  }
+}
+
 function skillMarketCard(item, { toneOverride = '' } = {}) {
   const installed = isSkillInstalled(item)
   const installing = skillMarketState.installingKey === item.id
@@ -967,23 +2299,7 @@ function skillMarketCard(item, { toneOverride = '' } = {}) {
   card.className = `plugin-market-card${installed ? ' is-installed' : ''}`
   card.title = [displayTitle, displayDesc].filter(Boolean).join('\n')
 
-  const iconWrap = document.createElement('div')
-  const safeIcon = explicitLucide ? '' : safeIconUrl(item.icon)
-  iconWrap.className = `plugin-market-icon tone-${tone}${safeIcon ? ` has-image${isAvatarIconUrl(safeIcon) ? ' has-avatar' : ''}` : ''}`
-  if (safeIcon) {
-    const img = document.createElement('img')
-    img.src = safeIcon
-    img.alt = ''
-    img.loading = 'lazy'
-    img.referrerPolicy = 'no-referrer'
-    img.onerror = () => {
-      iconWrap.classList.remove('has-image', 'has-avatar')
-      iconWrap.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#${iconId}"/></svg>`
-    }
-    iconWrap.append(img)
-  } else {
-    iconWrap.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#${iconId}"/></svg>`
-  }
+  const iconWrap = createIconNode({ iconUrl: explicitLucide ? '' : item.icon, fallbackIcon: iconId, tone })
 
   const meta = document.createElement('div')
   meta.className = 'plugin-market-meta'
@@ -1026,6 +2342,7 @@ function skillMarketCard(item, { toneOverride = '' } = {}) {
     link.title = t('GitHub 仓库')
     link.setAttribute('aria-label', t('GitHub 仓库'))
     link.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-external-link"/></svg>'
+    link.onclick = (event) => { event.stopPropagation() }
     cardActions.append(link)
   }
 
@@ -1040,34 +2357,14 @@ function skillMarketCard(item, { toneOverride = '' } = {}) {
     action.className = `ghost plugin-market-install${installing ? ' is-installing' : ''}`
     action.disabled = busy
     action.textContent = installing ? t('正在安装…') : t('安装')
-    action.onclick = async () => {
-      skillMarketState.installingKey = item.id
-      if (skillMarketErrorEl) skillMarketErrorEl.hidden = true
-      renderSkillMarket()
-      try {
-        const data = await post('/api/skills/market-install', withToolProfile({
-          source: item.source,
-          skillId: item.skillId,
-          ...(item.ref ? { ref: item.ref } : {}),
-          root: 'dsh',
-        }), toolScopeOptions())
-        skillMarketState.installingKey = ''
-        renderSkills(data)
-        skillHintEl.textContent = t('已安装技能 {name}，dsh 在跑会热加载。', { name: displayTitle })
-      } catch (error) {
-        skillMarketState.installingKey = ''
-        if (skillMarketErrorEl) {
-          skillMarketErrorEl.textContent = error.message
-          skillMarketErrorEl.hidden = false
-        } else {
-          skillHintEl.textContent = error.message
-        }
-        renderSkillMarket()
-      }
+    action.onclick = (event) => {
+      event.stopPropagation()
+      void installSkillMarketItem(item, displayTitle).catch(() => {})
     }
     cardActions.append(action)
   }
   card.append(iconWrap, meta, cardActions)
+  bindCardActivation(card, () => { void openSkillMarketDetail(item, { toneOverride }) })
   return card
 }
 
@@ -1389,6 +2686,8 @@ globalThis.syncEnvironmentToolTab = (tab = 'plugins', env = null, pluginSubTab =
   if (nextTab === 'mcp') {
     mcpSubTab = 'installed'
     mcpSearch = ''
+    mcpProbeMap.clear()
+    mcpProbingKeys.clear()
     if (mcpSearchEl) mcpSearchEl.value = ''
     syncMcpSubtabs()
     renderMcp()

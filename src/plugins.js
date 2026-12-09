@@ -10,7 +10,7 @@
  * - 删掉最后一行后恢复模板的 `[]` 占位，否则整个 profile 起不来；
  * - 官方包（@deepseek-ai/*）与市场自管行（mkt-/client-）不提供开关。
  */
-import { existsSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { extname, isAbsolute, join, relative, resolve, sep, win32 } from 'node:path'
 import { gunzipSync } from 'node:zlib'
 import { backupOnce } from './fs-utils.js'
@@ -1074,5 +1074,637 @@ export function resolveLocalPluginSpec(input) {
     spec: `${rawName}@${coord}`,
     envSpec: `${rawName}@${coord}`,
     installSpec: coord,
+  }
+}
+
+// ---- 插件完整详情读取（已安装本地包 + 精选/市场元数据 + 按需 README 优雅降级）----
+
+const MAX_PLUGIN_README_BYTES = 256 * 1024
+const MAX_NPM_LATEST_BYTES = 512 * 1024
+const PLUGIN_REMOTE_DETAIL_TTL_MS = 10 * 60 * 1000
+const PLUGIN_REMOTE_DETAIL_CACHE_MAX = 200
+const README_NAME_PRIORITY = ['readme.md', 'readme.markdown', 'readme.txt', 'readme']
+
+const pluginRemoteDetailCache = new Map()
+
+export function clearPluginDetailCache() {
+  pluginRemoteDetailCache.clear()
+}
+
+function setPluginRemoteDetailCache(key, entry) {
+  if (pluginRemoteDetailCache.has(key)) pluginRemoteDetailCache.delete(key)
+  pluginRemoteDetailCache.set(key, entry)
+  while (pluginRemoteDetailCache.size > PLUGIN_REMOTE_DETAIL_CACHE_MAX) {
+    const oldest = pluginRemoteDetailCache.keys().next().value
+    pluginRemoteDetailCache.delete(oldest)
+  }
+}
+
+function cleanFullText(value) {
+  return typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : ''
+}
+
+function cleanSafeHttpUrl(raw) {
+  const text = String(raw || '').trim()
+  if (!text) return ''
+  try {
+    const parsed = new URL(text)
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') return parsed.href
+  } catch {
+    // 非法 URL 一律丢弃
+  }
+  return ''
+}
+
+function normalizeRepositoryUrl(repo) {
+  const raw = typeof repo === 'string'
+    ? repo.trim()
+    : (repo && typeof repo === 'object' && typeof repo.url === 'string' ? repo.url.trim() : '')
+  if (!raw) return ''
+  if (/^git@github\.com:([^/\s]+)\/([^/\s#?]+?)(?:\.git)?$/i.test(raw)) {
+    const m = /^git@github\.com:([^/\s]+)\/([^/\s#?]+?)(?:\.git)?$/i.exec(raw)
+    if (isValidGithubOwner(m[1]) && isValidGithubRepo(m[2])) {
+      return `https://github.com/${m[1]}/${m[2]}`
+    }
+    return ''
+  }
+  if (/^github:/i.test(raw)) {
+    const parts = raw.slice('github:'.length).split('#')[0].split('/')
+    if (parts.length === 2 && isValidGithubOwner(parts[0]) && isValidGithubRepo(parts[1].replace(/\.git$/i, ''))) {
+      return `https://github.com/${parts[0]}/${parts[1].replace(/\.git$/i, '')}`
+    }
+    return ''
+  }
+  const stripped = raw.replace(/^git\+/i, '').replace(/\.git(?=[#?]|$)/i, '')
+  const safe = cleanSafeHttpUrl(stripped)
+  if (safe) return safe
+  // `owner/repo` 简写（package.json 常见 repository 写法）
+  if (/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(raw)) {
+    const [owner, name] = raw.split('/')
+    if (isValidGithubOwner(owner) && isValidGithubRepo(name)) {
+      return `https://github.com/${owner}/${name}`
+    }
+  }
+  return ''
+}
+
+function extractGithubRepoFromAny(value) {
+  const text = String(value || '').trim()
+  if (!text) return null
+  // 处理 pkg@github:owner/repo 或 pkg@git+https://github.com/owner/repo.git#commit
+  const atGithub = /@(github:[^\s]+|git\+https?:\/\/github\.com\/[^\s]+)/i.exec(text)
+  const candidate = atGithub ? atGithub[1] : text
+  try {
+    const parsed = parseGithubPluginSource(candidate.split('&')[0])
+    if (parsed && parsed.owner && parsed.repo) return { owner: parsed.owner, repo: parsed.repo }
+  } catch {
+    // 非 GitHub 地址，忽略
+  }
+  const normalized = normalizeRepositoryUrl(candidate)
+  if (normalized) {
+    try {
+      const parsed = parseGithubPluginSource(normalized)
+      if (parsed && parsed.owner && parsed.repo) return { owner: parsed.owner, repo: parsed.repo }
+    } catch {
+      // 忽略
+    }
+  }
+  return null
+}
+
+function normalizeAuthorText(author) {
+  if (typeof author === 'string') return author.trim()
+  if (!author || typeof author !== 'object' || Array.isArray(author)) return ''
+  const name = typeof author.name === 'string' ? author.name.trim() : ''
+  const email = typeof author.email === 'string' ? author.email.trim() : ''
+  if (name && email) return `${name} <${email}>`
+  return name || email
+}
+
+function normalizeLicenseText(license) {
+  if (typeof license === 'string') return license.trim()
+  if (license && typeof license === 'object' && typeof license.type === 'string') return license.type.trim()
+  return ''
+}
+
+function safeDepsObject(obj) {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return {}
+  const out = {}
+  for (const [k, v] of Object.entries(obj)) {
+    if (!k || RESERVED_PROP_NAMES.has(k)) continue
+    out[k] = String(v ?? '')
+  }
+  return out
+}
+
+function readFileBoundedUtf8(filePath, maxBytes) {
+  const stat = statSync(filePath)
+  if (!stat.isFile()) return { text: '', truncated: false }
+  const toRead = Math.min(stat.size, maxBytes)
+  const buf = Buffer.alloc(toRead)
+  const fd = openSync(filePath, 'r')
+  try {
+    let offset = 0
+    while (offset < toRead) {
+      const bytes = readSync(fd, buf, offset, toRead - offset, offset)
+      if (bytes <= 0) break
+      offset += bytes
+    }
+    return {
+      text: buf.subarray(0, offset).toString('utf8'),
+      truncated: stat.size > maxBytes,
+    }
+  } finally {
+    closeSync(fd)
+  }
+}
+
+/** 在插件包根目录大小写不敏感匹配 README 文件，严格校验 realpath 防止符号链接路径穿越，上限 256 KiB。 */
+function readLocalPluginReadme(pkgDir, maxBytes = MAX_PLUGIN_README_BYTES) {
+  try {
+    const pkgRealRoot = realpathSync(pkgDir)
+    const entries = readdirSync(pkgRealRoot, { withFileTypes: true })
+    let best = null
+    let bestRank = 99
+    for (const entry of entries) {
+      const lower = entry.name.toLowerCase()
+      const rank = README_NAME_PRIORITY.indexOf(lower)
+      if (rank < 0 || rank >= bestRank) continue
+      best = entry.name
+      bestRank = rank
+    }
+    if (!best) return { readme: '', readmeFile: '', readmeTruncated: false }
+    const candidate = join(pkgRealRoot, best)
+    const targetReal = realpathSync(candidate)
+    const inside = relative(pkgRealRoot, targetReal)
+    if (!inside || inside === '..' || inside.startsWith(`..${sep}`) || isAbsolute(inside)) {
+      return { readme: '', readmeFile: '', readmeTruncated: false }
+    }
+    const { text, truncated } = readFileBoundedUtf8(targetReal, maxBytes)
+    return { readme: text, readmeFile: best, readmeTruncated: truncated }
+  } catch {
+    return { readme: '', readmeFile: '', readmeTruncated: false }
+  }
+}
+
+function readLocaleMeta(pkgRealRoot, codes) {
+  for (const code of codes) {
+    try {
+      const candidate = join(pkgRealRoot, 'locale', `${code}.json`)
+      if (!existsSync(candidate)) continue
+      const targetReal = realpathSync(candidate)
+      const inside = relative(pkgRealRoot, targetReal)
+      if (!inside || inside === '..' || inside.startsWith(`..${sep}`) || isAbsolute(inside)) continue
+      const parsed = JSON.parse(readFileSync(targetReal, 'utf8'))
+      if (parsed?.meta && typeof parsed.meta === 'object') return parsed.meta
+    } catch {
+      // 忽略单个损坏或缺失的 locale 文件
+    }
+  }
+  return null
+}
+
+async function readResponseBoundedText(res, maxBytes) {
+  if (res.body && typeof res.body.getReader === 'function') {
+    const reader = res.body.getReader()
+    const chunks = []
+    let total = 0
+    let truncated = false
+    try {
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        const chunk = Buffer.isBuffer(value) ? value : Buffer.from(value)
+        if (total + chunk.length > maxBytes) {
+          const remain = maxBytes - total
+          if (remain > 0) chunks.push(chunk.subarray(0, remain))
+          truncated = true
+          try { await reader.cancel() } catch { /* ignore */ }
+          break
+        }
+        chunks.push(chunk)
+        total += chunk.length
+      }
+    } finally {
+      try { reader.releaseLock() } catch { /* ignore */ }
+    }
+    return { text: Buffer.concat(chunks).toString('utf8'), truncated }
+  }
+  const raw = await res.text()
+  const buf = Buffer.from(raw, 'utf8')
+  if (buf.length <= maxBytes) return { text: raw, truncated: false }
+  return { text: buf.subarray(0, maxBytes).toString('utf8'), truncated: true }
+}
+
+async function fetchRemotePluginSupplement({
+  pkgName,
+  repository,
+  homepage,
+  installSpec,
+  registryUrl,
+  updateSource,
+  fetchFn,
+  timeoutMs,
+  now = Date.now,
+}) {
+  const cacheKey = `${pkgName}\0${repository || installSpec || ''}`
+  const hit = pluginRemoteDetailCache.get(cacheKey)
+  if (hit && now() - hit.fetchedAt < PLUGIN_REMOTE_DETAIL_TTL_MS) {
+    return hit.data
+  }
+
+  const doFetch = fetchFn || (await import('./proxy.js')).netFetch
+  const { curatedUrlCandidates } = await import('./curated-plugins.js')
+  const deadline = now() + Math.max(1000, timeoutMs)
+  const out = {
+    version: '',
+    description: '',
+    author: '',
+    license: '',
+    homepage: '',
+    repository: '',
+    keywords: [],
+    dependencies: {},
+    peerDependencies: {},
+    readme: '',
+    readmeFile: '',
+    readmeTruncated: false,
+    readmeSource: '',
+  }
+
+  let ghRepo = extractGithubRepoFromAny(repository)
+    || extractGithubRepoFromAny(homepage)
+    || extractGithubRepoFromAny(installSpec)
+
+  const isLocalOrGitOnly = /^(?:file:|link:|portal:)/i.test(String(installSpec || ''))
+    || /@(?:file:|link:|portal:|git\+|github:)/i.test(String(installSpec || ''))
+
+  // 1. 若属于 npm 包，短超时查一次 `<registry>/<pkg>/latest` 补全 author/license/repository/keywords
+  if (!isLocalOrGitOnly && !PROTECTED_PACKAGE_RE.test(pkgName) && now() < deadline) {
+    const baseReg = String(registryUrl || 'https://registry.npmjs.org').replace(/\/+$/, '')
+    const latestUrl = `${baseReg}/${encodeURIComponent(pkgName).replace(/%2F/gi, '/')}/latest`
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), Math.max(500, Math.min(2500, deadline - now())))
+    try {
+      const res = await doFetch(latestUrl, {
+        headers: { accept: 'application/json' },
+        signal: controller.signal,
+      })
+      if (res.ok) {
+        const { text } = await readResponseBoundedText(res, MAX_NPM_LATEST_BYTES)
+        const doc = JSON.parse(text)
+        if (doc && typeof doc === 'object') {
+          out.version = typeof doc.version === 'string' ? doc.version : ''
+          out.description = cleanFullText(doc.description)
+          out.author = normalizeAuthorText(doc.author)
+          out.license = normalizeLicenseText(doc.license)
+          out.homepage = cleanSafeHttpUrl(doc.homepage)
+          out.repository = normalizeRepositoryUrl(doc.repository)
+          out.keywords = Array.isArray(doc.keywords)
+            ? doc.keywords.filter((k) => typeof k === 'string' && k.trim()).map((k) => k.trim())
+            : []
+          out.dependencies = safeDepsObject(doc.dependencies)
+          out.peerDependencies = safeDepsObject(doc.peerDependencies)
+          if (typeof doc.readme === 'string' && doc.readme.trim()) {
+            const buf = Buffer.from(doc.readme, 'utf8')
+            out.readme = buf.length > MAX_PLUGIN_README_BYTES ? buf.subarray(0, MAX_PLUGIN_README_BYTES).toString('utf8') : doc.readme
+            out.readmeFile = 'README.md'
+            out.readmeTruncated = buf.length > MAX_PLUGIN_README_BYTES
+            out.readmeSource = 'npm'
+          }
+          if (!ghRepo) {
+            ghRepo = extractGithubRepoFromAny(out.repository) || extractGithubRepoFromAny(out.homepage)
+          }
+        }
+      }
+    } catch {
+      // 短超时或网络不可用时静默降级
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  // 2. 若仍缺 README：优先从 GitHub 镜像链拉 README.md，其次尝试 jsDelivr npm CDN
+  if (!out.readme && ghRepo && now() < deadline) {
+    const rawUrl = `https://raw.githubusercontent.com/${ghRepo.owner}/${ghRepo.repo}/HEAD/README.md`
+    const candidates = curatedUrlCandidates(rawUrl, updateSource)
+    for (const candidate of candidates) {
+      if (now() >= deadline) break
+      const controller = new AbortController()
+      const timer = setTimeout(() => controller.abort(), Math.max(500, Math.min(2500, deadline - now())))
+      try {
+        const res = await doFetch(candidate, {
+          headers: { accept: 'text/plain, text/markdown, */*' },
+          signal: controller.signal,
+        })
+        if (res.status === 404) break
+        if (!res.ok) continue
+        const { text, truncated } = await readResponseBoundedText(res, MAX_PLUGIN_README_BYTES)
+        if (/^\s*(?:<!doctype\s+html|<html\b)/i.test(text)) continue
+        if (text.trim()) {
+          out.readme = text
+          out.readmeFile = 'README.md'
+          out.readmeTruncated = truncated
+          out.readmeSource = 'github'
+          break
+        }
+      } catch {
+        // 尝试下一个镜像
+      } finally {
+        clearTimeout(timer)
+      }
+    }
+  }
+
+  if (!out.readme && !isLocalOrGitOnly && !PROTECTED_PACKAGE_RE.test(pkgName) && now() < deadline) {
+    const cdnUrls = [
+      `https://fastly.jsdelivr.net/npm/${pkgName}/README.md`,
+      `https://cdn.jsdelivr.net/npm/${pkgName}/README.md`,
+    ]
+    for (const candidate of cdnUrls) {
+      if (now() >= deadline) break
+      const controller = new AbortController()
+      const timer = setTimeout(() => controller.abort(), Math.max(500, Math.min(2000, deadline - now())))
+      try {
+        const res = await doFetch(candidate, {
+          headers: { accept: 'text/plain, text/markdown, */*' },
+          signal: controller.signal,
+        })
+        if (res.status === 404) break
+        if (!res.ok) continue
+        const { text, truncated } = await readResponseBoundedText(res, MAX_PLUGIN_README_BYTES)
+        if (/^\s*(?:<!doctype\s+html|<html\b)/i.test(text)) continue
+        if (text.trim()) {
+          out.readme = text
+          out.readmeFile = 'README.md'
+          out.readmeTruncated = truncated
+          out.readmeSource = 'npm'
+          break
+        }
+      } catch {
+        // 尝试下一个源
+      } finally {
+        clearTimeout(timer)
+      }
+    }
+  }
+
+  if (out.readme || out.version || out.description) {
+    setPluginRemoteDetailCache(cacheKey, { fetchedAt: now(), data: out })
+  }
+  return out
+}
+
+/**
+ * 读取插件完整详情（已安装 / 精选 / 插件市场统一接口）：
+ * - 已安装：读 `node_modules/<pkg>/package.json`（完整未截断描述、中英本地化、version、author、license、
+ *   homepage、repository、keywords、dependencies、peerDependencies、dsh 元数据）、启停/挂载状态、`pkgDir`、
+ *   以及大小写不敏感的包内 `README.md`（限 256 KiB，严格防路径穿越）；
+ * - 精选/市场：整合 `curated-plugins` + `plugin-market` 缓存元数据，按需短超时拉取 npm/GitHub README（失败优雅降级）。
+ */
+export async function readPluginDetail({
+  dshHome = '',
+  profile = 'web',
+  profileDir = '',
+  envId = '',
+  name = '',
+  source = '',
+  lang = 'zh',
+  curatedPlugin = null,
+  curatedPlugins = null,
+  marketEntry = null,
+  desktopEnhance = null,
+  envSpec = '',
+  inEnvironment = null,
+  registryUrl = '',
+  updateSource = 'mirror',
+  fetchFn = null,
+  readmeTimeoutMs = 4500,
+  skipRemoteReadme = false,
+  now = Date.now,
+} = {}) {
+  const pkgName = String(name || '').trim()
+  if (!pkgName || !isValidNpmPackageName(pkgName)) {
+    throw new Error(`插件名不合法：${pkgName.slice(0, 64) || '（空）'}`)
+  }
+
+  const resolvedProfileDir = profileDir || (dshHome ? profileDirOf(dshHome, profile || 'web') : '')
+  let installed = false
+  let enabled = false
+  let mounted = false
+  let toggleable = false
+  let reason = ''
+  let official = PROTECTED_PACKAGE_RE.test(pkgName)
+  let ids = []
+  let pkgDir = ''
+
+  let localVersion = ''
+  let titleZh = ''
+  let titleEn = ''
+  let descZh = ''
+  let descEn = ''
+  let localAuthor = ''
+  let localLicense = ''
+  let localHomepage = ''
+  let localRepository = ''
+  let localKeywords = []
+  let localDeps = {}
+  let localPeerDeps = {}
+  let localDsh = null
+  let localIcon = ''
+  let readme = ''
+  let readmeFile = ''
+  let readmeTruncated = false
+  let readmeSource = ''
+
+  if (resolvedProfileDir) {
+    const nmResolved = resolve(resolvedProfileDir, 'node_modules')
+    const candidatePkgDir = resolve(nmResolved, pkgName)
+    const relToNm = relative(nmResolved, candidatePkgDir)
+    if (!relToNm || relToNm === '..' || relToNm.startsWith(`..${sep}`) || isAbsolute(relToNm)) {
+      throw new Error('插件路径越界')
+    }
+
+    const listed = listPlugins(resolvedProfileDir, { lang, includeIcons: true })
+    const hit = listed.plugins.find((item) => item.name === pkgName) || null
+    if (hit) {
+      installed = true
+      enabled = hit.enabled
+      mounted = hit.mounted
+      toggleable = hit.toggleable
+      reason = hit.reason
+      official = hit.official
+      ids = Array.isArray(hit.ids) ? [...hit.ids] : []
+      localVersion = hit.version || ''
+      localIcon = hit.icon || ''
+    }
+
+    const pkgJsonPath = join(candidatePkgDir, 'package.json')
+    if (existsSync(pkgJsonPath)) {
+      installed = true
+      pkgDir = candidatePkgDir
+      if (!ids.length) ids = packageRowIds(resolvedProfileDir, pkgName)
+      try {
+        const pkgRealRoot = realpathSync(candidatePkgDir)
+        const manifest = JSON.parse(readFileSync(join(pkgRealRoot, 'package.json'), 'utf8'))
+        const zhMeta = readLocaleMeta(pkgRealRoot, ['zh', 'zh-CN', 'zh-Hans'])
+        const enMeta = readLocaleMeta(pkgRealRoot, ['en', 'en-US'])
+        localVersion = String(manifest.version || localVersion || '')
+        titleZh = cleanFullText(zhMeta?.title) || cleanFullText(manifest.meta?.title) || cleanFullText(manifest.dshhub?.displayName)
+        titleEn = cleanFullText(enMeta?.title) || cleanFullText(manifest.meta?.titleEn)
+        descZh = cleanFullText(zhMeta?.description)
+          || cleanFullText(manifest.meta?.description)
+          || cleanFullText(manifest.dshhub?.summary)
+          || cleanFullText(manifest.description)
+        descEn = cleanFullText(enMeta?.description)
+          || cleanFullText(manifest.meta?.descriptionEn)
+          || cleanFullText(manifest.description)
+        localAuthor = normalizeAuthorText(manifest.author)
+        localLicense = normalizeLicenseText(manifest.license)
+        localHomepage = cleanSafeHttpUrl(manifest.homepage)
+        localRepository = normalizeRepositoryUrl(manifest.repository)
+        const rawKeywords = Array.isArray(manifest.keywords)
+          ? manifest.keywords
+          : (Array.isArray(manifest.dshhub?.keywords) ? manifest.dshhub.keywords : [])
+        localKeywords = rawKeywords.filter((k) => typeof k === 'string' && k.trim()).map((k) => k.trim())
+        localDeps = safeDepsObject(manifest.dependencies)
+        localPeerDeps = safeDepsObject(manifest.peerDependencies)
+        localDsh = manifest.dsh && typeof manifest.dsh === 'object' && !Array.isArray(manifest.dsh) ? manifest.dsh : null
+        if (!localIcon) localIcon = readPluginIconInfo(candidatePkgDir, manifest).icon
+      } catch {
+        // package.json 损坏时仍返回基础字段，不影响页面展示
+      }
+
+      const localReadme = readLocalPluginReadme(candidatePkgDir, MAX_PLUGIN_README_BYTES)
+      if (localReadme.readme) {
+        readme = localReadme.readme
+        readmeFile = localReadme.readmeFile
+        readmeTruncated = localReadme.readmeTruncated
+        readmeSource = 'local'
+      }
+    }
+  }
+
+  const curated = curatedPlugin
+    || (Array.isArray(curatedPlugins) ? curatedPlugins.find((item) => item?.name === pkgName) || null : null)
+  const market = marketEntry && typeof marketEntry === 'object' ? marketEntry : null
+  const desktop = desktopEnhance && typeof desktopEnhance === 'object' ? desktopEnhance : null
+
+  const cleanSource = ['installed', 'curated', 'market'].includes(String(source || '').trim())
+    ? String(source).trim()
+    : (installed ? 'installed' : curated ? 'curated' : market ? 'market' : '')
+
+  const installSpec = String(curated?.installSpec || market?.installSpec || desktop?.installSpec || pkgName)
+  let version = localVersion || String(market?.version || '')
+  let author = localAuthor || String(market?.author || '')
+  let license = localLicense
+  let homepage = localHomepage || cleanSafeHttpUrl(market?.homepage)
+  let repository = localRepository
+    || normalizeRepositoryUrl(market?.repository)
+    || (() => {
+      const gh = extractGithubRepoFromAny(installSpec)
+      return gh ? `https://github.com/${gh.owner}/${gh.repo}` : ''
+    })()
+  let keywords = localKeywords.length
+    ? localKeywords
+    : (Array.isArray(market?.keywords) ? market.keywords.filter((k) => typeof k === 'string' && k.trim()) : [])
+  let dependencies = localDeps
+  let peerDependencies = localPeerDeps
+
+  const isEn = lang === 'en'
+  let description = isEn
+    ? (descEn || curated?.descriptionEn || market?.description || descZh || curated?.description || '')
+    : (descZh || curated?.description || market?.description || descEn || '')
+  const descriptionEn = descEn || curated?.descriptionEn || ''
+  const title = isEn
+    ? (titleEn || curated?.titleEn || curated?.title || titleZh || market?.title || desktop?.label || pkgName)
+    : (titleZh || curated?.title || market?.title || desktop?.label || pkgName)
+  const titleEnOut = titleEn || curated?.titleEn || ''
+
+  // 精选/市场插件（未在本地读到 README 时）按需短超时补拉远端元数据/README，失败静默降级；
+  // 已安装插件仅读本地 package.json 与包内 README，避免私有/本地插件无 README 时阻塞等外网
+  const shouldFetchRemote = !readme
+    && !skipRemoteReadme
+    && !official
+    && (!installed || cleanSource === 'curated' || cleanSource === 'market')
+  if (shouldFetchRemote) {
+    const remote = await fetchRemotePluginSupplement({
+      pkgName,
+      repository,
+      homepage,
+      installSpec,
+      registryUrl,
+      updateSource,
+      fetchFn,
+      timeoutMs: readmeTimeoutMs,
+      now,
+    })
+    if (!version && remote.version) version = remote.version
+    if (!description && remote.description) description = remote.description
+    if (!author && remote.author) author = remote.author
+    if (!license && remote.license) license = remote.license
+    if (!homepage && remote.homepage) homepage = remote.homepage
+    if (!repository && remote.repository) repository = remote.repository
+    if (!keywords.length && remote.keywords.length) keywords = remote.keywords
+    if (!Object.keys(dependencies).length && Object.keys(remote.dependencies).length) dependencies = remote.dependencies
+    if (!Object.keys(peerDependencies).length && Object.keys(remote.peerDependencies).length) peerDependencies = remote.peerDependencies
+    if (remote.readme) {
+      readme = remote.readme
+      readmeFile = remote.readmeFile
+      readmeTruncated = remote.readmeTruncated
+      readmeSource = remote.readmeSource
+    }
+  }
+
+  const sourceTag = String(
+    curated?.sourceTag
+    || (market?.sourceType === 'git' ? 'GitHub' : (market ? 'Market' : (desktop ? 'Official' : '')))
+  )
+  const badge = official
+    ? (isEn ? 'Official' : '官方')
+    : (curated?.sourceTag
+      || (curated?.stars >= 5 ? (isEn ? 'Curated' : '精选') : '')
+      || (desktop ? (isEn ? 'Desktop' : '桌面增强') : ''))
+
+  return {
+    ok: true,
+    name: pkgName,
+    source: cleanSource,
+    profile: profile || '',
+    envId: envId || '',
+    title,
+    titleEn: titleEnOut,
+    version,
+    description,
+    descriptionEn,
+    author,
+    license,
+    homepage,
+    repository,
+    keywords,
+    dependencies,
+    peerDependencies,
+    dsh: localDsh,
+    installed,
+    enabled,
+    mounted,
+    toggleable,
+    reason,
+    official,
+    ids,
+    pkgDir,
+    installSpec,
+    ...(envSpec ? { envSpec } : {}),
+    ...(inEnvironment !== null ? { inEnvironment: Boolean(inEnvironment) } : {}),
+    category: String(curated?.category || market?.category || ''),
+    categoryTitle: String(market?.categoryTitle || ''),
+    stars: Number(curated?.stars) || 0,
+    badge,
+    sourceTag,
+    icon: localIcon || String(market?.icon || curated?.icon || ''),
+    readme,
+    readmeFile,
+    readmeTruncated,
+    readmeSource,
   }
 }

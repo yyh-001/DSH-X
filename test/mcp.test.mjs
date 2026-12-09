@@ -4,7 +4,16 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import { listMcpServers, parseMcpCommand, removeMcpServer, saveMcpServer, setMcpEnabled } from '../src/mcp.js'
+import {
+  listMcpServers,
+  parseMcpCommand,
+  probeMcpServer,
+  readMcpServerDetail,
+  removeMcpServer,
+  saveMcpRawYaml,
+  saveMcpServer,
+  setMcpEnabled,
+} from '../src/mcp.js'
 import { looksLikeEntryList } from '../src/plugins.js'
 
 // MCP 条目是写进 profile 补丁层 cordis.patch.yml 的：只动自己那对标记之间的字节，
@@ -409,4 +418,234 @@ test('缺结束标记的区块只列一次：不会既报损坏、又被当成�
     assert.equal(hand.source, 'profile')
     assert.equal(hand.broken, false)
   } finally { box.done() }
+})
+
+test('YAML 解析增强：块状标量、多行折行标量与非 JSON 流式映射不再误报 opaque', () => {
+  const box = sandbox()
+  try {
+    const text = [
+      '- id: firecrawl-top',
+      "  name: '@deepseek-ai/dsh-mcp-client'",
+      '  config:',
+      '    serverName: firecrawl',
+      '    transport: streamable-http',
+      '    url: >-',
+      '      https://mcp.firecrawl.dev/v2/mcp',
+      "    headers: { Authorization: 'Bearer fc-123''456', X-Mode: fast, }",
+      '- insert:',
+      '    - id: multiline-row',
+      "      name: '@deepseek-ai/dsh-mcp-client'",
+      '      config:',
+      '        serverName: multi',
+      '        transport: stdio',
+      '        command: npx',
+      '        args: [-y, \'@upstash/context7-mcp\']',
+      '        env:',
+      '          NOTE: |-',
+      '            line-one',
+      '            line-two',
+      '          LONG_TOKEN: Bearer',
+      '            wrapped-token-part',
+      '          QUOTED_LONG: "hello',
+      '            world"',
+      '',
+    ].join('\n')
+    writeFileSync(box.patch, text)
+    const { servers } = listMcpServers(box.patch)
+    assert.equal(servers.length, 2)
+
+    const fc = servers.find((s) => s.serverName === 'firecrawl')
+    assert.equal(fc.editable, true, `合法 YAML 不应误报 opaque：${fc.opaque}`)
+    assert.equal(fc.opaque, '')
+    assert.equal(fc.url, 'https://mcp.firecrawl.dev/v2/mcp')
+    assert.deepEqual(fc.headers, { Authorization: "Bearer fc-123'456", 'X-Mode': 'fast' })
+    assert.equal(fc.inserted, false)
+
+    const multi = servers.find((s) => s.serverName === 'multi')
+    assert.equal(multi.editable, true, `多行标量与流式数组不应误报 opaque：${multi.opaque}`)
+    assert.deepEqual(multi.args, ['-y', '@upstash/context7-mcp'])
+    assert.equal(multi.env.NOTE, 'line-one\nline-two')
+    assert.equal(multi.env.LONG_TOKEN, 'Bearer wrapped-token-part')
+    assert.equal(multi.env.QUOTED_LONG, 'hello world')
+  } finally { box.done() }
+})
+
+test('YAML 锚点/别名与流式 !!js 仍保留 opaque 并受默认保护', () => {
+  const box = sandbox()
+  try {
+    const text = [
+      '- id: flow-js',
+      "  name: '@deepseek-ai/dsh-mcp-client'",
+      '  config:',
+      '    serverName: flowjs',
+      '    transport: streamable-http',
+      '    url: https://example.com/mcp',
+      '    headers: { Authorization: !!js process.env.SECRET }',
+      '- id: anchor-row',
+      "  name: '@deepseek-ai/dsh-mcp-client'",
+      '  config:',
+      '    serverName: anchored',
+      '    transport: stdio',
+      '    command: *cmd_alias',
+      '',
+    ].join('\n')
+    writeFileSync(box.patch, text)
+    const { servers } = listMcpServers(box.patch)
+    const flowjs = servers.find((s) => s.serverName === 'flowjs')
+    assert.equal(flowjs.editable, false)
+    assert.match(flowjs.opaque, /!!js|标签/)
+    const anchored = servers.find((s) => s.serverName === 'anchored')
+    assert.equal(anchored.editable, false)
+    assert.match(anchored.opaque, /锚点|别名/)
+  } finally { box.done() }
+})
+
+test('forceReplace 与 adoptToInsert：顶层/opaque 条目可安全迁移为标准 - insert: 托管块并保留 id 与停用状态', () => {
+  const box = sandbox()
+  try {
+    const text = [
+      '- id: keep-other',
+      '  name: other-plugin',
+      '- id: top-fc',
+      "  name: '@deepseek-ai/dsh-mcp-client'",
+      '  disabled: true',
+      '  config:',
+      '    serverName: firecrawl',
+      '    transport: streamable-http',
+      '    url: https://mcp.firecrawl.dev/v2/mcp',
+      '    headers:',
+      '      Authorization: !!js process.env.FC_KEY',
+      '',
+    ].join('\n')
+    writeFileSync(box.patch, text)
+
+    // 默认不传 forceReplace 仍拒绝覆盖
+    assert.throws(() => saveMcpServer(box.patch, {
+      id: 'top-fc',
+      serverName: 'firecrawl',
+      transport: 'streamable-http',
+      url: 'https://mcp.firecrawl.dev/v2/mcp',
+    }), /没法用表单改写/)
+
+    const migrated = saveMcpServer(box.patch, {
+      id: 'top-fc',
+      serverName: 'firecrawl',
+      transport: 'streamable-http',
+      url: 'https://mcp.firecrawl.dev/v2/mcp',
+      headers: { Authorization: 'Bearer fc-live' },
+      forceReplace: true,
+      adoptToInsert: true,
+    })
+    assert.equal(migrated.ok, true)
+    assert.equal(migrated.migratedToInsert, true)
+    assert.equal(migrated.id, 'top-fc')
+    assert.equal(existsSync(`${box.patch}.bak`), true, '写前应生成备份')
+
+    const nextText = readFileSync(box.patch, 'utf8')
+    assert.ok(nextText.includes('- id: keep-other\n  name: other-plugin\n'), '其它条目保持不动')
+    assert.match(nextText, /# ==== dshx-mcp:begin firecrawl ====/)
+    assert.match(nextText, /- insert:/)
+
+    const { servers } = listMcpServers(box.patch)
+    assert.equal(servers.length, 1)
+    assert.equal(servers[0].id, 'top-fc')
+    assert.equal(servers[0].source, 'dshx')
+    assert.equal(servers[0].inserted, true)
+    assert.equal(servers[0].editable, true)
+    assert.equal(servers[0].disabled, true, '迁移后应保留原停用状态')
+    assert.deepEqual(servers[0].headers, { Authorization: 'Bearer fc-live' })
+  } finally { box.done() }
+})
+
+test('adoptToInsert 对外层 insert 内唯一成员迁移时保留 insert: [] 不破坏受管块', () => {
+  const box = sandbox()
+  try {
+    writeFileSync(box.patch, [
+      '# >>> external-panel:begin',
+      '- insert:',
+      '    - id: ext-only',
+      "      name: '@deepseek-ai/dsh-mcp-client'",
+      '      config:',
+      '        serverName: extone',
+      '        transport: stdio',
+      '        command: npx',
+      '# <<< external-panel:end',
+      '',
+    ].join('\n'))
+    const result = saveMcpServer(box.patch, {
+      id: 'ext-only',
+      serverName: 'extone',
+      transport: 'stdio',
+      command: 'node',
+      args: ['server.js'],
+      adoptToInsert: true,
+    })
+    assert.equal(result.ok, true)
+    assert.equal(result.migratedToInsert, true)
+    const nextText = readFileSync(box.patch, 'utf8')
+    assert.match(nextText, /- insert: \[\]/)
+    const { servers } = listMcpServers(box.patch)
+    assert.equal(servers.length, 1)
+    assert.equal(servers[0].id, 'ext-only')
+    assert.equal(servers[0].source, 'dshx')
+    assert.equal(servers[0].command, 'node')
+  } finally { box.done() }
+})
+
+test('readMcpServerDetail 与 saveMcpRawYaml：返回 rawYaml/opaqueAll/curatedMeta，支持安全写回含 !!js 的原文并拦截非法 YAML', () => {
+  const box = sandbox()
+  try {
+    const initial = [
+      '- id: other-keep',
+      '  name: keep-plugin',
+      '- id: js-ctx',
+      "  name: '@deepseek-ai/dsh-mcp-client'",
+      '  config:',
+      '    serverName: my-docs',
+      '    transport: stdio',
+      '    command: npx',
+      '    args:',
+      '      - -y',
+      '      - "@upstash/context7-mcp"',
+      '    env:',
+      '      CONTEXT7_API_KEY: !!js process.env.C7_KEY',
+      '',
+    ].join('\n')
+    writeFileSync(box.patch, initial)
+
+    const detail = readMcpServerDetail(box.patch, { id: 'js-ctx', serverName: 'my-docs' })
+    assert.equal(detail.ok, true)
+    assert.equal(detail.patchPath, box.patch)
+    assert.match(detail.rawYaml, /CONTEXT7_API_KEY: !!js process\.env\.C7_KEY/)
+    assert.ok(detail.opaqueAll.length >= 1)
+    assert.equal(detail.curatedMeta?.name, 'context7', '按参数包名回退命中精选元数据')
+
+    // 非法片段被拒绝且不改文件
+    assert.throws(() => saveMcpRawYaml(box.patch, { id: 'js-ctx', rawYaml: 'not-a-list: true\n' }), /顶层条目数组/)
+    assert.throws(() => saveMcpRawYaml(box.patch, { id: 'js-ctx', rawYaml: '- id: js-ctx\n\tbad: tab\n' }), /制表符/)
+    assert.throws(() => saveMcpRawYaml(box.patch, { id: 'js-ctx', rawYaml: '- id: js-ctx\n  broken line no colon\n' }), /语法无效/)
+    assert.equal(readFileSync(box.patch, 'utf8'), initial, '拒绝后文件字节不得改变')
+
+    // 合法原始 YAML（含 !!js）按字节范围精确写回
+    const updatedYaml = detail.rawYaml.replace('process.env.C7_KEY', 'process.env.C7_KEY_V2')
+    const saved = saveMcpRawYaml(box.patch, { id: 'js-ctx', serverName: 'my-docs', rawYaml: updatedYaml })
+    assert.equal(saved.ok, true)
+    const after = readFileSync(box.patch, 'utf8')
+    assert.ok(after.startsWith('- id: other-keep\n  name: keep-plugin\n'), '周围条目原样保留')
+    assert.match(after, /CONTEXT7_API_KEY: !!js process\.env\.C7_KEY_V2/)
+  } finally { box.done() }
+})
+
+test('probeMcpServer 透传 id 与 probedAt', async () => {
+  const result = await probeMcpServer({
+    id: 'dshx-mcp-missing',
+    serverName: 'missing-bin',
+    transport: 'stdio',
+    command: 'definitely-nonexistent-mcp-binary-xyz',
+  }, { timeoutMs: 2000 })
+  assert.equal(result.ok, false)
+  assert.equal(result.id, 'dshx-mcp-missing')
+  assert.equal(result.serverName, 'missing-bin')
+  assert.equal(typeof result.probedAt, 'number')
+  assert.ok(result.probedAt > 0)
 })

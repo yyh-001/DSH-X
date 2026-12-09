@@ -34,6 +34,7 @@ import { backupOnce } from './fs-utils.js'
 import { looksLikeEntryList } from './plugins.js'
 // 探测远端 MCP 端点也走带代理的 fetch（本机端点它自动直连）
 import { netFetch } from './proxy.js'
+import { findCuratedMcpMeta } from './tool-markets.js'
 
 export const MCP_CLIENT_PKG = '@deepseek-ai/dsh-mcp-client'
 
@@ -305,6 +306,7 @@ function indexLines(text) {
       next: offset + raw.length + 1,
       indent: indentText.length,
       tabbed: indentText.includes('\t'),
+      content,
       body,
       blank: body.trim() === '',
       comment: body.trimStart().startsWith('#'),
@@ -338,8 +340,8 @@ function keyTextOf(match) {
 }
 
 /** 引号标量的收尾位置（支持 YAML 单引号里的 '' 转义）。 */
-function quotedEndOf(text, quote, doubled = false) {
-  for (let index = 1; index < text.length; index += 1) {
+function quotedEndOf(text, quote, doubled = false, fromIndex = 1) {
+  for (let index = fromIndex; index < text.length; index += 1) {
     if (doubled) {
       if (text[index] !== quote) continue
       if (text[index + 1] === quote) {
@@ -365,6 +367,290 @@ function stripInlineComment(text) {
   return (at === 0 ? '' : value.slice(0, at)).trim()
 }
 
+function hasInlineComment(text) {
+  return /(?:^|[ \t])#/.test(String(text))
+}
+
+function parsePlainLiteral(plain) {
+  if (/^(?:true|True|TRUE)$/.test(plain)) return true
+  if (/^(?:false|False|FALSE)$/.test(plain)) return false
+  if (/^(?:null|Null|NULL|~)$/.test(plain)) return null
+  if (/^[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?$/.test(plain)) return Number(plain)
+  return plain
+}
+
+/**
+ * 零依赖 YAML 流式结构（`{...}` / `[...]`）解析器：
+ * 支持无引号键、单引号/双引号字符串、嵌套流式映射与数组、尾逗号及注释；
+ * 遇到 `!!` 自定义标签或 `&`/`*` 锚点别名时保守返回 opaque，绝不静默丢弃。
+ */
+function parseYamlFlow(text) {
+  const src = String(text ?? '')
+  const len = src.length
+  let pos = 0
+
+  const skipWs = () => {
+    while (pos < len) {
+      const ch = src[pos]
+      if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n') {
+        pos += 1
+        continue
+      }
+      if (ch === '#' && (pos === 0 || /[ \t\r\n]/.test(src[pos - 1]))) {
+        while (pos < len && src[pos] !== '\n') pos += 1
+        continue
+      }
+      break
+    }
+  }
+
+  const parseDoubleQuoted = () => {
+    const start = pos
+    pos += 1
+    let raw = '"'
+    while (pos < len) {
+      const ch = src[pos]
+      if (ch === '\\') {
+        if (pos + 1 >= len) return { opaque: '双引号没有闭合' }
+        const next = src[pos + 1]
+        if (next === '\n' || (next === '\r' && src[pos + 2] === '\n')) {
+          pos += next === '\r' ? 3 : 2
+          while (pos < len && (src[pos] === ' ' || src[pos] === '\t')) pos += 1
+          continue
+        }
+        raw += ch + next
+        pos += 2
+        continue
+      }
+      if (ch === '"') {
+        raw += '"'
+        pos += 1
+        try {
+          return { value: JSON.parse(raw) }
+        } catch {
+          return { opaque: `双引号字符串的转义看不懂（${src.slice(start, Math.min(len, pos)).slice(0, 24)}）` }
+        }
+      }
+      if (ch === '\r' || ch === '\n') {
+        raw += ' '
+        pos += 1
+        while (pos < len && (src[pos] === ' ' || src[pos] === '\t' || src[pos] === '\r' || src[pos] === '\n')) pos += 1
+        continue
+      }
+      raw += ch
+      pos += 1
+    }
+    return { opaque: '双引号没有闭合' }
+  }
+
+  const parseSingleQuoted = () => {
+    pos += 1
+    let out = ''
+    while (pos < len) {
+      const ch = src[pos]
+      if (ch === "'") {
+        if (src[pos + 1] === "'") {
+          out += "'"
+          pos += 2
+          continue
+        }
+        pos += 1
+        return { value: out }
+      }
+      if (ch === '\r' || ch === '\n') {
+        out += ' '
+        pos += 1
+        while (pos < len && (src[pos] === ' ' || src[pos] === '\t' || src[pos] === '\r' || src[pos] === '\n')) pos += 1
+        continue
+      }
+      out += ch
+      pos += 1
+    }
+    return { opaque: '单引号没有闭合' }
+  }
+
+  const checkUnsafePrefix = () => {
+    const rest = src.slice(pos)
+    if (rest.startsWith('!!') || rest.startsWith('!<')) return '!!js 或自定义标签'
+    if (rest.startsWith('&') || rest.startsWith('*')) return '锚点或别名'
+    return ''
+  }
+
+  const parseObject = () => {
+    pos += 1 // '{'
+    const obj = {}
+    while (true) {
+      skipWs()
+      if (pos >= len) return { opaque: '流式映射没有闭合' }
+      if (src[pos] === '}') {
+        pos += 1
+        return { value: obj }
+      }
+      const unsafe = checkUnsafePrefix()
+      if (unsafe) return { opaque: unsafe }
+      let key
+      if (src[pos] === '"') {
+        const parsed = parseDoubleQuoted()
+        if (parsed.opaque) return parsed
+        key = String(parsed.value)
+      } else if (src[pos] === "'") {
+        const parsed = parseSingleQuoted()
+        if (parsed.opaque) return parsed
+        key = String(parsed.value)
+      } else {
+        const keyStart = pos
+        while (pos < len) {
+          const ch = src[pos]
+          if (ch === ':' && (pos + 1 >= len || /[ \t\r\n,}\]]/.test(src[pos + 1]))) break
+          if (ch === ',' || ch === '}' || ch === '{' || ch === '[' || ch === ']' || ch === '\n' || ch === '\r') {
+            return { opaque: '流式映射键名格式不支持' }
+          }
+          pos += 1
+        }
+        key = src.slice(keyStart, pos).trim()
+        if (!key) return { opaque: '流式映射缺少键名' }
+      }
+      skipWs()
+      if (src[pos] !== ':') return { opaque: '流式映射缺少冒号' }
+      pos += 1
+      skipWs()
+      let val = null
+      if (pos < len && src[pos] !== ',' && src[pos] !== '}') {
+        const parsedVal = parseValue('}')
+        if (parsedVal.opaque) return parsedVal
+        val = parsedVal.value
+      }
+      obj[key] = val
+      skipWs()
+      if (src[pos] === ',') {
+        pos += 1
+        continue
+      }
+      if (src[pos] === '}') {
+        pos += 1
+        return { value: obj }
+      }
+      return { opaque: '流式映射缺少逗号或收尾括号' }
+    }
+  }
+
+  const parseArray = () => {
+    pos += 1 // '['
+    const arr = []
+    while (true) {
+      skipWs()
+      if (pos >= len) return { opaque: '流式数组没有闭合' }
+      if (src[pos] === ']') {
+        pos += 1
+        return { value: arr }
+      }
+      const parsedVal = parseValue(']')
+      if (parsedVal.opaque) return parsedVal
+      arr.push(parsedVal.value)
+      skipWs()
+      if (src[pos] === ',') {
+        pos += 1
+        continue
+      }
+      if (src[pos] === ']') {
+        pos += 1
+        return { value: arr }
+      }
+      return { opaque: '流式数组缺少逗号或收尾括号' }
+    }
+  }
+
+  const parseValue = (closingChar) => {
+    skipWs()
+    if (pos >= len) return { value: null }
+    const unsafe = checkUnsafePrefix()
+    if (unsafe) return { opaque: unsafe }
+    const ch = src[pos]
+    if (ch === '{') return parseObject()
+    if (ch === '[') return parseArray()
+    if (ch === '"') return parseDoubleQuoted()
+    if (ch === "'") return parseSingleQuoted()
+    const start = pos
+    while (pos < len) {
+      const cur = src[pos]
+      if (cur === ',' || cur === closingChar) break
+      if (cur === '#' && pos > start && /[ \t]/.test(src[pos - 1])) break
+      if (cur === '\r' || cur === '\n') break
+      pos += 1
+    }
+    const raw = src.slice(start, pos).trim()
+    if (!raw) return { value: null }
+    return { value: parsePlainLiteral(raw) }
+  }
+
+  skipWs()
+  if (pos >= len) return { opaque: '流式结构为空' }
+  const first = src[pos]
+  const result = first === '{' ? parseObject() : first === '[' ? parseArray() : { opaque: '不是流式结构' }
+  if (result.opaque) return result
+  skipWs()
+  if (pos < len) return { opaque: '流式结构后有多余内容' }
+  return result
+}
+
+/** 扫描流式结构括号平衡深度（跳过引号与空白后的注释），> 0 表示跨行未闭合。 */
+function flowBracketDelta(text, state) {
+  let { depth, quote } = state
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i]
+    if (quote === '"') {
+      if (ch === '\\') { i += 1; continue }
+      if (ch === '"') quote = ''
+      continue
+    }
+    if (quote === "'") {
+      if (ch === "'") {
+        if (text[i + 1] === "'") { i += 1; continue }
+        quote = ''
+      }
+      continue
+    }
+    if (ch === '#' && (i === 0 || /[ \t]/.test(text[i - 1]))) break
+    if (ch === '"' || ch === "'") {
+      quote = ch
+      continue
+    }
+    if (ch === '{' || ch === '[') depth += 1
+    else if (ch === '}' || ch === ']') depth -= 1
+  }
+  return { depth, quote }
+}
+
+/** 收集可能跨多行的流式映射/数组文本。 */
+function collectFlowStructure(lines, startLineIndex, firstRest, parentIndent) {
+  let state = flowBracketDelta(firstRest, { depth: 0, quote: '' })
+  if (state.depth <= 0 && !state.quote) {
+    return { text: firstRest, endLine: startLineIndex, index: startLineIndex + 1 }
+  }
+  const parts = [firstRest]
+  let endLine = startLineIndex
+  let cursor = startLineIndex + 1
+  while (cursor < lines.length && (state.depth > 0 || state.quote)) {
+    const next = lines[cursor]
+    if (next.blank) {
+      parts.push('')
+      cursor += 1
+      continue
+    }
+    if (next.comment && !state.quote) {
+      cursor += 1
+      continue
+    }
+    if (next.indent < parentIndent) break
+    if (next.indent === parentIndent && !state.quote && !/^[}\]]/.test(next.body)) break
+    parts.push(next.body)
+    endLine = cursor
+    state = flowBracketDelta(next.body, state)
+    cursor += 1
+  }
+  return { text: parts.join('\n'), endLine, index: Math.max(startLineIndex + 1, endLine + 1) }
+}
+
 function parseScalar(raw) {
   const trimmed = String(raw ?? '').trim()
   if (trimmed === '' || trimmed.startsWith('#')) return { value: null }
@@ -375,12 +661,14 @@ function parseScalar(raw) {
     try {
       return { value: JSON.parse(trimmed) }
     } catch {
-      // 行尾注释是 YAML 语法，不是 JSON；去掉再试一次
+      // 行尾注释或 YAML 流式写法（无引号键/单引号）交由流式解析器处理
     }
     try {
       return { value: JSON.parse(stripInlineComment(trimmed)) }
     } catch {
-      return { value: null, opaque: '流式结构不是 JSON 写法' }
+      const flow = parseYamlFlow(trimmed)
+      if (!flow.opaque) return { value: flow.value }
+      return { value: null, opaque: flow.opaque }
     }
   }
   if (trimmed.startsWith('"')) {
@@ -398,14 +686,10 @@ function parseScalar(raw) {
     return { value: trimmed.slice(1, end).replace(/''/g, "'") }
   }
   const plain = stripInlineComment(trimmed)
-  if (/^(?:true|True|TRUE)$/.test(plain)) return { value: true }
-  if (/^(?:false|False|FALSE)$/.test(plain)) return { value: false }
-  if (/^(?:null|Null|NULL|~)$/.test(plain)) return { value: null }
-  if (/^[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?$/.test(plain)) return { value: Number(plain) }
-  return { value: plain }
+  return { value: parsePlainLiteral(plain) }
 }
 
-/** 块状标量（| / >）要整段吞掉，别把内容行当成新键。 */
+/** 块状标量（| / > / |- / >- / |+ / >+）完整解析，避免把合法 YAML 误报成 opaque。 */
 function consumeBlockScalar(lines, start, parentIndent) {
   let index = start
   let endLine = start - 1
@@ -422,7 +706,198 @@ function consumeBlockScalar(lines, start, parentIndent) {
   return { index, endLine }
 }
 
-/** 空值键后面跟的缩进块；缩进不够就当作 null。 */
+function parseBlockScalar(lines, start, headerRest, parentIndent) {
+  const headerMatch = /^([|>])(?:([+-])([1-9])?|([1-9])([+-])?)?[ \t]*(?:#.*)?$/.exec(String(headerRest ?? '').trim())
+  if (!headerMatch) {
+    const skipped = consumeBlockScalar(lines, start, parentIndent)
+    return { value: null, index: skipped.index, endLine: skipped.endLine, opaque: '块状标量头格式不支持' }
+  }
+  const style = headerMatch[1]
+  const chomp = headerMatch[2] || headerMatch[5] || ''
+  const explicitIndent = Number(headerMatch[3] || headerMatch[4] || 0)
+
+  const collected = []
+  let index = start
+  let endLine = start - 1
+  while (index < lines.length) {
+    const line = lines[index]
+    if (line.blank) {
+      collected.push({ blank: true, indent: line.indent, content: line.content })
+      index += 1
+      continue
+    }
+    if (line.indent <= parentIndent) break
+    collected.push({ blank: false, indent: line.indent, content: line.content, tabbed: line.tabbed })
+    endLine = index
+    index += 1
+  }
+
+  let contentIndent = explicitIndent > 0 ? parentIndent + explicitIndent : 0
+  if (!contentIndent) {
+    const firstNonBlank = collected.find((item) => !item.blank)
+    contentIndent = firstNonBlank ? firstNonBlank.indent : parentIndent + 1
+  }
+
+  // 统计尾部空行（供 + chomp 保留）并剥掉它们
+  let trailingBlanks = 0
+  let bodyLen = collected.length
+  while (bodyLen > 0 && collected[bodyLen - 1].blank) {
+    trailingBlanks += 1
+    bodyLen -= 1
+  }
+
+  const bodyLines = []
+  for (let i = 0; i < bodyLen; i += 1) {
+    const item = collected[i]
+    if (item.blank) {
+      bodyLines.push('')
+      continue
+    }
+    if (item.indent < contentIndent) {
+      return { value: null, index, endLine, opaque: '块状标量缩进不一致' }
+    }
+    if (item.tabbed && item.content.slice(0, contentIndent).includes('\t')) {
+      return { value: null, index, endLine, opaque: '缩进里有制表符' }
+    }
+    bodyLines.push(item.content.slice(contentIndent))
+  }
+
+  if (!bodyLines.length) {
+    const emptyVal = chomp === '+' ? '\n'.repeat(trailingBlanks) : ''
+    return { value: emptyVal, index, endLine, opaque: '' }
+  }
+
+  let text
+  if (style === '|') {
+    text = bodyLines.join('\n')
+  } else {
+    // Folded scalar (`>`): 同缩进非空行折叠为空格，空行保留分段，深缩进行保留换行
+    let out = ''
+    let blankRun = 0
+    let prevWasMoreIndented = false
+    for (let i = 0; i < bodyLines.length; i += 1) {
+      const current = bodyLines[i]
+      if (current === '') {
+        blankRun += 1
+        continue
+      }
+      const isMoreIndented = /^[ \t]/.test(current)
+      if (out === '') {
+        if (blankRun > 0) out += '\n'.repeat(blankRun)
+        out += current
+      } else if (blankRun > 0) {
+        out += (prevWasMoreIndented || isMoreIndented) ? '\n'.repeat(blankRun + 1) : '\n'.repeat(blankRun)
+        out += current
+      } else if (prevWasMoreIndented || isMoreIndented) {
+        out += `\n${current}`
+      } else {
+        out += ` ${current}`
+      }
+      blankRun = 0
+      prevWasMoreIndented = isMoreIndented
+    }
+    text = out
+  }
+
+  if (chomp === '+') text += '\n' + '\n'.repeat(trailingBlanks)
+  else if (chomp === '') text += '\n'
+  return { value: text, index, endLine, opaque: '' }
+}
+
+/** 解析跨行折行的单引号/双引号标量。 */
+function parseMultilineQuotedScalar(lines, startLineIndex, firstRest, parentIndent, quote) {
+  const doubled = quote === "'"
+  const sameLineEnd = quotedEndOf(firstRest, quote, doubled)
+  if (sameLineEnd >= 0) {
+    const parsed = parseScalar(firstRest)
+    return { value: parsed.value, opaque: parsed.opaque || '', endLine: startLineIndex, index: startLineIndex + 1 }
+  }
+  const chunks = [firstRest.slice(1)]
+  let blankRun = 0
+  let cursor = startLineIndex + 1
+  while (cursor < lines.length) {
+    const next = lines[cursor]
+    if (next.blank) {
+      blankRun += 1
+      cursor += 1
+      continue
+    }
+    if (next.indent <= parentIndent && parentIndent > 0) break
+    const closeAt = quotedEndOf(next.body, quote, doubled, 0)
+    const piece = closeAt >= 0 ? next.body.slice(0, closeAt) : next.body
+    const lastIdx = chunks.length - 1
+    if (quote === '"' && blankRun === 0 && /\\$/.test(chunks[lastIdx]) && !/(?:^|[^\\])(?:\\\\)*\\$/.test(chunks[lastIdx].slice(0, -1))) {
+      chunks[lastIdx] = chunks[lastIdx].slice(0, -1) + piece
+    } else {
+      chunks.push((blankRun > 0 ? '\n'.repeat(blankRun) : ' ') + piece)
+    }
+    blankRun = 0
+    if (closeAt >= 0) {
+      const joined = chunks.join('')
+      if (doubled) {
+        return { value: joined.replace(/''/g, "'"), opaque: '', endLine: cursor, index: cursor + 1 }
+      }
+      try {
+        return { value: JSON.parse(`"${joined.replace(/\n/g, '\\n')}"`), opaque: '', endLine: cursor, index: cursor + 1 }
+      } catch {
+        return { value: null, opaque: '双引号字符串的转义看不懂', endLine: cursor, index: cursor + 1 }
+      }
+    }
+    cursor += 1
+  }
+  return { value: null, opaque: quote === '"' ? '双引号没有闭合' : '单引号没有闭合', endLine: startLineIndex, index: startLineIndex + 1 }
+}
+
+/** 解析普通标量及其在下一行缩进折行的续行内容（如长 URL、长 Authorization 请求头）。 */
+function parseScalarOrMultiline(lines, startLineIndex, rest, parentIndent) {
+  const trimmed = String(rest ?? '').trim()
+  if (trimmed === '' || trimmed.startsWith('#')) {
+    return { value: null, opaque: '', endLine: startLineIndex, index: startLineIndex + 1 }
+  }
+  if (/^!!/.test(trimmed) || trimmed.startsWith('!<')) {
+    return { value: null, opaque: '!!js 或自定义标签', endLine: startLineIndex, index: startLineIndex + 1 }
+  }
+  if (trimmed.startsWith('&') || trimmed.startsWith('*')) {
+    return { value: null, opaque: '锚点或别名', endLine: startLineIndex, index: startLineIndex + 1 }
+  }
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    const flow = collectFlowStructure(lines, startLineIndex, trimmed, parentIndent)
+    const parsed = parseScalar(flow.text)
+    return { value: parsed.value, opaque: parsed.opaque || '', endLine: flow.endLine, index: flow.index }
+  }
+  if (trimmed.startsWith('"') || trimmed.startsWith("'")) {
+    return parseMultilineQuotedScalar(lines, startLineIndex, trimmed, parentIndent, trimmed[0])
+  }
+  // 普通标量：无行尾注释时允许后续更深缩进的折行续写
+  let combined = stripInlineComment(trimmed)
+  let endLine = startLineIndex
+  let cursor = startLineIndex + 1
+  if (!hasInlineComment(trimmed)) {
+    let blankRun = 0
+    while (cursor < lines.length) {
+      const next = lines[cursor]
+      if (next.blank) {
+        blankRun += 1
+        cursor += 1
+        continue
+      }
+      if (next.comment || next.indent <= parentIndent) break
+      if (next.tabbed) {
+        return { value: null, opaque: '缩进里有制表符', endLine: cursor, index: cursor + 1 }
+      }
+      const nextText = stripInlineComment(next.body)
+      combined += (blankRun > 0 ? '\n'.repeat(blankRun) : ' ') + nextText
+      endLine = cursor
+      blankRun = 0
+      cursor += 1
+      if (hasInlineComment(next.body)) break
+    }
+  }
+  const value = endLine === startLineIndex ? parsePlainLiteral(combined) : combined
+  return { value, opaque: '', endLine, index: endLine + 1 }
+}
+
+/** 空值键后面跟的缩进块；缩进不够就当作 null；若缩进的是标量/流式/块状标量也能正常解析。 */
 function parseNodeAfter(lines, start, parentIndent) {
   const index = skipNoise(lines, start)
   if (index >= lines.length || lines[index].indent <= parentIndent) {
@@ -431,9 +906,21 @@ function parseNodeAfter(lines, start, parentIndent) {
   if (lines[index].tabbed) {
     return { value: null, index: index + 1, endLine: index, opaque: ['缩进里有制表符'], selfOpaque: ['缩进里有制表符'], items: null, meta: null }
   }
-  return SEQ_ITEM_RE.test(lines[index].body)
-    ? parseSequence(lines, index, lines[index].indent)
-    : parseMapping(lines, index, lines[index].indent, null)
+  const body = lines[index].body
+  if (SEQ_ITEM_RE.test(body)) {
+    return parseSequence(lines, index, lines[index].indent)
+  }
+  if (KEY_LINE_RE.test(body)) {
+    return parseMapping(lines, index, lines[index].indent, null)
+  }
+  if (/^[|>]/.test(body)) {
+    const block = parseBlockScalar(lines, index + 1, body, parentIndent)
+    const opaque = block.opaque ? [block.opaque] : []
+    return { value: block.value, index: Math.max(block.index, index + 1), endLine: Math.max(index, block.endLine), opaque, selfOpaque: [], items: null, meta: null }
+  }
+  const scalar = parseScalarOrMultiline(lines, index, body, parentIndent)
+  const opaque = scalar.opaque ? [scalar.opaque] : []
+  return { value: scalar.value, index: scalar.index, endLine: scalar.endLine, opaque, selfOpaque: [], items: null, meta: null }
 }
 
 /**
@@ -502,17 +989,18 @@ function parseMapping(lines, start, keyIndent, firstPair) {
       itemEnd = Math.max(line.index, child.endLine)
       index = Math.max(child.index, line.index + 1)
     } else if (/^[|>]/.test(rest)) {
-      const child = consumeBlockScalar(lines, line.index + 1, keyIndent)
-      nested.push(`字段 ${key} 用了块状标量`)
+      const child = parseBlockScalar(lines, line.index + 1, rest, keyIndent)
+      itemValue = child.value
+      if (child.opaque) nested.push(`字段 ${key}：${child.opaque}`)
       itemEnd = Math.max(line.index, child.endLine)
       index = Math.max(child.index, line.index + 1)
     } else {
-      const scalar = parseScalar(rest)
+      const scalar = parseScalarOrMultiline(lines, line.index, rest, keyIndent)
       itemValue = scalar.value
       if (scalar.opaque) nested.push(`字段 ${key}：${scalar.opaque}`)
-      itemEnd = line.index
-      index = line.index + 1
-      if (key === 'disabled') {
+      itemEnd = scalar.endLine
+      index = scalar.index
+      if (key === 'disabled' && itemEnd === line.index) {
         const token = /^[^\s#]+/.exec(rest)
         const restOffset = textOffset + text.length - rest.length
         meta.disabledSpan = token ? { lineIndex: line.index, start: restOffset, end: restOffset + token[0].length } : null
@@ -574,15 +1062,17 @@ function parseSequence(lines, start, indent) {
       itemEnd = Math.max(line.index, child.endLine)
       index = Math.max(child.index, line.index + 1)
     } else if (/^[|>]/.test(rest)) {
-      const child = consumeBlockScalar(lines, line.index + 1, line.indent)
-      itemOpaque = ['块状标量']
+      const child = parseBlockScalar(lines, line.index + 1, rest, line.indent)
+      value = child.value
+      if (child.opaque) itemOpaque = [child.opaque]
       itemEnd = Math.max(line.index, child.endLine)
       index = Math.max(child.index, line.index + 1)
     } else {
-      const scalar = parseScalar(rest)
+      const scalar = parseScalarOrMultiline(lines, line.index, rest, line.indent)
       value = scalar.value
       if (scalar.opaque) itemOpaque = [scalar.opaque]
-      index = line.index + 1
+      itemEnd = scalar.endLine
+      index = scalar.index
     }
     nested.push(...itemOpaque)
     items.push({
@@ -748,6 +1238,64 @@ function serverFromConfig(config, base) {
   }
 }
 
+function serverFromRef(ref) {
+  if (ref.kind === 'block') {
+    if (!ref.entry) {
+      return {
+        serverName: ref.serverName,
+        id: '',
+        disabled: false,
+        transport: 'stdio',
+        command: '',
+        url: '',
+        args: [],
+        env: null,
+        headers: null,
+        cwd: '',
+        config: null,
+        error: ref.error,
+        broken: true,
+        source: 'dshx',
+        editable: false,
+        toggleable: false,
+        opaque: '',
+        opaqueAll: [],
+        inserted: true,
+      }
+    }
+    return serverFromConfig(ref.config, {
+      serverName: ref.serverName,
+      id: ref.id,
+      disabled: ref.disabled,
+      extra: {
+        error: '',
+        broken: false,
+        source: 'dshx',
+        editable: true,
+        toggleable: true,
+        opaque: '',
+        opaqueAll: [],
+        inserted: true,
+      },
+    })
+  }
+  return serverFromConfig(ref.config, {
+    serverName: ref.serverName,
+    id: ref.id,
+    disabled: ref.disabled,
+    extra: {
+      error: ref.error,
+      broken: ref.broken,
+      source: 'profile',
+      editable: ref.editable,
+      toggleable: ref.toggleable,
+      opaque: ref.opaque,
+      opaqueAll: Array.isArray(ref.opaqueAll) ? [...ref.opaqueAll] : [],
+      inserted: ref.inserted,
+    },
+  })
+}
+
 /** 列出补丁层里所有 MCP 服务器（本启动器的 + 外来的，不动文件）。 */
 export function listMcpServers(patchPath) {
   let text = ''
@@ -756,52 +1304,32 @@ export function listMcpServers(patchPath) {
   } catch {
     return { servers: [], patchExists: false }
   }
-  const servers = collectMcpRefs(text).map((ref) => {
-    if (ref.kind === 'block') {
-      if (!ref.entry) {
-        return {
-          serverName: ref.serverName,
-          id: '',
-          disabled: false,
-          transport: 'stdio',
-          command: '',
-          url: '',
-          args: [],
-          env: null,
-          headers: null,
-          cwd: '',
-          config: null,
-          error: ref.error,
-          broken: true,
-          source: 'dshx',
-          editable: false,
-          toggleable: false,
-          opaque: '',
-        }
-      }
-      return serverFromConfig(ref.config, {
-        serverName: ref.serverName,
-        id: ref.id,
-        disabled: ref.disabled,
-        extra: { error: '', broken: false, source: 'dshx', editable: true, toggleable: true, opaque: '', inserted: true },
-      })
-    }
-    return serverFromConfig(ref.config, {
-      serverName: ref.serverName,
-      id: ref.id,
-      disabled: ref.disabled,
-      extra: {
-        error: ref.error,
-        broken: ref.broken,
-        source: 'profile',
-        editable: ref.editable,
-        toggleable: ref.toggleable,
-        opaque: ref.opaque,
-        inserted: ref.inserted,
-      },
-    })
-  })
+  const servers = collectMcpRefs(text).map(serverFromRef)
   return { servers, patchExists: true }
+}
+
+/** 读取单台 MCP 服务器的完整详情：含从 cordis.patch.yml 切出的原始 YAML、受阻原因与精选元数据。 */
+export function readMcpServerDetail(patchPath, locatorInput, { lang = 'zh' } = {}) {
+  const locator = locatorOf(locatorInput)
+  const text = readFileSync0(patchPath, '补丁层文件不存在，没有可查看的 MCP 服务器')
+  const target = matchRefs(collectMcpRefs(text), locator)
+  const server = serverFromRef(target)
+  const rawYaml = text.slice(target.start, target.end)
+  const opaqueAll = target.kind === 'row' ? [...(target.opaqueAll || [])] : []
+  const curatedMeta = findCuratedMcpMeta({
+    serverName: server.serverName,
+    command: server.command,
+    args: server.args,
+    url: server.url,
+  }, lang)
+  return {
+    ok: true,
+    server,
+    patchPath,
+    rawYaml,
+    opaqueAll,
+    curatedMeta,
+  }
 }
 
 /** 写之前把结果整份过一遍条目数组校验，宁可拒绝也不写出让 profile 起不来的文件。 */
@@ -810,22 +1338,38 @@ function assertWritable(patchPath, text) {
   throw new Error(`写入后 ${patchPath} 会不再是合法的条目数组，已拒绝保存；请先修正 cordis.patch.yml`)
 }
 
+/** 从文件里删掉一条外来行（若它是所在 insert 块的唯一成员，自动把 insert: 改为 insert: []）。 */
+function removeForeignRowText(text, target) {
+  let next = text.slice(0, target.start) + text.slice(target.end)
+  if (target.kind === 'row' && target.insertParent && target.insertParent.memberCount === 1) {
+    const lines = indexLines(text)
+    const line = lines[target.insertParent.keyLineIndex]
+    const colon = line ? line.body.indexOf(':') : -1
+    if (line && colon >= 0) {
+      const at = line.start + line.indent + colon + 1
+      next = next.slice(0, at) + ' []' + next.slice(at)
+    }
+  }
+  return next
+}
+
 /**
  * 保存（新增或更新）一个 MCP 服务器条目。
  *
  * - 命中本启动器的标记区块：整块重写成单行 JSON；
- * - 命中补丁层里的外来行：只重写那一条（保留 id、停用状态和表单没建模的配置键）；
+ * - 命中补丁层里的外来行：
+ *   - 默认拒绝改写 opaque 条目（避免静默丢 `!!js` 等高级语法）；
+ *   - 显式传入 `forceReplace: true` 允许覆盖 opaque/损坏外来行；
+ *   - 显式传入 `adoptToInsert: true` 将顶层/外来行安全迁移为标准 `- insert:` 托管块（保留 id 与 disabled）；
  * - 没命中：追加一个新的标记区块。
- *
- * 编辑语义（修掉老版本的坑）：
- * - 表单没提交 disabled 时沿用原条目的停用状态，不再「编辑一下就把停用的服务器打开了」；
- * - 上次条目里认识、这次没提到的字段（env/cwd/timeout/maxInstructionBytes/reconnect…）原样带回。
  */
 export function saveMcpServer(patchPath, spec) {
   const serverName = String(spec.serverName || '').trim()
   if (!SERVER_NAME_RE.test(serverName)) {
     throw new Error('名称只能用字母、数字、下划线、连字符（1-32 个字符）')
   }
+  const forceReplace = spec.forceReplace === true
+  const adoptToInsert = spec.adoptToInsert === true
   const text = readText(patchPath)
   const locator = { serverName, id: String(spec.id || '').trim() }
   const refs = collectMcpRefs(text)
@@ -836,13 +1380,15 @@ export function saveMcpServer(patchPath, spec) {
     throw new Error(`补丁层里有 ${hits.length} 条名为 ${serverName} 的 MCP 条目（id 或 serverName 重复），先手工清掉多余的再保存`)
   }
   const target = hits[0] ?? null
-  if (target?.kind === 'row' && !target.editable) {
+  if (target?.kind === 'row' && !target.editable && !forceReplace) {
     const reason = target.opaque || target.error || '写法不在表单能安全重写的范围内'
     throw new Error(`这条 MCP 服务器是补丁层里的手写条目，没法用表单改写（${reason}）；可以先开关、检测或删除，或到原文里改`)
   }
-  const previousConfig = target?.kind === 'block' ? (target.entry?.config ?? null) : (target?.config ?? null)
+  const previousConfig = target?.kind === 'block'
+    ? (target.entry?.config ?? null)
+    : (target?.editable ? (target.config ?? null) : null)
   const { config, warnings } = buildConfig(spec, previousConfig)
-  if (target?.kind === 'row') carryExtraConfig(config, previousConfig)
+  if (target?.kind === 'row' && target.editable) carryExtraConfig(config, previousConfig)
   const entry = { id: target?.id || `dshx-mcp-${serverName}`, name: MCP_CLIENT_PKG }
   const disabled = typeof spec.disabled === 'boolean' ? spec.disabled : target?.disabled === true
   if (disabled) entry.disabled = true
@@ -850,20 +1396,115 @@ export function saveMcpServer(patchPath, spec) {
 
   let next
   let repaired = false
+  let migratedToInsert = false
+  const eol = text.includes('\r\n') ? '\r\n' : '\n'
   if (!target) {
     next = appendBlock(text, renderBlock(serverName, entry))
   } else if (target.kind === 'block') {
     repaired = !target.entry
     next = text.slice(0, target.start) + renderBlock(serverName, entry) + text.slice(target.end)
+  } else if (adoptToInsert) {
+    migratedToInsert = true
+    const blockText = renderBlock(serverName, entry).replace(/\n/g, eol)
+    if (!target.insertParent) {
+      const prefix = target.start > 0 && text[target.start - 1] !== '\n' ? eol : ''
+      next = text.slice(0, target.start) + prefix + blockText + text.slice(target.end)
+    } else {
+      const removed = removeForeignRowText(text, target)
+      next = appendBlock(removed, blockText)
+    }
   } else {
-    const eol = text.includes('\r\n') ? '\r\n' : '\n'
     next = text.slice(0, target.start) + renderProfileRow(target, entry, eol) + text.slice(target.end)
   }
   assertWritable(patchPath, next)
   backupOnce(patchPath)
   ensureParent(patchPath)
   writeFileSync(patchPath, next)
-  return { ok: true, warnings, replaced: Boolean(target), repaired, adopted: target?.kind === 'row' }
+  return {
+    ok: true,
+    warnings,
+    replaced: Boolean(target),
+    repaired,
+    adopted: target?.kind === 'row',
+    migratedToInsert,
+    id: entry.id,
+    serverName,
+  }
+}
+
+const MAX_RAW_YAML_BYTES = 256 * 1024
+
+/** 按精确字节范围安全写回用户编辑的原始 YAML 片段（适用于含 `!!js`/锚点等高级写法的条目）。 */
+export function saveMcpRawYaml(patchPath, { id = '', serverName = '', rawYaml = '' } = {}) {
+  if (typeof rawYaml !== 'string') throw new Error('原始 YAML 内容必须是字符串')
+  if (rawYaml.includes('\0')) throw new Error('原始 YAML 包含非法控制字符')
+  if (Buffer.byteLength(rawYaml, 'utf8') > MAX_RAW_YAML_BYTES) throw new Error('原始 YAML 体积超出上限（256 KiB）')
+  if (!rawYaml.trim()) throw new Error('原始 YAML 不能为空')
+
+  const text = readFileSync0(patchPath, '补丁层文件不存在，没有可保存的 MCP 服务器')
+  const locator = locatorOf({ id, serverName })
+  const target = matchRefs(collectMcpRefs(text), locator)
+  const eol = text.includes('\r\n') ? '\r\n' : '\n'
+  let snippet = rawYaml.replace(/\r\n/g, '\n')
+  if (!snippet.endsWith('\n')) snippet += '\n'
+
+  const snippetLines = indexLines(snippet)
+  const contentLines = snippetLines.filter((line) => !line.blank && !line.comment)
+  if (!contentLines.length) throw new Error('原始 YAML 至少需要包含一条有效配置条目')
+  if (contentLines.some((line) => line.tabbed)) {
+    throw new Error('原始 YAML 缩进不能包含制表符（Tab），请改用空格缩进')
+  }
+
+  if (target.kind === 'row' && target.insertParent) {
+    const expectedIndent = Math.max(0, target.dashIndent)
+    const minIndent = Math.min(...contentLines.map((line) => line.indent))
+    if (minIndent === 0 && expectedIndent > 0) {
+      // 用户粘贴未缩进的 `- id: ...` 时自动补齐所在 insert 块的缩进
+      snippet = snippet
+        .split('\n')
+        .map((line) => (line.trim() === '' ? line : `${' '.repeat(expectedIndent)}${line}`))
+        .join('\n')
+    } else if (minIndent < expectedIndent) {
+      throw new Error(`该条目位于 insert 块内，缩进不能少于 ${expectedIndent} 个空格`)
+    }
+    const reindexed = indexLines(snippet)
+    const dedented = reindexed
+      .map((line) => (line.blank ? '' : line.content.slice(Math.min(expectedIndent, line.indent))))
+      .join('\n')
+    if (!looksLikeEntryList(dedented)) {
+      throw new Error('原始 YAML 片段不是合法的条目列表语法')
+    }
+    const parsed = parseSequence(indexLines(dedented), 0, 0)
+    const itemErr = (parsed.items || []).flatMap((it) => it.selfOpaque || [])[0]
+    if (!parsed.items || parsed.items.length === 0 || parsed.selfOpaque.length > 0 || itemErr) {
+      throw new Error(`原始 YAML 片段语法无效：${parsed.selfOpaque[0] || itemErr || '缺少有效的列表条目'}`)
+    }
+  } else {
+    if (!looksLikeEntryList(snippet)) {
+      throw new Error('原始 YAML 片段不是合法的顶层条目数组')
+    }
+    if (/# ==== dshx-mcp:begin\b/.test(snippet)) {
+      const blocks = scanBlocks(snippet)
+      if (!blocks.length || blocks.some((block) => !block.closed || !block.entry)) {
+        const bad = blocks.find((block) => !block.closed || !block.entry)
+        throw new Error(`DSH-X 托管区块语法无效：${bad?.error || '缺少闭合标记或 JSON 语法错误'}`)
+      }
+    } else {
+      const parsed = parseSequence(indexLines(snippet), 0, 0)
+      const itemErr = (parsed.items || []).flatMap((it) => it.selfOpaque || [])[0]
+      if (!parsed.items || parsed.items.length === 0 || parsed.selfOpaque.length > 0 || itemErr) {
+        throw new Error(`原始 YAML 片段语法无效：${parsed.selfOpaque[0] || itemErr || '缺少有效的列表条目'}`)
+      }
+    }
+  }
+
+  const normalized = snippet.replace(/\n/g, eol)
+  const prefix = target.start > 0 && text[target.start - 1] !== '\n' ? eol : ''
+  const next = text.slice(0, target.start) + prefix + normalized + text.slice(target.end)
+  assertWritable(patchPath, next)
+  backupOnce(patchPath)
+  writeFileSync(patchPath, next)
+  return { ok: true, patchPath, id: target.id, serverName: target.serverName }
 }
 
 /** 外来行里表单没建模的配置键原样带回；已知 schema 键不在这里处理（buildConfig 管）。 */
@@ -974,19 +1615,7 @@ export function removeMcpServer(patchPath, locatorInput) {
   const locator = locatorOf(locatorInput)
   const text = readFileSync0(patchPath, '补丁层文件不存在，没有可删除的 MCP 服务器')
   const target = matchRefs(collectMcpRefs(text), locator)
-  let next = text.slice(0, target.start) + text.slice(target.end)
-  // insert 里只剩这一条：成员删掉后把 `insert:` 改成 `insert: []`。
-  // 不把整条 insert 拔掉——受管块可能是别的工具（比如 dsh-skill-mcp-panel）围起来的，
-  // 空掉它的内容会让对方的解析器报「受管块内容必须是 YAML 数组」。
-  if (target.kind === 'row' && target.insertParent && target.insertParent.memberCount === 1) {
-    const lines = indexLines(text)
-    const line = lines[target.insertParent.keyLineIndex]
-    const colon = line ? line.body.indexOf(':') : -1
-    if (line && colon >= 0) {
-      const at = line.start + line.indent + colon + 1
-      next = next.slice(0, at) + ' []' + next.slice(at)
-    }
-  }
+  const next = removeForeignRowText(text, target)
   assertWritable(patchPath, next)
   backupOnce(patchPath)
   writeFileSync(patchPath, ensurePlaceholder(next))
@@ -1346,12 +1975,13 @@ export async function probeMcpServer(spec, options = {}) {
   const timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : DEFAULT_PROBE_TIMEOUT_MS
   const transport = spec?.transport === 'streamable-http' ? 'streamable-http' : 'stdio'
   const serverName = String(spec?.serverName || '')
+  const id = String(spec?.id || '')
   try {
     const outcome = transport === 'stdio'
       ? await probeStdio(spec, { ...options, timeoutMs })
       : await probeHttp(spec, { ...options, timeoutMs })
-    return { serverName, transport, ms: Date.now() - started, ...outcome }
+    return { serverName, id, transport, ms: Date.now() - started, probedAt: Date.now(), ...outcome }
   } catch (error) {
-    return { serverName, transport, ok: false, stage: 'error', detail: errorMessage(error).slice(0, 300), ms: Date.now() - started }
+    return { serverName, id, transport, ok: false, stage: 'error', detail: errorMessage(error).slice(0, 300), ms: Date.now() - started, probedAt: Date.now() }
   }
 }

@@ -84,7 +84,7 @@
       })
     })()
   </script>
-  <link rel="stylesheet" href="/launcher.css?v=20261209e" />
+  <link rel="stylesheet" href="/launcher.css?v=20261209f" />
   <link rel="stylesheet" href="/mascot.css?v=20261209" />
   <link rel="stylesheet" href="/theme.css?v=20261209a" />
   <link rel="stylesheet" href="/motion.css?v=20261205" />
@@ -1584,8 +1584,17 @@
   </div>
   <div class="ask" id="mcpDialog" hidden>
     <div class="ask-card" role="dialog" aria-modal="true" aria-labelledby="mcpDialogTitle" data-dialog-size="medium">
-      <h2 class="ask-title" id="mcpDialogTitle" data-i18n="MCP 服务器">MCP 服务器</h2>
-      <div class="mcp-form dialog-body">
+      <div class="dialog-heading">
+        <h2 class="ask-title" id="mcpDialogTitle" data-i18n="MCP 服务器">MCP 服务器</h2>
+        <button type="button" class="ghost icon-btn dialog-close" id="mcpDialogClose" title="关闭" aria-label="关闭" data-i18n-title="关闭" data-i18n-aria-label="关闭"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-x"/></svg></button>
+      </div>
+      <div class="mcp-dialog-banner" id="mcpDialogBanner" hidden role="status"></div>
+      <div class="mcp-dialog-modes" id="mcpDialogModes" role="tablist" aria-label="编辑方式" data-i18n-aria-label="编辑方式" hidden>
+        <button type="button" class="mcp-mode-tab is-active" role="tab" data-mcp-mode="form" aria-selected="true" data-i18n="表单编辑（转为托管）">表单编辑（转为托管）</button>
+        <button type="button" class="mcp-mode-tab" role="tab" data-mcp-mode="raw" aria-selected="false" data-i18n="原始 YAML 编辑">原始 YAML 编辑</button>
+      </div>
+      <div class="mcp-form dialog-body" id="mcpFormPane">
+        <div class="mcp-preset-hints" id="mcpPresetHints" hidden></div>
         <label class="mcp-field"><span data-i18n="名称">名称</span><input id="mcpName" type="text" placeholder="my-mcp-server" autocomplete="off" spellcheck="false" /></label>
         <label class="mcp-field"><span data-i18n="连接方式">连接方式</span>
           <select id="mcpTransport">
@@ -1600,6 +1609,14 @@
           <label class="mcp-field" data-mcp-row="http"><span data-i18n="请求头（可选，JSON）">请求头（可选，JSON）</span><input id="mcpHeaders" type="text" placeholder='{"Authorization":"Bearer …"}' autocomplete="off" spellcheck="false" /></label>
           <label class="mcp-field"><span data-i18n="超时（毫秒，可选）">超时（毫秒，可选）</span><input id="mcpTimeout" type="number" min="1" step="1" placeholder="60000" inputmode="numeric" /></label>
         </details>
+      </div>
+      <div class="mcp-raw-pane dialog-body" id="mcpRawPane" hidden>
+        <p class="mcp-raw-path" id="mcpRawPath" hidden></p>
+        <label class="mcp-field">
+          <span data-i18n="原始 YAML 片段">原始 YAML 片段</span>
+          <textarea id="mcpRawYaml" rows="10" autocomplete="off" spellcheck="false" placeholder="编辑这条 MCP 服务器的原始 YAML 配置" data-placeholder-i18n="编辑这条 MCP 服务器的原始 YAML 配置"></textarea>
+        </label>
+        <p class="hint" id="mcpRawHint" data-i18n="直接编辑原始 YAML 会保留特殊语法（例如 !!js 表达式与自定义字段），保存后自动校验并热加载。">直接编辑原始 YAML 会保留特殊语法（例如 !!js 表达式与自定义字段），保存后自动校验并热加载。</p>
       </div>
       <p class="ask-note" id="mcpDialogNote" hidden></p>
       <div class="ask-actions">
@@ -2256,9 +2273,53 @@
   <div class="ask" id="skillDetailDialog" hidden>
     <div class="ask-card skill-detail-card" role="dialog" aria-modal="true" aria-labelledby="skillDetailTitle" data-dialog-size="large">
       <div class="dialog-heading"><h2 class="ask-title" id="skillDetailTitle" data-i18n="技能详情">技能详情</h2><button class="ghost icon-btn dialog-close" id="skillDetailClose" type="button" title="关闭" aria-label="关闭" data-i18n-title="关闭" data-i18n-aria-label="关闭"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-x"/></svg></button></div>
+      <div class="tool-detail-badges" id="skillDetailBadges" hidden></div>
       <p class="skill-detail-path" id="skillDetailPath"></p>
       <p class="skill-detail-description" id="skillDetailDescription"></p>
       <pre class="skill-detail-content" id="skillDetailContent" tabindex="0"></pre>
+    </div>
+  </div>
+  <div class="ask" id="toolDetailDialog" hidden>
+    <div class="ask-card tool-detail-card" role="dialog" aria-modal="true" aria-labelledby="toolDetailTitle" data-dialog-size="large" tabindex="-1">
+      <div class="tool-detail-head">
+        <div class="tool-detail-identity">
+          <div class="tool-detail-icon-host" id="toolDetailIcon"></div>
+          <div class="tool-detail-heading">
+            <div class="tool-detail-title-row">
+              <h2 class="ask-title" id="toolDetailTitle" data-i18n="详情">详情</h2>
+              <span class="tool-detail-version" id="toolDetailVersion" hidden></span>
+            </div>
+            <div class="tool-detail-badges" id="toolDetailBadges" hidden></div>
+            <p class="tool-detail-sub" id="toolDetailSub" hidden></p>
+          </div>
+        </div>
+        <div class="tool-detail-head-actions">
+          <a class="ghost icon-btn tool-detail-ext" id="toolDetailExternal" hidden target="_blank" rel="noopener noreferrer" title="打开项目主页" aria-label="打开项目主页" data-i18n-title="打开项目主页" data-i18n-aria-label="打开项目主页"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-external-link"/></svg></a>
+          <button class="ghost icon-btn dialog-close" id="toolDetailClose" type="button" title="关闭" aria-label="关闭" data-i18n-title="关闭" data-i18n-aria-label="关闭"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-x"/></svg></button>
+        </div>
+      </div>
+      <div class="tool-detail-body dialog-body" id="toolDetailBody">
+        <p class="tool-detail-desc" id="toolDetailDesc" hidden></p>
+        <div class="tool-detail-meta-grid" id="toolDetailMeta" hidden></div>
+        <div class="tool-detail-section" id="toolDetailProbeSection" hidden></div>
+        <div class="tool-detail-section" id="toolDetailHighlights" hidden></div>
+        <div class="tool-detail-section" id="toolDetailConfigHints" hidden></div>
+        <details class="tool-detail-yaml-box" id="toolDetailYamlBox" hidden>
+          <summary data-i18n="查看原始 YAML 片段">查看原始 YAML 片段</summary>
+          <pre class="tool-detail-code" id="toolDetailYamlContent" tabindex="0"></pre>
+        </details>
+        <div class="tool-detail-section tool-detail-doc-section" id="toolDetailDocSection" hidden>
+          <div class="tool-detail-section-head">
+            <span class="tool-detail-section-title" id="toolDetailDocTitle" data-i18n="详细文档">详细文档</span>
+            <span class="tool-detail-doc-status" id="toolDetailDocStatus" hidden></span>
+          </div>
+          <pre class="tool-detail-content" id="toolDetailDocContent" tabindex="0"></pre>
+        </div>
+        <p class="hint profile-error" id="toolDetailError" role="alert" hidden></p>
+      </div>
+      <div class="ask-actions tool-detail-footer" id="toolDetailFooter">
+        <button type="button" class="ghost" id="toolDetailCancel" data-i18n="关闭">关闭</button>
+      </div>
     </div>
   </div>
   <div class="ask" id="skillInstallDialog" hidden>
@@ -2475,11 +2536,11 @@
   </div>
   <script src="/log-view.js"></script>
   <script src="/ui-helpers.js?v=20261121"></script>
-  <script src="/i18n-en.js?v=20261125e"></script>
+  <script src="/i18n-en.js?v=20261209f"></script>
   <script>
     // ---- 界面双语：字典按中文原文做 key，没翻到的原样显示中文（不会漏、不会崩） ----
     const LANG = '__APP_LANG__'
-    const EN_DICT_URL = '/i18n-en.js?v=20261209e'
+    const EN_DICT_URL = '/i18n-en.js?v=20261209f'
     let enDictPromise = null
 
     function currentEnDict() {
@@ -3501,8 +3562,8 @@
 
     // ---- 子页面重型脚本按需懒加载：首屏主页不拉取 / 解析仅在对应设置子页才用到的脚本 ----
     const LAZY_SUBPAGE_SCRIPTS = {
-      mcpSkills: '/mcp-skills-page.js?v=20261121',
-      environments: '/environments-page.js?v=20261121b',
+      mcpSkills: '/mcp-skills-page.js?v=20261209f',
+      environments: '/environments-page.js?v=20261209f',
       remoteAccess: '/remote-access.js?v=20261122',
       sessions: '/sessions-page.js?v=20261125e',
     }
@@ -6019,7 +6080,7 @@
       const events = new EventSource('/api/events')
       activeEventSource = events
       events.addEventListener('state', (event) => {
-        if (isRemoteDesktopMode()) {
+        if (typeof isRemoteDesktopMode === 'function' && isRemoteDesktopMode()) {
           window.dispatchEvent(new CustomEvent('dshx:remote-conn', { detail: { online: true } }))
         }
         try {
@@ -6235,7 +6296,7 @@
             if (launcherGone) return
             try {
               const res = await fetch('/api/state', { cache: 'no-store' })
-              if (res.status === 401 && isRemoteDesktopMode()) {
+              if (res.status === 401 && typeof isRemoteDesktopMode === 'function' && isRemoteDesktopMode()) {
                 closeEventSource()
                 if (typeof window.dshxRemoteShell?.handleUnauthorized === 'function') {
                   window.dshxRemoteShell.handleUnauthorized({ reason: 'revoked' })
@@ -6247,7 +6308,7 @@
                 return
               }
               if (res.ok) {
-                if (isRemoteDesktopMode()) {
+                if (typeof isRemoteDesktopMode === 'function' && isRemoteDesktopMode()) {
                   window.dispatchEvent(new CustomEvent('dshx:remote-conn', { detail: { online: true } }))
                 }
                 return
@@ -6255,7 +6316,7 @@
             } catch { /* 还没回来，继续确认 */ }
           }
           // 远程模式下断网或切 Wi-Fi/5G 时留在统一控制台就地重连，绝不毁掉页面或退回旧版界面
-          if (isRemoteDesktopMode()) {
+          if (typeof isRemoteDesktopMode === 'function' && isRemoteDesktopMode()) {
             closeEventSource()
             window.dispatchEvent(new CustomEvent('dshx:remote-conn', { detail: { online: false } }))
             return
@@ -9042,7 +9103,8 @@
       const envDialogEl = document.getElementById('environmentAddDialog')
       const envCreateDialogEl = document.getElementById('environmentCreateDialog')
       const envLaunchConfigDialogEl = document.getElementById('envLaunchConfigDialog')
-      const parent = explicitParent || [profileDialogEl, packInstallDialog, packImportDialog, packExportDialog, launchPluginsDialogEl, pluginHomesDialogEl, pickHomeAddDialogEl, projectDialogEl, profilePickDialogEl, launchDialogEl, connectionDialogEl, connectionProgressDialogEl, envDialogEl, envCreateDialogEl, envLaunchConfigDialogEl].find((one) => one && one !== dialog && !one.hidden && !one.dataset.dialogClosing && !one.classList.contains('is-underlay'))
+      const toolDetailDialogEl = document.getElementById('toolDetailDialog')
+      const parent = explicitParent || [profileDialogEl, packInstallDialog, packImportDialog, packExportDialog, launchPluginsDialogEl, pluginHomesDialogEl, pickHomeAddDialogEl, projectDialogEl, profilePickDialogEl, launchDialogEl, connectionDialogEl, connectionProgressDialogEl, envDialogEl, envCreateDialogEl, envLaunchConfigDialogEl, toolDetailDialogEl].find((one) => one && one !== dialog && !one.hidden && !one.dataset.dialogClosing && !one.classList.contains('is-underlay'))
       packDialogContext.set(dialog, { parent, origin: document.activeElement })
       dialog.classList.toggle('is-child-dialog', Boolean(parent))
       if (parent) dialog.style.zIndex = Math.max(Number(getComputedStyle(dialog).zIndex), Number(getComputedStyle(parent).zIndex) + 2)
@@ -9153,6 +9215,93 @@
     trapPackDialog(launchLogDialogEl, () => closeLaunchLog())
     trapPackDialog(profileDialogEl, closeProfileDialog)
     trapPackDialog(pluginHomesDialogEl, closePluginHomesDialog)
+
+    // ---- 通用工具详情弹窗（插件 / 技能 / MCP 卡片点击复用，脱离懒加载顺序独立可用） ----
+    const toolDetailDialogEl = document.getElementById('toolDetailDialog')
+    let toolDetailSeq = 0
+    const closeToolDetailDialog = () => {
+      toolDetailSeq += 1
+      if (!toolDetailDialogEl || toolDetailDialogEl.hidden) return
+      void hidePackDialog(toolDetailDialogEl)
+    }
+    if (toolDetailDialogEl) {
+      const closeBtn = document.getElementById('toolDetailClose')
+      const cancelBtn = document.getElementById('toolDetailCancel')
+      if (closeBtn) closeBtn.onclick = closeToolDetailDialog
+      if (cancelBtn) cancelBtn.onclick = closeToolDetailDialog
+      trapPackDialog(toolDetailDialogEl, closeToolDetailDialog)
+    }
+    globalThis.toolDetailModal = {
+      el: toolDetailDialogEl,
+      nextSeq: () => ++toolDetailSeq,
+      isCurrent: (seq) => seq === toolDetailSeq && Boolean(toolDetailDialogEl) && !toolDetailDialogEl.hidden,
+      open: () => {
+        if (!toolDetailDialogEl) return
+        const bodyEl = document.getElementById('toolDetailBody')
+        if (bodyEl) bodyEl.scrollTop = 0
+        const docEl = document.getElementById('toolDetailDocContent')
+        if (docEl) docEl.scrollTop = 0
+        showPackDialog(toolDetailDialogEl, document.getElementById('toolDetailClose'))
+      },
+      close: closeToolDetailDialog,
+      closeAsync: async () => {
+        toolDetailSeq += 1
+        if (!toolDetailDialogEl || toolDetailDialogEl.hidden) return
+        await hidePackDialog(toolDetailDialogEl)
+      },
+      reset: () => {
+        const setHidden = (id, hidden = true) => {
+          const node = document.getElementById(id)
+          if (node) node.hidden = hidden
+        }
+        const setText = (id, text = '') => {
+          const node = document.getElementById(id)
+          if (node) node.textContent = text
+        }
+        const iconHost = document.getElementById('toolDetailIcon')
+        if (iconHost) iconHost.textContent = ''
+        setText('toolDetailTitle', '')
+        setText('toolDetailVersion', '')
+        setHidden('toolDetailVersion', true)
+        const badges = document.getElementById('toolDetailBadges')
+        if (badges) { badges.textContent = ''; badges.hidden = true }
+        setText('toolDetailSub', '')
+        setHidden('toolDetailSub', true)
+        const ext = document.getElementById('toolDetailExternal')
+        if (ext) { ext.hidden = true; ext.removeAttribute('href') }
+        setText('toolDetailDesc', '')
+        setHidden('toolDetailDesc', true)
+        const meta = document.getElementById('toolDetailMeta')
+        if (meta) { meta.textContent = ''; meta.hidden = true }
+        const probe = document.getElementById('toolDetailProbeSection')
+        if (probe) { probe.textContent = ''; probe.hidden = true }
+        const highlights = document.getElementById('toolDetailHighlights')
+        if (highlights) { highlights.textContent = ''; highlights.hidden = true }
+        const hints = document.getElementById('toolDetailConfigHints')
+        if (hints) { hints.textContent = ''; hints.hidden = true }
+        const yamlBox = document.getElementById('toolDetailYamlBox')
+        if (yamlBox) { yamlBox.hidden = true; yamlBox.open = false }
+        setText('toolDetailYamlContent', '')
+        setHidden('toolDetailDocSection', true)
+        setText('toolDetailDocTitle', t('详细文档'))
+        setText('toolDetailDocStatus', '')
+        setHidden('toolDetailDocStatus', true)
+        setText('toolDetailDocContent', '')
+        setText('toolDetailError', '')
+        setHidden('toolDetailError', true)
+        const footer = document.getElementById('toolDetailFooter')
+        if (footer) {
+          footer.textContent = ''
+          const closeBtn = document.createElement('button')
+          closeBtn.type = 'button'
+          closeBtn.className = 'ghost'
+          closeBtn.id = 'toolDetailCancel'
+          closeBtn.textContent = t('关闭')
+          closeBtn.onclick = closeToolDetailDialog
+          footer.append(closeBtn)
+        }
+      },
+    }
 
     function openImportDialog() {
       showPackDialog(packImportDialog, packSourceEl)
