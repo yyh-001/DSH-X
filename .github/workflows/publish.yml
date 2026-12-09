@@ -517,9 +517,18 @@ jobs:
 
   # 在 GitHub Release 正式公开之后再发 dsh-x-core 到 npm，确保 electron-updater 能先看到新外壳（含最新 latest*.yml），
   # 避免出现「npm 已有新核心、GitHub 尚未转正」的竞态窗口。
+  # 必须显式写 always()：publish-release 的间接上游（shell-feed 或 macos）在每次发版中必有一个被 skipped，
+  # GitHub Actions 隐式追加的 success() 会校验整条传递依赖链，缺 always() 会导致 publish-core 恒被跳过。
+  # 同时支持手动 workflow_dispatch 补发：仅当对应 v<版本> Release 已正式公开（isDraft=false）且 npm 尚未发布时才执行。
   publish-core:
     needs: [core-package, publish-release]
-    if: startsWith(github.ref, 'refs/tags/v') && needs.publish-release.result == 'success'
+    if: >-
+      always() &&
+      needs.core-package.result == 'success' &&
+      (
+        (startsWith(github.ref, 'refs/tags/v') && needs.publish-release.result == 'success') ||
+        (github.event_name == 'workflow_dispatch' && needs.publish-release.result == 'skipped')
+      )
     runs-on: ubuntu-latest
     timeout-minutes: 10
     # npm trusted publishing：用 OIDC 换一次性发布凭据，不再依赖 NPM_TOKEN。
@@ -548,9 +557,19 @@ jobs:
 
       - name: 发布核心到 npm
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           # 不要设 NODE_AUTH_TOKEN：只要它在，npm 就走 token 认证，trusted publishing 的 OIDC 不会生效
           VERSION="$(node -p "require('./package.json').version")"
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            is_draft="$(gh release view "v$VERSION" --json isDraft --jq '.isDraft' 2>/dev/null || echo 'missing')"
+            if [ "$is_draft" != "false" ]; then
+              echo "手动触发且 Release v$VERSION 尚未公开（isDraft=$is_draft），跳过发布 dsh-x-core"
+              exit 0
+            fi
+          fi
           # version.js 已随运行时源码收进 src/，别再 import 根目录。
           TAG="$(node --input-type=module -e "import { versionChannel } from './src/version.js'; import { readFileSync } from 'node:fs'; const v=JSON.parse(readFileSync('package.json','utf8')).version; console.log({official:'latest',rc:'rc',alpha:'alpha'}[versionChannel(v)] || 'latest')")"
           if npm view "dsh-x-core@$VERSION" version >/dev/null 2>&1; then echo "dsh-x-core@$VERSION 已发布，跳过"; exit 0; fi
