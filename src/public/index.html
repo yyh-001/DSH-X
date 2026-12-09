@@ -1419,6 +1419,7 @@
     <span class="remote-offline-text" id="remoteOfflineText" data-i18n="主机连接已断开，正在尝试重连…">主机连接已断开，正在尝试重连…</span>
     <button type="button" class="ghost remote-shell-btn" id="remoteReconnectRetryBtn" data-i18n="立即重连">立即重连</button>
     <button type="button" class="ghost remote-shell-btn" id="remoteReconnectSwitchBtn" data-i18n="切换链路">切换链路</button>
+    <button type="button" class="primary remote-shell-btn" id="remoteReconnectScanBtn" hidden data-i18n="重新扫码">重新扫码</button>
   </div>
   <div class="ask" id="remoteHostDialog" hidden>
     <div class="ask-card remote-host-card" role="dialog" aria-modal="true" aria-labelledby="remoteHostTitle">
@@ -1430,6 +1431,7 @@
           <div class="remote-shell-section-head">
             <span data-i18n="当前主机链路">当前主机链路</span>
             <div class="remote-shell-section-actions">
+              <button type="button" class="primary remote-shell-btn" id="remoteHostScanBtn" hidden data-i18n="重新扫码">重新扫码</button>
               <button type="button" class="ghost remote-shell-btn" id="remoteHostLanBtn" hidden data-i18n="局域网发现">局域网发现</button>
               <button type="button" class="ghost remote-shell-btn" id="remoteHostUpdateAddrBtn" data-i18n="更新地址">更新地址</button>
               <button type="button" class="ghost remote-shell-btn" id="remoteHostReprobe" data-i18n="重新测速">重新测速</button>
@@ -2536,7 +2538,7 @@
   </div>
   <script src="/log-view.js"></script>
   <script src="/ui-helpers.js?v=20261121"></script>
-  <script src="/i18n-en.js?v=20261209f"></script>
+  <script src="/i18n-en.js?v=20261209g"></script>
   <script>
     // ---- 界面双语：字典按中文原文做 key，没翻到的原样显示中文（不会漏、不会崩） ----
     const LANG = '__APP_LANG__'
@@ -3354,7 +3356,7 @@
     if (isRemoteDesktopMode()) {
       // 远程桌面模式与原生 App 模式统一挂载全端远程/原生中枢脚本（支持未鉴权状态），本机桌面端零额外请求
       const remoteShellScript = document.createElement('script')
-      remoteShellScript.src = '/remote-shell.js?v=20261209e'
+      remoteShellScript.src = '/remote-shell.js?v=20261209f'
       remoteShellScript.defer = true
       document.body.append(remoteShellScript)
       window.addEventListener('dshx:remote-reconnected', () => {

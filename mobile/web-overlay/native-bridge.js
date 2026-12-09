@@ -944,6 +944,17 @@
       return nativePlugin.openLiveUpdateSettings()
     },
 
+    async testLiveUpdate({ hostId = '', hostName = '', origin = '' } = {}) {
+      if (!nativePlugin || typeof nativePlugin.testLiveUpdate !== 'function') {
+        return { posted: false }
+      }
+      return nativePlugin.testLiveUpdate({
+        hostId: String(hostId || ''),
+        hostName: String(hostName || ''),
+        origin: String(origin || ''),
+      })
+    },
+
     async getBackgroundState() {
       if (!nativePlugin || typeof nativePlugin.getBackgroundState !== 'function') {
         return { ignoringBatteryOptimizations: true }

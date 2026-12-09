@@ -687,7 +687,70 @@ public class NoticeSyncService extends Service {
         }
     }
 
+    static void clearLiveActivityIfSignature(Context context, String expectedSig) {
+        if (expectedSig != null && !expectedSig.isEmpty() && expectedSig.equals(lastLiveActivitySignature)) {
+            clearLiveActivity(context);
+        }
+    }
+
     private static volatile String lastLiveActivitySignature = "";
+    private static volatile boolean lastLivePromotable = false;
+
+    static String getLastLiveActivitySignature() {
+        return lastLiveActivitySignature;
+    }
+
+    static boolean hasPromotableCharacteristics(@Nullable Notification notification) {
+        if (notification == null || Build.VERSION.SDK_INT < 36) {
+            return false;
+        }
+        try {
+            Method method = Notification.class.getMethod("hasPromotableCharacteristics");
+            Object result = method.invoke(notification);
+            return Boolean.TRUE.equals(result);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    public static boolean getLastLivePromotable() {
+        return lastLivePromotable;
+    }
+
+    /**
+     * 立即在本地发一条符合 Android 16 Promoted Ongoing 硬性要求（ongoing=true + ProgressStyle）的测试实况胶囊，
+     * 避免服务端 `/_dshx/api/notices/test` 下发 `done`（ongoing=false）或首次 init=1 时序导致无法验证上岛能力。
+     */
+    static boolean postTestLiveActivity(
+        Context context,
+        String hostId,
+        String hostName,
+        String origin,
+        String token
+    ) {
+        if (context == null) {
+            return false;
+        }
+        try {
+            lastLiveActivitySignature = "";
+            JSONObject live = new JSONObject();
+            live.put("status", "running");
+            live.put("title", "DSH-X 实况胶囊测试");
+            String suffix = (hostName != null && !hostName.trim().isEmpty())
+                ? (hostName.trim() + " · 实况进度演示（20 秒后自动收起）")
+                : "实况进度演示（20 秒后自动收起）";
+            live.put("body", suffix);
+            live.put("shortText", "运行中");
+            live.put("progress", 55);
+            live.put("startedAt", System.currentTimeMillis());
+            live.put("instanceKey", "");
+            live.put("instanceName", hostName != null ? hostName.trim() : "");
+            updateLiveActivity(context, hostId, hostName, origin, token, live);
+            return lastLivePromotable;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
 
     private static String clampCriticalText(@Nullable String raw, String fallback) {
         String clean = raw != null ? raw.trim() : "";
@@ -809,7 +872,9 @@ public class NoticeSyncService extends Service {
             builder.setProgress(100, progress, false);
         }
 
-        nm.notify(LIVE_ACTIVITY_ID, builder.build());
+        Notification notification = builder.build();
+        lastLivePromotable = hasPromotableCharacteristics(notification);
+        nm.notify(LIVE_ACTIVITY_ID, notification);
     }
 
     /**

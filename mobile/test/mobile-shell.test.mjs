@@ -1767,12 +1767,17 @@ test('Android 16 实况胶囊通知（Live Updates / 灵动岛）：权限声明
   assert.ok(noticeJava.includes('setShortCriticalText(shortText)'))
   assert.ok(noticeJava.includes('NotificationCompat.ProgressStyle'))
   assert.ok(noticeJava.includes('canPostPromotedNotifications'))
+  assert.ok(noticeJava.includes('hasPromotableCharacteristics'))
+  assert.ok(noticeJava.includes('postTestLiveActivity('))
   assert.ok(noticeJava.includes('updateLiveActivity('))
   assert.ok(noticeJava.includes('clearLiveActivity('))
   assert.ok(pluginJava.includes('openLiveUpdateSettings'))
+  assert.ok(pluginJava.includes('APP_NOTIFICATION_PROMOTION_SETTINGS'))
   assert.ok(pluginJava.includes('MANAGE_APP_PROMOTED_NOTIFICATIONS'))
+  assert.ok(pluginJava.includes('testLiveUpdate'))
   assert.ok(pluginJava.includes('liveUpdatesEnabled'))
   assert.ok(bridgeSrc.includes('async openLiveUpdateSettings('))
+  assert.ok(bridgeSrc.includes('async testLiveUpdate('))
   assert.ok(bridgeSrc.includes('liveUpdatesEnabled'))
 })
 
@@ -2701,4 +2706,227 @@ test('index.html 统一桌面端：原生 App 冷启动扫码配对与未配对�
     false,
     '未配对浏览器首屏应跳过 401 数据请求',
   )
+})
+
+test('remote-shell.js 原生离线体验：断连横幅与主机弹窗均提供「重新扫码」、离线保留「退出远程配对」且配对支持多链路回退', async () => {
+  const srcPublicDir = join(REPO_ROOT, 'src', 'public')
+  const rawIndexHtml = readFileSync(join(srcPublicDir, 'index.html'), 'utf8')
+  const bundledIndexHtml = transformIndexHtml(rawIndexHtml, { appVersion: '0.2.1-rc.9' })
+  const bridgeSrc = readFileSync(join(MOBILE_DIR, 'web-overlay', 'native-bridge.js'), 'utf8')
+  const remoteShellSrc = readFileSync(join(srcPublicDir, 'remote-shell.js'), 'utf8')
+
+  const hiddenIds = new Set()
+  for (const m of bundledIndexHtml.matchAll(/<([a-z0-9-]+)\b([^>]*)>/gi)) {
+    const attrs = m[2]
+    const idm = attrs.match(/\bid="([^"]+)"/i)
+    if (idm && /\bhidden(?:\s|=|$)/i.test(attrs)) hiddenIds.add(idm[1])
+  }
+
+  function makeEl(tag, id = '') {
+    return {
+      tagName: String(tag || 'DIV').toUpperCase(),
+      id,
+      hidden: hiddenIds.has(id),
+      disabled: false,
+      value: '',
+      checked: false,
+      textContent: '',
+      innerHTML: '',
+      dataset: {},
+      style: { setProperty() {}, removeProperty() {} },
+      classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+      addEventListener() {},
+      removeEventListener() {},
+      appendChild() {},
+      setAttribute() {},
+      querySelector: () => makeEl('div'),
+      querySelectorAll: () => [],
+      focus() {},
+    }
+  }
+
+  const els = new Map()
+  const store = new Map()
+  const savedHosts = [{
+    hostId: 'h1',
+    hostName: 'OLD-PC',
+    activeEndpoint: 'http://192.168.0.99:61525',
+    endpoints: { lan: 'http://192.168.0.99:61525', custom: '', tunnel: '' },
+    updatedAt: Date.now(),
+  }]
+  store.set('dshx_mobile_hosts_v1', JSON.stringify(savedHosts))
+  store.set('dshx_mobile_active_host_id', 'h1')
+
+  let currentToken = 'stale-token'
+  let reconnectedCount = 0
+  let logoutApiCalls = 0
+  const pairAttempts = []
+
+  const mockDshxNative = {
+    async loadAppState() {
+      return { hostsJson: JSON.stringify(savedHosts), activeHostId: 'h1', deviceKey: 'dk1', snapshotJson: '', appearanceJson: '', fallbackHost: null, storedTokenHostIds: ['h1'] }
+    },
+    async saveAppState() { return { ok: true } },
+    async consumeLaunchTarget() { return { hasTarget: false } },
+    async getNotificationState() {
+      return { enabled: false, granted: false, liveUpdatesEnabled: true, liveUpdatesSupported: false, canPostPromotedNotifications: false }
+    },
+    async getBackgroundState() { return { ignoringBatteryOptimizations: true } },
+    async getAppInfo() { return { platform: 'android', versionName: '0.2.1-rc.9', versionCode: 20109 } },
+    async getHostToken() { return { token: currentToken } },
+    async saveHostToken({ token }) { currentToken = token; return { ok: true } },
+    async deleteHostToken() { currentToken = ''; return { ok: true } },
+    async prewarmSession() { return { ok: true } },
+    async configureNotifications() { return { enabled: false, granted: false, liveUpdatesEnabled: true } },
+    async clearRetainedWebView() { return { ok: true } },
+    async scanQr() {
+      // 新二维码包含失效局域网地址 + 可用公网隧道，验证多链路配对回退
+      return {
+        cancelled: false,
+        text: 'http://192.168.0.99:61525/_dshx/app/#pair=NEWCODE&hostName=DESKTOP-VVK1FOG&lan=http%3A%2F%2F192.168.0.99%3A61525&tunnel=https%3A%2F%2Flive.trycloudflare.com',
+      }
+    },
+    addListener: () => Promise.resolve({ remove() {} }),
+    async httpRequest(opts) {
+      if (opts.url.endsWith('/_dshx/api/logout')) {
+        logoutApiCalls += 1
+        throw new Error('offline')
+      }
+      if (opts.url.endsWith('/_dshx/api/health')) {
+        // 模拟旧 LAN 不可达，且首次配对健康探测也均失败以强制走 POST /pair/complete 链路回退
+        throw new Error('connect timeout')
+      }
+      if (opts.url.endsWith('/_dshx/api/pair/complete')) {
+        pairAttempts.push(opts.url)
+        if (opts.url.startsWith('http://192.168.0.99')) {
+          throw new Error('network unreachable')
+        }
+        return {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+          data: JSON.stringify({
+            ok: true,
+            token: 'fresh-token',
+            device: { deviceId: 'd2', deviceName: 'DSH-X Android' },
+            host: {
+              hostId: 'h1',
+              hostName: 'DESKTOP-VVK1FOG',
+              endpoints: { lan: 'http://192.168.0.99:61525', tunnel: 'https://live.trycloudflare.com' },
+            },
+          }),
+        }
+      }
+      if (opts.url.endsWith('/_dshx/api/me')) {
+        return {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+          data: JSON.stringify({
+            ok: true,
+            device: { deviceId: 'd2', deviceName: 'DSH-X Android' },
+            host: { hostId: 'h1', hostName: 'DESKTOP-VVK1FOG', endpoints: { tunnel: 'https://live.trycloudflare.com' } },
+          }),
+        }
+      }
+      return { status: 404, headers: {}, data: '{}' }
+    },
+  }
+
+  const winListeners = new Map()
+  const ctx = {
+    console,
+    setTimeout,
+    clearTimeout,
+    Promise,
+    URL,
+    URLSearchParams,
+    Map,
+    Set,
+    Date,
+    Math,
+    JSON,
+    Object,
+    Array,
+    Number,
+    String,
+    Boolean,
+    RegExp,
+    Error,
+    TypeError,
+    Uint8Array,
+    TextDecoder,
+    atob,
+    performance,
+    crypto: globalThis.crypto,
+    Response,
+    Headers,
+    Event,
+    MessageEvent,
+    CustomEvent: class CustomEvent { constructor(t, o) { this.type = t; this.detail = o?.detail } },
+    Capacitor: {
+      isNativePlatform: () => true,
+      getPlatform: () => 'android',
+      Plugins: {
+        DshxNative: mockDshxNative,
+        App: { addListener: () => Promise.resolve({ remove() {} }), minimizeApp: async () => {} },
+        StatusBar: { setStyle: async () => {}, setBackgroundColor: async () => {} },
+      },
+    },
+    location: { href: 'https://localhost/', origin: 'https://localhost', pathname: '/', search: '', hash: '', hostname: 'localhost', protocol: 'https:' },
+    history: { replaceState() {} },
+    navigator: { userAgent: 'Android DSHXNativeApp/1.0' },
+    localStorage: { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k) },
+    addEventListener(type, fn) { (winListeners.get(type) || winListeners.set(type, []).get(type)).push(fn) },
+    removeEventListener() {},
+    dispatchEvent(ev) {
+      if (ev?.type === 'dshx:remote-reconnected') reconnectedCount += 1
+      for (const fn of (winListeners.get(ev.type) || [])) fn(ev)
+      return true
+    },
+    appConfirm: async () => true,
+    document: {
+      documentElement: makeEl('html'),
+      head: makeEl('head'),
+      hidden: false,
+      getElementById(id) { if (!els.has(id)) els.set(id, makeEl('div', id)); return els.get(id) },
+      querySelector: () => null,
+      createElement: (tag) => makeEl(tag),
+      addEventListener() {},
+    },
+  }
+  ctx.window = ctx
+  ctx.globalThis = ctx
+  ctx.self = ctx
+  vm.createContext(ctx)
+
+  vm.runInContext(bridgeSrc, ctx, { filename: 'native-bridge.js' })
+  vm.runInContext(remoteShellSrc, ctx, { filename: 'remote-shell.js' })
+  await new Promise((r) => setTimeout(r, 40))
+
+  // 1. 离线冷启动：断连横幅显示且展示「重新扫码」按钮
+  assert.equal(els.get('remoteOfflineBanner').hidden, false, '主机不可达时应显示断连横幅')
+  assert.equal(els.get('remoteReconnectScanBtn').hidden, false, '原生 App 断连横幅必须展示「重新扫码」按钮')
+
+  // 2. 打开主机弹窗：顶部展示「重新扫码」，底部即使离线也保留「退出远程配对」
+  ctx.dshxRemoteShell.openHostDialog()
+  assert.equal(els.get('remoteHostScanBtn').hidden, false, '主机与链路弹窗应展示「重新扫码」按钮')
+  assert.equal(els.get('remoteDialogLogoutBtn').hidden, false, '离线状态下也必须保留「退出远程配对」按钮')
+
+  // 3. 离线点击「退出远程配对」应立即清理本地凭据并弹配对窗，不发起注定超时的远端 /logout
+  await els.get('remoteDialogLogoutBtn').onclick()
+  assert.equal(logoutApiCalls, 0, '离线退出配对应直接清理本地凭据而不卡在远端请求')
+  assert.equal(currentToken, '', '退出后应删除本地 Keystore 令牌')
+  assert.equal(els.get('remotePairDialog').hidden, false, '退出后应直接弹出配对弹窗')
+
+  // 4. 点击断连横幅「重新扫码」：LAN 失败后自动回退到 Tunnel 完成配对并触发原地重连
+  await els.get('remoteReconnectScanBtn').onclick()
+  await new Promise((r) => setTimeout(r, 40))
+  assert.deepEqual(pairAttempts, [
+    'http://192.168.0.99:61525/_dshx/api/pair/complete',
+    'https://live.trycloudflare.com/_dshx/api/pair/complete',
+  ])
+  assert.equal(currentToken, 'fresh-token')
+  assert.equal(els.get('remotePairDialog').hidden, true, '重新扫码配对成功后应关闭配对弹窗')
+  assert.equal(els.get('remoteOfflineBanner').hidden, true, '重新扫码成功后应隐藏断连横幅')
+  assert.equal(els.get('remoteHostChipName').textContent, 'DESKTOP-VVK1FOG')
+  assert.ok(reconnectedCount >= 1, '重新扫码成功后必须触发 dshx:remote-reconnected 刷新首页')
 })

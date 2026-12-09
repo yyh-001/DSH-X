@@ -20,7 +20,7 @@
   const GITHUB_RELEASES_API = 'https://api.github.com/repos/yyh-001/DSH-X/releases?per_page=8'
   const RECONNECT_BACKOFF_MS = [4000, 7000, 12000, 20000]
   const PROBE_LAN_TIMEOUT_MS = 1200
-  const PROBE_REMOTE_TIMEOUT_MS = 2500
+  const PROBE_REMOTE_TIMEOUT_MS = 5000
 
   const THEME_PALETTES = {
     ocean: {
@@ -92,6 +92,7 @@
   const dialogEl = document.getElementById('remoteHostDialog')
   const closeEl = document.getElementById('remoteHostClose')
   const reprobeEl = document.getElementById('remoteHostReprobe')
+  const hostScanBtnEl = document.getElementById('remoteHostScanBtn')
   const hostLanBtnEl = document.getElementById('remoteHostLanBtn')
   const hostUpdateAddrBtnEl = document.getElementById('remoteHostUpdateAddrBtn')
   const routesListEl = document.getElementById('remoteRoutesList')
@@ -153,6 +154,7 @@
   const offlineBannerEl = document.getElementById('remoteOfflineBanner')
   const reconnectRetryEl = document.getElementById('remoteReconnectRetryBtn')
   const reconnectSwitchEl = document.getElementById('remoteReconnectSwitchBtn')
+  const reconnectScanEl = document.getElementById('remoteReconnectScanBtn')
   const toastEl = document.getElementById('remoteToast')
 
   if (!chipEl || !dialogEl) return
@@ -888,29 +890,70 @@
     }
   }
 
-  /** 并发竞速探测多条候选链路：优先取最快健康且 hostId 匹配的链路，不苦等死链路超时。 */
-  async function raceRouteProbes(routes, expectedHostId = '') {
+  /** 并发竞速探测多条候选链路：局域网命中立刻返回，公网先命中时给局域网留 350ms 窗口，绝不苦等死链路超时。 */
+  async function raceRouteProbes(routes, expectedHostId = '', { onUpdate } = {}) {
     if (!routes.length) return { winner: null, results: [] }
     if (routes.length === 1) {
       const one = await probeRoute(routes[0], expectedHostId)
       return { winner: one.status === 'ok' ? one : null, results: [one] }
     }
-    const results = new Array(routes.length)
-    let fastestWinner = null
-    await Promise.all(routes.map(async (route, idx) => {
-      const res = await probeRoute(route, expectedHostId)
-      results[idx] = res
-      if (res.status === 'ok') {
-        if (!fastestWinner || res.rttMs < fastestWinner.rttMs) {
-          fastestWinner = res
+    const results = routes.map((route) => ({ ...route, status: 'pending', rttMs: null, data: null }))
+    const hasLanCandidate = routes.some((route) => route.type === 'lan')
+    let remaining = routes.length
+    let remainingLan = routes.filter((route) => route.type === 'lan').length
+    let settled = false
+    let graceTimer = null
+
+    const pickWinner = () => {
+      const ok = results.filter((r) => r.status === 'ok' && Number.isFinite(r.rttMs))
+      if (!ok.length) return null
+      const lanOk = ok.filter((r) => r.type === 'lan').sort((a, b) => a.rttMs - b.rttMs)
+      if (lanOk.length) return lanOk[0]
+      return ok.sort((a, b) => a.rttMs - b.rttMs)[0]
+    }
+
+    return new Promise((resolve) => {
+      const finish = (winner) => {
+        if (settled) return
+        settled = true
+        if (graceTimer) {
+          clearTimeout(graceTimer)
+          graceTimer = null
         }
+        resolve({ winner, results: results.slice() })
       }
-    }))
-    const cleanResults = results.filter(Boolean)
-    const ranked = cleanResults
-      .filter((r) => r.status === 'ok' && Number.isFinite(r.rttMs))
-      .sort((a, b) => a.rttMs - b.rttMs)
-    return { winner: ranked[0] || fastestWinner || null, results: cleanResults }
+
+      routes.forEach((route, idx) => {
+        void probeRoute(route, expectedHostId).then((res) => {
+          results[idx] = res
+          remaining -= 1
+          if (route.type === 'lan') remainingLan -= 1
+          if (typeof onUpdate === 'function') {
+            try { onUpdate(results.slice()) } catch { /* 忽略进度回调异常 */ }
+          }
+          if (settled) return
+          if (res.status === 'ok') {
+            if (res.type === 'lan' || !hasLanCandidate || remainingLan <= 0) {
+              finish(pickWinner() || res)
+              return
+            }
+            if (!graceTimer) {
+              graceTimer = setTimeout(() => {
+                finish(pickWinner() || res)
+              }, 350)
+            }
+            return
+          }
+          if (remainingLan <= 0 && graceTimer) {
+            finish(pickWinner())
+            return
+          }
+          if (remaining <= 0) {
+            finish(pickWinner())
+          }
+        })
+      })
+    })
   }
 
   async function resolveFastestOriginForPairing(candidates, endpoints, expectedHostId) {
@@ -1202,7 +1245,12 @@
           ? tr('系统实况胶囊已授权：在状态栏胶囊与锁屏展示 AI 运行计时、待审批与完成进度')
           : tr('需开启系统「实况通知」权限，才能在 Android 16 灵动岛/状态栏胶囊展示进度')
       } else {
-        liveUpdatesDescEl.textContent = tr('当前系统低于 Android 16，自动降级为置顶实时计时与进度通知')
+        const verLabel = state.notifyState.androidRelease
+          ? `Android ${state.notifyState.androidRelease}`
+          : (state.notifyState.sdkInt ? `API ${state.notifyState.sdkInt}` : '')
+        liveUpdatesDescEl.textContent = verLabel
+          ? tr('当前系统（{ver}）低于 Android 16，自动降级为置顶实时计时与进度通知', { ver: verLabel })
+          : tr('当前系统低于 Android 16，自动降级为置顶实时计时与进度通知')
       }
     }
     if (liveUpdatesPermBtnEl) {
@@ -1519,9 +1567,11 @@
       subtitleEl.textContent = `${name}${devName}`
     }
     if (reprobeEl) reprobeEl.disabled = state.probing
+    if (hostScanBtnEl) hostScanBtnEl.hidden = !isNativeApp()
     if (hostLanBtnEl) hostLanBtnEl.hidden = !isNativeApp()
     if (hostUpdateAddrBtnEl) hostUpdateAddrBtnEl.hidden = !curHost
-    if (logoutEl) logoutEl.hidden = !state.authenticated
+    // 原生 App 离线冷启动时 state.authenticated 尚未置 true，只要存在已保存主机就必须保留退出配对入口，避免断连后无路可退
+    if (logoutEl) logoutEl.hidden = !(state.authenticated || (isNativeApp() && Boolean(curHost)))
 
     // 1. 当前主机多链路测速列表
     if (routesListEl) {
@@ -1665,7 +1715,7 @@
   }
 
   function canClosePairDialog() {
-    return Boolean(state.addHostMode || (state.authenticated && state.hosts.length > 0))
+    return Boolean(state.addHostMode || state.hosts.length > 0)
   }
 
   function openPairDialog({
@@ -1699,7 +1749,7 @@
         pairDeviceNameInputEl.value = pairPayload.deviceName
       }
       const srv = pairPayload.serverUrl || pairPayload.endpoints?.lan || pairPayload.endpoints?.custom || pairPayload.endpoints?.tunnel || ''
-      if (srv && pairServerInputEl) pairServerInputEl.value = srv
+      if (pairServerInputEl) pairServerInputEl.value = srv
     } else {
       state.pendingPair = null
       if (pairAutoNoticeEl) pairAutoNoticeEl.hidden = true
@@ -1811,6 +1861,7 @@
         tunnel: parsedPaste?.endpoints?.tunnel || state.pendingPair?.endpoints?.tunnel || '',
       }
       let targetOrigin = ''
+      let pairAttempts = []
       if (isNativeApp()) {
         const candidates = [
           targetServerOrigin,
@@ -1832,24 +1883,47 @@
           return false
         }
         const expectedPairHostId = String(parsedPaste?.hostId || state.pendingPair?.hostId || '').trim()
-        targetOrigin = await resolveFastestOriginForPairing(candidates, qrEndpoints, expectedPairHostId)
+        const preferred = await resolveFastestOriginForPairing(candidates, qrEndpoints, expectedPairHostId)
+        pairAttempts = preferred
+          ? [preferred, ...candidates.filter((u) => u !== preferred)]
+          : candidates
       } else {
         targetOrigin = targetServerOrigin || normalizeOrigin(location.origin)
+        pairAttempts = [targetOrigin]
       }
 
       const deviceKey = getOrCreateDeviceKey()
-      const res = await gatewayFetch('/_dshx/api/pair/complete', {
-        method: 'POST',
-        body: {
-          code,
-          deviceName,
-          deviceKey,
-          platform: isNativeApp() ? (getNativeBridge()?.platform || 'android') : 'web',
-        },
-        origin: targetOrigin,
-        token: '',
-        timeoutMs: 12000,
-      })
+      const pairBody = {
+        code,
+        deviceName,
+        deviceKey,
+        platform: isNativeApp() ? (getNativeBridge()?.platform || 'android') : 'web',
+      }
+      let res = null
+      let lastPairErr = null
+      for (const candidateOrigin of pairAttempts) {
+        try {
+          res = await gatewayFetch('/_dshx/api/pair/complete', {
+            method: 'POST',
+            body: pairBody,
+            origin: candidateOrigin,
+            token: '',
+            timeoutMs: 12000,
+          })
+          targetOrigin = candidateOrigin
+          break
+        } catch (err) {
+          lastPairErr = err
+          const status = Number(err?.status || 0)
+          // 明确到达网关并被业务拒绝（配对码无效/过期/限流）时不再换链路重放
+          if (status === 400 || status === 401 || status === 403 || status === 429) {
+            throw err
+          }
+        }
+      }
+      if (!res) {
+        throw lastPairErr || new Error(tr('无法连接到电脑端'))
+      }
 
       const hostInfo = res.host || {}
       const hostId = String(hostInfo.hostId || state.pendingPair?.hostId || targetOrigin).trim()
@@ -1860,7 +1934,7 @@
         endpoints: {
           lan: hostInfo.endpoints?.lan || qrEndpoints.lan || '',
           custom: hostInfo.endpoints?.custom || qrEndpoints.custom || '',
-          tunnel: hostInfo.endpoints?.tunnel || qrEndpoints.tunnel || state.health?.tunnel?.publicUrl || '',
+          tunnel: hostInfo.endpoints?.tunnel || qrEndpoints.tunnel || '',
         },
       }, targetOrigin)
       saveActiveHostId(merged.hostId)
@@ -1921,9 +1995,11 @@
     }
   }
 
-  async function handleScanQr() {
+  async function handleScanQr({ addHostMode } = {}) {
     const native = getNativeBridge()
     if (!native) return
+    clearReconnectTimer()
+    const nextAddHostMode = addHostMode !== undefined ? Boolean(addHostMode) : state.addHostMode
     if (pairErrorEl) pairErrorEl.hidden = true
     try {
       const res = await native.scanQr()
@@ -1942,7 +2018,7 @@
         const canAuto = hasPairServerCandidate(parsed)
         openPairDialog({
           pairPayload: parsed,
-          addHostMode: state.addHostMode,
+          addHostMode: nextAddHostMode,
           autoSubmit: canAuto,
         })
         if (!canAuto) {
@@ -1970,6 +2046,7 @@
     if (!offlineBannerEl) return
     const show = Boolean(!state.online && (state.authenticated || (state.hosts.length > 0 && pairDialogEl?.hidden)))
     offlineBannerEl.hidden = !show
+    if (reconnectScanEl) reconnectScanEl.hidden = !isNativeApp()
   }
 
   function clearReconnectTimer() {
@@ -1987,7 +2064,7 @@
     state.reconnectAttempts += 1
     state.reconnectTimer = setTimeout(() => {
       state.reconnectTimer = null
-      if (state.online) return
+      if (state.online || state.pairingInFlight || (pairDialogEl && !pairDialogEl.hidden)) return
       if (isNativeApp()) {
         const host = getCurrentHostRecord()
         if (host) void connectNativeHost(host, { silent: true })
@@ -2065,7 +2142,14 @@
     state.activeToken = token
 
     const candidates = buildCandidateRoutes(host, preferredOrigin)
-    const { winner, results } = await raceRouteProbes(candidates, host.hostId)
+    const { winner, results } = await raceRouteProbes(candidates, host.hostId, {
+      onUpdate: (latest) => {
+        if (gen !== state.sessionGen) return
+        const curOrigin = state.activeOrigin
+        state.routes = latest.map((r) => ({ ...r, isCurrent: Boolean(curOrigin && r.url === curOrigin) }))
+        if (!dialogEl.hidden) renderDialog()
+      },
+    })
     if (gen !== state.sessionGen) return false
 
     state.routes = results
@@ -2390,6 +2474,12 @@
     if (event.target === dialogEl) closeHostDialog()
   })
   if (reprobeEl) reprobeEl.onclick = () => void refreshRemoteInfo({ probeAll: true })
+  if (hostScanBtnEl) {
+    hostScanBtnEl.onclick = () => {
+      closeHostDialog()
+      void handleScanQr({ addHostMode: false })
+    }
+  }
   if (hostLanBtnEl) hostLanBtnEl.onclick = () => void runLanDiscovery({ forPair: false })
   if (hostUpdateAddrBtnEl) {
     hostUpdateAddrBtnEl.onclick = () => {
@@ -2425,10 +2515,12 @@
           )
         : true
       if (!ok) return
-      try {
-        await gatewayFetch('/_dshx/api/logout', { method: 'POST', timeoutMs: 4000 })
-      } catch {
-        // 即使离线也强制清理本地凭据
+      if (state.online && state.authenticated) {
+        try {
+          await gatewayFetch('/_dshx/api/logout', { method: 'POST', timeoutMs: 4000 })
+        } catch {
+          // 即使离线也强制清理本地凭据
+        }
       }
       handleUnauthorized({ reason: 'logout' })
     }
@@ -2532,7 +2624,27 @@
           }
         }
         await gatewayFetch('/_dshx/api/notices/test', { method: 'POST', timeoutMs: 5000 })
-        showToast(tr('已发送测试通知与实况胶囊'))
+        const liveRes = isNativeApp()
+          ? await getNativeBridge()?.testLiveUpdate?.({
+              hostId: host?.hostId || '',
+              hostName: host?.hostName || '',
+              origin: getActiveOrigin(),
+            }).catch(() => null)
+          : null
+        if (liveRes?.posted) {
+          if (liveRes.sdkInt > 0 && liveRes.sdkInt < 36) {
+            const ver = liveRes.androidRelease ? `Android ${liveRes.androidRelease}` : `API ${liveRes.sdkInt}`
+            showToast(tr('已发送测试进度通知（当前 {ver} 低于 Android 16，已降级为通知栏进度条）', { ver }), { duration: 4200 })
+          } else if (!liveRes.canPostPromotedNotifications) {
+            showToast(tr('已发送测试通知，但系统未开启实况通知权限，请先点「实况通知权限」开启'), { duration: 4200 })
+          } else if (liveRes.hasPromotableCharacteristics) {
+            showToast(tr('已按 Android 16 实况标准推送；若系统岛未弹出说明 ROM 限制非白名单应用上岛，可在通知栏查看'), { duration: 4600 })
+          } else {
+            showToast(tr('已发送测试通知与实况胶囊'))
+          }
+        } else {
+          showToast(tr('已发送测试通知与实况胶囊'))
+        }
       } catch {
         showToast(tr('无法连接到电脑端'), { error: true })
       }
@@ -2560,6 +2672,7 @@
     }
   }
   if (reconnectSwitchEl) reconnectSwitchEl.onclick = () => openHostDialog()
+  if (reconnectScanEl) reconnectScanEl.onclick = () => void handleScanQr({ addHostMode: false })
 
   // Escape 关闭本模块打开的弹窗
   document.addEventListener('keydown', (event) => {

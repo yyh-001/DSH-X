@@ -103,6 +103,7 @@ public class DshxNativePlugin extends Plugin {
     private volatile HttpURLConnection activeSseConn;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private Runnable pendingWebViewPrewarm;
+    private Runnable pendingTestLiveClear;
     private final Object launchTargetLock = new Object();
     private final Object networkStateLock = new Object();
     private ConnectivityManager connectivityManager;
@@ -1535,7 +1536,9 @@ public class DshxNativePlugin extends Plugin {
         ret.put("liveUpdatesEnabled", NoticeSyncService.isLiveUpdatesEnabled(getContext()));
         ret.put("liveUpdatesSupported", Build.VERSION.SDK_INT >= 36);
         ret.put("canPostPromotedNotifications", NoticeSyncService.canPostPromotedNotifications(getContext()));
+        ret.put("hasPromotableCharacteristics", NoticeSyncService.getLastLivePromotable());
         ret.put("sdkInt", Build.VERSION.SDK_INT);
+        ret.put("androidRelease", Build.VERSION.RELEASE != null ? Build.VERSION.RELEASE : "");
         call.resolve(ret);
     }
 
@@ -1545,21 +1548,31 @@ public class DshxNativePlugin extends Plugin {
         boolean opened = false;
         String pkg = getContext().getPackageName();
         if (Build.VERSION.SDK_INT >= 36) {
-            try {
-                Intent promoted = new Intent("android.settings.MANAGE_APP_PROMOTED_NOTIFICATIONS");
-                promoted.putExtra(Settings.EXTRA_APP_PACKAGE, pkg);
-                promoted.setData(Uri.parse("package:" + pkg));
-                promoted.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                getContext().startActivity(promoted);
-                opened = true;
-            } catch (Exception ignored) {
+            // Android 16 正式常量为 Settings.ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS，兼容旧预览 Action 回退
+            String[] actions = new String[] {
+                "android.settings.APP_NOTIFICATION_PROMOTION_SETTINGS",
+                "android.settings.MANAGE_APP_PROMOTED_NOTIFICATIONS"
+            };
+            for (String action : actions) {
+                if (opened) {
+                    break;
+                }
                 try {
-                    Intent promotedNoData = new Intent("android.settings.MANAGE_APP_PROMOTED_NOTIFICATIONS");
-                    promotedNoData.putExtra(Settings.EXTRA_APP_PACKAGE, pkg);
-                    promotedNoData.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                    getContext().startActivity(promotedNoData);
+                    Intent promoted = new Intent(action);
+                    promoted.putExtra(Settings.EXTRA_APP_PACKAGE, pkg);
+                    promoted.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    getContext().startActivity(promoted);
                     opened = true;
-                } catch (Exception ignoredAgain) {
+                } catch (Exception ignored) {
+                    try {
+                        Intent promotedWithData = new Intent(action);
+                        promotedWithData.putExtra(Settings.EXTRA_APP_PACKAGE, pkg);
+                        promotedWithData.setData(Uri.parse("package:" + pkg));
+                        promotedWithData.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        getContext().startActivity(promotedWithData);
+                        opened = true;
+                    } catch (Exception ignoredAgain) {
+                    }
                 }
             }
         }
@@ -1576,6 +1589,40 @@ public class DshxNativePlugin extends Plugin {
         JSObject ret = new JSObject();
         ret.put("opened", opened);
         ret.put("canPostPromotedNotifications", NoticeSyncService.canPostPromotedNotifications(getContext()));
+        ret.put("sdkInt", Build.VERSION.SDK_INT);
+        ret.put("androidRelease", Build.VERSION.RELEASE != null ? Build.VERSION.RELEASE : "");
+        call.resolve(ret);
+    }
+
+    /** 立即发送一条 ongoing=true 的测试实况胶囊（20 秒后自动收起），并返回系统真实诊断字段。 */
+    @PluginMethod
+    public void testLiveUpdate(PluginCall call) {
+        String hostId = safeTrim(call.getString("hostId", ""));
+        String hostName = safeTrim(call.getString("hostName", ""));
+        String origin = safeTrim(call.getString("origin", ""));
+        String token = (!hostId.isEmpty() && tokenStore != null) ? tokenStore.getToken(hostId) : "";
+        boolean granted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU
+            || getPermissionState("notifications") == PermissionState.GRANTED;
+        boolean posted = false;
+        boolean promotable = false;
+        if (granted && NoticeSyncService.isEnabled(getContext()) && NoticeSyncService.isLiveUpdatesEnabled(getContext())) {
+            promotable = NoticeSyncService.postTestLiveActivity(getContext(), hostId, hostName, origin, token);
+            posted = true;
+            final String postedSig = NoticeSyncService.getLastLiveActivitySignature();
+            if (pendingTestLiveClear != null) {
+                mainHandler.removeCallbacks(pendingTestLiveClear);
+            }
+            pendingTestLiveClear = () -> NoticeSyncService.clearLiveActivityIfSignature(getContext(), postedSig);
+            mainHandler.postDelayed(pendingTestLiveClear, 20_000L);
+        }
+        JSObject ret = new JSObject();
+        ret.put("posted", posted);
+        ret.put("granted", granted);
+        ret.put("sdkInt", Build.VERSION.SDK_INT);
+        ret.put("androidRelease", Build.VERSION.RELEASE != null ? Build.VERSION.RELEASE : "");
+        ret.put("liveUpdatesSupported", Build.VERSION.SDK_INT >= 36);
+        ret.put("canPostPromotedNotifications", NoticeSyncService.canPostPromotedNotifications(getContext()));
+        ret.put("hasPromotableCharacteristics", promotable);
         call.resolve(ret);
     }
 
