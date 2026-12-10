@@ -100,7 +100,10 @@
   const ripples=new Float32Array(18);for(let i=0;i<6;i++)ripples[i*3+2]=-20;
   const shared=globalThis.launcherMotion;
   const reduced=shared?null:matchMedia('(prefers-reduced-motion: reduce)');
-  let frame=0,last=0,time=0,slot=0,lastRipple=-1,lost=false;
+  // 和看板娘共用 motion.js 的 60fps 帧时钟，同一拍改完只交一帧；没有它时（单独嵌入）退回自己按 24fps 节流的 rAF。
+  const onFrame=shared?.onFrame||(fn=>{let id=requestAnimationFrame(function loop(t){fn(t);if(id)id=requestAnimationFrame(loop);});return()=>{cancelAnimationFrame(id);id=0;};});
+  const minStep=shared?.onFrame?0:1000/24;
+  let stopFrames=null,last=0,time=0,slot=0,lastRipple=-1,lost=false;
   const palette={
     top:[0.86,0.93,0.98],
     mid:[0.77,0.87,0.96],
@@ -167,16 +170,15 @@
     if(!isObscured())draw();
   }
   function tick(now){
-    if(!active()){frame=0;return;}
+    if(!active()){stopFrames?.();stopFrames=null;return;}
     if(!last)last=now;
-    if(now-last>=1000/24){time+=Math.min((now-last)/1000,.1);last=now;draw();}
-    frame=requestAnimationFrame(tick);
+    if(now-last>=minStep&&now>last){time+=Math.min((now-last)/1000,.1);last=now;draw();}
   }
   function sync(){
     readPalette();
-    cancelAnimationFrame(frame);frame=0;last=0;
+    stopFrames?.();stopFrames=null;last=0;
     if(!isObscured())draw();
-    if(active())frame=requestAnimationFrame(tick);
+    if(active())stopFrames=onFrame(tick);
   }
   const onPointerDown = e => {
     if(!active()||e.button!==0||time-lastRipple<.08||e.target?.closest?.('button,a,input,select,textarea,.card,.shell,nav'))return;
