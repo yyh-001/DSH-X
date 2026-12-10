@@ -404,7 +404,12 @@
   let activeConfig = STYLES[DEFAULT_STYLE];
   let writeCache = Object.create(null);
 
-  let frame = 0, last = 0, clock = 0, nextBlink = 2.6 + Math.random() * 3.2;
+  // 管理页走 motion.js 的共用 60fps 帧时钟；单独的预览页没有它，退回逐帧 rAF。
+  const onFrame = shared?.onFrame || ((fn) => {
+    let id = requestAnimationFrame(function loop(t) { fn(t); if (id) id = requestAnimationFrame(loop); });
+    return () => { cancelAnimationFrame(id); id = 0; };
+  });
+  let stopFrames = null, last = 0, clock = 0, nextBlink = 2.6 + Math.random() * 3.2;
   let blinkStart = -10, reactionTuft = 0, reactionBow = 0, reactionEar = 0;
   let blinkDuration = 0.23, doubleBlinkAt = Infinity, nextGlance = 3.2;
   let glanceX = 0, glanceY = 0;
@@ -950,14 +955,12 @@
   function sync() {
     const nowActive = active();
     lastActive = nowActive;
-    if (frame) {
-      cancelAnimationFrame(frame);
-      frame = 0;
-    }
+    stopFrames?.();
+    stopFrames = null;
     last = 0;
     if (nowActive) {
       isNeutral = false;
-      frame = requestAnimationFrame(tick);
+      stopFrames = onFrame(tick);
     } else if (isReduced() || isHiddenPause()) {
       // 减少动态或不可见（设置页/隐藏/切去 dsh 标签）时重置静态中位，并回正自动待机情绪防止返回时下坠抽动
       if (!previewState && isHiddenPause() && state !== 'idle') {
@@ -1121,7 +1124,8 @@
 
   function tick(now) {
     if (!active()) {
-      frame = 0;
+      stopFrames?.();
+      stopFrames = null;
       return;
     }
     const dt = last ? clamp((now - last) / 1000, 0, 0.035) : 1 / 60;
@@ -1435,8 +1439,6 @@
         writeTransform(parts[`lid-${side}`], `lidTx-${side}`, lidTx);
       }
     }
-
-    frame = requestAnimationFrame(tick);
   }
 
   // 初始挂载当前样式、按需延迟增强外观页静态缩略图、同步动画状态并在空闲时静默预解码其余款式 WebP（零切换白帧）

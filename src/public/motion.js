@@ -169,6 +169,41 @@
     else if (typeof clearTimeout === 'function') clearTimeout(id)
   }
 
+  /**
+   * 装饰动画的共用帧时钟：看板娘和水面挂在同一个 rAF 上，固定 60fps 出帧。
+   * 为什么要收口：两个循环各跑各的时，看板娘每个显示帧都更新（ProMotion 屏上就是 120 次/秒），
+   * 水面另按 24fps 画，两拍错开，合成器几乎每个 vsync 都要把整窗重新合成、重算首页卡片的
+   * backdrop-filter 模糊——GPU 占用就是这么堆起来的。同一拍改完再交一帧，高刷屏上也封顶 60。
+   */
+  const DECOR_FRAME_MS = 1000 / 60
+  const frameListeners = new Set()
+  let frameId = 0
+  let lastFrame = 0
+  const frameLoop = (now) => {
+    frameId = 0
+    if (!frameListeners.size) return
+    // 留 1ms 余量：60Hz 下每个 vsync、120Hz 下每 2 个出一帧，不会因为计时抖动隔一拍跳一拍
+    if (!lastFrame || now - lastFrame >= DECOR_FRAME_MS - 1) {
+      lastFrame = now
+      for (const listener of [...frameListeners]) listener(now)
+    }
+    if (frameListeners.size) frameId = requestAnimationFrame(frameLoop)
+  }
+
+  /** 订阅装饰帧；返回退订函数。没有订阅者时整个 rAF 循环停掉，不空转。 */
+  function onFrame(listener) {
+    if (typeof listener !== 'function' || typeof requestAnimationFrame !== 'function') return () => {}
+    frameListeners.add(listener)
+    if (!frameId) frameId = requestAnimationFrame(frameLoop)
+    return () => {
+      frameListeners.delete(listener)
+      if (frameListeners.size || !frameId) return
+      cancelAnimationFrame(frameId)
+      frameId = 0
+      lastFrame = 0
+    }
+  }
+
   function animate(node, frames, options = {}) {
     if (!node || reduced() || typeof node.animate !== 'function') return null
     return node.animate(frames, { duration: duration.base, easing: ease.standard, ...options })
@@ -1219,6 +1254,7 @@
     reduced,
     onReduceChange,
     onChange: onReduceChange,
+    onFrame,
     animate,
     installSlidingIndicator,
     transitionPane,
