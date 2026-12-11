@@ -111,7 +111,7 @@ test('GET /api/plugin-market 对接 GitHub 精选清单、桌面增强与可选�
   assert.equal(curatedBody.curatedSource, 'github')
   assert.deepEqual(
     curatedBody.desktopEnhance.map((item) => item.name),
-    ['dsh-x-desktop-notify', 'dsh-x-sidebar-browser', 'dsh-x-computer-use'],
+    ['dsh-x-desktop-notify', 'dsh-x-sidebar-browser'],
   )
   assert.ok(Array.isArray(curatedBody.curated) && curatedBody.curated.length >= 40)
   assert.ok(Array.isArray(curatedBody.curatedCategories) && curatedBody.curatedCategories.length === 7)
@@ -141,7 +141,8 @@ test('GitHub 精选清单解析、远程缓存、失败回落磁盘缓存与静�
     assert.equal(seen.has(item.name), false, `${item.name} 不重复`)
     seen.add(item.name)
   }
-  for (const removed of ['dsh-ego-browser', 'dsh-computer-use-pro', 'dsh-skill-mcp-panel']) {
+  assert.equal(seen.has('dsh-x-memory'), true, 'dsh-x-memory 应收录在 DSH-X 精选清单的记忆分类中')
+  for (const removed of ['dsh-ego-browser', 'dsh-computer-use-pro', 'dsh-skill-mcp-panel', 'dsh-x-computer-use']) {
     assert.equal(seen.has(removed), false, `${removed} 已从精选清单移除`)
   }
   const filtered = parseCuratedPluginsManifest({
@@ -151,6 +152,7 @@ test('GitHub 精选清单解析、远程缓存、失败回落磁盘缓存与静�
       { name: 'dsh-ego-browser', category: 'manage', installSpec: 'dsh-ego-browser' },
       { name: 'dsh-computer-use-pro', category: 'manage', installSpec: 'dsh-computer-use-pro' },
       { name: 'dsh-skill-mcp-panel', category: 'manage', installSpec: 'dsh-skill-mcp-panel' },
+      { name: 'dsh-x-computer-use', category: 'manage', installSpec: 'dsh-x-computer-use' },
     ],
   })
   assert.deepEqual(filtered.plugins.map((item) => item.name), ['dshmarket'])

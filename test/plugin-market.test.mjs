@@ -38,9 +38,12 @@ test('默认使用 Awesome DSH Plugin，旧预装开关不迁移；源校验、�
 
 test('钩子仅修改目标模块的缺省值，源码变化或未配置时原样跳过', () => {
   const anchor = String.raw`indexes: z.array(z.string().pattern(/^https?:\/\/\S+$/u)).default([]).volatile()`
+  const anchor030 = String.raw`indexes: z.array(z.string().pattern(/^(?:https?|git\+(?:https|ssh)):\/\/\S+$/u)).default([]).volatile()`
   const urls = ['https://example.com/index.json?literal=$&']
   const patched = pluginMarketDefaultsPatch(anchor, JSON.stringify(urls))
   assert.ok(patched.includes(`.default(${JSON.stringify(urls)})`), 'URL 中的 $& 不作替换指令处理')
+  const patched030 = pluginMarketDefaultsPatch(anchor030, JSON.stringify(urls))
+  assert.ok(patched030.includes(`.default(${JSON.stringify(urls)})`), 'dsh 0.2.3+ / 0.3.0 的 git+https 市场 schema 锚点也应命中')
   for (const value of [undefined, '[]', '{}', 'invalid']) assert.equal(pluginMarketDefaultsPatch(anchor, value), null)
   assert.equal(pluginMarketDefaultsPatch('indexes: newSchema()', JSON.stringify(urls)), null)
   const original = { format: 'module', source: anchor }

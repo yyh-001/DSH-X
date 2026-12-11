@@ -1,7 +1,7 @@
 # 发布首方插件（plugins/*）到 npm。
 #
 # 为什么单独建一条 workflow：publish.yml 只在打 v* 标签时发布核心包 dsh-x-core，
-# 首方插件（dsh-x-sidebar-browser / dsh-x-desktop-notify / dsh-x-computer-use 等）
+# 首方插件（dsh-x-sidebar-browser / dsh-x-desktop-notify / dsh-x-memory 等）
 # 独立于启动器迭代，需要能按需单独发包，且避免在本地环境长期保存 npm 登录态。
 name: publish-plugins
 

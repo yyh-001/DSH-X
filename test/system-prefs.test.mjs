@@ -33,7 +33,6 @@ test('全部系统开关能存能读，保存后的值原样回来', async () =>
     keepAwake: true,
     reduceMotion: true,
     browserIgnoreCertificate: true,
-    computerUse: false,
   }
   assert.deepEqual(Object.keys(patch).sort(), [...KEYS].sort(), '往返测试需覆盖 PREF_DEFAULTS 中的全部键')
   const saved = await saveSettings(patch)
@@ -52,7 +51,6 @@ test('脏值回默认：true 型只认 true，false 型只认 false', async () =
     keepAwake: {},
     reduceMotion: 'true',
     browserIgnoreCertificate: 'yes',
-    computerUse: 'no',
   }
   assert.deepEqual(Object.keys(dirty).sort(), [...KEYS].sort(), '脏值测试需覆盖 PREF_DEFAULTS 中的全部键')
   const saved = await saveSettings(dirty)
@@ -65,6 +63,4 @@ test('脏值回默认：true 型只认 true，false 型只认 false', async () =
   assert.equal(saved.reduceMotion, false)
   // 忽略证书默认关（脏值当关）
   assert.equal(saved.browserIgnoreCertificate, false)
-  // 电脑操作默认开（非 false 脏值当开）
-  assert.equal(saved.computerUse, true)
 })

@@ -61,7 +61,7 @@ test('桌面增强已迁入「加入插件」弹窗：编辑启动项与设置�
   const envPage = read('src/public/environments-page.js')
   assert.match(envPage, /dsh-x-desktop-notify/)
   assert.match(envPage, /dsh-x-sidebar-browser/)
-  assert.match(envPage, /dsh-x-computer-use/)
+  assert.doesNotMatch(envPage, /dsh-x-computer-use/, '电脑操作插件已退役，改用官方 dsh-cua-bundle')
   assert.match(envPage, /\/api\/plugin-market/)
   assert.doesNotMatch(envPage, /data-market-toggle/, '加入插件弹窗只负责安装，不放开关')
 })

@@ -9,6 +9,7 @@
  */
 import { execFile as nodeExecFile, spawnSync as nodeSpawnSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { homedir as osHomedir, tmpdir as osTmpdir } from 'node:os'
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import { APP_DIR, fileManager as defaultFileManager } from '../filemanager.js'
 import { IN_ELECTRON, IS_WINDOWS, RUNTIME_NODE, RUNTIME_NODE_ENV } from '../platform.js'
@@ -21,7 +22,7 @@ import {
   safePluginMarketSources,
   safeSystemNodePath,
 } from '../settings.js'
-import { cmpVer, parseVer } from '../version.js'
+import { cmpVer, parseVer, satisfiesRange } from '../version.js'
 
 /**
  * 自带运行时的 PATH 排序（纯函数；目录是否真的存在由调用方判断）。
@@ -139,10 +140,95 @@ export function findSystemNode(explicit = '', options = {}) {
   return ''
 }
 
-/** dsh 的 engines.node 只认 `>=x.y.z`（官方包就是这么写的）；别的范围返回空串，不拿它下结论。 */
+/**
+ * Windows 基础系统环境变量兜底（纯函数，可单测）。
+ *
+ * 如果宿主进程在精简/空环境下启动（缺 SystemDrive / SystemRoot / ProgramData / USERPROFILE 等），
+ * Windows 缓存 API 展开 `%SystemDrive%\ProgramData\...` 失败时会把字面量 `%SystemDrive%` 当相对路径，
+ * 直接在工作区 cwd 里不断冒出名为 `%SystemDrive%` 的目录。
+ * 按大小写不敏感查已有键，绝不制造 `SYSTEMDRIVE` + `SystemDrive` 重复键。
+ */
+export function ensureWindowsSystemEnv(
+  source = {},
+  {
+    isWindows = IS_WINDOWS,
+    homedir = osHomedir,
+    tmpdir = osTmpdir,
+  } = {},
+) {
+  const env = { ...(source && typeof source === 'object' ? source : {}) }
+  if (!isWindows) return env
+  const keysByUpper = new Map()
+  for (const key of Object.keys(env)) keysByUpper.set(key.toUpperCase(), key)
+  const readVal = (name) => {
+    const existingKey = keysByUpper.get(name.toUpperCase())
+    return existingKey ? String(env[existingKey] ?? '').trim() : ''
+  }
+  const setIfMissing = (name, value) => {
+    if (!value || readVal(name)) return
+    env[name] = value
+    keysByUpper.set(name.toUpperCase(), name)
+  }
+
+  const sysRoot = readVal('SystemRoot') || readVal('WINDIR') || 'C:\\Windows'
+  const driveMatch = /^([A-Za-z]:)/.exec(sysRoot)
+  const sysDrive = readVal('SystemDrive') || (driveMatch ? driveMatch[1] : 'C:')
+  setIfMissing('SystemRoot', sysRoot)
+  setIfMissing('WINDIR', sysRoot)
+  setIfMissing('SystemDrive', sysDrive)
+  setIfMissing('ProgramData', `${sysDrive}\\ProgramData`)
+  setIfMissing('ComSpec', `${sysRoot.replace(/[\\/]+$/, '')}\\system32\\cmd.exe`)
+
+  let profile = readVal('USERPROFILE')
+  if (!profile) {
+    const homeEnv = readVal('HOME')
+    if (/^[A-Za-z]:[\\/]/.test(homeEnv)) {
+      profile = homeEnv
+    } else {
+      try {
+        const detected = String(homedir() || '').trim()
+        if (/^[A-Za-z]:[\\/]/.test(detected)) profile = detected
+      } catch { /* ignore */ }
+    }
+  }
+  if (profile) {
+    setIfMissing('USERPROFILE', profile)
+    const cleanProfile = profile.replace(/[\\/]+$/, '')
+    setIfMissing('APPDATA', `${cleanProfile}\\AppData\\Roaming`)
+    setIfMissing('LOCALAPPDATA', `${cleanProfile}\\AppData\\Local`)
+  }
+  const localAppData = readVal('LOCALAPPDATA')
+  let tempDir = readVal('TEMP') || readVal('TMP')
+  if (!tempDir) {
+    try {
+      const detected = String(tmpdir() || '').trim()
+      if (/^[A-Za-z]:[\\/]/.test(detected)) tempDir = detected
+    } catch { /* ignore */ }
+    if (!tempDir && localAppData) tempDir = `${localAppData.replace(/[\\/]+$/, '')}\\Temp`
+  }
+  if (tempDir) {
+    setIfMissing('TEMP', tempDir)
+    setIfMissing('TMP', tempDir)
+  }
+  return env
+}
+
+/**
+ * 解析 dsh `engines.node` 的最低版本下限（`>=x.y.z`、`^x.y.z` 或以 `||` 拼接的多段范围，
+ * 例如 dsh 0.2.3-alpha.2+ 的 `^24.22.3 || >=26.13.1` → `24.22.3`）。
+ * 任意分支不是可识别的 `>=x.y.z` / `^x.y.z` 时返回空串，避免拿不认识的写法瞎下结论。
+ */
 export function parseNodeRange(range) {
-  const match = /^>=\s*(\d+\.\d+\.\d+)$/.exec(String(range || '').trim())
-  return match ? match[1] : ''
+  const text = String(range || '').trim()
+  if (!text) return ''
+  let lowest = ''
+  for (const rawBranch of text.split('||')) {
+    const match = /^(?:>=|\^)\s*(\d+\.\d+\.\d+)$/.exec(rawBranch.trim())
+    if (!match) return ''
+    const ver = match[1]
+    if (!lowest || cmpVer(parseVer(ver), parseVer(lowest)) < 0) lowest = ver
+  }
+  return lowest
 }
 
 /**
@@ -523,20 +609,29 @@ export function createRuntimeEnvService(deps = {}) {
     nodeVersionCache.clear()
   }
 
+  /** 已装版本里所有合法的 Node 版本要求（用于既展示最低版本，又按完整 SemVer 范围精确校验）。 */
+  function nodeRequirementsForInstalled() {
+    const ranges = []
+    let best = ''
+    for (const version of scanInstalled()) {
+      try {
+        const file = join(dirname(binPath(version)), '..', 'package.json')
+        const raw = String(JSON.parse(readFileSync(file, 'utf8')).engines?.node || '').trim()
+        const min = parseNodeRange(raw)
+        if (!min) continue
+        ranges.push(raw)
+        if (!best || cmpVer(parseVer(min), parseVer(best)) > 0) best = min
+      } catch { /* 读不到就不算 */ }
+    }
+    return { requirement: best, ranges }
+  }
+
   /**
    * 已装版本里最高的 Node 要求（dsh 的 package.json engines.node）。系统 node 低于它时设置页要
    * 提醒：dsh 自己不拦版本，报错会出现在别处，很难看出是 node 太老。
    */
   function nodeRequirementForInstalled() {
-    let best = ''
-    for (const version of scanInstalled()) {
-      try {
-        const file = join(dirname(binPath(version)), '..', 'package.json')
-        const min = parseNodeRange(JSON.parse(readFileSync(file, 'utf8')).engines?.node)
-        if (min && (!best || cmpVer(parseVer(min), parseVer(best)) > 0)) best = min
-      } catch { /* 读不到就不算 */ }
-    }
-    return best
+    return nodeRequirementsForInstalled().requirement
   }
 
   /**
@@ -560,10 +655,12 @@ export function createRuntimeEnvService(deps = {}) {
       : bundledActive
         ? { kind: 'bundled', ...bundled }
         : { kind: 'system', path: runtimeNode, version: nodeVersionOf(runtimeNode) }
-    const requirement = nodeRequirementForInstalled()
+    const { requirement, ranges } = nodeRequirementsForInstalled()
     const pending = inElectron && (configured !== effective.kind
       || (configured === 'system' && system && !fileManager.samePath(effective.path, system.path)))
-    const below = (version) => Boolean(requirement && version && cmpVer(parseVer(version), parseVer(requirement)) < 0)
+    const below = (version) => Boolean(
+      version && ranges.some((range) => !satisfiesRange(version, range, { includePrerelease: false })),
+    )
     return {
       selectable: inElectron,
       configured,
@@ -588,7 +685,7 @@ export function createRuntimeEnvService(deps = {}) {
     const host = getHost()
     const workerCompatExists = workerCompat && existsSync(workerCompat)
     const cliEntry = join(root, 'cli.js')
-    return {
+    return ensureWindowsSystemEnv({
       ...process.env,
       // 打包后 RUNTIME_NODE 是 Electron 本体：子进程带这个变量才会按 node 跑（见 platform.js）
       ...runtimeNodeEnv,
@@ -606,9 +703,6 @@ export function createRuntimeEnvService(deps = {}) {
       DSH_X_MANAGER_URL: `http://127.0.0.1:${getPort()}`,
       DSH_X_INSTANCE_KEY: `${version}@${profileName}`,
       ...(host.desktop ? { DSH_X_DESKTOP: '1' } : {}),
-      ...(host.desktop && typeof host.desktop.computer === 'function' && loadSettingsSync().computerUse !== false
-        ? { DSH_X_COMPUTER_USE: '1' }
-        : {}),
       // 只有「必须被 dsh 起的 worker 线程继承」的东西留在这里：worker 的 execArgv 是空的，
       // 命令行参数传不进去，只能靠 NODE_OPTIONS（路径写法见 nodeOptionsPath）。
       NODE_OPTIONS: [
@@ -622,7 +716,7 @@ export function createRuntimeEnvService(deps = {}) {
       ...proxyEnv(),
       // 末尾追加两个目录：先是启动器写的 dsh shim（node 写死成启动器自己的），再是版本自己的 .bin。
       PATH: withVersionBin(withBundledRuntime(process.env.PATH || '', options.pnpmDir), join(getDataDir(), '.bin'), versionBinDir(version)),
-    }
+    }, { isWindows })
   }
 
   return {

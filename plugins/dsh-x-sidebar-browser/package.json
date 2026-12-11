@@ -1,6 +1,6 @@
 {
   "name": "dsh-x-sidebar-browser",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "First-party DSH-X agent tools for the official right-Sidebar Browser (native Electron webview): snapshot, click, type, press, scroll, evaluate, screenshot.",
   "type": "module",
   "main": "index.js",
@@ -28,7 +28,7 @@
       "immediately": true
     },
     "compatibility": {
-      "dsh": ">=0.2.1-rc.2 <0.3.0-0"
+      "dsh": ">=0.2.1-rc.2 <0.4.0-0"
     }
   },
   "meta": {

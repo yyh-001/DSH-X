@@ -68,8 +68,6 @@ export function createTrayController({
   Menu,
   isWindows = false,
   trayImage,
-  computerUse,
-  computerUseShortcut,
   getState,
   getServer,
   getManagerUrl,
@@ -121,39 +119,16 @@ export function createTrayController({
     if (!tray) return
     const state = getState()
     const en = state.lang === 'en'
-    const cu = computerUse.status()
-    const showCu = cu.enabled || cu.running || cu.halted
-    const cuLabel = cu.running
-      ? (en ? `Computer Use: Active${cu.currentApp ? ` (${cu.currentApp})` : ''}` : `电脑操作：运行中${cu.currentApp ? `（${cu.currentApp}）` : ''}`)
-      : cu.halted
-        ? (en ? 'Computer Use: Stopped' : '电脑操作：已停止')
-        : (en ? 'Computer Use: Ready' : '电脑操作：已就绪')
     const key = JSON.stringify([
       en,
-      showCu,
-      cuLabel,
-      cu.halted,
-      cu.enabled,
       state.launches.map((row) => [row.id, launchLabel(row, en), LAUNCH_ACTIONS.map(({ action }) => launchActionEnabled(row, action))]),
     ])
     if (key === trayMenuKey) return
     trayMenuKey = key
-    tray.setToolTip(cu.running
-      ? (en ? `DSH-X · Computer Use active${cu.currentApp ? ` (${cu.currentApp})` : ''}` : `DSH-X · 正在电脑操作${cu.currentApp ? `（${cu.currentApp}）` : ''}`)
-      : 'DSH-X')
-    const cuMenuItems = showCu ? [
-      { label: cuLabel, enabled: false },
-      ...(cu.halted && cu.enabled
-        ? [{ label: en ? 'Resume Computer Use' : '恢复电脑操作', click: () => { try { computerUse.resume() } catch { /* ignore */ } } }]
-        : cu.enabled
-          ? [{ label: en ? 'Stop Computer Use' : '停止电脑操作', accelerator: computerUseShortcut, click: () => void computerUse.stop('tray') }]
-          : []),
-      { type: 'separator' },
-    ] : []
+    tray.setToolTip('DSH-X')
     tray.setContextMenu(Menu.buildFromTemplate([
       { label: en ? 'Open DSH-X' : '打开启动器', click: () => showManager() },
       { type: 'separator' },
-      ...cuMenuItems,
       ...state.launches.map((row) => ({
         label: launchLabel(row, en),
         submenu: LAUNCH_ACTIONS.map(({ action, zh, en: english }) => ({

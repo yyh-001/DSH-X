@@ -13,8 +13,10 @@
  * 首方插件清单。
  *
  * 右键菜单插件已经从这一组撤掉：dsh 0.2.2 起自带右键菜单（`contextMenus` 服务），
- * 再装一套只会两套菜单同时出现（issue #110）。包里不再引用它，装过的用户在插件页
- * 单独卸载即可；以后也不再挂回来。
+ * 再装一套只会两套菜单同时出现（issue #110）。电脑操作插件（`dsh-x-computer-use`）
+ * 也已退役：dsh 0.2.3+ 的官方 `@deepseek-ai/dsh-cua-bundle` 已原生支持 macOS 与 Windows
+ * （自带预编译 helper、后台输入与持久化应用授权），直接在 dsh 插件页启用官方包即可。
+ * 装过的老用户在插件页单独卸载即可；以后也不再挂回来。
  *
  * `spec` 钉精确版本：核心的 safeSpec 不接受 `^`；也不用 `latest`——新包首发会先出一个
  * `0.0.0-stage` 占位版本，`@latest` 在那段时间装到的是空壳。升级交给插件页（它按
@@ -28,16 +30,8 @@ export const DESKTOP_ENHANCE_NAME = '桌面增强'
 
 export const DESKTOP_PLUGINS = Object.freeze([
   { name: 'dsh-x-desktop-notify', spec: '0.1.1', label: '原生通知', minDsh: '0.2.0' },
-  { name: 'dsh-x-sidebar-browser', spec: '0.1.2', label: '侧栏浏览器', minDsh: '0.2.1-rc.2' },
+  { name: 'dsh-x-sidebar-browser', spec: '0.1.3', label: '侧栏浏览器', minDsh: '0.2.1-rc.2' },
 ])
-
-/** 电脑操作插件：与「桌面增强」分开，在实例页「加入插件」弹窗里按需添加。 */
-export const COMPUTER_USE_PLUGIN = Object.freeze({
-  name: 'dsh-x-computer-use',
-  spec: '0.1.0',
-  label: '电脑操作',
-  minDsh: '0.2.2-rc.1',
-})
 
 /**
  * `x.y.z` / `x.y.z-rc.1` → `[x, y, z]`；认不出来返回 null。

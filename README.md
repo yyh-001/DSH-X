@@ -109,7 +109,7 @@ DSH-X 将「运行环境」与「用户数据」解耦，心智模型对应 Dock
 
 ### 桌面增强与外观
 
-Electron 桌面壳提供原生系统通知、侧栏内置浏览器（Browser Use，支持宿主快捷键直通）、可选 Computer Use（电脑操作）及面向插件的本机桌面能力接口（见 [`docs/desktop-api.md`](docs/desktop-api.md)）；外观页内置 6 套明暗色彩主题、4 套字体预设与 6 款看板娘，点击即可实时切换。
+Electron 桌面壳提供原生系统通知、侧栏内置浏览器（Browser Use，支持宿主快捷键直通）及面向插件的本机桌面能力接口（见 [`docs/desktop-api.md`](docs/desktop-api.md)）；外观页内置 6 套明暗色彩主题、4 套字体预设与 6 款看板娘，点击即可实时切换。
 
 <p align="center">
   <picture>
@@ -179,7 +179,7 @@ dshx api GET /api/state           # 任意 /api/* 路由通用入口（自动 Be
 
 ## 开发与文档
 
-需要 **Node.js 22.18+**，核心与页面无构建步骤、保持极简运行时依赖（核心仅按需加载纯 JS 的 `ssh2`，外壳使用 `electron-updater` 与可选原生依赖 `@trycua/cua-driver`）。运行 Electron 外壳或打包前请先执行 `npm install`。
+需要 **Node.js 22.18+**，核心与页面无构建步骤、保持极简运行时依赖（核心仅按需加载纯 JS 的 `ssh2`，外壳使用 `electron-updater`）。运行 Electron 外壳或打包前请先执行 `npm install`。
 
 | 命令 | 说明 |
 | --- | --- |

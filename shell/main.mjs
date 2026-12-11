@@ -1,6 +1,6 @@
 // 必须是第一个 import：它在核心（server.js）求值之前补好 PATH 和外壳标记（见 env.mjs）
 import { APP_DIR } from './env.mjs'
-import { BrowserWindow, Menu, Notification, Tray, WebContentsView, app, clipboard, dialog, globalShortcut, ipcMain, nativeImage, nativeTheme, net, powerMonitor, powerSaveBlocker, screen, session, shell, systemPreferences } from 'electron'
+import { BrowserWindow, Menu, Notification, Tray, WebContentsView, app, clipboard, dialog, ipcMain, nativeImage, nativeTheme, net, powerMonitor, powerSaveBlocker, screen, session, shell, systemPreferences } from 'electron'
 import { appendFileSync, existsSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -28,7 +28,6 @@ import {
 } from './permissions.mjs'
 import { TRAY_REQUEST_TIMEOUT_MS, createTrayController } from './tray.mjs'
 import { createGuestShortcutController, createWindowIpc, shortcutAction } from './window-ipc.mjs'
-import { COMPUTER_USE_SHORTCUT, createComputerUseHost } from './computer-use.mjs'
 import {
   internalMode,
   isExternalWebUrl,
@@ -215,23 +214,6 @@ function syncKeepAwake() {
   }
 }
 
-/** 电脑操作（Computer Use）：外壳持有桌面权限与急停开关；默认开启（与 PREF_DEFAULTS / DEFAULTS 一致）。 */
-let computerUseShortcutActive = false
-const computerUse = createComputerUseHost({
-  getFileIcon: async (filePath) => {
-    try {
-      const icon = await app.getFileIcon(filePath, { size: 'normal' })
-      return icon.resize({ width: 32, height: 32 }).toDataURL()
-    } catch {
-      return ''
-    }
-  },
-  onStateChanged: () => {
-    syncComputerUseShortcut()
-    trayController.syncTrayMenu()
-  },
-})
-
 const desktopBridge = createDesktopBridge({
   Notification,
   dialog,
@@ -247,8 +229,6 @@ const trayController = createTrayController({
   Menu,
   isWindows: IS_WINDOWS,
   trayImage,
-  computerUse,
-  computerUseShortcut: COMPUTER_USE_SHORTCUT,
   getState: () => state,
   getServer: () => server,
   getManagerUrl: managerUrl,
@@ -259,32 +239,6 @@ const trayController = createTrayController({
   getMainWindow: () => mainWindow,
   quit,
 })
-
-// 放在 trayController 创建之后再启用：默认开启时会同步触发 onStateChanged -> syncTrayMenu
-computerUse.setEnabled(prefs.computerUse === true)
-
-function syncComputerUseShortcut() {
-  if (!app.isReady()) return
-  const want = prefs.computerUse === true
-  if (want && !computerUseShortcutActive) {
-    try {
-      computerUseShortcutActive = globalShortcut.register(COMPUTER_USE_SHORTCUT, () => {
-        void computerUse.stop('shortcut')
-        const en = state.lang === 'en'
-        desktopBridge.showNotification({
-          title: en ? 'Computer Use stopped' : '电脑操作已停止',
-          body: en ? 'Stopped by global shortcut.' : '已通过全局快捷键停止桌面操作。',
-          taskSwitch: false,
-        })
-      })
-    } catch {
-      computerUseShortcutActive = false
-    }
-  } else if (!want && computerUseShortcutActive) {
-    try { globalShortcut.unregister(COMPUTER_USE_SHORTCUT) } catch { /* ignore */ }
-    computerUseShortcutActive = false
-  }
-}
 
 /** settings.json 变了才重读：mtime 没变直接跳过，避免无谓读盘解析。 */
 function refreshPrefs() {
@@ -297,22 +251,17 @@ function refreshPrefs() {
   prefs = next
   if (!changed.length) return
   syncKeepAwake()
-  if (changed.includes('computerUse')) {
-    computerUse.setEnabled(prefs.computerUse === true)
-    syncComputerUseShortcut()
-  }
   if (changed.includes('autoUpdate') && prefs.autoUpdate) void autoUpdate.tick()
   if (changed.includes('reduceMotion')) {
     for (const host of tabHosts()) host.render(false)
   }
 }
 
-/** GET /api/desktop 里外壳负责的那部分：主题、版本和电脑操作状态。 */
+/** GET /api/desktop 里外壳负责的那部分：主题和版本。 */
 function desktopInfo() {
   return {
     theme: resolveDark(state.theme, nativeTheme.shouldUseDarkColors) ? 'dark' : 'light',
     versions: { shell: VERSION, electron: String(process.versions.electron || '') },
-    computer: computerUse.status(),
   }
 }
 
@@ -495,7 +444,6 @@ async function start() {
       reveal: ({ path }) => shell.showItemInFolder(path),
       clipboard: ({ text }) => { clipboard.writeText(text) },
       dialog: desktopBridge.desktopDialog,
-      computer: (request) => computerUse.dispatch(request),
     },
     // 设置页「浏览器控制」的清理按钮：guest 分区只有外壳碰得到（核心没有 Electron）。
     browser: {
@@ -510,7 +458,6 @@ async function start() {
   // 启动时也查一次外壳更新（不阻塞窗口）；页面从 /api/self 的 shell 状态和 SSE 拿结果
   void updater.check()
   syncKeepAwake()
-  syncComputerUseShortcut()
   // 自动更新（核心 npm 层）：文件顶部没有实例时会立刻检查/安装；之后每分钟看一眼
   autoUpdate.start()
   trayController.createTray()
@@ -1276,8 +1223,6 @@ function liveInstanceCount() {
   return liveInstances(state.instances).length
 }
 
-/** 退出时给原生 Computer Use 驱动的收尾上限：超时直接退，不让卡住的驱动把进程吊死。 */
-const COMPUTER_USE_DISPOSE_TIMEOUT_MS = 600
 let exiting = false
 
 /** 释放外壳侧常驻定时器与系统防休眠句柄：exitApp 与 will-quit 共用，幂等可重入。 */
@@ -1290,24 +1235,14 @@ function cleanupShellResources() {
   }
 }
 
-/** 管理服务收尾之后（退出 / 自更新）真正退出：先放行窗口的 close、清定时器与防休眠，再限时等原生驱动收尾后退出。 */
+/** 管理服务收尾之后（退出 / 自更新）真正退出：先放行窗口的 close、清定时器与防休眠，再退出进程。 */
 async function exitApp(code = 0) {
   if (exiting) return
   exiting = true
   quitting = true
   cleanupShellResources()
-  try { globalShortcut.unregisterAll() } catch { /* ignore */ }
   stopTabDrag()
   instanceViews?.dispose()
-  let disposeTimer = null
-  try {
-    await Promise.race([
-      Promise.resolve().then(() => computerUse.dispose()).catch(() => {}),
-      new Promise((resolve) => { disposeTimer = setTimeout(resolve, COMPUTER_USE_DISPOSE_TIMEOUT_MS) }),
-    ])
-  } finally {
-    if (disposeTimer !== null) clearTimeout(disposeTimer)
-  }
   app.exit(code)
 }
 
@@ -1329,8 +1264,6 @@ app.on('window-all-closed', () => {})
 app.on('will-quit', () => {
   quitting = true
   cleanupShellResources()
-  try { globalShortcut.unregisterAll() } catch { /* ignore */ }
-  void Promise.resolve().then(() => computerUse.dispose()).catch(() => {})
   stopTabDrag()
   instanceViews?.dispose()
 })

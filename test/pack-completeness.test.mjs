@@ -157,7 +157,7 @@ test('setup-mac-signing.sh 导出 DSH_MAC_IDENTITY 与 electron-builder.config.m
 test('scripts/pack.mjs 外壳依赖版本来自根 package.json，不写死版本号', () => {
   const pack = read('scripts/pack.mjs')
   assert.match(pack, /PKG\.devDependencies\['electron-updater'\]/, 'electron-updater 版本应取自 PKG.devDependencies')
-  assert.match(pack, /PKG\.optionalDependencies\['@trycua\/cua-driver'\]/, '@trycua/cua-driver 版本应取自 PKG.optionalDependencies')
+  assert.doesNotMatch(pack, /@trycua\/cua-driver/, '电脑操作已退役，外壳不再打包 @trycua/cua-driver')
 })
 
 test('electron-builder.config.mjs 的 afterPack 钩子在 win32 / darwin / linux 均安全裁剪运行时', async () => {
@@ -239,7 +239,7 @@ test('electron-builder.config.mjs 的 extraResources 完整带入内置核心及
 test('publish.yml 用草稿 Release + publish-release 门禁，监测外壳依赖变动，且无废弃 pack-mac 探测', () => {
   const workflow = read('.github/workflows/publish.yml')
   assert.match(workflow, /devDependencies:electron-updater/, 'shell_changed 应检测 electron-updater 变动')
-  assert.match(workflow, /optionalDependencies:@trycua\/cua-driver/, 'shell_changed 应检测 @trycua/cua-driver 变动')
+  assert.doesNotMatch(workflow, /@trycua\/cua-driver/, '电脑操作已退役，shell_changed 不再检测 @trycua/cua-driver')
   assert.match(workflow, /--draft\s+--title/, 'prepare 初始创建 Release 必须带 --draft')
   assert.match(workflow, /^  publish-release:/m, '必须存在最终发布用的 publish-release job')
   assert.match(workflow, /gh release edit "\$tag" "\$\{args\[@\]\}"/, 'publish-release 应通过 gh release edit 正式发布')

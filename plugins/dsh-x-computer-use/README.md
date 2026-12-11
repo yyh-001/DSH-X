@@ -1,6 +1,8 @@
-# dsh-x-computer-use
+# dsh-x-computer-use（已退役）
 
-DSH-X 的电脑操作（Computer Use）插件：默认关闭、由 DSH-X 桌面外壳托管桌面驱动与全局急停开关，向模型提供经过授权与审计的桌面应用查看与操作能力。
+> **已退役**：`dsh 0.2.3+` 的官方 `@deepseek-ai/dsh-cua-bundle` 已原生支持 macOS 与 Windows（Windows x64 自带预编译原生 helper、默认后台键鼠输入、用户活动避让与持久化应用授权），不再需要本桥接插件。请在 dsh 的「插件 → 更多 → 实验性插件」中直接启用官方「自动电脑操作」。
+
+DSH-X 面向 `dsh 0.2.2` 时期的电脑操作（Computer Use）桥接插件，现已从 DSH-X 精选清单、桌面增强与外壳宿主中撤出，仅留档参考。
 
 ## 特性
 

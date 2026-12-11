@@ -1,5 +1,8 @@
 /**
- * Computer Use 核心桥接与管理页接口（/api/desktop/computer、/api/computer-use/*、默认开启）。
+ * 电脑操作插件（dsh-x-computer-use）退役回归测试：
+ * dsh 0.2.3+ 的官方 `@deepseek-ai/dsh-cua-bundle` 已原生支持 macOS 与 Windows，
+ * DSH-X 不再托管自有桌面驱动或暴露 `/api/computer-use/*` 与 `/api/desktop/computer`，
+ * 旧 profile 若仍残留 `dsh-x-computer-use` 会因缺少 `computer` 能力与 `DSH_X_COMPUTER_USE` 自动静默让位。
  */
 import assert from 'node:assert/strict'
 import { isolateUserHome } from './isolated-home.mjs'
@@ -12,8 +15,8 @@ import { fileURLToPath } from 'node:url'
 
 const read = (path) => readFileSync(fileURLToPath(new URL(`../${path}`, import.meta.url)), 'utf8')
 
-test('Computer Use 核心桥接、默认开启、急停转发与设置页元素', async (t) => {
-  const root = mkdtempSync(join(tmpdir(), 'dsh-computer-use-api-'))
+test('dsh-x-computer-use 已退役：外壳不再暴露 computer 能力、不注 DSH_X_COMPUTER_USE、页面不再挂入口', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'dsh-computer-use-retired-'))
   const app = isolateUserHome(root)
   const home = join(root, 'home')
   const data = join(root, 'data')
@@ -37,105 +40,51 @@ test('Computer Use 核心桥接、默认开启、急停转发与设置页元素'
     try { rmSync(root, { recursive: true, force: true }) } catch { /* ignore */ }
   })
 
-  const calls = []
-  let halted = false
   server.setHost({
     desktop: {
       info: () => ({
         theme: 'dark',
         versions: { shell: '0.1.27', electron: '44.7.0' },
-        computer: { available: true, enabled: true, halted, running: false, shortcut: 'Control+Alt+Backspace' },
       }),
-      computer: async (request) => {
-        calls.push(request)
-        if (request.op === 'stop') { halted = true; return { available: true, halted: true } }
-        if (request.op === 'resume') { halted = false; return { available: true, halted: false } }
-        if (request.op === 'clearAudit') return { ok: true, count: 0 }
-        if (request.op === 'status') return { available: true, halted, running: false, audit: [] }
-        return { result: { echoed: request.method } }
-      },
     },
   })
 
-  // 默认开启：capabilities 含 computer，computer.enabled 为 true 且 dshEnv 注 DSH_X_COMPUTER_USE=1
+  // /api/desktop 不再声明 computer 能力，也不再往 dsh 子进程注入 DSH_X_COMPUTER_USE
   const desktopInfo = await (await fetch(`${base}/api/desktop`)).json()
-  assert.ok(desktopInfo.capabilities.includes('computer'))
-  assert.equal(desktopInfo.computer.enabled, true)
-  assert.equal(server.dshEnv('0.2.2-rc.4').DSH_X_COMPUTER_USE, '1')
+  assert.equal(desktopInfo.available, true)
+  assert.equal(desktopInfo.capabilities.includes('computer'), false)
+  assert.equal('computer' in desktopInfo, false)
+  assert.equal('DSH_X_COMPUTER_USE' in server.dshEnv('0.2.3-alpha.4'), false)
 
-  // 显式关闭后再开启：关闭立即触发 stop(disabled) 并撤掉 DSH_X_COMPUTER_USE，开启后恢复
-  const disabledRes = await (await fetch(`${base}/api/settings`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', origin: base },
-    body: JSON.stringify({ computerUse: false }),
-  })).json()
-  assert.equal(disabledRes.computerUse, false)
-  assert.equal(disabledRes.computerHost, true)
-  assert.equal('DSH_X_COMPUTER_USE' in server.dshEnv('0.2.2-rc.4'), false)
-  assert.ok(calls.some((call) => call.op === 'stop' && call.reason === 'disabled'))
-
-  const enabledRes = await (await fetch(`${base}/api/settings`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', origin: base },
-    body: JSON.stringify({ computerUse: true }),
-  })).json()
-  assert.equal(enabledRes.computerUse, true)
-  assert.equal(server.dshEnv('0.2.2-rc.4').DSH_X_COMPUTER_USE, '1')
-
-  // RPC 桥接与校验
-  const rpcOk = await (await fetch(`${base}/api/desktop/computer`, {
+  // /api/desktop/computer 与 /api/computer-use/* 均已下线（404）
+  const rpcRes = await fetch(`${base}/api/desktop/computer`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ op: 'rpc', sessionId: 's1', id: '1', method: 'listApps', params: {} }),
-  })).json()
-  assert.equal(rpcOk.ok, true)
-  assert.equal(rpcOk.result.echoed, 'listApps')
-
-  const rpcBad = await fetch(`${base}/api/desktop/computer`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ op: 'unknown' }),
+    body: JSON.stringify({ op: 'status' }),
   })
-  assert.equal(rpcBad.status, 400)
+  assert.equal(rpcRes.status, 404)
 
-  // 管理页急停 / 恢复
-  const stopped = await (await fetch(`${base}/api/computer-use/stop`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', origin: base },
-    body: '{}',
-  })).json()
-  assert.equal(stopped.halted, true)
+  for (const [method, path] of [
+    ['GET', '/api/computer-use'],
+    ['POST', '/api/computer-use/stop'],
+    ['POST', '/api/computer-use/resume'],
+    ['POST', '/api/computer-use/install'],
+  ]) {
+    const res = await fetch(`${base}${path}`, {
+      method,
+      headers: method === 'POST' ? { 'content-type': 'application/json', origin: base } : undefined,
+      body: method === 'POST' ? '{}' : undefined,
+    })
+    assert.equal(res.status, 404, `${method} ${path} 应返回 404`)
+  }
 
-  const resumed = await (await fetch(`${base}/api/computer-use/resume`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', origin: base },
-    body: '{}',
-  })).json()
-  assert.equal(resumed.halted, false)
+  // desktop-plugins.js 与前端页面均不再引用 dsh-x-computer-use
+  const desktopPlugins = await import('../src/desktop-plugins.js')
+  assert.equal('COMPUTER_USE_PLUGIN' in desktopPlugins, false)
+  assert.equal(desktopPlugins.DESKTOP_PLUGINS.some((plugin) => plugin.name === 'dsh-x-computer-use'), false)
 
-  // 关掉设置时自动下发 stop(disabled)
-  await fetch(`${base}/api/settings`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', origin: base },
-    body: JSON.stringify({ computerUse: false }),
-  })
-  assert.ok(calls.some((call) => call.op === 'stop' && call.reason === 'disabled'))
-
-  // 电脑操作插件与桌面增强分开，从「加入插件」弹窗添加，不放在设置页或编辑启动项里
-  const { COMPUTER_USE_PLUGIN, DESKTOP_PLUGINS } = await import('../src/desktop-plugins.js')
-  assert.equal(DESKTOP_PLUGINS.some((plugin) => plugin.name === 'dsh-x-computer-use'), false)
-  assert.equal(COMPUTER_USE_PLUGIN.name, 'dsh-x-computer-use')
-  const removedInstall = await fetch(`${base}/api/computer-use/install`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', origin: base },
-    body: '{}',
-  })
-  assert.equal(removedInstall.status, 404)
-
-  // 设置页已默认直接启用电脑操作、不再展示手动开关面板；加入插件弹窗仍提供入口
   const html = read('src/public/index.html')
   const envPage = read('src/public/environments-page.js')
   assert.doesNotMatch(html, /id="computerUse"|id="computerUseInstall"|id="computerUseStop"|id="computerUseAuditList"|id="computerUseBoundaryHint"/)
-  assert.match(html, /id="environmentAddMarket"/)
-  assert.match(envPage, /dsh-x-computer-use/)
+  assert.doesNotMatch(envPage, /dsh-x-computer-use/)
 })

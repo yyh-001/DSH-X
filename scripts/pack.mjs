@@ -194,8 +194,6 @@ async function buildShellStage() {
     main: 'shell/main.mjs',
     // 外壳依赖版本从根 package.json 读，避免升级依赖时两处脱节
     dependencies: { 'electron-updater': PKG.devDependencies['electron-updater'] },
-    // Cua Driver 按平台装可选原生依赖；缺少时不阻断外壳构建，运行时按可用性降级提示
-    optionalDependencies: { '@trycua/cua-driver': PKG.optionalDependencies['@trycua/cua-driver'] },
   }, null, 2)}\n`)
   // 外壳自更新依赖装进 app 层
   const npm = spawnSync(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['install', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund'], { cwd: SHELL_STAGE, stdio: 'inherit', windowsHide: false, shell: process.platform === 'win32' })

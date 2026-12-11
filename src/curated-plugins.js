@@ -21,11 +21,12 @@ const FETCH_TIMEOUT_MS = 8_000
 const MAX_MANIFEST_BYTES = 1024 * 1024
 const VALID_TONES = new Set(['blue', 'indigo', 'cyan', 'purple', 'emerald', 'amber', 'pink'])
 const LOCAL_DEV_MANIFEST = fileURLToPath(new URL('../docs/curated-plugins.json', import.meta.url))
-// 兼容旧版远端清单或本地缓存：以下插件已下架，拉取解析时一并过滤
+// 兼容旧版远端清单或本地缓存：以下插件已下架/退役，拉取解析时一并过滤
 const EXCLUDED_PLUGIN_NAMES = new Set([
   'dsh-ego-browser',
   'dsh-computer-use-pro',
   'dsh-skill-mcp-panel',
+  'dsh-x-computer-use',
 ])
 
 function cleanText(value, maxLen = 240) {

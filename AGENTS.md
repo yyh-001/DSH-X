@@ -14,7 +14,7 @@ Node 服务  src/start.js → src/server.js   管理页后端 + 版本 / 插件 
 注入钩子   src/compat/  src/perf/         被注入 dsh 进程，修补运行时行为（见下）
 ```
 
-**极简第三方运行时依赖、无构建步骤**：核心与页面几乎全是 `node:` 内置或相对路径，唯一的第三方运行时依赖是核心的 `ssh2`（纯 JS，SSH 远端后端按需加载，随 `dsh-x-core` 安装）以及外壳的 `electron-updater` 与可选原生依赖 `@trycua/cua-driver`（缺失时自动降级，不阻断构建与运行）。安装包不依赖用户机器环境：dsh 子进程在 Linux 安装版默认用外壳随包的独立 Node（避免 Electron/GTK 与 sharp 的 GLib 冲突），Windows/macOS 默认用 Electron 自带的 Node（打包时只把 npm / pnpm 抄进 `node/`），旧安装包里的 `node/node.exe` 继续兼容；设置里可以改成系统装的 Node（`settings.json` 的 `nodeRuntime` / `systemNodePath`，`shell/env.mjs` 在 `platform.js` 求值前定好 `DSH_RUNTIME_NODE`，换档要重启启动器）。
+**极简第三方运行时依赖、无构建步骤**：核心与页面几乎全是 `node:` 内置或相对路径，唯一的第三方运行时依赖是核心的 `ssh2`（纯 JS，SSH 远端后端按需加载，随 `dsh-x-core` 安装）以及外壳的 `electron-updater`。安装包不依赖用户机器环境：dsh 子进程在 Linux 安装版默认用外壳随包的独立 Node（避免 Electron/GTK 与 sharp 的 GLib 冲突），Windows/macOS 默认用 Electron 自带的 Node（打包时只把 npm / pnpm 抄进 `node/`），旧安装包里的 `node/node.exe` 继续兼容；设置里可以改成系统装的 Node（`settings.json` 的 `nodeRuntime` / `systemNodePath`，`shell/env.mjs` 在 `platform.js` 求值前定好 `DSH_RUNTIME_NODE`，换档要重启启动器）。
 **打包期依赖**：三个平台的外壳都要 `electron` 与 `electron-builder`（`devDependencies`，打安装包前先 `npm install`）。`shell/` 与 `scripts/` 之外的代码别 import 它们。
 
 ## 怎么跑、怎么验
@@ -184,7 +184,7 @@ dsh 的环境隔离单位。模板名（web / headless / acp / sdk / …）会�
 - `APP_FILES`（`scripts/pack-common.mjs`）= 核心源码清单；`copyAppFiles` 把它们平铺拷进 `release/core-stage`（npm 核心包的内容），**不打 asar**：dsh 子进程要按真实路径读 `compat/`、`perf/`。核心的 `package.json` 的 `main` 是 `server.js`，由外壳动态 import。
 - 核心目录里还有 `node/`（只有 npm / pnpm 的 JS 包和 `node` / `node.cmd` 包装；独立 Node 只放 Linux 的平台外壳）、`public/`、`assets/`、`compat/`、`perf/`、`packs/`。
 - **Windows / macOS / Linux 外壳都是 Electron**：`npm run dist` 会先组装 `release/core-stage`（`APP_FILES` + `node/` + `ssh2`，版本 = 根 `package.json`），再组装 `release/shell-stage`（`shell/` + 图标 + `electron-updater` 依赖，版本 = `shell/package.json`），最后交给 electron-builder（`electron-builder.config.mjs`）打出含 `resources/app` 与内置 `resources/core` 的 NSIS/dmg/AppImage/deb（`extraResources` 单独映射 `release/core-stage/node_modules` 以绕过 electron-builder 过滤根目录 `node_modules`）。`npm run stage:core`（`--stage-only`）只组装 `release/core-stage` 给 `pack-core.mjs` 打 npm 包；`--shell-stage-only` 只组装外壳层。`asar: false` 保持真实文件路径。早先的 Rust 安装引擎与 Inno 安装脚本已删，三个平台的安装包全由 electron-builder 出。
-- **Electron 版本钉死 44.7.0，别随手升**：dsh 的 `node-addon-require-builtin` 只给几个 Electron 版本留了预编译（43.0.0 / 44.0.0 / 44.7.0 / 45.0.0-alpha.6），版本对不上时 dsh 一启动就报 `unsupported Electron runtime fingerprint`（见 `dsh: host preparation failed`）。升级 Electron 前先看 dsh 那边的支持列表，`test/electron-native-compat.test.mjs` 会拦住不在表里的版本，改完在打包版里真启动一个实例验证。44.7.1 因此不可用（#115）：Linux 跨窗迁移想要的视图重挂载修复拿不到，`tabMigrationSupported()` 在 Linux 上整体关掉迁移能力位。
+- **Electron 版本钉死 44.11.5，别随手升**：dsh 的 `node-addon-require-builtin`（`0.1.10` 起）只给几个 Electron 版本留了预编译（43.0.0 / 44.0.0 / 44.7.0 / 44.11.5 / 45.0.0-alpha.6），其中 `44.11.5` 内置 Node `24.22.3`（满足 `dsh 0.2.3-alpha.2+` / `0.3.0` 的 `^24.22.3 || >=26.13.1` 门槛）；版本对不上时 dsh 一启动就报 `unsupported Electron runtime fingerprint`（见 `dsh: host preparation failed`）。升级 Electron 前先看 dsh 那边的支持列表，`test/electron-native-compat.test.mjs` 会拦住不在表里的版本，改完在打包版里真启动一个实例验证。Linux 上 `tabMigrationSupported()` 继续整体关掉跨窗迁移能力位。
 - 三个平台和服务同进程（Electron 外壳），用 `setHost({ onWake, openTab, openWindow, exit, relaunch, shellUpdate })` 直接接管；`relaunch` 供核心更新后重启外壳（`app.relaunch()`，避免单实例锁把新进程顶掉）。旧 Rust 外壳读 stdout 标记行的路径已经退役。
 - dsh / npm / pnpm 子进程一律用 `platform.js` 的 `RUNTIME_NODE`，**别用 `process.execPath` 自己拼**：拉子进程时必须同时展开 `RUNTIME_NODE_ENV`（选到 Electron 本体时带 `ELECTRON_RUN_AS_NODE=1`，否则会当 GUI 打开）；`withBundledRuntime` / `orderRuntimePaths` 负责把 `node/` 里的 `node` / `node.cmd` 包装放进 PATH。
 - 自更新（Windows）：electron-updater 下载 NSIS 安装包 → 静默安装 → 由安装程序拉起新版；Linux 用 `latest-linux.yml` + AppImage（从 AppImage 启动时 `APPIMAGE` 环境变量存在，electron-updater 才能替换）。macOS 目前不提供外壳自更新：临时签名装不上 zip 更新包，发布页只发 dmg 供手动安装。electron-builder 的 `latest.yml` / `latest-linux.yml` 和 `.blockmap` 必须一起上传，否则差分/更新取不到包。
@@ -193,7 +193,7 @@ dsh 的环境隔离单位。模板名（web / headless / acp / sdk / …）会�
 ### 网络与子进程环境
 
 - 外网请求一律走 `netFetch`（`proxy.js`）：先代理后直连、回环地址不代理。Node 22.19 的全局 fetch 不认代理。
-- 给 dsh 子进程的 PATH 末尾追加运行时的 `.bin` 与写死 node 的 shim，但**用户自己的 pnpm 优先**（见 `orderRuntimePaths`）。store 主版本跟着 pnpm 主版本走（8→v3 / 10→v10 / 11、12→v11），拿错版本去动 profile 会 `ERR_PNPM_UNEXPECTED_STORE`，所以**插件命令**会先按 profile 的 `node_modules/.modules.yaml` 记的 store 挑一次 pnpm（`preferredPnpmDir`/`pickPnpmDir`，挑不出来才回退「系统优先」，并把两边的 store 版本写进日志）。便携兜底那份是 pnpm 11.27.1，版本钉在 `pack-common.mjs` 的 `PNPM_VERSION`，打包时按版本号校验缓存（`vendor/pnpm`）。
+- 给 dsh 子进程的 PATH 末尾追加运行时的 `.bin` 与写死 node 的 shim，但**用户自己的 pnpm 优先**（见 `orderRuntimePaths`）。store 主版本跟着 pnpm 主版本走（8→v3 / 10→v10 / 11、12→v11），拿错版本去动 profile 会 `ERR_PNPM_UNEXPECTED_STORE`，所以**插件命令**会先按 profile 的 `node_modules/.modules.yaml` 记的 store 挑一次 pnpm（`preferredPnpmDir`/`pickPnpmDir`，挑不出来才回退「系统优先」，并把两边的 store 版本写进日志）。便携兜底那份是 pnpm 11.28.5，版本钉在 `pack-common.mjs` 的 `PNPM_VERSION`，打包时按版本号校验缓存（`vendor/pnpm`）。
 - dsh CLI 在参数解析阶段就拒掉保留 profile 名（`desktop`，官方留给自家 Electron 端），两个入口各有一套绕法（`CLI_BLOCKED_PROFILES`）：
   - **启动**：入口换成 `reserved-profile-boot.mjs`（直接调 boot 层，argv 形状与 CLI 一致）。
   - **插件命令**：CLI 只按名字找 profile，所以给原件在同目录建一个目录链接别名（`.dsh-alias-desktop` → `desktop`，`ensureProfileAlias`，Windows 用 junction），命令改指别名 —— 一份目录两个名字，不复制也不漂移。别名以点开头，`listProfiles` 会跳过，界面里只看得到 `desktop`。

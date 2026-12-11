@@ -63,10 +63,10 @@ jobs:
             echo "外壳层文件有改动："
             git diff --stat "$prev" "$tag" -- shell/ src/assets/icon.png src/assets/tray.ico src/assets/tray.png src/assets/dsh.ico electron-builder.config.mjs scripts/pack.mjs scripts/pack-common.mjs scripts/electron-prune.mjs | tail -1
           fi
-          # 外壳层依赖的版本在根 package.json：Electron 本体、electron-updater 或可选的 @trycua/cua-driver
-          # 任一变化都要重建安装包（pack.mjs 会把后两者写进 release/shell-stage/package.json）
+          # 外壳层依赖的版本在根 package.json：Electron 本体或 electron-updater
+          # 任一变化都要重建安装包（pack.mjs 会把 electron-updater 写进 release/shell-stage/package.json）
           prev_pkg="$(git show "$prev:package.json" 2>/dev/null || true)"
-          for spec in "devDependencies:electron" "devDependencies:electron-updater" "optionalDependencies:@trycua/cua-driver"; do
+          for spec in "devDependencies:electron" "devDependencies:electron-updater"; do
             section="${spec%%:*}"
             dep="${spec#*:}"
             prev_ver="$(printf '%s' "$prev_pkg" | node -e "const s=require('fs').readFileSync(0,'utf8'); console.log(s ? (JSON.parse(s)[process.argv[1]]?.[process.argv[2]] || '') : '')" "$section" "$dep" 2>/dev/null || true)"

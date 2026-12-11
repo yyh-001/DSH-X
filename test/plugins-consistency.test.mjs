@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { COMPUTER_USE_PLUGIN, DESKTOP_PLUGINS, parseDshVersion } from '../src/desktop-plugins.js'
+import { DESKTOP_PLUGINS, parseDshVersion } from '../src/desktop-plugins.js'
 
 /**
  * 首方插件清单与同步引擎一致性护栏：
@@ -33,7 +33,7 @@ function readSyncEngineFiles() {
 }
 
 test('src/desktop-plugins.js 的 spec 与 minDsh 与 plugins/*/package.json 严格一致', () => {
-  const entries = [...DESKTOP_PLUGINS, COMPUTER_USE_PLUGIN]
+  const entries = [...DESKTOP_PLUGINS]
   assert.ok(entries.length > 0, 'desktop-plugins.js 至少应声明一个首方插件')
 
   for (const entry of entries) {

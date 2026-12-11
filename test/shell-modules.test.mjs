@@ -73,8 +73,6 @@ test('shell/tray.mjs：菜单状态同步、去重重绘、轮询清理与动作
     Tray: class { constructor() { throw new Error('no appindicator') } },
     Menu: { buildFromTemplate: (tpl) => tpl },
     trayImage: () => 'img',
-    computerUse: { status: () => ({ enabled: false, running: false, halted: false }) },
-    computerUseShortcut: 'Control+Alt+Backspace',
     getState: () => ({ lang: 'zh', launches: [] }),
     getServer: () => null,
     getManagerUrl: () => 'http://127.0.0.1:3780/',
@@ -103,8 +101,6 @@ test('shell/tray.mjs：菜单状态同步、去重重绘、轮询清理与动作
     lang: 'zh',
     launches: [{ id: 'l1', name: 'DSH', version: '0.2.0', profile: 'web', status: 'stopped', running: false }],
   }
-  let cuStatus = { enabled: true, running: false, halted: false, currentApp: '' }
-  const cuCalls = []
   let showManagerCalls = 0
   let quitCalls = 0
   let refreshCalls = 0
@@ -123,12 +119,6 @@ test('shell/tray.mjs：菜单状态同步、去重重绘、轮询清理与动作
     Menu: { buildFromTemplate: (tpl) => tpl },
     isWindows: true,
     trayImage: () => 'icon',
-    computerUse: {
-      status: () => cuStatus,
-      stop: (reason) => cuCalls.push(['stop', reason]),
-      resume: () => cuCalls.push(['resume']),
-    },
-    computerUseShortcut: 'Control+Alt+Backspace',
     getState: () => state,
     getServer: () => serverObj,
     getManagerUrl: () => 'http://127.0.0.1:3780/',
@@ -175,17 +165,16 @@ test('shell/tray.mjs：菜单状态同步、去重重绘、轮询清理与动作
   trayEvents.get('click')()
   assert.equal(showManagerCalls, 1)
 
-  // 点击菜单中「停止电脑操作」与「退出」
-  trayMenus[0].find((item) => item.label === '停止电脑操作').click()
+  // 点击菜单中「退出」
   trayMenus[0].find((item) => item.label === '退出').click()
-  assert.deepEqual(cuCalls, [['stop', 'tray']])
   assert.equal(quitCalls, 1)
+  assert.equal(tooltips.at(-1), 'DSH-X')
 
-  // 状态切到 running -> tooltip & 菜单更新
-  cuStatus = { enabled: true, running: true, halted: false, currentApp: 'Notepad' }
+  // 状态切到英文 -> 菜单更新
+  state = { ...state, lang: 'en' }
   controller.syncTrayMenu()
   assert.equal(trayMenus.length, 2)
-  assert.match(tooltips.at(-1), /Notepad/)
+  assert.ok(trayMenus[1].some((item) => item.label === 'Quit'))
 
   // startPolling 读 server.trayStateText 并预约下一轮；stop() 清除定时器并阻止再次预约
   await controller.startPolling()

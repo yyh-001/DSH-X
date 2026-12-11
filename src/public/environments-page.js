@@ -1530,8 +1530,7 @@
   }
   const DEFAULT_DESKTOP_ENHANCE = [
     { name: 'dsh-x-desktop-notify', spec: '0.1.1', installSpec: 'dsh-x-desktop-notify@0.1.1', title: '原生通知', description: '调用系统原生通知', icon: 'lucide-info', tone: 'blue', officialTag: true },
-    { name: 'dsh-x-sidebar-browser', spec: '0.1.1', installSpec: 'dsh-x-sidebar-browser@0.1.1', title: '侧栏浏览器', description: '让智能体查看并操作侧栏网页', icon: 'lucide-globe', tone: 'cyan', officialTag: true },
-    { name: 'dsh-x-computer-use', spec: '0.1.0', installSpec: 'dsh-x-computer-use@0.1.0', title: '电脑操作', description: '让智能体查看并操作桌面应用', icon: 'lucide-app-window', tone: 'purple', officialTag: true },
+    { name: 'dsh-x-sidebar-browser', spec: '0.1.3', installSpec: 'dsh-x-sidebar-browser@0.1.3', title: '侧栏浏览器', description: '让智能体查看并操作侧栏网页', icon: 'lucide-globe', tone: 'cyan', officialTag: true },
   ]
   const marketState = {
     category: 'curated',

@@ -275,7 +275,8 @@ test('services/runtime-env: 纯函数与隔离工厂单测（PATH 排序、store
   assert.equal(manualDshHomeCommand(''), 'unset DSH_HOME')
   assert.match(manualDshHomeMessage('/tmp/dsh'), /export DSH_HOME=/)
   assert.equal(parseNodeRange('>=22.12.0'), '22.12.0')
-  assert.equal(parseNodeRange('^22.0.0'), '')
+  assert.equal(parseNodeRange('^24.22.3 || >=26.13.1'), '24.22.3')
+  assert.equal(parseNodeRange('~22.0.0'), '')
 
   assert.equal(findSystemNode('', {
     platform: 'linux',
@@ -300,10 +301,10 @@ test('services/runtime-env: 纯函数与隔离工厂单测（PATH 排序、store
     getDataDir: () => join(root, 'data'),
     getPort: () => 4321,
     getProfileName: () => 'dev',
-    getHost: () => ({ desktop: { computer: () => {} } }),
+    getHost: () => ({ desktop: {} }),
     homeDir: () => join(root, 'home'),
     binPath: () => fakeBin,
-    loadSettingsSync: () => ({ pluginMarketSources: ['https://example.com/index.json'], computerUse: true }),
+    loadSettingsSync: () => ({ pluginMarketSources: ['https://example.com/index.json'] }),
     currentRegistry: () => 'https://registry.example.test',
     proxyEnv: () => ({ HTTP_PROXY: 'http://127.0.0.1:7890' }),
     execFile: (_cmd, _args, _opts, cb) => {
@@ -317,7 +318,7 @@ test('services/runtime-env: 纯函数与隔离工厂单测（PATH 排序、store
   const env = runtimeSvc.dshEnv('0.2.1')
   assert.equal(env.DSH_X_MANAGER_URL, 'http://127.0.0.1:4321')
   assert.equal(env.DSH_X_DESKTOP, '1')
-  assert.equal(env.DSH_X_COMPUTER_USE, '1')
+  assert.equal('DSH_X_COMPUTER_USE' in env, false)
   assert.equal(env.npm_config_registry, 'https://registry.example.test')
   assert.equal(env.HTTP_PROXY, 'http://127.0.0.1:7890')
 

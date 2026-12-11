@@ -11,11 +11,11 @@ export const ROOT = fileURLToPath(new URL('..', import.meta.url))
 export const PKG = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'))
 // 发行包只用来取 npm（软件本体已经改用 Electron 自带的 Node，不再发 node.exe）；
 // 这份缓存还留着，是为了两个平台的构建脚本共用、并且能离线重打。
-export const NODE_VERSION = process.env.DSH_NODE_VERSION || '22.19.0'
+export const NODE_VERSION = process.env.DSH_NODE_VERSION || '24.22.3'
 // 便携目录兜底的那份 pnpm：要读得动现代 profile —— lockfile 9.0、pnpm-workspace.yaml
 // 里的设置（后者 pnpm 10.6 起才认）。store 主版本也跟着 pnpm 主版本走（8→v3、10→v10、
 // 11/12→v11），8.x 那份拿到 v11 store 的 profile 上会以 ERR_PNPM_UNEXPECTED_STORE 拒绝一切安装。
-const PNPM_VERSION = process.env.DSH_PNPM_VERSION || '11.27.1'
+const PNPM_VERSION = process.env.DSH_PNPM_VERSION || '11.28.5'
 export const VENDOR = join(ROOT, 'vendor')
 export const NODE_MIRRORS = [
   'https://npmmirror.com/mirrors/node',

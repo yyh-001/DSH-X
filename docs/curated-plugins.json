@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updatedAt": "2026-11-18",
+  "updatedAt": "2026-12-12",
   "categories": [
     {
       "id": "manage",
@@ -215,6 +215,17 @@
       "stars": 3,
       "installSpec": "dsh-comfyui-workbench",
       "icon": "lucide-image"
+    },
+    {
+      "name": "dsh-x-memory",
+      "title": "DSH-X Memory",
+      "titleEn": "DSH-X Memory",
+      "description": "文件式长期记忆：一条事实一个 Markdown 文件 + MEMORY.md 索引，按工作区隔离，会话开始自动注入且可进 Git。",
+      "descriptionEn": "File-based long-term memory: one Markdown file per fact plus a MEMORY.md index, isolated per workspace, auto-injected at session start and Git-friendly.",
+      "category": "memory",
+      "stars": 5,
+      "installSpec": "dsh-x-memory",
+      "icon": "lucide-book-open"
     },
     {
       "name": "dsh-mnemon",

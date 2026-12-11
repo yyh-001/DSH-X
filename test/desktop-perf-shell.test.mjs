@@ -44,8 +44,6 @@ function createTrayHarness({ server, fetchText, pollMs, inProcessPollMs, applyTh
     },
     Menu: { buildFromTemplate: (tpl) => tpl },
     trayImage: () => 'img',
-    computerUse: { status: () => ({ enabled: false, running: false, halted: false }) },
-    computerUseShortcut: 'Control+Alt+Backspace',
     getState: () => state,
     getServer: () => currentServer,
     getManagerUrl: () => 'http://127.0.0.1:3780/',

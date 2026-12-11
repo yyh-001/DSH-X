@@ -13,6 +13,7 @@ const NATIVE_ADDON_ELECTRON_PROFILES = [
   { electron: '43.0.0', node: '24.17.0', v8: '15.0.245.13-electron.0' },
   { electron: '44.0.0', node: '24.18.1', v8: '15.2.124.13-electron.0' },
   { electron: '44.7.0', node: '24.21.0', v8: '15.2.124.28-electron.0' },
+  { electron: '44.11.5', node: '24.22.3', v8: '15.2.124.45-electron.0' },
   { electron: '45.0.0-alpha.6', node: '24.21.0', v8: '15.4.80-electron.0' },
 ]
 

@@ -109,7 +109,7 @@ Manage local, **WSL**, and **SSH** remote hosts uniformly across instances, plug
 
 ### Desktop Enhancements & Appearance
 
-The Electron desktop shell adds native system notifications, a sidebar browser (Browser Use with host shortcut passthrough), optional Computer Use, and a local plugin desktop API ([`docs/desktop-api.md`](docs/desktop-api.md)), along with 6 light/dark color themes, 4 typography presets, and 6 mascot styles that switch live.
+The Electron desktop shell adds native system notifications, a sidebar browser (Browser Use with host shortcut passthrough), and a local plugin desktop API ([`docs/desktop-api.md`](docs/desktop-api.md)), along with 6 light/dark color themes, 4 typography presets, and 6 mascot styles that switch live.
 
 <p align="center">
   <picture>
@@ -179,7 +179,7 @@ See [`skills/dshx-cli/SKILL.md`](skills/dshx-cli/SKILL.md) for the agent control
 
 ## Development & Documentation
 
-Requires **Node.js 22.18+**, with no build step and minimal runtime dependencies (core loads pure-JS `ssh2` on demand for SSH remotes; the Electron shell uses `electron-updater` and optional `@trycua/cua-driver`). Run `npm install` before launching the Electron shell from source or building installers.
+Requires **Node.js 22.18+**, with no build step and minimal runtime dependencies (core loads pure-JS `ssh2` on demand for SSH remotes; the Electron shell uses `electron-updater`). Run `npm install` before launching the Electron shell from source or building installers.
 
 | Command | Purpose |
 | --- | --- |
