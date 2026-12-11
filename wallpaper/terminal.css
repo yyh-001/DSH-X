@@ -1350,7 +1350,6 @@ html.hide-spectrum .music-spectrum { display: none; }
 html.wallpaper-paused *,
 html.wallpaper-hidden * { animation-play-state: paused !important; }
 html.reduce-motion:not(.wallpaper-paused) * { animation: none !important; transition: none !important; }
-@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
 
 /* ---- 竖屏 / 窄屏 & 短屏自适应 ---- */
 @media (max-width: 820px) {

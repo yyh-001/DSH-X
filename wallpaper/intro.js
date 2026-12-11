@@ -2,11 +2,10 @@
   const root = document.documentElement;
   const screen = document.getElementById('bootScreen');
   const percentEl = document.getElementById('bootPercent');
-  const reduced = matchMedia('(prefers-reduced-motion: reduce)');
   let leavingTimer = 0, finishTimer = 0, pctFrame = 0;
 
-  const allowed = () => !reduced.matches
-    && !root.classList.contains('reduce-motion')
+  // 开场动画仅服从壁纸自身开关，不受系统「关闭视觉动画效果」跳过。
+  const allowed = () => !root.classList.contains('reduce-motion')
     && !root.classList.contains('skip-intro');
 
   const enterDesktop = () => {
@@ -68,7 +67,6 @@
 
   document.getElementById('replayIntro')?.addEventListener('click', window.replayWallpaperIntro);
   document.getElementById('skipIntro')?.addEventListener('click', () => finish());
-  reduced.addEventListener('change', () => { if (!allowed()) finish(); });
   new MutationObserver(() => { if (!allowed()) finish(); }).observe(root, { attributes: true, attributeFilter: ['class'] });
 
   window.replayWallpaperIntro();

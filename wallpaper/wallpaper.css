@@ -39,4 +39,3 @@ html.hide-logo .branding, html.hide-clock .wallpaper-clock { display: none; }
 html.hide-spectrum .music-spectrum { display: none; }
 html.reduce-motion .spectrum-bar, html.wallpaper-paused .spectrum-bar { transition: none; }
 html.reduce-motion *, html.wallpaper-paused * { animation-play-state: paused !important; }
-@media (prefers-reduced-motion: reduce) { * { animation: none !important; } .spectrum-bar { transition: none; } }

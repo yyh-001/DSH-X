@@ -6,7 +6,6 @@
   const ctx = canvas.getContext('2d', { alpha: true });
   if (!ctx) return;
 
-  const reduced = matchMedia('(prefers-reduced-motion: reduce)');
   let width = 0, height = 0, dpr = 1;
   let frame = 0, last = 0, elapsed = 0;
 
@@ -37,8 +36,8 @@
     graphite: { kind: 'dot', light: '55,65,81', dark: '203,213,225', dirY: -0.35 },
   };
 
+  // 氛围光尘仅服从壁纸自身动效/光尘开关与暂停态，不受系统「关闭视觉动画效果」影响。
   const active = () => !document.hidden
-    && !reduced.matches
     && !root.classList.contains('reduce-motion')
     && !root.classList.contains('wallpaper-paused')
     && !root.classList.contains('hide-ambient');
@@ -185,7 +184,6 @@
   window.addEventListener('blur', () => { targetPx = 0; targetPy = 0; });
   window.addEventListener('resize', resize, { passive: true });
   document.addEventListener('visibilitychange', sync);
-  reduced.addEventListener('change', sync);
   new MutationObserver(sync).observe(root, { attributes: true, attributeFilter: ['class'] });
 
   resize();

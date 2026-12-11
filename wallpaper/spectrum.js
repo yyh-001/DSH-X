@@ -5,7 +5,6 @@
   const container = host.querySelector('.spectrum-bars');
   const status = host.querySelector('.spectrum-status');
   const liveTag = document.getElementById('audioLiveTag');
-  const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 
   const BANDS = 32;
   const cols = Array.from({ length: BANDS }, () => {
@@ -28,8 +27,8 @@
   let demoTimer = 0;
   let demoPhase = 0;
 
+  // 音频频谱仅服从壁纸自身开关与暂停态，不受系统「关闭视觉动画效果（prefers-reduced-motion）」禁用。
   const enabled = () => !document.hidden
-    && !reduced.matches
     && !root.classList.contains('reduce-motion')
     && !root.classList.contains('wallpaper-paused')
     && !root.classList.contains('hide-spectrum');
@@ -135,7 +134,6 @@
 
   new MutationObserver(() => { if (!enabled()) reset(); }).observe(root, { attributes: true, attributeFilter: ['class'] });
   document.addEventListener('visibilitychange', () => { if (document.hidden) reset(); });
-  reduced.addEventListener('change', () => { if (reduced.matches) reset(); });
   quiet();
 
   if (typeof window.wallpaperRegisterAudioListener === 'function') {

@@ -127,10 +127,30 @@
   window.wallpaperAudioSensitivity = 1;
   window.wallpaperAudioEnergy = 0;
 
+  // 接管壁纸内部动效开关（供 mascot.js / water.js 共享）：
+  // 仅服从 Wallpaper Engine 的「启用动画」属性与暂停态，不受 Windows 11「辅助功能 → 视觉效果 → 动画效果」关闭影响。
+  const motionListeners = new Set();
+  let lastMotionReduced = null;
+  window.launcherMotion = Object.freeze({
+    reduced: () => !motion || paused,
+    onReduceChange(fn) {
+      if (typeof fn !== 'function') return () => {};
+      motionListeners.add(fn);
+      return () => motionListeners.delete(fn);
+    },
+  });
+
   const syncMotion = () => {
-    root.classList.toggle('reduce-motion', !motion || paused);
+    const nextReduced = !motion || paused;
+    root.classList.toggle('reduce-motion', nextReduced);
     root.classList.toggle('wallpaper-paused', paused);
     root.classList.toggle('wallpaper-hidden', document.hidden);
+    if (nextReduced !== lastMotionReduced) {
+      lastMotionReduced = nextReduced;
+      for (const fn of [...motionListeners]) {
+        try { fn(nextReduced); } catch {}
+      }
+    }
   };
 
   const baseScheme = () => {

@@ -7,12 +7,19 @@ const output = path.resolve(root, 'release/wallpaper/DSH-X');
 await rm(path.join(output, 'assets/mascot'), { recursive: true, force: true });
 await mkdir(path.join(output, 'assets/mascot'), { recursive: true });
 
-for (const name of ['index.html', 'terminal.css', 'wallpaper.js', 'ambient.js', 'spectrum.js', 'intro.js', 'project.json', 'preview.jpg']) {
+for (const name of ['terminal.css', 'wallpaper.js', 'ambient.js', 'spectrum.js', 'intro.js', 'project.json', 'preview.jpg']) {
   await copyFile(path.join(root, 'wallpaper', name), path.join(output, name));
 }
-for (const name of ['mascot.css', 'background-character.png']) {
-  await copyFile(path.join(root, 'src/public', name), path.join(output, 'assets', name));
-}
+// 导出独立壁纸包自带完整 assets/，剥离源码目录直开用的 onerror 回退属性，保持纯静态标签。
+const indexHtml = (await readFile(path.join(root, 'wallpaper/index.html'), 'utf8'))
+  .replace(/\s+onerror="[^"]*"/g, '');
+await writeFile(path.join(output, 'index.html'), indexHtml);
+
+await copyFile(path.join(root, 'src/public/background-character.png'), path.join(output, 'assets/background-character.png'));
+// 壁纸动效仅由 Wallpaper Engine 自身开关控制，剥离导出副本中的系统 prefers-reduced-motion 禁用块。
+const mascotCss = (await readFile(path.join(root, 'src/public/mascot.css'), 'utf8'))
+  .replace(/\r?\n?@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[\s\S]*?\}\s*\}/g, '');
+await writeFile(path.join(output, 'assets/mascot.css'), mascotCss);
 
 // 6 款高清去边透明 WebP 看板娘全收录：原版双耳分层骨骼经典大肥鱼（浅/深双套图 v8/v9）+ 5 款 Krea 2 立绘（含萌耳大肥鱼）。
 for (const name of [
