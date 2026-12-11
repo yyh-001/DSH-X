@@ -161,6 +161,8 @@ function sandbox(roots, stubs = {}, optional = []) {
     escapeHtml: (text) => String(text ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;'),
     ...(typeof stubs === 'function' ? stubs(dom) : stubs),
   })
+  // 浏览器里 window 指向全局对象；isNativeShell() 会读 window.DSHXNative，沙箱里补上它避免 ReferenceError。
+  if (!('window' in context)) context.window = context
   const known = new Set(Object.keys(context))
   const seen = new Set()
   const functions = [], declarations = []

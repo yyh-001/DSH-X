@@ -478,9 +478,15 @@ async function buildContext(opts) {
   const envPort = Number(process.env.PORT || 0)
   const settingsPort = Number(ctx.settings.port)
   const storedPort = Number.isInteger(settingsPort) && settingsPort > 0 && settingsPort <= 65535 ? settingsPort : 0
+  // 显式指定了隔离的 DSH_APP_DIR 且已配置端口（settings.json 或 PORT）时，不再兜底探测默认端口，
+  // 防止自检误连到本机正在跑的另一个正式版管理页，把目标环境的 DSH_HOME / dataDir 顶掉。
+  const explicitAppDir = String(process.env.DSH_APP_DIR || '').trim()
+  const hasExplicitAppDir = Boolean(explicitAppDir && (typeof isAbsolute === 'function' ? isAbsolute(explicitAppDir) : /^(?:[A-Za-z]:[\\/]|\/)/.test(explicitAppDir)))
+  const validEnvPort = Number.isInteger(envPort) && envPort > 0 ? envPort : null
+  const fallbackDefault = hasExplicitAppDir && (storedPort || validEnvPort) ? null : DEFAULT_PORT
   const candidates = opts.port
     ? [opts.port]
-    : [...new Set([Number.isInteger(envPort) && envPort > 0 ? envPort : null, storedPort, DEFAULT_PORT].filter(Boolean))]
+    : [...new Set([validEnvPort, storedPort, fallbackDefault].filter(Boolean))]
   ctx.portCandidates = candidates
   ctx.envPort = Number.isInteger(envPort) && envPort > 0 ? envPort : null
   ctx.settingsPort = storedPort

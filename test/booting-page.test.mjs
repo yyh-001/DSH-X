@@ -43,7 +43,7 @@ test('管理页不再有全屏启动遮罩，启动时改为打开 /booting', ()
   assert.doesNotMatch(page, /boot-overlay|bootOverlay|paintBootOverlay/, '遮罩的结构、样式钩子和重绘函数都该撤掉')
   assert.doesNotMatch(styles, /\.boot-(overlay|card|spinner|title|phase|bar|hint)/, '遮罩样式不留在主样式表里')
   assert.match(page, /const bootPage = openBootPage\(version, profile, launchId\)/, '点启动先把进度页开出来（与启动请求并行发，不拖慢启动）')
-  assert.match(page, /if \(data\.url && !\(await bootPage\)\) await openInstance\(data\.url\)/, '进度页没打开时才兜底直接开 dsh，避免开两份')
+  assert.match(page, /if \(data\.url && !\(await bootPage\)\) await openInstance\(data\.url(?:,[^)]*)?\)/, '进度页没打开时才兜底直接开 dsh，避免开两份')
 })
 
 test('进度页地址带上版本、profile、目录和启动项名称', () => {

@@ -180,7 +180,7 @@ export function clientVersionEvidence(harnessEntry) {
 export function probePackageSources(target, names) {
   return new Promise((resolveProbe, rejectProbe) => {
     const env = {}
-    for (const name of ['SystemRoot', 'WINDIR', 'COMSPEC', 'PATHEXT']) {
+    for (const name of ['SystemDrive', 'SystemRoot', 'WINDIR', 'ProgramData', 'COMSPEC', 'PATHEXT']) {
       if (process.env[name]) {
         env[name] = process.env[name]
       }

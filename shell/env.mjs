@@ -1,5 +1,5 @@
 import { accessSync, constants, existsSync, readFileSync, statSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { delimiter, dirname, isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -12,6 +12,42 @@ import { fileURLToPath } from 'node:url'
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const IS_WINDOWS = process.platform === 'win32'
 const IS_MAC = process.platform === 'darwin'
+
+// Windows 下如果启动器是被精简/空环境父进程拉起的（缺少 SystemDrive / SystemRoot / USERPROFILE 等），
+// Windows API（如 Shell 图标缓存、Crypto、FontCache）在展开 `%SystemDrive%\ProgramData\...` 时
+// 拿不到变量就会保留字面量，直接在当前工作目录建出一个叫 `%SystemDrive%` 的目录。
+// 在 Electron / Chromium / server.js 初始化前把缺失的 Windows 基础系统变量兜底补齐。
+if (IS_WINDOWS) {
+  const sysRoot = String(process.env.SystemRoot || process.env.WINDIR || '').trim() || 'C:\\Windows'
+  const driveMatch = /^([A-Za-z]:)/.exec(sysRoot)
+  const sysDrive = String(process.env.SystemDrive || '').trim() || (driveMatch ? driveMatch[1] : 'C:')
+  if (!process.env.SystemRoot) process.env.SystemRoot = sysRoot
+  if (!process.env.WINDIR) process.env.WINDIR = sysRoot
+  if (!process.env.SystemDrive) process.env.SystemDrive = sysDrive
+  if (!process.env.ProgramData) process.env.ProgramData = `${sysDrive}\\ProgramData`
+  if (!process.env.ComSpec) process.env.ComSpec = join(sysRoot, 'system32', 'cmd.exe')
+  let home = String(process.env.USERPROFILE || '').trim()
+  if (!home) {
+    try {
+      const detected = String(homedir() || '').trim()
+      if (/^[A-Za-z]:[\\/]/.test(detected)) home = detected
+    } catch { /* ignore */ }
+  }
+  if (home) {
+    if (!process.env.USERPROFILE) process.env.USERPROFILE = home
+    if (!process.env.APPDATA) process.env.APPDATA = join(home, 'AppData', 'Roaming')
+    if (!process.env.LOCALAPPDATA) process.env.LOCALAPPDATA = join(home, 'AppData', 'Local')
+  }
+  let tempDir = String(process.env.TEMP || process.env.TMP || '').trim()
+  if (!tempDir) {
+    try { tempDir = String(tmpdir() || '').trim() } catch { /* ignore */ }
+    if (!tempDir && process.env.LOCALAPPDATA) tempDir = join(process.env.LOCALAPPDATA, 'Temp')
+  }
+  if (tempDir) {
+    if (!process.env.TEMP) process.env.TEMP = tempDir
+    if (!process.env.TMP) process.env.TMP = tempDir
+  }
+}
 /** 从 Finder / 程序坞打开的应用只拿到 launchd 的精简 PATH；插件的构建脚本会用到 git 之类，补上常见位置。 */
 const EXTRA_PATHS = ['/opt/homebrew/bin', '/usr/local/bin']
 

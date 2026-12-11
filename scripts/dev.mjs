@@ -219,7 +219,17 @@ if (mode === 'core') {
   }
 } else if (mode === 'shell') {
   try {
-    exe = createRequire(import.meta.url)('electron')
+    const req = createRequire(import.meta.url)
+    if (dryRun) {
+      // Electron 44+ 取消了 postinstall，首次 require('electron') 会同步下载百兆二进制；
+      // --dry-run 只打印计划，只读 path.txt / package.json，绝不触发网络下载。
+      const electronDir = dirname(req.resolve('electron/package.json'))
+      const pathFile = join(electronDir, 'path.txt')
+      const rel = existsSync(pathFile) ? readFileSync(pathFile, 'utf8').trim() : ''
+      exe = rel ? join(electronDir, 'dist', rel) : join(electronDir, 'dist', IS_WIN ? 'electron.exe' : IS_MAC ? 'Electron.app/Contents/MacOS/Electron' : 'electron')
+    } else {
+      exe = req('electron')
+    }
   } catch {
     exe = ''
   }
