@@ -1,7 +1,7 @@
 {
   "name": "dsh-x",
   "productName": "DSH",
-  "version": "0.2.1-rc.9",
+  "version": "0.2.1-rc.10",
   "private": true,
   "type": "module",
   "description": "DeepSeek Harness 桌面启动器：启动项与多实例，版本、插件、整合包、MCP 和技能管理。",
@@ -47,14 +47,11 @@
   ],
   "devDependencies": {
     "@electron/packager": "20.3.0",
-    "electron": "44.7.0",
+    "electron": "44.11.5",
     "electron-builder": "^26.18.0",
     "electron-updater": "^6.8.11"
   },
   "dependencies": {
     "ssh2": "^1.17.0"
-  },
-  "optionalDependencies": {
-    "@trycua/cua-driver": "^0.53.0"
   }
 }
