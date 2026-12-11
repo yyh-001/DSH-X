@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { accessSync, constants as fsConstants, createWriteStream, existsSync, statSync } from 'node:fs'
 import { cp, mkdir, open, readdir, rm, stat, writeFile } from 'node:fs/promises'
@@ -48,6 +48,40 @@ export function isMirrorUnsyncedError(errorOrText) {
   // 插件兼容检查的显式拒绝不是镜像未同步，不能拿去换源重试
   if (/installation rejected|incompatible with dsh|与当前使用的 DSH .*不兼容/i.test(text)) return false
   return MIRROR_UNSYNCED_RE.test(text)
+}
+
+/**
+ * 识别镜像源卡死、HTTP 响应超时或回源 r.cnpmjs.org / registry.npmmirror.com 断连/5xx 故障。
+ * 与 isMirrorUnsyncedError 分开维护：保持后者对普通断网的既有判定边界不变，
+ * 同时让 installSpec / 插件命令在镜像挂起或回源断连时也能安全回退官方源。
+ */
+const MIRROR_STALL_OR_TIMEOUT_RE = /\b(?:ENPMSTALL|ETIMEDOUT|ESOCKETTIMEDOUT|ERR_SOCKET_TIMEOUT|UND_ERR_CONNECT_TIMEOUT|UND_ERR_HEADERS_TIMEOUT|UND_ERR_BODY_TIMEOUT)\b|network timeout at|socket timeout|响应超时|长时间无输出|无任何输出/i
+const MIRROR_HOST_RE = /\b(?:r\.cnpmjs\.org|registry\.npmmirror\.com|registry\.npm\.taobao\.org)\b/i
+const MIRROR_ORIGIN_FAILURE_RE = /\b(?:ECONNRESET|EPIPE|EAI_AGAIN|ETIMEDOUT|ESOCKETTIMEDOUT|ERR_PNPM_FETCH_50[234])\b|socket hang up|Bad Gateway|Service Unavailable|Gateway Timeout|\b(?:HTTP|status|registry|tarball|GET)\s+50[234]\b/i
+const NON_MIRROR_LOCAL_ERROR_RE = /installation rejected|incompatible with dsh|与当前使用的 DSH .*不兼容|\b(?:EACCES|EPERM|ENOSPC|ERR_PNPM_UNEXPECTED_STORE)\b/i
+
+export function isMirrorStallOrNetworkFallbackError(errorOrText) {
+  if (!errorOrText) return false
+  const parts = typeof errorOrText === 'string'
+    ? [errorOrText]
+    : [
+        errorOrText.message,
+        errorOrText.code,
+        errorOrText.stderr,
+        ...(Array.isArray(errorOrText.tail) ? errorOrText.tail : []),
+      ]
+  const text = parts.filter(Boolean).join('\n')
+  if (text && NON_MIRROR_LOCAL_ERROR_RE.test(text)) return false
+  if (typeof errorOrText === 'object') {
+    if (errorOrText.stalled === true) return true
+    const code = String(errorOrText.code || '')
+    if (/^(?:ENPMSTALL|ETIMEDOUT|ESOCKETTIMEDOUT|ERR_PNPM_FETCH_50[234])$/i.test(code)) return true
+    const status = Number(errorOrText.status)
+    if (status === 502 || status === 503 || status === 504) return true
+  }
+  if (!text) return false
+  if (MIRROR_STALL_OR_TIMEOUT_RE.test(text)) return true
+  return MIRROR_HOST_RE.test(text) && MIRROR_ORIGIN_FAILURE_RE.test(text)
 }
 
 /**
@@ -406,11 +440,78 @@ export function withRuntimeNode(pathValue, options = {}) {
   return [...parts, fallback].join(sep)
 }
 
-function runNpm(cli, args, { cwd, onLog, env } = {}) {
+const DEFAULT_NPM_FETCH_ENV = Object.freeze({
+  npm_config_fetch_timeout: '30000',
+  npm_config_fetch_retries: '2',
+  npm_config_fetch_retry_mintimeout: '2000',
+  npm_config_fetch_retry_maxtimeout: '10000',
+})
+const DEFAULT_MIRROR_IDLE_TIMEOUT_MS = 45_000
+const DEFAULT_OFFICIAL_IDLE_TIMEOUT_MS = 120_000
+const MIRROR_RESET_ABORT_THRESHOLD = 4
+const KILL_GRACE_MS = 1200
+const POST_KILL_WAIT_MS = 2500
+
+const HTTP_SUCCESS_RE = /\bhttp\s+(?:fetch\s+GET\s+2\d\d|cache\b)/i
+const MIRROR_HTTP_RETRY_FAIL_RE = /(?:r\.cnpmjs\.org|registry\.npmmirror\.com)[^\r\n]*(?:ECONNRESET|ETIMEDOUT|ESOCKETTIMEDOUT|socket hang up|\b50[234]\b)|(?:will retry|ECONNRESET|ETIMEDOUT|ESOCKETTIMEDOUT|socket hang up|\b50[234]\b)[^\r\n]*(?:r\.cnpmjs\.org|registry\.npmmirror\.com)/i
+
+function resolveIdleTimeoutMs(explicitMs, defaultMs) {
+  if (explicitMs === 0 || explicitMs === false) return 0
+  if (explicitMs !== undefined && explicitMs !== null && explicitMs !== '') {
+    const parsed = Number(explicitMs)
+    if (Number.isFinite(parsed) && parsed > 0) return parsed
+  }
+  const fromEnv = process.env.DSH_NPM_IDLE_TIMEOUT_MS
+  if (fromEnv !== undefined && String(fromEnv).trim() !== '') {
+    const parsed = Number(fromEnv)
+    if (Number.isFinite(parsed) && parsed >= 0) return parsed
+  }
+  return defaultMs
+}
+
+/**
+ * 终止卡死的 npm 子进程（含整棵进程树）：
+ * - Windows 先发 SIGTERM 并在短延迟后兜底 `taskkill /PID <pid> /T /F`（若直接 taskkill 同步杀树也能避免孤儿孙进程残留）；
+ * - POSIX 先发 SIGTERM，宽限期内未退出再发 SIGKILL。
+ */
+function terminateNpmChild(child) {
+  if (!child || child.exitCode !== null || child.signalCode !== null) return () => {}
+  const pid = child.pid
+  const forceKill = () => {
+    if (child.exitCode !== null || child.signalCode !== null) return
+    if (process.platform === 'win32' && pid) {
+      try {
+        execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }, () => {})
+      } catch { /* ignore */ }
+    }
+    try { child.kill('SIGKILL') } catch { /* ignore */ }
+  }
+  if (process.platform === 'win32' && pid) {
+    // Windows 上 child.kill('SIGTERM') 只杀单进程且立即结束父进程，容易把孙进程遗留为孤儿；
+    // 先尝试 taskkill /T 杀整棵进程树，再兜底 SIGTERM / SIGKILL。
+    try {
+      execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }, (err) => {
+        if (err && child.exitCode === null && child.signalCode === null) {
+          try { child.kill('SIGTERM') } catch { /* ignore */ }
+        }
+      })
+    } catch {
+      try { child.kill('SIGTERM') } catch { /* ignore */ }
+    }
+  } else {
+    try { child.kill('SIGTERM') } catch { /* ignore */ }
+  }
+  const timer = setTimeout(forceKill, KILL_GRACE_MS)
+  timer.unref?.()
+  return () => clearTimeout(timer)
+}
+
+function runNpm(cli, args, { cwd, onLog, env, idleTimeoutMs = 0, abortOnMirrorReset = false } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(RUNTIME_NODE, ['--require', join(APP_ROOT, 'stdio-unblock.cjs'), cli, ...args], {
       cwd,
       env: {
+        ...DEFAULT_NPM_FETCH_ENV,
         ...process.env,
         ...RUNTIME_NODE_ENV,
         // 生命周期脚本里的裸 `node` 只在 PATH 里找，见 withRuntimeNode
@@ -431,22 +532,129 @@ function runNpm(cli, args, { cwd, onLog, env } = {}) {
       stdio: ['ignore', 'pipe', 'pipe'],
     })
     let err = ''
-    const onChunk = (buf) => {
+    let settled = false
+    let abortReason = ''
+    let mirrorResetHits = 0
+    const mirrorLineBuf = { stdout: '', stderr: '' }
+    let idleTimer = null
+    let postKillTimer = null
+    let cancelForceKill = () => {}
+
+    const cleanup = () => {
+      if (idleTimer) {
+        clearTimeout(idleTimer)
+        idleTimer = null
+      }
+      if (postKillTimer) {
+        clearTimeout(postKillTimer)
+        postKillTimer = null
+      }
+      cancelForceKill()
+      cancelForceKill = () => {}
+    }
+
+    const buildStallError = () => {
+      const secText = idleTimeoutMs >= 1000 ? `${Math.round(idleTimeoutMs / 1000)} 秒` : `${idleTimeoutMs}ms`
+      const message = abortReason === 'mirror-reset'
+        ? '镜像源回源连续失败或连接重置，已中止本次安装'
+        : `npm 超过 ${secText} 无任何输出（可能已在镜像源连接上卡死），已中止进程`
+      const error = new Error(message)
+      error.code = 'ENPMSTALL'
+      error.stalled = true
+      error.tail = err.trim().split(/\r?\n/).filter(Boolean).slice(-40)
+      return error
+    }
+
+    const settleResolve = () => {
+      if (settled) return
+      settled = true
+      cleanup()
+      resolve()
+    }
+
+    const settleReject = (error) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      reject(error)
+    }
+
+    const triggerAbort = (reason) => {
+      if (settled || abortReason) return
+      abortReason = reason
+      if (idleTimer) {
+        clearTimeout(idleTimer)
+        idleTimer = null
+      }
+      if (onLog) {
+        const secText = idleTimeoutMs >= 1000 ? `${Math.round(idleTimeoutMs / 1000)} 秒` : `${idleTimeoutMs}ms`
+        onLog(reason === 'mirror-reset'
+          ? '检测到镜像源回源连续失败或断连，正在中止当前 npm 进程…'
+          : `npm 超过 ${secText} 无任何输出，判定下载卡死，正在中止进程…`)
+      }
+      cancelForceKill = terminateNpmChild(child)
+      // 优先等待子进程真正退出释放文件锁（Windows 上立刻删 node_modules 否则会 EBUSY），
+      // 若超时仍未 close 则销毁管道并兜底拒绝，绝不永久挂起。
+      postKillTimer = setTimeout(() => {
+        try { child.stdout?.destroy() } catch { /* ignore */ }
+        try { child.stderr?.destroy() } catch { /* ignore */ }
+        settleReject(buildStallError())
+      }, POST_KILL_WAIT_MS)
+      postKillTimer.unref?.()
+    }
+
+    const resetIdleTimer = () => {
+      if (!idleTimeoutMs || idleTimeoutMs <= 0 || settled || abortReason) return
+      if (idleTimer) clearTimeout(idleTimer)
+      idleTimer = setTimeout(() => triggerAbort('idle-timeout'), idleTimeoutMs)
+      idleTimer.unref?.()
+    }
+
+    resetIdleTimer()
+
+    const inspectMirrorLine = (line) => {
+      if (!line.trim()) return
+      if (HTTP_SUCCESS_RE.test(line)) {
+        mirrorResetHits = 0
+      } else if (MIRROR_HTTP_RETRY_FAIL_RE.test(line)) {
+        mirrorResetHits += 1
+        if (mirrorResetHits >= MIRROR_RESET_ABORT_THRESHOLD) {
+          triggerAbort('mirror-reset')
+        }
+      }
+    }
+
+    const onChunk = (streamName) => (buf) => {
+      if (!buf || !buf.length) return
+      resetIdleTimer()
       const text = buf.toString('utf8')
       err += text
+      if (abortOnMirrorReset && !abortReason) {
+        const combined = mirrorLineBuf[streamName] + text
+        const parts = combined.split(/\r?\n|\r/)
+        mirrorLineBuf[streamName] = parts.pop() || ''
+        for (const line of parts) {
+          inspectMirrorLine(line)
+          if (abortReason) break
+        }
+      }
       if (!onLog) return
       for (const line of text.split(/\r?\n|\r/)) onLog(line)
     }
-    child.stdout.on('data', onChunk)
-    child.stderr.on('data', onChunk)
-    child.on('error', reject)
+    child.stdout.on('data', onChunk('stdout'))
+    child.stderr.on('data', onChunk('stderr'))
+    child.on('error', (error) => settleReject(abortReason ? buildStallError() : error))
     child.on('close', (code) => {
-      if (code === 0) resolve()
+      if (abortReason) {
+        settleReject(buildStallError())
+        return
+      }
+      if (code === 0) settleResolve()
       else {
         const error = new Error(describeNpmFailure(err) || err.trim().split(/\r?\n/).filter(Boolean).at(-1) || `npm 退出码 ${code}`)
-        // 保留尾部原始输出，供 isMirrorUnsyncedError 识别被 describeNpmFailure 滤掉的 `code ETARGET/E404` 行
+        // 保留尾部原始输出，供 isMirrorUnsyncedError / isMirrorStallOrNetworkFallbackError 识别原始错误行
         error.tail = err.trim().split(/\r?\n/).filter(Boolean).slice(-40)
-        reject(error)
+        settleReject(error)
       }
     })
   })
@@ -481,8 +689,12 @@ async function installNpm(home, version, onLog) {
     await extractTarball(tarball, dest)
   } catch (error) {
     const officialTarball = fallback ? packageTarballUrl(fallback, 'npm', version) : ''
-    if (!officialTarball || officialTarball === tarball || !isMirrorUnsyncedError(error)) throw error
-    onLog(`镜像源尚未同步 npm@${version}，自动回退官方源 ${fallback} 重试…`)
+    const unsynced = isMirrorUnsyncedError(error)
+    const stalled = !unsynced && isMirrorStallOrNetworkFallbackError(error)
+    if (!officialTarball || officialTarball === tarball || (!unsynced && !stalled)) throw error
+    onLog(unsynced
+      ? `镜像源尚未同步 npm@${version}，自动回退官方源 ${fallback} 重试…`
+      : `镜像源下载 npm@${version} 响应超时或卡顿，自动回退官方源 ${fallback} 重试…`)
     await extractTarball(officialTarball, dest)
   }
   await writeNpmShims(home)
@@ -620,6 +832,7 @@ export async function installSpec(root, name, range, onLog = () => {}, options =
   const { cli } = options.cli ? { cli: options.cli } : await ensureNpm(onLog)
   await mkdir(root, { recursive: true })
   const primary = currentRegistry()
+  const fallback = normalizeRegistryUrl(options.env?.npm_config_registry) ? '' : fallbackRegistryFor(primary)
   const writeManifest = () => writeFile(join(root, 'package.json'), `${JSON.stringify({
     private: true,
     name: 'dsh-version',
@@ -629,7 +842,7 @@ export async function installSpec(root, name, range, onLog = () => {}, options =
   await writeFile(join(root, '.npmrc'), `registry=${currentRegistry()}\naudit=false\nfund=false\nupdate-notifier=false\nprogress=false\n`)
   onLog(`npm install ${name}@${range}`, { phase: 'resolve' })
 
-  const runInstall = async (extraEnv) => {
+  const runInstall = async (extraEnv, { idleTimeoutMs = 0, abortOnMirrorReset = false } = {}) => {
     const state = { resolved: 0, fetched: 0, total: 0 }
     let lastShown = 0
     let lastResolve = -1
@@ -662,10 +875,12 @@ export async function installSpec(root, name, range, onLog = () => {}, options =
       ], {
         cwd: root,
         env: extraEnv,
+        idleTimeoutMs,
+        abortOnMirrorReset,
         onLog: (line) => {
           const text = String(line).replace(/\s+$/, '')
           const progress = parseInstallProgress(text, state)
-          const important = /^(?:npm warn|npm error|npm ERR!)|(?:^|\s)ERR!|added \d+ packages?/i.test(text)
+          const important = /^(?:npm warn|npm error|npm ERR!)|(?:^|\s)ERR!|added \d+ packages?|判定下载卡死|正在中止/i.test(text)
           const now = Date.now()
           if (progress?.phase === 'download' && (progress.done === 1 || progress.done === progress.total || progress.done % 10 === 0)) {
             lastShown = now
@@ -687,21 +902,56 @@ export async function installSpec(root, name, range, onLog = () => {}, options =
     }
   }
 
+  // 镜像源主尝试时收紧 HTTP 超时并启用较短无输出看门狗，避免镜像未同步子包回源挂死；
+  // 若外部 process.env 或 options.env 已显式设定超时/重试，保留调用方覆盖。
+  const primaryEnv = {
+    ...(fallback && !process.env.npm_config_fetch_timeout ? { npm_config_fetch_timeout: '20000' } : {}),
+    ...(fallback && !process.env.npm_config_fetch_retries ? { npm_config_fetch_retries: '1' } : {}),
+    ...(options.env && typeof options.env === 'object' ? options.env : {}),
+  }
+  const primaryIdleMs = resolveIdleTimeoutMs(
+    options.idleTimeoutMs,
+    fallback ? DEFAULT_MIRROR_IDLE_TIMEOUT_MS : DEFAULT_OFFICIAL_IDLE_TIMEOUT_MS,
+  )
+
   try {
-    await runInstall()
+    await runInstall(primaryEnv, {
+      idleTimeoutMs: primaryIdleMs,
+      abortOnMirrorReset: Boolean(fallback),
+    })
   } catch (error) {
-    const fallback = fallbackRegistryFor(primary)
-    if (!fallback || !isMirrorUnsyncedError(error)) throw error
-    onLog(`镜像源尚未同步完整版本或依赖，自动回退官方源 ${fallback} 重试…`, { phase: 'resolve' })
+    const unsynced = isMirrorUnsyncedError(error)
+    const stalledOrNetwork = !unsynced && isMirrorStallOrNetworkFallbackError(error)
+    if (!fallback || (!unsynced && !stalledOrNetwork)) throw error
+    onLog(
+      unsynced
+        ? `镜像源尚未同步完整版本或依赖，自动回退官方源 ${fallback} 重试…`
+        : `镜像源响应超时或下载卡顿，自动回退官方源 ${fallback} 重试…`,
+      { phase: 'resolve' },
+    )
     // 清理镜像源拉到一半留下的 node_modules，防止损坏目录或旧依赖树污染官方源重试
     await rm(join(root, 'node_modules'), { recursive: true, force: true })
     await writeManifest()
     await writeFile(join(root, '.npmrc'), `registry=${fallback}\naudit=false\nfund=false\nupdate-notifier=false\nprogress=false\n`)
+    const fallbackIdleMs = resolveIdleTimeoutMs(
+      options.fallbackIdleTimeoutMs !== undefined ? options.fallbackIdleTimeoutMs : options.idleTimeoutMs,
+      DEFAULT_OFFICIAL_IDLE_TIMEOUT_MS,
+    )
+    const fallbackEnv = {
+      ...(options.env && typeof options.env === 'object' ? options.env : {}),
+      npm_config_registry: fallback,
+    }
     try {
-      await runInstall({ npm_config_registry: fallback })
+      await runInstall(fallbackEnv, {
+        idleTimeoutMs: fallbackIdleMs,
+        abortOnMirrorReset: false,
+      })
     } catch (fallbackError) {
       const detail = fallbackError instanceof Error ? fallbackError.message : String(fallbackError)
-      const wrapped = new Error(`镜像源未同步，已自动回退官方源（${fallback}）重试，但仍安装失败：\n${detail}`, { cause: fallbackError })
+      const prefix = unsynced ? '镜像源未同步' : '镜像源响应超时或卡顿'
+      const wrapped = new Error(`${prefix}，已自动回退官方源（${fallback}）重试，但仍安装失败：\n${detail}`, { cause: fallbackError })
+      if (fallbackError?.code) wrapped.code = fallbackError.code
+      if (fallbackError?.stalled === true) wrapped.stalled = true
       if (Array.isArray(fallbackError?.tail)) wrapped.tail = fallbackError.tail
       throw wrapped
     }

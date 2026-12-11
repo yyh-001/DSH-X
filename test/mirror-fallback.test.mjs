@@ -32,6 +32,7 @@ const {
   currentRegistry,
   fallbackRegistryFor,
   installSpec,
+  isMirrorStallOrNetworkFallbackError,
   isMirrorUnsyncedError,
 } = await import('../src/registry.js')
 const {
@@ -803,5 +804,314 @@ test('self-update 与 ssh-core：镜像 tarball 404 自动回退官方源下载�
       mirrorTarball,
       officialTarball,
     ])
+  })
+})
+
+// ---------------------------------------------------------------- 6. 镜像卡死看门狗、超时环境变量与回源断连回退
+
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return error?.code !== 'ESRCH'
+  }
+}
+
+test('isMirrorStallOrNetworkFallbackError：精准识别卡死、超时与镜像回源断连/5xx，不误判本地/兼容拒绝', () => {
+  const positiveSamples = [
+    Object.assign(new Error('npm stalled'), { code: 'ENPMSTALL', stalled: true }),
+    Object.assign(new Error('stalled without code'), { stalled: true }),
+    Object.assign(new Error('connect timeout'), { code: 'ETIMEDOUT' }),
+    Object.assign(new Error('socket timeout'), { code: 'ESOCKETTIMEDOUT' }),
+    Object.assign(new Error('bad gateway'), { status: 502 }),
+    Object.assign(new Error('service unavailable'), { status: 503 }),
+    Object.assign(new Error('gateway timeout'), { status: 504 }),
+    'npm error code ETIMEDOUT\nnpm error network request failed',
+    'npm error network timeout at: https://registry.npmmirror.com/@deepseek-ai/dsh',
+    'npm http fetch GET 502 https://registry.npmmirror.com/@deepseek-ai%2fdsh-cua-animations',
+    'npm error 503 Service Unavailable - GET https://r.cnpmjs.org/@deepseek-ai/dsh-cua-animations',
+    'npm error 504 Gateway Timeout - GET https://registry.npmmirror.com/foo',
+    'npm error network request to https://r.cnpmjs.org/@deepseek-ai/dsh-cua-animations failed, reason: read ECONNRESET',
+    Object.assign(new Error('npm 退出码 1'), {
+      tail: [
+        'npm http fetch GET 302 https://r.cnpmjs.org/@deepseek-ai/dsh-cua-animations 58120ms',
+        'npm error code ECONNRESET',
+      ],
+    }),
+  ]
+  for (const sample of positiveSamples) {
+    assert.equal(isMirrorStallOrNetworkFallbackError(sample), true, `应识别为镜像卡死/回源故障：${String(sample?.message || sample)}`)
+  }
+
+  const negativeSamples = [
+    '',
+    null,
+    undefined,
+    'EACCES: permission denied, mkdir /opt/dsh',
+    'EPERM: operation not permitted, unlink node_modules',
+    'ENOSPC: no space left on device',
+    'ERR_PNPM_UNEXPECTED_STORE: Unexpected store location',
+    'Plugin foo is incompatible with dsh 0.3.0-alpha.1',
+    'installation rejected: peer dependency mismatch',
+    'foo 与当前使用的 DSH 0.3.0-alpha.1 不兼容。',
+    'connect ECONNREFUSED 127.0.0.1:7890',
+    'getaddrinfo ENOTFOUND example.invalid',
+    'ECONNRESET',
+    'npm 退出码 1',
+  ]
+  for (const sample of negativeSamples) {
+    assert.equal(isMirrorStallOrNetworkFallbackError(sample), false, `不应误判为镜像卡死/回源故障：${String(sample)}`)
+  }
+})
+
+test('installSpec：镜像源子进程无输出卡死时看门狗强杀并清理半截目录，无缝回退官方源安装成功', async () => {
+  await withEnv({
+    npm_config_registry: undefined,
+    npm_config_fetch_timeout: undefined,
+    npm_config_fetch_retries: undefined,
+    npm_config_fetch_retry_mintimeout: undefined,
+    npm_config_fetch_retry_maxtimeout: undefined,
+    DSH_NPM_IDLE_TIMEOUT_MS: undefined,
+  }, async () => {
+    writeFileSync(join(TEST_APP, 'settings.json'), JSON.stringify({ downloadSource: 'mirror' }))
+    const workDir = mkdtempSync(join(TEST_ROOT, 'install-stall-'))
+    const logFile = join(workDir, 'calls.jsonl')
+    const fakeNpmCli = join(workDir, 'stalling-npm-cli.mjs')
+    writeFileSync(fakeNpmCli, `
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+const cwd = process.cwd()
+const npmrc = existsSync(join(cwd, '.npmrc')) ? readFileSync(join(cwd, '.npmrc'), 'utf8') : ''
+const record = {
+  pid: process.pid,
+  envRegistry: process.env.npm_config_registry || '',
+  fetchTimeout: process.env.npm_config_fetch_timeout || '',
+  fetchRetries: process.env.npm_config_fetch_retries || '',
+  retryMin: process.env.npm_config_fetch_retry_mintimeout || '',
+  retryMax: process.env.npm_config_fetch_retry_maxtimeout || '',
+  hasStale: existsSync(join(cwd, 'node_modules', 'stale-hung-dep')),
+  npmrc,
+}
+appendFileSync(${JSON.stringify(logFile)}, JSON.stringify(record) + '\\n')
+
+if (record.envRegistry === ${JSON.stringify(DOWNLOAD_SOURCES.mirror)}) {
+  mkdirSync(join(cwd, 'node_modules', 'stale-hung-dep'), { recursive: true })
+  writeFileSync(join(cwd, 'node_modules', 'stale-hung-dep', 'partial.txt'), 'hanging')
+  process.stderr.write('npm http fetch GET 200 https://registry.npmmirror.com/@deepseek-ai%2fdsh 120ms\\n')
+  // 模拟半开 TCP 连接无限挂死，无任何后续输出
+  setInterval(() => {}, 60_000)
+} else if (record.envRegistry === ${JSON.stringify(DOWNLOAD_SOURCES.official)}) {
+  const binDir = join(cwd, 'node_modules', '@deepseek-ai', 'dsh', 'lib')
+  mkdirSync(binDir, { recursive: true })
+  writeFileSync(join(binDir, 'bin.js'), '// installed after stall fallback\\n')
+  process.stdout.write('added 88 packages in 1s\\n')
+  process.exit(0)
+} else {
+  process.stderr.write('unexpected registry: ' + record.envRegistry + '\\n')
+  process.exit(2)
+}
+`)
+
+    const installDir = join(workDir, 'v0.3.0-alpha.1')
+    const logs = []
+    await installSpec(installDir, '@deepseek-ai/dsh', '0.3.0-alpha.1', (line) => {
+      if (line) logs.push(line)
+    }, { cli: fakeNpmCli, idleTimeoutMs: 350, fallbackIdleTimeoutMs: 5000 })
+
+    const calls = readFileSync(logFile, 'utf8').trim().split('\n').map((line) => JSON.parse(line))
+    assert.equal(calls.length, 2, '卡死中止后应自动回退官方源重试一次')
+    assert.equal(calls[0].envRegistry, DOWNLOAD_SOURCES.mirror)
+    assert.equal(calls[0].fetchTimeout, '20000', '镜像主尝试应收紧 fetch-timeout 为 20000ms')
+    assert.equal(calls[0].fetchRetries, '1', '镜像主尝试应收紧 fetch-retries 为 1')
+    assert.equal(calls[0].retryMin, '2000')
+    assert.equal(calls[0].retryMax, '10000')
+    assert.equal(isPidAlive(calls[0].pid), false, '卡死的镜像 npm 子进程必须已被彻底清理，不得残留僵尸进程')
+
+    assert.equal(calls[1].envRegistry, DOWNLOAD_SOURCES.official)
+    assert.equal(calls[1].fetchTimeout, '30000', '官方源重试恢复默认 fetch-timeout 30000ms')
+    assert.equal(calls[1].fetchRetries, '2', '官方源重试恢复默认 fetch-retries 2')
+    assert.equal(calls[1].hasStale, false, '回退前应清理半截 node_modules')
+    assert.match(calls[1].npmrc, /registry=https:\/\/registry\.npmjs\.org/)
+    assert.equal(existsSync(join(installDir, 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js')), true)
+    assert.ok(logs.some((line) => line.includes('响应超时或下载卡顿') && line.includes(DOWNLOAD_SOURCES.official)), `日志应明确区分卡顿回退：${logs.join(' | ')}`)
+  })
+})
+
+test('installSpec：r.cnpmjs.org 连续断连快速中止回退；自定义/覆写源卡死绝不误回退公网且保留外部超时覆盖', async () => {
+  const workDir = mkdtempSync(join(TEST_ROOT, 'install-reset-and-custom-'))
+
+  // 1. 镜像回源 r.cnpmjs.org 持续输出重试/ECONNRESET 时快速中止并回退官方源
+  await withEnv({
+    npm_config_registry: undefined,
+    npm_config_fetch_timeout: '42000',
+    npm_config_fetch_retries: '4',
+    DSH_NPM_IDLE_TIMEOUT_MS: undefined,
+  }, async () => {
+    writeFileSync(join(TEST_APP, 'settings.json'), JSON.stringify({ downloadSource: 'mirror' }))
+    const resetLog = join(workDir, 'reset-calls.jsonl')
+    const resetCli = join(workDir, 'reset-npm.mjs')
+    writeFileSync(resetCli, `
+import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+const rec = {
+  pid: process.pid,
+  registry: process.env.npm_config_registry || '',
+  fetchTimeout: process.env.npm_config_fetch_timeout || '',
+  fetchRetries: process.env.npm_config_fetch_retries || '',
+}
+appendFileSync(${JSON.stringify(resetLog)}, JSON.stringify(rec) + '\\n')
+
+if (rec.registry === ${JSON.stringify(DOWNLOAD_SOURCES.mirror)}) {
+  let count = 0
+  const t = setInterval(() => {
+    count += 1
+    process.stderr.write('npm http fetch GET https://r.cnpmjs.org/@deepseek-ai/dsh-cua-animations attempt #' + count + ' failed (ECONNRESET), will retry\\n')
+  }, 40)
+  t.ref()
+} else {
+  mkdirSync(join(process.cwd(), 'node_modules', '@deepseek-ai', 'dsh'), { recursive: true })
+  writeFileSync(join(process.cwd(), 'node_modules', '@deepseek-ai', 'dsh', 'ok.txt'), 'ok')
+  process.exit(0)
+}
+`)
+    await installSpec(join(workDir, 'reset-dir'), '@deepseek-ai/dsh', '0.3.0-alpha.1', () => {}, {
+      cli: resetCli,
+      idleTimeoutMs: 5000,
+    })
+    const calls = readFileSync(resetLog, 'utf8').trim().split('\n').map((l) => JSON.parse(l))
+    assert.equal(calls.length, 2, 'r.cnpmjs.org 连续断连应提前中止并自动回退官方源')
+    assert.equal(calls[0].fetchTimeout, '42000', '外部 process.env.npm_config_fetch_timeout 应被保留')
+    assert.equal(calls[0].fetchRetries, '4', '外部 process.env.npm_config_fetch_retries 应被保留')
+    assert.equal(isPidAlive(calls[0].pid), false, '中止后的镜像进程不得残留')
+    assert.equal(calls[1].registry, DOWNLOAD_SOURCES.official)
+  })
+
+  // 2. 自定义 / 环境变量覆写 registry 卡死时抛出 ENPMSTALL 且绝不擅自回退公网官方源
+  const customLog = join(workDir, 'custom-calls.jsonl')
+  const customCli = join(workDir, 'custom-stall.mjs')
+  writeFileSync(customCli, `
+import { appendFileSync } from 'node:fs'
+appendFileSync(${JSON.stringify(customLog)}, JSON.stringify({ pid: process.pid, registry: process.env.npm_config_registry }) + '\\n')
+setInterval(() => {}, 60_000)
+`)
+  await withEnv({
+    npm_config_registry: 'http://127.0.0.1:4873',
+    DSH_NPM_IDLE_TIMEOUT_MS: '250',
+  }, async () => {
+    let caught = null
+    try {
+      await installSpec(join(workDir, 'custom-dir'), '@deepseek-ai/dsh', '0.3.0-alpha.1', () => {}, { cli: customCli })
+    } catch (error) {
+      caught = error
+    }
+    assert.ok(caught, '自定义源卡死必须以超时错误拒绝')
+    assert.equal(caught.code, 'ENPMSTALL')
+    assert.equal(caught.stalled, true)
+    assert.match(caught.message, /无任何输出/)
+    const calls = readFileSync(customLog, 'utf8').trim().split('\n').map((l) => JSON.parse(l))
+    assert.equal(calls.length, 1, '自定义 / 覆写 registry 卡死时绝不能回退公网官方源')
+    assert.equal(calls[0].registry, 'http://127.0.0.1:4873')
+    assert.equal(isPidAlive(calls[0].pid), false, '自定义源卡死子进程也必须被彻底清理')
+  })
+
+  // 3. 通过 options.env.npm_config_registry 显式传入自定义源时同样绝不回退公网官方源
+  const optOverrideLog = join(workDir, 'opt-override.jsonl')
+  const optOverrideCli = join(workDir, 'opt-override-stall.mjs')
+  writeFileSync(optOverrideCli, `
+import { appendFileSync } from 'node:fs'
+appendFileSync(${JSON.stringify(optOverrideLog)}, JSON.stringify({ pid: process.pid, registry: process.env.npm_config_registry }) + '\\n')
+setInterval(() => {}, 60_000)
+`)
+  await withEnv({ npm_config_registry: undefined, DSH_NPM_IDLE_TIMEOUT_MS: undefined }, async () => {
+    writeFileSync(join(TEST_APP, 'settings.json'), JSON.stringify({ downloadSource: 'mirror' }))
+    await assert.rejects(
+      () => installSpec(join(workDir, 'opt-override-dir'), '@deepseek-ai/dsh', '0.3.0-alpha.1', () => {}, {
+        cli: optOverrideCli,
+        idleTimeoutMs: 250,
+        env: { npm_config_registry: 'http://127.0.0.1:4874' },
+      }),
+      (err) => err?.code === 'ENPMSTALL' && err?.stalled === true,
+    )
+    const calls = readFileSync(optOverrideLog, 'utf8').trim().split('\n').map((l) => JSON.parse(l))
+    assert.equal(calls.length, 1, 'options.env 覆写 registry 时绝不能回退公网官方源')
+    assert.equal(calls[0].registry, 'http://127.0.0.1:4874')
+    assert.equal(isPidAlive(calls[0].pid), false)
+  })
+})
+
+test('plugins-packs：插件安装遇到镜像源 ETIMEDOUT 时也自动回退官方源重试成功', async () => {
+  await withEnv({ npm_config_registry: undefined }, async () => {
+    const workDir = mkdtempSync(join(TEST_ROOT, 'plugins-timeout-fallback-'))
+    const home = join(workDir, 'home')
+    const data = join(workDir, 'data')
+    const profileDir = join(home, 'profiles', 'web')
+    mkdirSync(profileDir, { recursive: true })
+    writeFileSync(join(profileDir, 'package.json'), JSON.stringify({ dependencies: {}, dsh: { profile: { bundles: [] } } }))
+    const fakeBin = join(workDir, 'bin.js')
+    writeFileSync(fakeBin, '// fake bin\n')
+
+    const runtimeSvc = createRuntimeEnvService({
+      root: workDir,
+      appDir: TEST_APP,
+      homeDir: () => home,
+      getDataDir: () => data,
+      binPath: () => fakeBin,
+      loadSettingsSync: () => ({ pluginMarketSources: [] }),
+      currentRegistry: () => DOWNLOAD_SOURCES.mirror,
+      proxyEnv: () => ({}),
+    })
+
+    const spawnCalls = []
+    const logs = []
+    const svc = createPluginsPacksService({
+      root: workDir,
+      getDataDir: () => data,
+      homeDir: () => home,
+      defaultHome: () => home,
+      profileDirOf: (p) => join(home, 'profiles', p),
+      listProfiles: () => ['web'],
+      packDataDir: () => join(data, 'packs'),
+      loadSettingsSync: () => ({ launchPresets: [] }),
+      loadConfig: async () => ({ versions: ['0.3.0-alpha.1'] }),
+      saveConfig: async () => {},
+      listedVersions: () => ['0.3.0-alpha.1'],
+      resolvePresetVersion: () => '0.3.0-alpha.1',
+      liveInstanceList: () => [],
+      profileDependencies: () => ({}),
+      ensureProfileNpmrc: async () => {},
+      ensureProfileAlias: (p) => p,
+      preferredPnpmDir: async () => '',
+      binPath: () => fakeBin,
+      versionDir: (v) => join(data, 'versions', v),
+      dshEnv: (ver, opts) => runtimeSvc.dshEnv(ver, opts),
+      currentRegistry: () => DOWNLOAD_SOURCES.mirror,
+      pushLog: (line) => logs.push(line),
+      safeVersion: (v) => v,
+      safeSpec: (s) => s,
+      pruneVersions: async () => {},
+      spawnDsh: (ver, args, _profile, options = {}) => {
+        const env = { ...runtimeSvc.dshEnv(ver, options), ...(options.env || {}) }
+        spawnCalls.push({ args, registry: env.npm_config_registry, fetchTimeout: env.npm_config_fetch_timeout })
+        if (env.npm_config_registry === DOWNLOAD_SOURCES.mirror) {
+          return makeFakeChild({
+            stderr: 'ERR_PNPM_META_FETCH_FAIL  GET https://registry.npmmirror.com/demo-pkg: ETIMEDOUT\n',
+            code: 1,
+          })
+        }
+        return makeFakeChild({ stdout: 'Done in 0.4s\n', code: 0 })
+      },
+    })
+
+    await svc.addPlugin('0.3.0-alpha.1', 'demo-pkg@1.0.0', { profile: 'web' })
+    assert.equal(spawnCalls.length, 2)
+    assert.equal(spawnCalls[0].registry, DOWNLOAD_SOURCES.mirror)
+    assert.equal(spawnCalls[0].fetchTimeout, '20000')
+    assert.equal(spawnCalls[1].registry, DOWNLOAD_SOURCES.official)
+    assert.equal(spawnCalls[1].fetchTimeout, '30000')
+    assert.ok(logs.some((line) => line.includes('响应超时或连接卡顿') && line.includes(DOWNLOAD_SOURCES.official)))
   })
 })

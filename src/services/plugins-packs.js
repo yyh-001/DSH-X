@@ -16,6 +16,7 @@ import {
   describeNpmFailure,
   fallbackRegistryFor,
   installSpec,
+  isMirrorStallOrNetworkFallbackError,
   isMirrorUnsyncedError,
   listPackage as defaultListPackage,
   parsePnpmProgress as defaultParsePnpmProgress,
@@ -620,9 +621,17 @@ export function createPluginsPacksService(deps) {
         reject(new Error('诊断卸载的目标身份不一致。'))
         return
       }
+      const primaryHasFallback = !overrideRegistry && !target && String(args?.[0] || '') !== 'remove'
+        && Boolean(fallbackRegistryFor(getCurrentRegistry()))
+      const fetchTimeoutEnv = {
+        ...(!process.env.npm_config_fetch_timeout ? { npm_config_fetch_timeout: primaryHasFallback ? '20000' : '30000' } : {}),
+        ...(!process.env.npm_config_fetch_retries ? { npm_config_fetch_retries: primaryHasFallback ? '1' : '2' } : {}),
+        ...(!process.env.npm_config_fetch_retry_mintimeout ? { npm_config_fetch_retry_mintimeout: '2000' } : {}),
+        ...(!process.env.npm_config_fetch_retry_maxtimeout ? { npm_config_fetch_retry_maxtimeout: '10000' } : {}),
+      }
       const spawnOptions = overrideRegistry
-        ? { pnpmDir, registry: overrideRegistry, env: { npm_config_registry: overrideRegistry } }
-        : { pnpmDir }
+        ? { pnpmDir, registry: overrideRegistry, env: { ...fetchTimeoutEnv, npm_config_registry: overrideRegistry } }
+        : { pnpmDir, env: fetchTimeoutEnv }
       const child = target
         ? spawn(RUNTIME_NODE, [join(root, 'repair-uninstall.mjs'), target.harnessEntry, target.home, profile, args[1]], {
             cwd: profileDirOf(profile),
@@ -687,14 +696,19 @@ export function createPluginsPacksService(deps) {
       const verb = String(args?.[0] || '')
       const canFallback = !options.lockedDiagnosticTarget && !options.registry && verb !== 'remove'
       const fallback = canFallback ? fallbackRegistryFor(getCurrentRegistry()) : ''
-      if (!fallback || !isMirrorUnsyncedError(error)) throw error
+      const unsynced = isMirrorUnsyncedError(error)
+      const stalledOrNetwork = !unsynced && isMirrorStallOrNetworkFallbackError(error)
+      if (!fallback || (!unsynced && !stalledOrNetwork)) throw error
       const log = options.log || pushLog
-      log(`镜像源尚未同步完整版本或依赖，自动回退官方源 ${fallback} 重试（${label}）…`)
+      log(unsynced
+        ? `镜像源尚未同步完整版本或依赖，自动回退官方源 ${fallback} 重试（${label}）…`
+        : `镜像源响应超时或连接卡顿，自动回退官方源 ${fallback} 重试（${label}）…`)
       try {
         return await execPluginCommand(ver, args, label, { ...options, registry: fallback })
       } catch (fallbackError) {
         const detail = fallbackError instanceof Error ? fallbackError.message : String(fallbackError)
-        const wrapped = new Error(`镜像源未同步，已自动回退官方源（${fallback}）重试仍失败：\n${detail}`, { cause: fallbackError })
+        const prefix = unsynced ? '镜像源未同步' : '镜像源响应超时或卡顿'
+        const wrapped = new Error(`${prefix}，已自动回退官方源（${fallback}）重试仍失败：\n${detail}`, { cause: fallbackError })
         wrapped.tail = Array.isArray(fallbackError?.tail) && fallbackError.tail.length ? fallbackError.tail : error?.tail
         // 保留镜像首次报错，防止官方源因超时等网络失败覆盖了真正的 peer 依赖提示
         wrapped.primaryError = error
