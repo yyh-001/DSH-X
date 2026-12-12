@@ -1034,3 +1034,94 @@ function renderMarkdownPreview(container, markdownText, options = {}) {
   }
   mdParseBlocks(container, text, ctx, 0)
 }
+
+// ---- 公共浮层 Portal 定位原语（避免卡片/容器 transform 或 overflow 劫持 position: fixed） ----
+function portalPopover(panel, anchor, options = {}) {
+  if (!panel || !anchor) return null
+  const {
+    origin = null,
+    portal = true,
+    align = 'right',
+    maxWidth = 280,
+    minWidth = 0,
+    margin = 12,
+    gap = 6,
+    positionedClass = 'is-positioned',
+    autoFlip = true,
+  } = options
+
+  if (positionedClass) panel.classList?.remove?.(positionedClass)
+  if (panel.dataset) delete panel.dataset.placement
+
+  if (portal && typeof document !== 'undefined' && document.body) {
+    if (!panel._portalOrigin) {
+      panel._portalOrigin = origin || panel.parentElement || null
+    } else if (origin) {
+      panel._portalOrigin = origin
+    }
+    if (panel.parentElement !== document.body) {
+      document.body.appendChild(panel)
+    }
+  }
+
+  const rect = anchor.getBoundingClientRect()
+  const vw = typeof window !== 'undefined' ? window.innerWidth : 1024
+  const vh = typeof window !== 'undefined' ? window.innerHeight : 768
+  const maxAllowedWidth = Math.max(120, vw - margin * 2)
+  let width = maxWidth > 0 ? Math.min(maxWidth, maxAllowedWidth) : maxAllowedWidth
+  if (align === 'match') {
+    width = Math.min(maxAllowedWidth, Math.max(minWidth || 0, Math.round(rect.width || width)))
+  } else if (minWidth > 0) {
+    width = Math.min(maxAllowedWidth, Math.max(minWidth, width))
+  }
+
+  let left = align === 'left' || align === 'match'
+    ? rect.left
+    : (rect.right - width)
+  left = Math.max(margin, Math.min(left, vw - width - margin))
+
+  panel.style.width = `${width}px`
+  panel.style.left = `${left}px`
+  panel.style.top = '0px'
+
+  const panelHeight = panel.offsetHeight || panel.getBoundingClientRect?.().height || 0
+  let top = rect.bottom + gap
+  let placement = 'bottom'
+  if (autoFlip && top + panelHeight > vh - margin) {
+    const above = rect.top - panelHeight - gap
+    if (above >= margin || rect.top > vh - rect.bottom) {
+      top = Math.max(margin, above)
+      placement = 'top'
+      if (panel.dataset) panel.dataset.placement = 'top'
+    } else {
+      top = Math.max(margin, vh - panelHeight - margin)
+    }
+  }
+  panel.style.top = `${top}px`
+  if (positionedClass) panel.classList?.add?.(positionedClass)
+  return { left, top, width, placement }
+}
+
+function restorePortalPopover(panel, origin = null, options = {}) {
+  if (!panel) return
+  const { positionedClass = 'is-positioned' } = options
+  if (positionedClass) panel.classList?.remove?.(positionedClass)
+  if (panel.dataset) delete panel.dataset.placement
+  const targetOrigin = origin || panel._portalOrigin || null
+  if (targetOrigin?.isConnected) {
+    if (panel.parentElement !== targetOrigin) targetOrigin.appendChild(panel)
+  } else if (typeof document !== 'undefined' && panel.parentElement === document.body) {
+    panel.remove()
+  }
+}
+
+function cleanupPortalPopovers(selector, options = {}) {
+  if (!selector || typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return
+  const { positionedClass = 'is-positioned', onCleanup = null } = options
+  for (const panel of document.querySelectorAll(`body > ${selector}`)) {
+    if (typeof onCleanup === 'function') onCleanup(panel)
+    if (positionedClass) panel.classList?.remove?.(positionedClass)
+    if (panel.dataset) delete panel.dataset.placement
+    panel.remove()
+  }
+}

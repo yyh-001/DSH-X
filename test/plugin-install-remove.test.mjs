@@ -217,12 +217,13 @@ test('界面入口与文案：加入 / 移除插件在实例页（市场子页�
   const envPage = readFileSync(new URL('../src/public/environments-page.js', import.meta.url), 'utf8')
   const css = readFileSync(new URL('../src/public/launcher.css', import.meta.url), 'utf8')
   const server = readFileSync(new URL('../src/server.js', import.meta.url), 'utf8')
+  const pluginsRoute = readFileSync(new URL('../src/routes/plugins.js', import.meta.url), 'utf8')
 
   // 服务端的装 / 卸接口没动（上面那条用例按接口验过行为），这里只钉它们走的同一条 pnpm 链路
-  assert.match(server, /url\.pathname === '\/api\/plugins\/add'/)
-  assert.match(server, /url\.pathname === '\/api\/plugins\/remove'/)
-  assert.match(server, /await addPlugin\(version, spec, \{ profile \}\)/, '添加复用插件页同一条 pnpm 链路')
-  assert.match(server, /await removePlugin\(version, name, \{ profile \}\)/, '卸载复用统一封装')
+  assert.match(pluginsRoute, /path:\s*'\/api\/plugins\/add'/)
+  assert.match(pluginsRoute, /path:\s*'\/api\/plugins\/remove'/)
+  assert.match(pluginsRoute, /await addPlugin\(version, spec, \{ profile \}\)/, '添加复用插件页同一条 pnpm 链路')
+  assert.match(pluginsRoute, /await removePlugin\(version, name, \{ profile \}\)/, '卸载复用统一封装')
   assert.match(server, /removeBundleMounted\(dir, \[name\]\)/, '卸载同时从层栈摘掉')
   assert.match(server, /dropRowDisables\(dir, stale\)/, '卸载清理补丁层里的开关残留')
 

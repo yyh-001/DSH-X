@@ -261,6 +261,8 @@ import { createStorageStats } from './storage-stats.js'
 import { createProfileBackups } from './profile-backups.js'
 import { readJson as readHttpJson, send as sendHttpResponse } from './routes/http.js'
 import { createSessionsRouter, executeSessionBatch, parseSshHomeKey, partitionSessionItemsByTarget, sshHomeKey } from './routes/sessions.js'
+import { createMcpSkillsRouter } from './routes/mcp-skills.js'
+import { createPluginsRouter } from './routes/plugins.js'
 import {
   createRuntimeEnvService,
   findSystemNode,
@@ -3775,12 +3777,6 @@ function patchFileFor(profile = PROFILE_NAME) {
 }
 
 /** 技能接口的统一载荷：列表 + 两个受管根 + 本地技能总开关状态。传了 profile 时走该实例独立的技能目录。 */
-// 预览保留下载时的字节，安装时不重新抓可变分支；限量缓存，十分钟自动失效。
-const skillImports = new Map()
-const SKILL_IMPORT_TTL = 10 * 60 * 1000
-function pruneSkillImports() {
-  for (const [token, item] of skillImports) if (item.expires < Date.now()) skillImports.delete(token)
-}
 function targetSkillsProfile(url, body) {
   const raw = (body && typeof body.profile === 'string' && body.profile.trim()) || url?.searchParams?.get('profile') || ''
   return raw ? safeProfile(raw) : ''
@@ -6754,6 +6750,104 @@ const sessionsRouter = createSessionsRouter({
   pushLog,
 })
 
+const mcpSkillsRouter = createMcpSkillsRouter({
+  send,
+  loadMcpModule,
+  targetMcpProfile,
+  patchFileFor,
+  getMcpProbeResults,
+  lookupMcpProbeResult,
+  forgetMcpProbeResult,
+  recordMcpProbeResults,
+  probeMcpServers,
+  probeTimeout,
+  loadSettingsSync,
+  ensureMcpMarketClient,
+  editProfile,
+  pushLog,
+  targetSkillsProfile,
+  skillsPayload,
+  getProfileName: () => PROFILE_NAME,
+  ensureCuratedSkillsClient,
+  getCuratedSkillsClient: () => curatedSkillsClientInstance,
+  ensureSkillMarketClient,
+  builtinSkillSource: BUILTIN_SKILL_SOURCE,
+  resolveBuiltinSkillDir,
+  listBuiltinSkillMarketItems,
+  prepareBuiltinSkillImport,
+  prepareSkillImport,
+  installSkillPackages,
+  rootDirOf,
+  skillRoots,
+  readSkill,
+  createSkill,
+  removeSkill,
+  setSkillEnabled,
+  setLocalSkillsEnabled,
+  rootDir: ROOT,
+  getUpdateSource: () => UPDATE_SOURCE,
+  homeDir,
+  profileDirOf,
+  syncActiveProfileSkills,
+  loadToolMarketsModule,
+  isRemoteDesktopAppRequest,
+  remoteHostOnlyError: REMOTE_HOST_ONLY_ERROR,
+  openDirectory,
+})
+
+const pluginsRouter = createPluginsRouter({
+  send,
+  readJson,
+  safeVersion,
+  safeProfile,
+  safeEnvironmentId,
+  safePluginMarketSources,
+  getProfileName: () => PROFILE_NAME,
+  getUpdateSource: () => UPDATE_SOURCE,
+  getPluginBusy: () => pluginBusy,
+  setPluginBusy: (value) => { pluginBusy = value },
+  invalidatePluginUpdateCache: () => { pluginUpdateCache.at = 0 },
+  pluginProfileReport,
+  scanInstalled,
+  binPath,
+  loadPreUpdateModule,
+  profileDirOf,
+  loadSettingsSync,
+  environmentStore,
+  effectivePlugins,
+  getCuratedPluginsClient: () => curatedPluginsClientInstance,
+  ensureCuratedPluginsClient,
+  getPluginMarketClient: () => pluginMarketClientInstance,
+  ensurePluginMarketClient,
+  pluginMarketEntryCache,
+  rememberPluginMarketEntries,
+  desktopPlugins: DESKTOP_PLUGINS,
+  readPluginDetail,
+  homeDir,
+  currentRegistry,
+  packsPayload,
+  listPlugins,
+  autoFixForHome,
+  recoveryPayload,
+  checkPluginUpdates,
+  resolvePluginInput,
+  normalizePluginSpec,
+  bundleNameOf,
+  resolveGithubPlugin,
+  profileDependencies,
+  pluginCommandVersion,
+  addPlugin,
+  removePlugin,
+  editProfile,
+  setPluginEnabled,
+  updateAllPlugins,
+  updatePlugin,
+  versionRe: VERSION_RE,
+  incompatibleDirectDeps,
+  runPluginCommand,
+  pushLog,
+})
+
 function findLiveRemoteCore(connection) {
   if (!connection) return null
   if (connection.kind === 'wsl') {
@@ -7355,143 +7449,18 @@ async function handleApi(req, res, url) {
     send(res, 200, await snapshot())
     return
   }
-  if (req.method === 'GET' && url.pathname === '/api/plugin-profile') {
-    // 账本按「版本@profile」存在数据目录里；参数非法回 400，别让它拼进文件路径。
-    try {
-      const version = safeVersion(url.searchParams.get('version') || '')
-      const profile = safeProfile(url.searchParams.get('profile') || PROFILE_NAME)
-      send(res, 200, await pluginProfileReport(version, profile))
-    } catch (error) {
-      send(res, 400, { error: error instanceof Error ? error.message : String(error) })
-    }
-    return
+  if (
+    url.pathname === '/api/plugin-profile'
+    || url.pathname === '/api/plugin-market'
+    || url.pathname === '/api/plugins'
+    || url.pathname.startsWith('/api/plugins/')
+  ) {
+    if (await pluginsRouter.handle({ req, res, url })) return
   }
   if (req.method === 'GET' && url.pathname === '/api/launch-home/profiles') {
     const home = safeDshHome(url.searchParams.get('home')) || defaultHome()
     const profiles = listProfiles(join(home, 'profiles'))
     send(res, 200, { home, profiles, webProfiles: profiles.filter((name) => profileBootsWebIn(home, name)) })
-    return
-  }
-  if (req.method === 'POST' && url.pathname === '/api/plugins/check-compatibility') {
-    try {
-      const body = await readJson(req)
-      const version = safeVersion(body.version)
-      const profile = safeProfile(body.profile || PROFILE_NAME)
-      // 目标可以尚未安装；只借用本地 Harness 的 semver，不导入其启动代码或插件实现。
-      let semver
-      for (const installed of [version, ...scanInstalled()]) {
-        try {
-          const require = createRequire(binPath(installed))
-          // pnpm 的严格依赖布局不会把 app-boot 的 semver 提升到 CLI 旁边。
-          try { semver = createRequire(require.resolve('@deepseek-ai/dsh-app-boot'))('semver') }
-          catch { semver = require('semver') }
-          break
-        } catch { /* 尝试下一份本地运行时 */ }
-      }
-      if (!semver) throw new Error('请先安装一个 DSH 版本以提供兼容性检查。')
-      if (!semver.valid(version)) throw new Error('Invalid dsh target version')
-      const { checkPluginCompatibility } = await loadPreUpdateModule()
-      const result = checkPluginCompatibility(profileDirOf(profile), version,
-        (target, range) => semver.satisfies(target, range, { includePrerelease: true }))
-      send(res, 200, { ...result, profile })
-    } catch (error) {
-      send(res, 400, { error: error instanceof Error ? error.message : String(error) })
-    }
-    return
-  }
-  if (req.method === 'GET' && url.pathname === '/api/plugins/detail') {
-    try {
-      const name = String(url.searchParams.get('name') || '').trim()
-      if (!name) throw new Error('缺少插件名 name 参数')
-      const rawProfile = String(url.searchParams.get('profile') || '').trim()
-      const profile = safeProfile(rawProfile || PROFILE_NAME)
-      const rawEnvId = String(url.searchParams.get('envId') || '').trim()
-      const envId = rawEnvId ? safeEnvironmentId(rawEnvId) : ''
-      const source = String(url.searchParams.get('source') || '').trim()
-      const stored = loadSettingsSync()
-      const lang = stored.lang === 'en' ? 'en' : 'zh'
-
-      let envSpec = ''
-      let inEnvironment = null
-      if (envId) {
-        const env = environmentStore().get(envId)
-        if (env) {
-          const eff = effectivePlugins(env)
-          inEnvironment = Object.hasOwn(eff.dependencies, name)
-          envSpec = eff.dependencies[name] || ''
-        }
-      }
-
-      let curatedPlugin = null
-      if (source === 'curated' || curatedPluginsClientInstance) {
-        try {
-          const loaded = await (curatedPluginsClientInstance || await ensureCuratedPluginsClient()).load()
-          curatedPlugin = (loaded.curated || []).find((item) => item.name === name) || null
-        } catch {
-          // 精选清单读取失败不影响插件详情返回
-        }
-      }
-
-      let marketEntry = pluginMarketEntryCache.get(name) || null
-      if (!marketEntry && (source === 'market' || pluginMarketClientInstance)) {
-        try {
-          const sources = safePluginMarketSources(stored.pluginMarketSources)
-          if (sources.length) {
-            const client = pluginMarketClientInstance || await ensurePluginMarketClient()
-            const queried = await client.query(sources, { q: name, lang, limit: 30 })
-            rememberPluginMarketEntries(queried.entries)
-            marketEntry = (queried.entries || []).find((item) => item.name === name) || pluginMarketEntryCache.get(name) || null
-          }
-        } catch {
-          // 市场索引查询失败静默降级
-        }
-      }
-
-      const desktopHit = DESKTOP_PLUGINS.find((item) => item.name === name) || null
-      const desktopEnhance = desktopHit
-        ? {
-            name: desktopHit.name,
-            spec: desktopHit.spec,
-            installSpec: `${desktopHit.name}@${desktopHit.spec}`,
-            label: desktopHit.label,
-            minDsh: desktopHit.minDsh,
-          }
-        : null
-
-      const detail = await readPluginDetail({
-        dshHome: homeDir(),
-        profile,
-        envId,
-        name,
-        source,
-        lang,
-        curatedPlugin,
-        marketEntry,
-        desktopEnhance,
-        envSpec,
-        inEnvironment,
-        registryUrl: currentRegistry(),
-        updateSource: UPDATE_SOURCE,
-      })
-      send(res, 200, detail)
-    } catch (error) {
-      send(res, 400, { error: error instanceof Error ? error.message : String(error) })
-    }
-    return
-  }
-  if (req.method === 'GET' && url.pathname === '/api/plugins') {
-    // 浏览插件的 profile 与启动默认值分开；查看另一份配置不能偷偷改变启动行为。
-    const profile = safeProfile(url.searchParams.get('profile') || PROFILE_NAME)
-    const includeIcons = url.searchParams.get('icons') !== '0'
-    const packs = packsPayload()
-    if (!includeIcons && Array.isArray(packs.packs)) {
-      packs.packs = packs.packs.map((card) => (
-        Array.isArray(card.plugins)
-          ? { ...card, plugins: card.plugins.map(({ icon: _icon, ...rest }) => rest) }
-          : card
-      ))
-    }
-    send(res, 200, { ...packs, ...listPlugins(profileDirOf(profile), { includeIcons }), profile, autoFix: autoFixForHome(), recovery: recoveryPayload(profile) })
     return
   }
   if (req.method === 'GET' && url.pathname === '/api/desktop-enhance') {
@@ -7528,15 +7497,6 @@ async function handleApi(req, res, url) {
       await rotateProfileBackups(profile, home)
       send(res, 200, { profile, home, backups: listProfileBackups(profile, home) })
     } catch (error) { send(res, 400, { error: error instanceof Error ? error.message : String(error) }) }
-    return
-  }
-  if (req.method === 'GET' && url.pathname === '/api/plugins/updates') {
-    try {
-      const profile = safeProfile(url.searchParams.get('profile') || PROFILE_NAME)
-      send(res, 200, { ...(await checkPluginUpdates({ force: url.searchParams.get('refresh') === '1', profile })), profile })
-    } catch (error) {
-      send(res, 500, { error: error instanceof Error ? error.message : String(error) })
-    }
     return
   }
   if (req.method === 'GET' && url.pathname === '/api/packs') {
@@ -7763,61 +7723,6 @@ async function handleApi(req, res, url) {
       const message = error instanceof Error ? error.message : String(error)
       pushLog(`桌面能力 ${request.action} 失败：${message}`)
       send(res, 500, { error: message })
-    }
-    return
-  }
-  // 精选插件与桌面增强列表（精选清单从 GitHub 仓库读取；未指定 scope=curated 时兼容查询设置里的插件市场源）
-  if (url.pathname === '/api/plugin-market') {
-    if (req.method !== 'GET') {
-      send(res, 405, { error: '/api/plugin-market 只支持 GET' })
-      return
-    }
-    try {
-      const stored = loadSettingsSync()
-      const refresh = url.searchParams.get('refresh') === '1'
-      const scope = String(url.searchParams.get('scope') || '').trim()
-      const curatedPromise = ensureCuratedPluginsClient().then((client) => client.load({ refresh }))
-      let marketResult = {
-        sources: [],
-        activeUrl: '',
-        categories: [],
-        entries: [],
-        marketIcons: {},
-        total: 0,
-        nextOffset: null,
-        error: '',
-      }
-      let curatedResult
-      if (scope === 'curated') {
-        curatedResult = await curatedPromise
-        marketResult.marketIcons = pluginMarketClientInstance?.cachedIcons?.(safePluginMarketSources(stored.pluginMarketSources)) || {}
-      } else {
-        const sources = safePluginMarketSources(stored.pluginMarketSources)
-        const marketPromise = ensurePluginMarketClient().then((client) => client.query(sources, {
-          activeUrl: String(url.searchParams.get('source') || ''),
-          category: String(url.searchParams.get('category') || 'all'),
-          q: String(url.searchParams.get('q') || ''),
-          lang: stored.lang === 'en' ? 'en' : 'zh',
-          offset: Number(url.searchParams.get('offset') || 0),
-          limit: Number(url.searchParams.get('limit') || 60),
-          refresh,
-        }))
-        ;[marketResult, curatedResult] = await Promise.all([marketPromise, curatedPromise])
-        rememberPluginMarketEntries(marketResult.entries)
-      }
-      send(res, 200, {
-        ...marketResult,
-        desktopEnhance: DESKTOP_PLUGINS.map((plugin) => ({
-          name: plugin.name,
-          spec: plugin.spec,
-          installSpec: `${plugin.name}@${plugin.spec}`,
-          label: plugin.label,
-          minDsh: plugin.minDsh,
-        })),
-        ...curatedResult,
-      })
-    } catch (error) {
-      send(res, 400, { error: error instanceof Error ? error.message : String(error) })
     }
     return
   }
@@ -8428,146 +8333,6 @@ async function handleApi(req, res, url) {
     send(res, 200, { ok: failed.length === 0, removed, failed, desktopEnhance: desktopEnhanceSummary(profile), ...listPlugins(profileDirOf(profile)), profile })
     return
   }
-  if (req.method === 'POST' && url.pathname === '/api/plugins/resolve') {
-    try {
-      const raw = typeof body.spec === 'string' ? body.spec.trim() : ''
-      if (!raw) throw new Error('请填写插件包名、GitHub 地址或本地路径')
-      const resolved = await resolvePluginInput(raw)
-      if (resolved) {
-        send(res, 200, { ok: true, ...resolved })
-        return
-      }
-      const spec = normalizePluginSpec(raw)
-      send(res, 200, {
-        ok: true,
-        kind: 'spec',
-        name: bundleNameOf(spec),
-        source: spec.startsWith('file:') ? 'local' : (spec.includes('://') || spec.startsWith('git@') ? 'remote' : 'npm'),
-        spec,
-        envSpec: spec,
-        installSpec: spec,
-      })
-    } catch (error) {
-      send(res, 400, { error: error instanceof Error ? error.message : String(error) })
-    }
-    return
-  }
-  if (req.method === 'POST' && url.pathname === '/api/plugins/add') {
-    try {
-      if (pluginBusy) {
-        send(res, 409, { error: '正在安装或卸载插件，等它结束再试' })
-        return
-      }
-      const profile = safeProfile(String(body.profile || PROFILE_NAME))
-      const resolved = await resolveGithubPlugin(body.spec)
-      const spec = normalizePluginSpec(resolved ? resolved.installSpec : body.spec)
-      const name = resolved?.name || bundleNameOf(spec)
-      const target = profileDirOf(profile)
-      // 官方组件随 dsh 版本走，单独装/换版本会和运行时的 @deepseek-ai/* 对不上。
-      if (name && name.startsWith('@deepseek-ai/')) throw new Error('官方组件随 dsh 安装，不能单独添加')
-      if (name && Object.hasOwn(profileDependencies(target), name)) {
-        throw new Error(`${name} 已经在这个配置里；要升级请用插件行的更新按钮`)
-      }
-      const version = await pluginCommandVersion(profile)
-      await addPlugin(version, spec, { profile })
-      pluginUpdateCache.at = 0
-      pushLog(`插件 ${name || spec} 已装进 ${profile}（重启 dsh 后生效）`)
-      send(res, 200, { ok: true, spec, name, ...(resolved ? { resolved } : {}), ...packsPayload(), ...listPlugins(target), profile, autoFix: autoFixForHome(), recovery: recoveryPayload(profile) })
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      pushLog(`添加插件失败：${message}`)
-      send(res, 400, { error: message })
-    }
-    return
-  }
-  if (req.method === 'POST' && url.pathname === '/api/plugins/remove') {
-    try {
-      if (pluginBusy) {
-        send(res, 409, { error: '正在安装或卸载插件，等它结束再试' })
-        return
-      }
-      const profile = safeProfile(String(body.profile || PROFILE_NAME))
-      const name = String(body.name || '').trim()
-      if (!name) throw new Error('请选择要卸载的插件')
-      if (name.startsWith('@deepseek-ai/')) throw new Error('官方组件随 dsh 安装，不能在这里卸载')
-      const target = profileDirOf(profile)
-      if (!Object.hasOwn(profileDependencies(target), name)) throw new Error(`这个配置里没有装 ${name}`)
-      const version = await pluginCommandVersion(profile)
-      await removePlugin(version, name, { profile })
-      pluginUpdateCache.at = 0
-      send(res, 200, { ok: true, name, ...packsPayload(), ...listPlugins(target), profile, autoFix: autoFixForHome(), recovery: recoveryPayload(profile) })
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      pushLog(`卸载插件失败：${message}`)
-      send(res, 400, { error: message })
-    }
-    return
-  }
-  if (req.method === 'POST' && url.pathname === '/api/plugins/toggle') {
-    const name = String(body.name || '')
-    const enabled = body.enabled !== false
-    // 整合包卡片可能装在别的 profile 上，切换插件时得能指定目标（不传就是当前 profile）
-    const profile = safeProfile(String(body.profile || PROFILE_NAME))
-    const target = profileDirOf(profile)
-    const result = await editProfile(profile, () => setPluginEnabled(target, name, enabled))
-    const where = body.profile && String(body.profile) !== PROFILE_NAME ? `（配置 ${body.profile}）` : ''
-    pushLog(`插件 ${name} → ${enabled ? '启用' : '禁用'}${where}${result.changed ? '' : result.mounted ? '（补挂载）' : '（无变化）'}`)
-    send(res, 200, { ok: true, changed: result.changed, ...packsPayload(), ...listPlugins(target), profile, autoFix: autoFixForHome(), recovery: recoveryPayload(profile) })
-    return
-  }
-  if (req.method === 'POST' && url.pathname === '/api/plugins/update') {
-    try {
-      const profile = safeProfile(String(body.profile || PROFILE_NAME))
-      const result = body.all ? await updateAllPlugins(profile) : await updatePlugin(String(body.name || ''), { profile })
-      pushLog(body.all
-        ? `插件更新完成：成功 ${result.done.length} 个${result.failed.length ? `，失败 ${result.failed.length} 个` : ''}（重启 dsh 后生效）`
-        : `${result.name} ${result.changed ? `已更新到 ${result.to}` : '已是最新'}（重启 dsh 后生效）`)
-      send(res, 200, { ok: true, ...result, ...listPlugins(profileDirOf(profile)), profile, autoFix: autoFixForHome(), recovery: recoveryPayload(profile) })
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      pushLog(`插件更新失败：${message}`)
-      send(res, 400, { error: message })
-    }
-    return
-  }
-/**
- * 把启动日志里报「版本不兼容」的官方插件升级到与 dsh 运行时对齐的版本。
- *
- * 日志里报的是加载行（可能是传递依赖，比如 codex 拉进来的 tool-subagent），直接升级传递依赖
- * 只会多装一份；真正该动的是声明了精确版本约束的直接依赖。所以这里从磁盘扫（见
- * incompatibleDirectDeps）。官方包的版本跟 dsh 对齐；第三方插件的兼容版本推断不了，
- * 跳过并让用户去插件市场。
- */
-  if (req.method === 'POST' && url.pathname === '/api/plugins/upgrade-incompatible') {
-    try {
-      if (pluginBusy) {
-        send(res, 409, { error: '正在安装或卸载插件，等它结束再试' })
-        return
-      }
-      const profile = safeProfile(String(body.profile || PROFILE_NAME))
-      const version = String(body.version || '')
-      if (!VERSION_RE.test(version)) throw new Error('版本号不正确')
-      const candidates = incompatibleDirectDeps(profileDirOf(profile), version)
-      const official = candidates.map((item) => item.name).filter((name) => name.startsWith('@deepseek-ai/'))
-      const skipped = candidates.map((item) => item.name).filter((name) => !name.startsWith('@deepseek-ai/'))
-      if (!official.length) throw new Error('没有可自动升级的官方插件，请在插件市场里处理')
-      pluginBusy = true
-      try {
-        for (const name of official) {
-          await runPluginCommand(version, ['add', `${name}@${version}`], `升级 ${name}`, { profile })
-        }
-      } finally {
-        pluginBusy = false
-      }
-      pushLog(`插件升级到 ${version}：${official.join('、')}（重启实例后生效）`)
-      send(res, 200, { ok: true, upgraded: official, skipped })
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      pushLog(`插件升级失败：${message}`)
-      send(res, 400, { error: message })
-    }
-    return
-  }
   // ---- Profile 视图：开关一组插件、删 Profile、撤销导入过的配置（导入 / 导出在 ENVIRONMENT_ROUTES）----
 
   if (req.method === 'POST' && url.pathname === '/api/packs/toggle') {
@@ -8747,392 +8512,18 @@ async function handleApi(req, res, url) {
     }
     return
   }
-  if (req.method === 'GET' && url.pathname === '/api/mcp') {
-    const { listMcpServers } = await loadMcpModule()
-    const targetProfile = targetMcpProfile(url, null)
-    send(res, 200, {
-      ...listMcpServers(patchFileFor(targetProfile)),
-      profile: targetProfile,
-      probeResults: getMcpProbeResults(targetProfile),
-    })
-    return
-  }
-  if (req.method === 'GET' && url.pathname === '/api/mcp/detail') {
-    try {
-      const { readMcpServerDetail } = await loadMcpModule()
-      const targetProfile = targetMcpProfile(url, null)
-      const serverName = String(url.searchParams.get('serverName') || '').trim()
-      const id = String(url.searchParams.get('id') || '').trim()
-      if (!serverName && !id) {
-        send(res, 400, { error: '缺少 serverName 或 id 参数' })
-        return
-      }
-      const stored = loadSettingsSync()
-      const lang = stored.lang === 'en' ? 'en' : 'zh'
-      const detail = readMcpServerDetail(patchFileFor(targetProfile), { serverName, id }, { lang })
-      const probe = lookupMcpProbeResult(targetProfile, {
-        id: detail.server?.id || id,
-        serverName: detail.server?.serverName || serverName,
-      })
-      send(res, 200, {
-        ...detail,
-        probe,
-        profile: targetProfile,
-      })
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      const status = /没有找到|不存在/.test(message) ? 404 : 400
-      send(res, status, { error: message })
-    }
-    return
-  }
-  if (req.method === 'GET' && url.pathname === '/api/mcp-market') {
-    try {
-      const stored = loadSettingsSync()
-      const client = await ensureMcpMarketClient()
-      const data = await client.query({
-        mode: String(url.searchParams.get('mode') || 'curated'),
-        q: String(url.searchParams.get('q') || ''),
-        lang: stored.lang === 'en' ? 'en' : 'zh',
-        limit: Number(url.searchParams.get('limit') || 30),
-        cursor: String(url.searchParams.get('cursor') || ''),
-        refresh: url.searchParams.get('refresh') === '1',
-      })
-      send(res, 200, data)
-    } catch (error) {
-      send(res, 400, { error: error instanceof Error ? error.message : String(error) })
-    }
-    return
-  }
-  if (req.method === 'POST' && url.pathname === '/api/mcp/save') {
-    try {
-      const { listMcpServers, saveMcpServer } = await loadMcpModule()
-      const targetProfile = targetMcpProfile(url, body)
-      const patch = patchFileFor(targetProfile)
-      const spec = {
-        ...body,
-        forceReplace: body.forceReplace === true,
-        adoptToInsert: body.adoptToInsert === true,
-      }
-      const result = await editProfile(targetProfile, () => saveMcpServer(patch, spec))
-      forgetMcpProbeResult(targetProfile, { id: result.id || body.id, serverName: result.serverName || body.serverName })
-      const extras = [
-        result.repaired ? '覆盖了损坏区块' : '',
-        result.migratedToInsert ? '已转为标准 insert 托管条目' : '',
-        ...(result.warnings || []),
-      ].filter(Boolean)
-      pushLog(`MCP 服务器 ${body.serverName} 已保存（${body.transport === 'streamable-http' ? 'http' : 'stdio'}）${extras.length ? ` · ${extras.join('；')}` : ''}`)
-      send(res, 200, {
-        ok: true,
-        warnings: result.warnings || [],
-        repaired: result.repaired === true,
-        adopted: result.adopted === true,
-        migratedToInsert: result.migratedToInsert === true,
-        id: result.id || '',
-        ...listMcpServers(patch),
-        profile: targetProfile,
-        probeResults: getMcpProbeResults(targetProfile),
-      })
-    } catch (error) {
-      send(res, 400, { error: error instanceof Error ? error.message : String(error) })
-    }
-    return
-  }
-  if (req.method === 'POST' && url.pathname === '/api/mcp/save-raw') {
-    try {
-      const { listMcpServers, saveMcpRawYaml } = await loadMcpModule()
-      const targetProfile = targetMcpProfile(url, body)
-      const patch = patchFileFor(targetProfile)
-      const result = await editProfile(targetProfile, () => saveMcpRawYaml(patch, {
-        id: body.id,
-        serverName: body.serverName,
-        rawYaml: body.rawYaml,
-      }))
-      forgetMcpProbeResult(targetProfile, { id: result.id || body.id, serverName: result.serverName || body.serverName })
-      pushLog(`MCP 服务器 ${result.serverName || body.serverName || body.id} 原始 YAML 已保存`)
-      send(res, 200, {
-        ok: true,
-        patchPath: result.patchPath,
-        ...listMcpServers(patch),
-        profile: targetProfile,
-        probeResults: getMcpProbeResults(targetProfile),
-      })
-    } catch (error) {
-      send(res, 400, { error: error instanceof Error ? error.message : String(error) })
-    }
-    return
-  }
-  if (req.method === 'POST' && url.pathname === '/api/mcp/probe') {
-    // 真起进程 / 真连端点：一次一台或指定的几台，结果按入参顺序返回并写入内存探测缓存
-    const { listMcpServers } = await loadMcpModule()
-    const targetProfile = targetMcpProfile(url, body)
-    const { servers } = listMcpServers(patchFileFor(targetProfile))
-    const wantedNames = Array.isArray(body.serverNames) && body.serverNames.length
-      ? new Set(body.serverNames.map((name) => String(name)))
-      : null
-    const wantedIds = Array.isArray(body.ids) && body.ids.length
-      ? new Set(body.ids.map((id) => String(id)))
-      : (typeof body.id === 'string' && body.id.trim() ? new Set([body.id.trim()]) : null)
-    const targets = servers.filter((server) => {
-      if (wantedIds) return wantedIds.has(String(server.id || ''))
-      if (wantedNames) return wantedNames.has(server.serverName)
-      return true
-    })
-    if (!targets.length) {
-      send(res, 200, { ok: true, results: [], probeResults: getMcpProbeResults(targetProfile) })
-      return
-    }
-    pushLog(`开始检测 ${targets.length} 个 MCP 服务器（会真起进程/连端点）…`)
-    const results = await probeMcpServers(targets, probeTimeout(body.timeoutMs))
-    recordMcpProbeResults(targetProfile, results)
-    const passed = results.filter((item) => item.ok).length
-    const failed = results.filter((item) => !item.ok)
-    pushLog(`MCP 检测完成：${passed} 台在线${failed.length ? `，${failed.length} 台有问题（${failed.map((item) => `${item.serverName}:${item.stage}`).join('、')}）` : ''}`)
-    send(res, 200, { ok: true, results, probeResults: getMcpProbeResults(targetProfile) })
-    return
-  }
-  if (req.method === 'POST' && url.pathname === '/api/mcp/toggle') {
-    const { listMcpServers, setMcpEnabled } = await loadMcpModule()
-    const targetProfile = targetMcpProfile(url, body)
-    const patch = patchFileFor(targetProfile)
-    const name = String(body.serverName || '')
-    // id 一起传：补丁层里 serverName 重复时也能精确开关点的那一条
-    const result = await editProfile(targetProfile, () => setMcpEnabled(patch, { serverName: name, id: body.id }, body.enabled !== false))
-    pushLog(`MCP 服务器 ${name} → ${body.enabled !== false ? '启用' : '停用'}${result.changed ? '' : '（无变化）'}`)
-    send(res, 200, {
-      ok: true,
-      changed: result.changed,
-      ...listMcpServers(patch),
-      profile: targetProfile,
-      probeResults: getMcpProbeResults(targetProfile),
-    })
-    return
-  }
-  if (req.method === 'POST' && url.pathname === '/api/mcp/remove') {
-    const { listMcpServers, removeMcpServer } = await loadMcpModule()
-    const targetProfile = targetMcpProfile(url, body)
-    const patch = patchFileFor(targetProfile)
-    const name = String(body.serverName || '')
-    await editProfile(targetProfile, () => removeMcpServer(patch, { serverName: name, id: body.id }))
-    forgetMcpProbeResult(targetProfile, { id: body.id, serverName: name })
-    pushLog(`MCP 服务器 ${name} 已删除`)
-    send(res, 200, {
-      ok: true,
-      ...listMcpServers(patch),
-      profile: targetProfile,
-      probeResults: getMcpProbeResults(targetProfile),
-    })
-    return
-  }
-  if (req.method === 'GET' && url.pathname === '/api/skills') {
-    const skillProfile = targetSkillsProfile(url, null)
-    send(res, 200, { ...skillsPayload(skillProfile), profile: skillProfile || PROFILE_NAME })
-    return
-  }
-  if (req.method === 'GET' && url.pathname === '/api/skill-market') {
-    try {
-      const mode = String(url.searchParams.get('mode') || 'market')
-      const q = String(url.searchParams.get('q') || '')
-      const refresh = url.searchParams.get('refresh') === '1'
-      if (mode === 'curated') {
-        const curatedClient = await ensureCuratedSkillsClient()
-        const loaded = await curatedClient.load({ refresh })
-        const items = (Array.isArray(loaded.curated) ? loaded.curated : []).filter((item) => (
-          item.source !== BUILTIN_SKILL_SOURCE || Boolean(resolveBuiltinSkillDir(item.skillId, ROOT))
-        ))
-        // 若远端精选清单尚未收录本地内置技能（如 dshx-cli），自动补入首位以免缺失
-        const existingIds = new Set(items.map((item) => item.id))
-        const extraBuiltins = listBuiltinSkillMarketItems(ROOT, '').filter((item) => !existingIds.has(item.id))
-        const categories = Array.isArray(loaded.curatedCategories) ? [...loaded.curatedCategories] : []
-        if (extraBuiltins.length && !categories.some((cat) => cat.id === 'dshx')) {
-          categories.unshift({ id: 'dshx', zh: 'DSH-X 官方内置', en: 'Built into DSH-X', icon: 'lucide-terminal', tone: 'blue' })
-        }
-        const mergedItems = [
-          ...extraBuiltins.map((item) => ({ ...item, category: 'dshx', badge: '内置', badgeEn: 'Built-in', icon: 'lucide-terminal' })),
-          ...items,
-        ]
-        send(res, 200, {
-          mode: 'curated',
-          categories,
-          items: mergedItems,
-          total: mergedItems.length,
-          updatedAt: loaded.curatedUpdatedAt || '',
-          source: loaded.curatedSource || 'github',
-          url: loaded.curatedUrl || '',
-          error: loaded.curatedError || '',
-        })
-        return
-      }
-      const client = await ensureSkillMarketClient()
-      const page = Number(url.searchParams.get('page') || 0)
-      const data = await client.query({
-        mode,
-        q,
-        page,
-        limit: Number(url.searchParams.get('limit') || 30),
-        refresh,
-      })
-      // 首页与关键词搜索时将 DSH-X 官方内置技能（如 dshx-cli）置顶，即使离线也能按实例一键安装
-      if (mode !== 'openai' && (!Number.isFinite(page) || page <= 0)) {
-        const builtins = listBuiltinSkillMarketItems(ROOT, q)
-        if (builtins.length) {
-          const seen = new Set(builtins.map((item) => item.id))
-          const rest = (Array.isArray(data.items) ? data.items : []).filter((item) => !seen.has(item.id))
-          data.items = [...builtins, ...rest]
-          data.total = Math.max(data.items.length, (Number(data.total) || 0) + builtins.length)
-        }
-      }
-      send(res, 200, data)
-    } catch (error) {
-      send(res, 400, { error: error instanceof Error ? error.message : String(error) })
-    }
-    return
-  }
-  if (req.method === 'POST' && url.pathname === '/api/skills/market-install') {
-    try {
-      const source = String(body.source || '').trim()
-      const skillId = String(body.skillId || '').trim()
-      if (!source || !skillId) throw new Error('缺少技能来源或名称')
-      const packages = source === BUILTIN_SKILL_SOURCE
-        ? prepareBuiltinSkillImport(skillId, ROOT)
-        : await prepareSkillImport({
-            source,
-            skillId,
-            ...(body.ref ? { ref: String(body.ref) } : {}),
-          })
-      const targetPkg = packages.find((item) =>
-        item.name === skillId
-        || item.id === `${skillId}/SKILL.md`
-        || item.id.endsWith(`/${skillId}/SKILL.md`)
-      ) || packages[0]
-      if (!targetPkg) throw new Error(`未在仓库中找到技能「${skillId}」`)
-      const skillProfile = targetSkillsProfile(url, body)
-      const root = rootDirOf(skillRoots(homeDir(), skillProfile), body.root || 'dsh')
-      const result = installSkillPackages(root, packages, [targetPkg.id])
-      syncActiveProfileSkills(skillProfile)
-      pushLog(`从市场安装技能完成：${result.installed.join('、')}`)
-      send(res, 200, { ok: true, ...result, ...skillsPayload(skillProfile), profile: skillProfile || PROFILE_NAME })
-    } catch (error) {
-      send(res, 400, { error: error instanceof Error ? error.message : String(error) })
-    }
-    return
-  }
-  if (req.method === 'POST' && url.pathname === '/api/skills/preview') {
-    try {
-      pruneSkillImports()
-      const packages = await prepareSkillImport(body)
-      while (skillImports.size >= 4) skillImports.delete(skillImports.keys().next().value)
-      const token = randomBytes(16).toString('hex')
-      skillImports.set(token, { packages, expires: Date.now() + SKILL_IMPORT_TTL })
-      send(res, 200, { token, skills: packages.map(({ files, ...item }) => item) })
-    } catch (error) { send(res, 400, { error: error.message }) }
-    return
-  }
-  if (req.method === 'POST' && url.pathname === '/api/skills/install') {
-    try {
-      pruneSkillImports()
-      const item = skillImports.get(body.token)
-      if (!item) throw new Error('技能预览已过期，请重新检查来源')
-      const skillProfile = targetSkillsProfile(url, body)
-      const root = rootDirOf(skillRoots(homeDir(), skillProfile), body.root)
-      const result = installSkillPackages(root, item.packages, body.selected)
-      skillImports.delete(body.token)
-      syncActiveProfileSkills(skillProfile)
-      pushLog(`技能安装完成：${result.installed.join('、')}`)
-      send(res, 200, { ok: true, ...result, ...skillsPayload(skillProfile), profile: skillProfile || PROFILE_NAME })
-    } catch (error) { send(res, 400, { error: error.message }) }
-    return
-  }
-  if (req.method === 'GET' && url.pathname === '/api/skills/market-detail') {
-    try {
-      const source = String(url.searchParams.get('source') || '').trim()
-      const skillId = String(url.searchParams.get('skillId') || '').trim()
-      const ref = String(url.searchParams.get('ref') || '').trim()
-      if (!source || !skillId) throw new Error('缺少 source 或 skillId 参数')
-      const { fetchMarketSkillDetail } = await loadToolMarketsModule()
-      const detail = await fetchMarketSkillDetail({ source, skillId, ref }, {
-        baseDir: ROOT,
-        updateSource: UPDATE_SOURCE,
-      })
-      // 若已加载精选技能清单，顺手补齐本地化标题/简介/分类/徽章，离线降级时卡片信息依然完整
-      if (curatedSkillsClientInstance) {
-        try {
-          const loaded = await curatedSkillsClientInstance.load()
-          const hit = (loaded.curated || []).find((item) => item.source === detail.source && item.skillId === detail.skillId)
-          if (hit) {
-            if (hit.title && (!detail.title || detail.title === detail.skillId)) detail.title = hit.title
-            if (hit.titleEn && !detail.titleEn) detail.titleEn = hit.titleEn
-            if (hit.description && !detail.description) detail.description = hit.description
-            if (hit.descriptionEn && !detail.descriptionEn) detail.descriptionEn = hit.descriptionEn
-            if (hit.category) detail.category = hit.category
-            if (hit.badge) detail.badge = hit.badge
-            if (hit.badgeEn) detail.badgeEn = hit.badgeEn
-            if (hit.stars) detail.stars = hit.stars
-            if (hit.pageUrl && !detail.matchedPath) detail.pageUrl = hit.pageUrl
-          }
-        } catch {
-          // 忽略精选元数据补全失败
-        }
-      }
-      send(res, 200, detail)
-    } catch (error) {
-      send(res, 400, { error: error instanceof Error ? error.message : String(error) })
-    }
-    return
-  }
-  if (req.method === 'GET' && url.pathname === '/api/skills/detail') {
-    const skillProfile = targetSkillsProfile(url, null)
-    const root = rootDirOf(skillRoots(homeDir(), skillProfile), url.searchParams.get('root'))
-    send(res, 200, readSkill(root, url.searchParams.get('path')))
-    return
-  }
-  if (req.method === 'POST' && ['/api/skills/create', '/api/skills/delete'].includes(url.pathname)) {
-    try {
-      const skillProfile = targetSkillsProfile(url, body)
-      const root = rootDirOf(skillRoots(homeDir(), skillProfile), body.root)
-      const result = url.pathname.endsWith('/create') ? createSkill(root, body) : removeSkill(root, body.path)
-      syncActiveProfileSkills(skillProfile)
-      pushLog(`技能 ${body.name || body.path} → ${url.pathname.endsWith('/create') ? '新增' : '删除'}`)
-      send(res, 200, { ok: true, ...result, ...skillsPayload(skillProfile), profile: skillProfile || PROFILE_NAME })
-    } catch (error) {
-      send(res, 400, { error: error.message })
-    }
-    return
+  if (
+    url.pathname === '/api/mcp'
+    || url.pathname.startsWith('/api/mcp/')
+    || url.pathname === '/api/mcp-market'
+    || url.pathname === '/api/skills'
+    || url.pathname.startsWith('/api/skills/')
+    || url.pathname === '/api/skill-market'
+  ) {
+    if (await mcpSkillsRouter.handle({ req, res, url, body })) return
   }
   if (req.method === 'GET' && url.pathname === '/api/sync') {
     send(res, 200, syncPayload())
-    return
-  }
-  if (req.method === 'POST' && url.pathname === '/api/skills/toggle') {
-    const skillProfile = targetSkillsProfile(url, body)
-    const root = rootDirOf(skillRoots(homeDir(), skillProfile), body.root)
-    setSkillEnabled(root, String(body.path || ''), body.enabled !== false)
-    syncActiveProfileSkills(skillProfile)
-    pushLog(`技能 ${body.path} → ${body.enabled !== false ? '启用' : '停用'}`)
-    send(res, 200, { ok: true, ...skillsPayload(skillProfile), profile: skillProfile || PROFILE_NAME })
-    return
-  }
-  if (req.method === 'POST' && url.pathname === '/api/skills/open-folder') {
-    if (isRemoteDesktopAppRequest(req)) {
-      send(res, 400, { error: REMOTE_HOST_ONLY_ERROR })
-      return
-    }
-    // 在资源管理器里打开技能根目录（默认 ~/.dsh/skills 或实例自己的技能目录）；目录不存在就顺手建好
-    const skillProfile = targetSkillsProfile(url, body)
-    const dir = rootDirOf(skillRoots(homeDir(), skillProfile), body.root || 'dsh')
-    await mkdir(dir, { recursive: true })
-    await openDirectory(dir)
-    pushLog(`已打开技能目录 ${dir}`)
-    send(res, 200, { ok: true, dir })
-    return
-  }
-  if (req.method === 'POST' && url.pathname === '/api/skills/local') {
-    const skillProfile = targetSkillsProfile(url, body)
-    const targetProfile = skillProfile || PROFILE_NAME
-    const enabled = body.enabled !== false
-    await editProfile(targetProfile, () => setLocalSkillsEnabled(profileDirOf(targetProfile), enabled))
-    pushLog(`本地技能加载 → ${enabled ? '启用' : '恢复默认'}${enabled ? '' : '（清除覆盖）'}`)
-    send(res, 200, { ok: true, ...skillsPayload(skillProfile), profile: targetProfile })
     return
   }
   if (req.method === 'POST' && url.pathname === '/api/sync/save') {

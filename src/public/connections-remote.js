@@ -859,6 +859,10 @@
 
   function restoreRemoteMenuPanel(menu, panel) {
     if (!panel) return
+    if (typeof restorePortalPopover === 'function') {
+      restorePortalPopover(panel, menu)
+      return
+    }
     panel.classList.remove('is-positioned')
     delete panel.dataset.placement
     if (menu?.isConnected) {
@@ -880,6 +884,14 @@
   }
 
   function cleanupPortaledRemoteMenus() {
+    if (typeof cleanupPortalPopovers === 'function') {
+      cleanupPortalPopovers('.remote-device-menu-panel', {
+        onCleanup(panel) {
+          if (panel._originMenu) panel._originMenu.open = false
+        },
+      })
+      return
+    }
     if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return
     for (const panel of document.querySelectorAll('body > .remote-device-menu-panel')) {
       const origin = panel._originMenu
@@ -1077,28 +1089,38 @@
         }
         // 卡片 hover 带有 transform（motion.css），会劫持内部 position: fixed 的包含块导致菜单飞到右下角；
         // 展开时将弹层挂载到 document.body，按视口坐标定位，关闭或重绘时归位清理。
-        if (document.body && activePanel.parentElement !== document.body) {
-          document.body.appendChild(activePanel)
-        }
-        const rect = summary.getBoundingClientRect()
-        const width = Math.min(280, window.innerWidth - 24)
-        const left = Math.max(12, Math.min(rect.right - width, window.innerWidth - width - 12))
-        activePanel.style.width = `${width}px`
-        activePanel.style.left = `${left}px`
-        activePanel.style.top = '0px'
-        const panelHeight = activePanel.offsetHeight || 0
-        let top = rect.bottom + 6
-        if (top + panelHeight > window.innerHeight - 12) {
-          const above = rect.top - panelHeight - 6
-          if (above >= 12 || rect.top > window.innerHeight - rect.bottom) {
-            top = Math.max(12, above)
-            activePanel.dataset.placement = 'top'
-          } else {
-            top = Math.max(12, window.innerHeight - panelHeight - 12)
+        if (typeof portalPopover === 'function') {
+          portalPopover(activePanel, summary, {
+            origin: menu,
+            align: 'right',
+            maxWidth: 280,
+            margin: 12,
+            gap: 6,
+          })
+        } else {
+          if (document.body && activePanel.parentElement !== document.body) {
+            document.body.appendChild(activePanel)
           }
+          const rect = summary.getBoundingClientRect()
+          const width = Math.min(280, window.innerWidth - 24)
+          const left = Math.max(12, Math.min(rect.right - width, window.innerWidth - width - 12))
+          activePanel.style.width = `${width}px`
+          activePanel.style.left = `${left}px`
+          activePanel.style.top = '0px'
+          const panelHeight = activePanel.offsetHeight || 0
+          let top = rect.bottom + 6
+          if (top + panelHeight > window.innerHeight - 12) {
+            const above = rect.top - panelHeight - 6
+            if (above >= 12 || rect.top > window.innerHeight - rect.bottom) {
+              top = Math.max(12, above)
+              activePanel.dataset.placement = 'top'
+            } else {
+              top = Math.max(12, window.innerHeight - panelHeight - 12)
+            }
+          }
+          activePanel.style.top = `${top}px`
+          activePanel.classList.add('is-positioned')
         }
-        activePanel.style.top = `${top}px`
-        activePanel.classList.add('is-positioned')
       })
     }
     for (const details of remoteDeviceListEl.querySelectorAll('[data-remote-logs]')) {

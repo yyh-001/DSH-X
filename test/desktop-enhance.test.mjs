@@ -11,6 +11,7 @@ import test from 'node:test'
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8')
 
 const server = read('src/server.js')
+const pluginsRoute = read('src/routes/plugins.js')
 const page = read('src/public/index.html')
 const css = read('src/public/launcher.css')
 const settings = read('src/settings.js')
@@ -42,7 +43,7 @@ test('安装 / 卸载两条路由：只动缺的或装了的那几个，版本�
 
 test('桌面增强已迁入「加入插件」弹窗：编辑启动项与设置页均不再放开关或单独按钮', () => {
   assert.doesNotMatch(server, /body\.desktopEnhance === true/, '保存启动项不再触发补装桌面增强')
-  assert.match(server, /url\.pathname === '\/api\/plugin-market'/, '提供插件市场索引查询与桌面增强清单')
+  assert.match(pluginsRoute, /path:\s*'\/api\/plugin-market'/, '提供插件市场索引查询与桌面增强清单')
   // 状态接口仍保留，方便外部或兼容路径按 profile 查询
   assert.match(server, /req\.method === 'GET' && url\.pathname === '\/api\/desktop-enhance'/)
   assert.match(server, /missing: desktopEnhanceMissing\(profile\)\.map\(\(plugin\) => plugin\.name\)/)

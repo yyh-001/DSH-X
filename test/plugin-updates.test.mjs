@@ -7,6 +7,7 @@ import { parsePnpmProgress } from '../src/registry.js'
 
 const html = readFileSync(fileURLToPath(new URL('../src/public/index.html', import.meta.url)), 'utf8')
 const server = readFileSync(fileURLToPath(new URL('../src/server.js', import.meta.url)), 'utf8')
+const pluginsRoute = readFileSync(fileURLToPath(new URL('../src/routes/plugins.js', import.meta.url)), 'utf8')
 const envPage = readFileSync(fileURLToPath(new URL('../src/public/environments-page.js', import.meta.url)), 'utf8')
 /** 页面里的一段：从 from 到 to（不含）。 */
 const slice = (source, from, to) => {
@@ -21,7 +22,7 @@ const slice = (source, from, to) => {
 // 这几条钉的都是「容易在重构里悄悄丢掉的意图」，不是实现细节。
 
 test('更新检查跳过官方组件，且不盲信 dist-tags 的最新', () => {
-  assert.match(server, /url\.pathname === '\/api\/plugins\/updates'/, '查更新有独立接口')
+  assert.match(pluginsRoute, /path:\s*'\/api\/plugins\/updates'/, '查更新有独立接口')
   assert.match(server, /plugins\.filter\(\(plugin\) => !plugin\.official\)/, '官方组件（@deepseek-ai/*）不参与更新检查')
   assert.match(server, /const \{ versions, tags \} = await listPackage\(plugin\.name\)/, '走 registry 的版本列表')
   // 插件多是预发布版，dist-tags.latest 可能指向更旧的稳定版，必须按版本号比
