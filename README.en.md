@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="docs/icon-app.png" alt="DSH-X" width="84" />
+  <img src="src/public/mobile/icon.png" alt="DSH-X" width="84" />
   <h1>DSH-X</h1>
   <p>
     <strong>An open-source, local-first cross-platform launcher and control center for DeepSeek Harness with multi-instance isolation, plugin &amp; MCP ecosystem, remote/mobile control, and an AI-native CLI.</strong>
@@ -21,10 +21,10 @@
     <a href="https://github.com/yyh-001/DSH-X/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/yyh-001/DSH-X?label=release&color=2563EB" /></a>
     <a href="#installation"><img alt="Platforms" src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-0078D4" /></a>
     <a href="#installation"><img alt="Architecture" src="https://img.shields.io/badge/architecture-x64%20%7C%20ARM64-6F42C1" /></a>
+    <br />
     <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-MIT-0284C7" /></a>
     <a href="https://github.com/yyh-001/DSH-X/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/yyh-001/DSH-X?label=stars&color=D4A72C" /></a>
     <a href="https://github.com/yyh-001/DSH-X/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/yyh-001/DSH-X/total?label=downloads&color=2EA44F" /></a>
-    <br />
     <a href="https://www.npmjs.com/package/dsh-x-core"><img alt="npm dsh-x-core" src="https://img.shields.io/npm/v/dsh-x-core?logo=npm&label=dsh-x-core&color=CB3837" /></a>
     <a href="https://qm.qq.com/q/7AD2g70HqS"><img alt="QQ Group" src="https://img.shields.io/badge/QQ%20Group-993579665-12B7F5" /></a>
   </p>
