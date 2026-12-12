@@ -224,8 +224,8 @@ test('theme.css & launcher.css：4 套字体栈、3 档字号比例、语义令�
 
 test('index.html：引入 motion.css、提供完整外观控件并在首帧无闪烁恢复缓存预设', () => {
   const themeLinkIdx = indexHtml.indexOf('/theme.css')
-  const motionLinkIdx = indexHtml.indexOf('/motion.css?v=20261205')
-  assert.ok(themeLinkIdx > 0 && motionLinkIdx > themeLinkIdx, 'index.html 应在 theme.css 之后引入 /motion.css?v=20261205')
+  const motionLinkIdx = indexHtml.indexOf('/motion.css')
+  assert.ok(themeLinkIdx > 0 && motionLinkIdx > themeLinkIdx, 'index.html 应在 theme.css 之后引入 /motion.css')
 
   for (const preset of THEME_PRESETS) {
     assert.match(indexHtml, new RegExp(`name="themePreset"\\s+value="${preset}"`), `外观页应包含 ${preset} 主题单选项`)

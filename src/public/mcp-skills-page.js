@@ -1797,97 +1797,159 @@ function syncSkillSubtabs() {
   })
   globalThis.syncSubtabPill?.(skillSubtabsEl)
 }
-const skillDetailDialogEl = document.getElementById('skillDetailDialog')
-const skillDetailContentEl = document.getElementById('skillDetailContent')
-const skillDetailPreviewEl = document.getElementById('skillDetailPreview')
-const skillDetailLoadingEl = document.getElementById('skillDetailLoading')
-const skillDetailDocTabsEl = document.getElementById('skillDetailDocTabs')
-let skillDetailRequest = 0
-let skillDetailOrigin = null
-let skillDetailDocMode = 'preview'
-function applySkillDetailDocMode(mode) {
-  skillDetailDocMode = mode === 'raw' ? 'raw' : 'preview'
-  if (skillDetailDocTabsEl) {
-    for (const btn of skillDetailDocTabsEl.querySelectorAll('[data-doc-mode]')) {
-      const active = btn.dataset.docMode === skillDetailDocMode
-      btn.classList.toggle('is-active', active)
-      btn.setAttribute('aria-selected', active ? 'true' : 'false')
+async function openSkillDetail(skill) {
+  const modal = globalThis.toolDetailModal
+  if (!modal?.el || !skill) return
+  const seq = modal.nextSeq()
+  modal.reset()
+
+  let currentSkill = skill
+  const paintInstalledSkillDetail = () => {
+    if (!modal.isCurrent(seq)) return
+    const displayName = currentSkill.name || currentSkill.dirName
+    const isBroken = !currentSkill.frontmatterOk
+    const isAgents = currentSkill.root === 'agents'
+    const iconTone = isBroken ? 'amber' : toneForCardName(displayName)
+    const iconId = isBroken ? 'lucide-triangle-alert' : (isAgents ? 'lucide-book-open' : 'lucide-sparkles')
+
+    const iconHost = document.getElementById('toolDetailIcon')
+    if (iconHost) {
+      iconHost.textContent = ''
+      iconHost.append(createIconNode({ fallbackIcon: iconId, tone: iconTone }))
+    }
+    const titleEl = document.getElementById('toolDetailTitle')
+    if (titleEl) titleEl.textContent = displayName
+
+    const badges = [
+      { label: isAgents ? '.agents' : '.dsh', tone: isAgents ? 'is-official' : '' },
+      ...(currentSkill.linked ? [{ label: t('符号链接') }] : []),
+      ...(isBroken ? [{ label: t('frontmatter 有问题'), tone: 'is-warn' }] : []),
+      ...(currentSkill.disableModelInvocation ? [{ label: t('已停用') }] : []),
+    ]
+    appendDetailBadges(document.getElementById('toolDetailBadges'), badges)
+
+    const subEl = document.getElementById('toolDetailSub')
+    const pathText = currentSkill.file || currentSkill.relPath || ''
+    if (subEl) {
+      subEl.textContent = pathText
+      subEl.hidden = !pathText
+    }
+
+    const descEl = document.getElementById('toolDetailDesc')
+    const descText = currentSkill.frontmatterOk ? (currentSkill.description || '') : (currentSkill.frontmatterIssue || '')
+    if (descEl) {
+      descEl.textContent = descText
+      descEl.hidden = !descText
+    }
+
+    appendDetailMetaGrid(document.getElementById('toolDetailMeta'), [
+      { label: t('保存目录'), value: isAgents ? '.agents / skills' : '.dsh / skills', mono: true },
+      { label: t('状态'), value: isBroken ? t('frontmatter 有问题') : (currentSkill.disableModelInvocation ? t('已停用') : t('已启用')) },
+      pathText ? { label: t('文件路径'), value: pathText, mono: true, wide: true } : null,
+    ])
+
+    const footer = document.getElementById('toolDetailFooter')
+    if (footer) {
+      footer.textContent = ''
+      const errEl = document.getElementById('toolDetailError')
+      const showModalError = (msg) => {
+        if (errEl) { errEl.textContent = msg; errEl.hidden = !msg }
+      }
+
+      const deleteBtn = document.createElement('button')
+      deleteBtn.type = 'button'
+      deleteBtn.className = 'ghost danger'
+      deleteBtn.textContent = currentSkill.linked ? t('移除链接') : t('删除')
+      deleteBtn.onclick = async () => {
+        showModalError('')
+        deleteBtn.disabled = true
+        try {
+          if (!await appConfirm(t(currentSkill.linked ? '移除技能「{name}」的链接？原始文件会保留。' : '删除技能「{name}」及其目录内的资源？此操作无法撤销。', { name: displayName }), { title: t('删除技能 {name}', { name: displayName }) })) return
+          renderSkills(await post('/api/skills/delete', withToolProfile({ root: currentSkill.root, path: currentSkill.relPath }), toolScopeOptions()))
+          skillHintEl.textContent = t('已删除 {name}。dsh 在跑会热加载。', { name: displayName })
+          if (modal.isCurrent(seq)) modal.close()
+        } catch (error) {
+          showModalError(error.message)
+        } finally {
+          deleteBtn.disabled = false
+        }
+      }
+      footer.append(deleteBtn)
+
+      if (!isBroken) {
+        const toggleBtn = document.createElement('button')
+        toggleBtn.type = 'button'
+        toggleBtn.className = 'ghost'
+        toggleBtn.textContent = currentSkill.disableModelInvocation ? t('启用') : t('停用')
+        toggleBtn.onclick = async () => {
+          showModalError('')
+          toggleBtn.disabled = true
+          try {
+            const nextEnabled = Boolean(currentSkill.disableModelInvocation)
+            const data = await post('/api/skills/toggle', withToolProfile({ root: currentSkill.root, path: currentSkill.relPath, enabled: nextEnabled }), toolScopeOptions())
+            renderSkills(data)
+            const refreshed = skillItems.find((one) => one.root === currentSkill.root && one.relPath === currentSkill.relPath)
+            if (refreshed) currentSkill = refreshed
+            else currentSkill = { ...currentSkill, disableModelInvocation: !nextEnabled }
+            if (modal.isCurrent(seq)) paintInstalledSkillDetail()
+          } catch (error) {
+            showModalError(error.message)
+            toggleBtn.disabled = false
+          }
+        }
+        footer.append(toggleBtn)
+      }
+
+      const closeBtn = document.createElement('button')
+      closeBtn.type = 'button'
+      closeBtn.className = 'ghost'
+      closeBtn.textContent = t('关闭')
+      closeBtn.onclick = () => modal.close()
+      footer.append(closeBtn)
     }
   }
-  if (skillDetailLoadingEl && !skillDetailLoadingEl.hidden) return
-  const canPreview = Boolean(skillDetailDocTabsEl && !skillDetailDocTabsEl.hidden && skillDetailPreviewEl)
-  if (skillDetailPreviewEl) skillDetailPreviewEl.hidden = !(canPreview && skillDetailDocMode === 'preview')
-  if (skillDetailContentEl) skillDetailContentEl.hidden = Boolean(canPreview && skillDetailDocMode === 'preview')
-}
-if (skillDetailDocTabsEl) {
-  skillDetailDocTabsEl.addEventListener('click', (event) => {
-    const btn = event.target?.closest?.('[data-doc-mode]')
-    if (btn) applySkillDetailDocMode(btn.dataset.docMode)
-  })
-}
-async function openSkillDetail(skill, origin) {
-  const request = ++skillDetailRequest
-  skillDetailOrigin = origin
-  skillDetailDocMode = 'preview'
-  document.getElementById('skillDetailTitle').textContent = skill.name || skill.dirName
-  const badgesEl = document.getElementById('skillDetailBadges')
-  if (badgesEl) {
-    const badges = [
-      { label: skill.root === 'agents' ? '.agents' : '.dsh', tone: skill.root === 'agents' ? 'is-official' : '' },
-      ...(skill.linked ? [{ label: t('符号链接') }] : []),
-      ...(!skill.frontmatterOk ? [{ label: t('frontmatter 有问题'), tone: 'is-warn' }] : []),
-      ...(skill.disableModelInvocation ? [{ label: t('已停用') }] : []),
-    ]
-    appendDetailBadges(badgesEl, badges)
-  }
-  document.getElementById('skillDetailPath').textContent = skill.file || skill.relPath
-  document.getElementById('skillDetailDescription').textContent = skill.description || skill.frontmatterIssue || ''
-  skillDetailContentEl.textContent = t('正在读取…')
-  skillDetailContentEl.scrollTop = 0
-  if (skillDetailPreviewEl) { skillDetailPreviewEl.textContent = ''; skillDetailPreviewEl.hidden = true; skillDetailPreviewEl.scrollTop = 0 }
-  if (skillDetailDocTabsEl) skillDetailDocTabsEl.hidden = true
-  if (skillDetailLoadingEl) {
-    skillDetailLoadingEl.hidden = false
-    skillDetailContentEl.hidden = true
+
+  modal.open()
+  paintInstalledSkillDetail()
+  if (typeof modal.setDocLoading === 'function') {
+    modal.setDocLoading({
+      title: 'SKILL.md',
+      statusText: t('正在读取 SKILL.md…'),
+      loadingText: t('正在读取 SKILL.md…'),
+    })
   } else {
-    skillDetailContentEl.hidden = false
+    const docSection = document.getElementById('toolDetailDocSection')
+    const docContent = document.getElementById('toolDetailDocContent')
+    if (docSection) docSection.hidden = false
+    if (docContent) docContent.textContent = t('正在读取…')
   }
-  showDialog(skillDetailDialogEl)
-  document.getElementById('skillDetailClose').focus()
+
   try {
     const params = new URLSearchParams({ root: skill.root, path: skill.relPath, ...(instanceToolScope.profile ? { profile: instanceToolScope.profile } : {}) })
     const data = await getJson(`/api/skills/detail?${params}`, toolScopeOptions())
-    if (request !== skillDetailRequest) return
-    if (skillDetailLoadingEl) skillDetailLoadingEl.hidden = true
-    // 技能里的 Markdown/HTML 原文严格经 textContent 写入，预览区经纯 DOM 构造，避免本地技能文件变成页面脚本。
+    if (!modal.isCurrent(seq)) return
     const mdText = String(data?.content || '')
-    skillDetailContentEl.textContent = mdText
-    if (mdText && skillDetailPreviewEl && typeof renderMarkdownPreview === 'function') {
-      renderMarkdownPreview(skillDetailPreviewEl, mdText)
-      skillDetailPreviewEl.scrollTop = 0
-      if (skillDetailDocTabsEl) skillDetailDocTabsEl.hidden = false
-      applySkillDetailDocMode('preview')
+    if (typeof modal.setDocContent === 'function') {
+      modal.setDocContent({
+        title: 'SKILL.md',
+        markdown: mdText,
+        emptyText: t('暂无 SKILL.md 内容。'),
+      })
     } else {
-      if (skillDetailPreviewEl) skillDetailPreviewEl.hidden = true
-      if (skillDetailDocTabsEl) skillDetailDocTabsEl.hidden = true
-      skillDetailContentEl.hidden = false
+      const docContent = document.getElementById('toolDetailDocContent')
+      if (docContent) docContent.textContent = mdText || t('暂无 SKILL.md 内容。')
     }
   } catch (error) {
-    if (request === skillDetailRequest) {
-      if (skillDetailLoadingEl) skillDetailLoadingEl.hidden = true
-      if (skillDetailPreviewEl) skillDetailPreviewEl.hidden = true
-      if (skillDetailDocTabsEl) skillDetailDocTabsEl.hidden = true
-      skillDetailContentEl.hidden = false
-      skillDetailContentEl.textContent = error.message
+    if (!modal.isCurrent(seq)) return
+    const errText = t('读取 SKILL.md 失败：{error}', { error: error.message })
+    if (typeof modal.setDocContent === 'function') {
+      modal.setDocContent({ title: 'SKILL.md', errorText: errText })
+    } else {
+      const docContent = document.getElementById('toolDetailDocContent')
+      if (docContent) docContent.textContent = errText
     }
   }
 }
-async function closeSkillDetail() {
-  skillDetailRequest += 1
-  if (await hideDialog(skillDetailDialogEl)) skillDetailOrigin?.focus({ preventScroll: true })
-}
-document.getElementById('skillDetailClose').onclick = closeSkillDetail
-trapPackDialog(skillDetailDialogEl, closeSkillDetail)
 
 const skillInstallDialogEl = document.getElementById('skillInstallDialog')
 const skillInspectEl = document.getElementById('skillInspect')

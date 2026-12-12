@@ -637,7 +637,7 @@ test('样式与 HTML 合约：无 overflow 裁切圆点、z-index 层级、降�
   }
   assert.match(css, /html\.reduce-motion\s+\.mcp-status-dot\[data-mcp-status="probing"\]\s*\{\s*animation:\s*none;?\s*\}/)
   assert.match(css, /\.mcp-card-badges\s*\{[^}]*flex-wrap:\s*wrap/)
-  assert.match(css, /#mcpDialog,\s*#skillDetailDialog,\s*#toolDetailDialog[^{]*\{\s*z-index:\s*36;?\s*\}/)
+  assert.match(css, /#mcpDialog,\s*#toolDetailDialog[^{]*\{\s*z-index:\s*36;?\s*\}/)
   assert.match(css, /\.tool-detail-meta-grid\s*\{\s*grid-template-columns:\s*minmax\(0,\s*1fr\);?\s*\}/, '移动端应单列展示详情元信息网格')
 
   // 3) index.html 挂载 #toolDetailDialog、#mcpDialogModes、#mcpRawYaml 与 globalThis.toolDetailModal
@@ -833,9 +833,8 @@ test('详情弹窗加载动画与安全 README/Markdown 实时预览：纯 DOM �
   assert.match(html, /id="toolDetailDocLoading"/)
   assert.match(html, /id="toolDetailDocPreview"/)
   assert.match(html, /id="toolDetailDocTabs"/)
-  assert.match(html, /id="skillDetailLoading"/)
-  assert.match(html, /id="skillDetailPreview"/)
-  assert.match(html, /id="skillDetailDocTabs"/)
+  assert.doesNotMatch(html, /id="skillDetailDialog"/, '已安装技能详情应统一复用 #toolDetailDialog，不再保留重复弹窗')
+  assert.match(css, /:where\(svg:has\(> use\[href\^="\/icons\.svg#"\]\)\)\s*\{\s*width:\s*1em;\s*height:\s*1em;/)
   assert.match(html, /setDocLoading:\s*\(/)
   assert.match(html, /setDocContent:\s*\(/)
   assert.match(css, /\.tool-detail-doc-loading\s*\{/)

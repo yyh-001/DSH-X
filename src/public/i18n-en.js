@@ -2273,6 +2273,10 @@ const EN = {
   "空闲/I/O 等待": "Idle / I/O wait",
   "展开其余 {n} 个插件（合计 {ms}）": "Show {n} more plugins ({ms} total)",
   "底层明细（模块与原生调用）": "Low-level details (modules & native calls)",
+  "文件路径": "File path",
+  "状态": "Status",
+  "已启用": "Enabled",
+  "移除链接": "Unlink",
 }
 // 中文首屏跳过静态引入时，按需注入脚本需要把词典挂到全局供主脚本读取。
 globalThis.EN = EN

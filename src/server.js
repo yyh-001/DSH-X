@@ -462,6 +462,28 @@ export function createTemplateFileCache(readText = (filePath) => readFile(filePa
   }
 }
 const indexTemplateCache = createTemplateFileCache()
+let publicAssetVersionCache = { at: 0, value: '' }
+/** 自动生成静态资源版本号：核心版本 + public/*.{js,css} 最新修改时间戳（2 秒内复用），免去每次手改 index.html 的 ?v=。 */
+function getPublicAssetVersion() {
+  const now = Date.now()
+  if (publicAssetVersionCache.value && now - publicAssetVersionCache.at < 2000) {
+    return publicAssetVersionCache.value
+  }
+  let maxMtime = 0
+  try {
+    for (const entry of readdirSync(PUBLIC, { withFileTypes: true })) {
+      if (!entry.isFile() || !/\.(?:css|js)$/i.test(entry.name)) continue
+      try {
+        const m = statSync(join(PUBLIC, entry.name)).mtimeMs
+        if (m > maxMtime) maxMtime = m
+      } catch { /* ignore single stat error */ }
+    }
+  } catch { /* ignore */ }
+  const stamp = maxMtime > 0 ? Math.trunc(maxMtime).toString(36) : '0'
+  const value = `${APP_VERSION}-${stamp}`
+  publicAssetVersionCache = { at: now, value }
+  return value
+}
 
 const ROOT = dirname(fileURLToPath(import.meta.url))
 // dsh 页面和 agent 的插件操作会剥掉 DSH_* 变量，node/ 里的包装脚本只能靠这份标记找 Electron（#102）
@@ -9440,7 +9462,7 @@ export async function startServer() {
       if (isTextFile(file)) {
         let body = isIndex ? await indexTemplateCache.read(path, info) : await readFile(path, 'utf8')
         if (isIndex) {
-          body = body.replaceAll('__APP_VERSION__', APP_VERSION).replaceAll('__APP_LANG__', LANG).replaceAll('__APP_THEME__', THEME).replaceAll('__APP_THEME_PRESET__', THEME_PRESET).replaceAll('__APP_FONT_PRESET__', FONT_PRESET).replaceAll('__APP_FONT_SCALE__', FONT_SCALE).replaceAll('__APP_MASCOT_STYLE__', MASCOT_STYLE).replaceAll('__APP_PANEL_TRANSPARENCY__', String(PANEL_TRANSPARENCY)).replaceAll('__APP_REDUCE_MOTION__', String(REDUCE_MOTION)).replaceAll('__APP_HIDE_BACKGROUND__', String(HIDE_BACKGROUND)).replaceAll('__APP_HIDE_BIG_FISH__', String(HIDE_BIG_FISH))
+          body = body.replaceAll('__APP_VERSION__', APP_VERSION).replaceAll('__APP_ASSET_VERSION__', getPublicAssetVersion()).replaceAll('__APP_LANG__', LANG).replaceAll('__APP_THEME__', THEME).replaceAll('__APP_THEME_PRESET__', THEME_PRESET).replaceAll('__APP_FONT_PRESET__', FONT_PRESET).replaceAll('__APP_FONT_SCALE__', FONT_SCALE).replaceAll('__APP_MASCOT_STYLE__', MASCOT_STYLE).replaceAll('__APP_PANEL_TRANSPARENCY__', String(PANEL_TRANSPARENCY)).replaceAll('__APP_REDUCE_MOTION__', String(REDUCE_MOTION)).replaceAll('__APP_HIDE_BACKGROUND__', String(HIDE_BACKGROUND)).replaceAll('__APP_HIDE_BIG_FISH__', String(HIDE_BIG_FISH))
           if (LANG === 'zh') {
             // 中文首屏跳过静态英文词典，切英文时由前端 ensureEnDict() 按需加载。
             body = body.replace(/<script\b[^>]*\bsrc="\/i18n-en\.js[^"]*"[^>]*><\/script>\s*/i, '')

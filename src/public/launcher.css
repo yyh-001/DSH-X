@@ -74,6 +74,8 @@
   --water-foam: #f3f9ff;
 }
 * { box-sizing: border-box; }
+/* 零优先级兜底：任意未显式指定尺寸的 Lucide 图标默认 1em，防止漏写 CSS 时撑爆布局 */
+:where(svg:has(> use[href^="/icons.svg#"])) { width: 1em; height: 1em; flex: 0 0 auto; }
 /* 全局兜底：避免各组件单独写 display: flex/grid 后盖掉原生 hidden 属性。 */
 [hidden] { display: none !important; }
 html, body { margin: 0; height: 100%; overflow: hidden; overscroll-behavior: none; }
@@ -2920,9 +2922,6 @@ html.reduce-motion .ask-notes-spinner { animation: none; }
 .skill-open-desc:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 6px; }
 .skill-open-desc { display: block; flex: 0 0 auto; width: 100%; min-width: 0; padding: 0; border: 0; background: transparent; font: inherit; text-align: left; cursor: pointer; overflow: hidden; }
 .skill-open-desc .plugin-installed-desc { transition: color var(--motion-fast) var(--ease-standard); }
-.skill-detail-path { margin: 0; color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
-.skill-detail-description { margin: 14px 0; font-size: 13px; line-height: 1.7; overflow-wrap: anywhere; }
-.skill-detail-content { flex: 1 1 auto; min-height: 0; overflow: auto; margin: 0; padding: 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--accent-soft); color: var(--text); font: 12px/1.8 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; scrollbar-width: thin; }
 .skill-editor-card { gap: 14px; }
 .skill-editor-card label { display: flex; flex-direction: column; gap: 7px; color: var(--muted); font-size: 12px; }
 .skill-editor-card input, .skill-editor-card textarea, .skill-editor-card .ui-select { width: 100%; }
@@ -3053,7 +3052,7 @@ html.reduce-motion .plugin-empty-spinner { animation: none; }
 #launchPluginsDialog #packBack, #launchPluginsDialog #environmentBack { display: none; }
 /* 首页弹窗里聚焦管理当前实例的内容，不放复制 / 删除实例动作 */
 #launchPluginsDialog #environmentDuplicate, #launchPluginsDialog #environmentDelete { display: none; }
-#mcpDialog, #skillDetailDialog, #toolDetailDialog, #skillInstallDialog, #skillEditorDialog, #environmentUpdateDialog, #environmentAddDialog { z-index: 36; }
+#mcpDialog, #toolDetailDialog, #skillInstallDialog, #skillEditorDialog, #environmentUpdateDialog, #environmentAddDialog { z-index: 36; }
 #launchPluginsDialog .plugin-name { font-size: 13px; }
 #launchPluginsDialog .plugin-desc { font-size: 11.5px; }
 #launchPluginsDialog .plugin-version, #launchPluginsDialog .plugin-status { font-size: 10.5px; }
@@ -4557,8 +4556,6 @@ html.reduce-motion .tool-detail-tab-ink { transition: none !important; }
   background: var(--card);
   font: 11px/1.3 var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
 }
-.skill-detail-doc-head { margin-bottom: 8px; }
-.skill-detail-md { flex: 1 1 auto; min-height: 0; max-height: none; }
 .tool-detail-content {
   margin: 0;
   padding: 14px 16px;
@@ -4589,9 +4586,6 @@ html.reduce-motion .tool-detail-tab-ink { transition: none !important; }
 .tool-detail-footer .danger {
   margin-right: auto;
   color: var(--danger);
-}
-#skillDetailDialog .tool-detail-badges {
-  margin: -10px 0 8px;
 }
 
 .plugin-market-source { width: auto; max-width: 220px; height: 32px; padding: 0 26px 0 10px; font-size: 12px; border-radius: 9px; }

@@ -84,11 +84,11 @@
       })
     })()
   </script>
-  <link rel="stylesheet" href="/launcher.css?v=20261212i" />
-  <link rel="stylesheet" href="/mascot.css?v=20261209" />
-  <link rel="stylesheet" href="/theme.css?v=20261209a" />
-  <link rel="stylesheet" href="/motion.css?v=20261212a" />
-  <link rel="stylesheet" href="/launcher-boot.css?v=20261205" />
+  <link rel="stylesheet" href="/launcher.css?v=__APP_ASSET_VERSION__" />
+  <link rel="stylesheet" href="/mascot.css?v=__APP_ASSET_VERSION__" />
+  <link rel="stylesheet" href="/theme.css?v=__APP_ASSET_VERSION__" />
+  <link rel="stylesheet" href="/motion.css?v=__APP_ASSET_VERSION__" />
+  <link rel="stylesheet" href="/launcher-boot.css?v=__APP_ASSET_VERSION__" />
 </head>
 <body>
   <div class="launcher-boot" id="launcherBoot" hidden>
@@ -99,9 +99,9 @@
       <p class="launcher-boot-status" id="launcherBootStatus" role="status">正在加载控制台…</p>
     </div>
   </div>
-  <script src="/motion.js?v=20261210b"></script>
-  <script src="/launcher-boot.js?v=20261119"></script>
-  <script src="/launch-list.js?v=20261121a"></script>
+  <script src="/motion.js?v=__APP_ASSET_VERSION__"></script>
+  <script src="/launcher-boot.js?v=__APP_ASSET_VERSION__"></script>
+  <script src="/launch-list.js?v=__APP_ASSET_VERSION__"></script>
   <div class="backdrop" aria-hidden="true">
     <canvas class="water-surface" aria-hidden="true"></canvas>
     <div class="backdrop-character"></div>
@@ -2272,35 +2272,6 @@
       <div id="launchPluginsHost"></div>
     </div>
   </div>
-  <div class="ask" id="skillDetailDialog" hidden>
-    <div class="ask-card skill-detail-card" role="dialog" aria-modal="true" aria-labelledby="skillDetailTitle" data-dialog-size="large">
-      <div class="dialog-heading"><h2 class="ask-title" id="skillDetailTitle" data-i18n="技能详情">技能详情</h2><button class="ghost icon-btn dialog-close" id="skillDetailClose" type="button" title="关闭" aria-label="关闭" data-i18n-title="关闭" data-i18n-aria-label="关闭"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-x"/></svg></button></div>
-      <div class="tool-detail-badges" id="skillDetailBadges" hidden></div>
-      <p class="skill-detail-path" id="skillDetailPath"></p>
-      <p class="skill-detail-description" id="skillDetailDescription"></p>
-      <div class="tool-detail-section-head skill-detail-doc-head">
-        <span class="tool-detail-section-title">SKILL.md</span>
-        <div class="tool-detail-doc-tabs" id="skillDetailDocTabs" role="tablist" aria-label="文档视图" data-i18n-aria-label="文档视图" hidden>
-          <button type="button" role="tab" class="tool-detail-doc-tab is-active" data-doc-mode="preview" aria-selected="true" data-i18n="预览">预览</button>
-          <button type="button" role="tab" class="tool-detail-doc-tab" data-doc-mode="raw" aria-selected="false" data-i18n="源码">源码</button>
-        </div>
-      </div>
-      <div class="tool-detail-doc-loading" id="skillDetailLoading" role="status" aria-live="polite" hidden>
-        <div class="tool-detail-doc-loading-head">
-          <span class="plugin-empty-spinner" aria-hidden="true"></span>
-          <span data-i18n="正在读取…">正在读取…</span>
-        </div>
-        <div class="tool-detail-doc-skeleton" aria-hidden="true">
-          <span class="market-skeleton-bone tool-detail-sk-title" style="--i:0"></span>
-          <span class="market-skeleton-bone tool-detail-sk-line" style="--i:1"></span>
-          <span class="market-skeleton-bone tool-detail-sk-line is-mid" style="--i:2"></span>
-          <span class="market-skeleton-bone tool-detail-sk-line is-short" style="--i:3"></span>
-        </div>
-      </div>
-      <div class="tool-detail-md skill-detail-md" id="skillDetailPreview" tabindex="0" hidden></div>
-      <pre class="skill-detail-content" id="skillDetailContent" tabindex="0"></pre>
-    </div>
-  </div>
   <div class="ask" id="toolDetailDialog" hidden>
     <div class="ask-card tool-detail-card" role="dialog" aria-modal="true" aria-labelledby="toolDetailTitle" data-dialog-size="large" tabindex="-1">
       <div class="tool-detail-head">
@@ -2584,12 +2555,12 @@
     </div>
   </div>
   <script src="/log-view.js"></script>
-  <script src="/ui-helpers.js?v=20261212a"></script>
-  <script src="/i18n-en.js?v=20261212c"></script>
+  <script src="/ui-helpers.js?v=__APP_ASSET_VERSION__"></script>
+  <script src="/i18n-en.js?v=__APP_ASSET_VERSION__"></script>
   <script>
     // ---- 界面双语：字典按中文原文做 key，没翻到的原样显示中文（不会漏、不会崩） ----
     const LANG = '__APP_LANG__'
-    const EN_DICT_URL = '/i18n-en.js?v=20261209f'
+    const EN_DICT_URL = '/i18n-en.js?v=__APP_ASSET_VERSION__'
     let enDictPromise = null
 
     function currentEnDict() {
@@ -3403,7 +3374,7 @@
     if (isRemoteDesktopMode()) {
       // 远程桌面模式与原生 App 模式统一挂载全端远程/原生中枢脚本（支持未鉴权状态），本机桌面端零额外请求
       const remoteShellScript = document.createElement('script')
-      remoteShellScript.src = '/remote-shell.js?v=20261209f'
+      remoteShellScript.src = '/remote-shell.js?v=__APP_ASSET_VERSION__'
       remoteShellScript.defer = true
       document.body.append(remoteShellScript)
       window.addEventListener('dshx:remote-reconnected', () => {
@@ -3611,10 +3582,10 @@
 
     // ---- 子页面重型脚本按需懒加载：首屏主页不拉取 / 解析仅在对应设置子页才用到的脚本 ----
     const LAZY_SUBPAGE_SCRIPTS = {
-      mcpSkills: '/mcp-skills-page.js?v=20261212a',
-      environments: '/environments-page.js?v=20261212a',
-      remoteAccess: '/remote-access.js?v=20261122',
-      sessions: '/sessions-page.js?v=20261125e',
+      mcpSkills: '/mcp-skills-page.js?v=__APP_ASSET_VERSION__',
+      environments: '/environments-page.js?v=__APP_ASSET_VERSION__',
+      remoteAccess: '/remote-access.js?v=__APP_ASSET_VERSION__',
+      sessions: '/sessions-page.js?v=__APP_ASSET_VERSION__',
     }
     const lazyScriptPromises = new Map()
     function loadScriptOnce(src) {
@@ -9954,13 +9925,13 @@
     }
   </script>
   <!-- 延后脚本：首屏主页共享逻辑保留 defer 并严格保序；重型设置子页（mcp-skills / environments / remote-access / sessions）改为进入对应页面时由 loadScriptOnce 按需加载 -->
-  <script src="/diagnostics-repair.js?v=20261204" defer></script>
-  <script src="/version-manager.js?v=20261204" defer></script>
-  <script src="/launch-log-modal.js?v=20261212a" defer></script>
-  <script src="/connections-remote.js?v=20261212b" defer></script>
-  <script src="/guided-launch.js?v=20261204" defer></script>
-  <script src="/profile-picker.js?v=20261204" defer></script>
-  <script src="/env-launch-config.js?v=20261121" defer></script>
+  <script src="/diagnostics-repair.js?v=__APP_ASSET_VERSION__" defer></script>
+  <script src="/version-manager.js?v=__APP_ASSET_VERSION__" defer></script>
+  <script src="/launch-log-modal.js?v=__APP_ASSET_VERSION__" defer></script>
+  <script src="/connections-remote.js?v=__APP_ASSET_VERSION__" defer></script>
+  <script src="/guided-launch.js?v=__APP_ASSET_VERSION__" defer></script>
+  <script src="/profile-picker.js?v=__APP_ASSET_VERSION__" defer></script>
+  <script src="/env-launch-config.js?v=__APP_ASSET_VERSION__" defer></script>
   <script src="/idle.js" defer></script>
   <script src="/mascot.js" defer></script>
   <script src="/water.js" defer></script>

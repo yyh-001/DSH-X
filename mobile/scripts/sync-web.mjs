@@ -858,6 +858,7 @@ export function minifyJs(js) {
 export function transformIndexHtml(rawHtml, { appVersion = readRepoAppVersion() } = {}) {
   let html = String(rawHtml || '')
   html = html.replaceAll('__APP_VERSION__', String(appVersion || '0.0.0'))
+  html = html.replaceAll('__APP_ASSET_VERSION__', String(appVersion || '0.0.0'))
   for (const [token, value] of Object.entries(DEFAULT_INDEX_PLACEHOLDERS)) {
     html = html.replaceAll(token, value)
   }

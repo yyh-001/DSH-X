@@ -1326,6 +1326,7 @@ export function createRemoteAccessController({
     const appHideBigFish = String(Boolean(hostMeta?.visual?.hideBigFish))
     const filled = String(rawHtml || '')
       .replaceAll('__APP_VERSION__', appVersion)
+      .replaceAll('__APP_ASSET_VERSION__', appVersion || '0')
       .replaceAll('__APP_LANG__', appLang)
       .replaceAll('__APP_THEME__', appTheme)
       .replaceAll('__APP_THEME_PRESET__', appThemePreset)
