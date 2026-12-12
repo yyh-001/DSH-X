@@ -128,3 +128,30 @@ test('没有账本数据时收起卡片', () => {
 test('耗时构成也改成卡片内部滚动', () => {
   assert.match(css, /#launchLogVisual \.launch-log-block \{[^}]*overflow-y: auto/, '耗时构成卡片内部要能滚动')
 })
+
+test('精简展示：拆出空闲等待、超过 5 个插件提供展开入口、底层模块与原生调用默认折叠', () => {
+  const sandbox = render({
+    windowMs: 7500,
+    cpuMs: 7400,
+    idleMs: 1200,
+    nativeUnattributedMs: 74,
+    plugins: [
+      { name: 'p1', loadMs: 120, runMs: 56, totalMs: 176 },
+      { name: 'p2', loadMs: 80, runMs: 23, totalMs: 103 },
+      { name: 'p3', loadMs: 70, runMs: 31, totalMs: 101 },
+      { name: 'p4', loadMs: 60, runMs: 33, totalMs: 93 },
+      { name: 'p5', loadMs: 60, runMs: 31, totalMs: 91 },
+      { name: 'p6', loadMs: 50, runMs: 20, totalMs: 70 },
+      { name: 'p7', loadMs: 40, runMs: 10, totalMs: 50 },
+    ],
+    packages: [
+      { name: 'node-addon-native-custom-loader', cpuMs: 1970, nativeMs: 0, totalMs: 1970, plugin: false },
+    ],
+    native: [{ name: 'lstat', cpuMs: 784 }],
+  })
+  const dom = sandbox.launchLogPluginsEl.innerHTML
+  assert.match(dom, /<i class="ledger-idle"><\/i>空闲\/I\/O 等待 <b>1\.20s<\/b>/, 'idleMs 应单列为空闲/I/O 等待')
+  assert.match(dom, /<details class="launch-log-more">[\s\S]*展开其余 2 个插件（合计 120ms）[\s\S]*p6[\s\S]*p7/, '超出 5 个的插件可展开查看')
+  assert.match(dom, /<details class="launch-log-tech">[\s\S]*底层明细（模块与原生调用）[\s\S]*node-addon-native-custom-loader[\s\S]*lstat/, '底层模块与原生明细默认收进折叠块')
+  assert.doesNotMatch(dom, /<span class="ledger-native"[^>]*><span>1%<\/span><\/span>/, '极窄色块（<6%）不硬挤百分比文字')
+})

@@ -84,10 +84,10 @@
       })
     })()
   </script>
-  <link rel="stylesheet" href="/launcher.css?v=20261212a" />
+  <link rel="stylesheet" href="/launcher.css?v=20261212i" />
   <link rel="stylesheet" href="/mascot.css?v=20261209" />
   <link rel="stylesheet" href="/theme.css?v=20261209a" />
-  <link rel="stylesheet" href="/motion.css?v=20261205" />
+  <link rel="stylesheet" href="/motion.css?v=20261212a" />
   <link rel="stylesheet" href="/launcher-boot.css?v=20261205" />
 </head>
 <body>
@@ -2320,27 +2320,23 @@
           <button class="ghost icon-btn dialog-close" id="toolDetailClose" type="button" title="关闭" aria-label="关闭" data-i18n-title="关闭" data-i18n-aria-label="关闭"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-x"/></svg></button>
         </div>
       </div>
-      <div class="tool-detail-body dialog-body" id="toolDetailBody">
-        <p class="tool-detail-desc" id="toolDetailDesc" hidden></p>
-        <div class="tool-detail-meta-grid" id="toolDetailMeta" hidden></div>
-        <div class="tool-detail-section" id="toolDetailProbeSection" hidden></div>
-        <div class="tool-detail-section" id="toolDetailHighlights" hidden></div>
-        <div class="tool-detail-section" id="toolDetailConfigHints" hidden></div>
-        <details class="tool-detail-yaml-box" id="toolDetailYamlBox" hidden>
-          <summary data-i18n="查看原始 YAML 片段">查看原始 YAML 片段</summary>
-          <pre class="tool-detail-code" id="toolDetailYamlContent" tabindex="0"></pre>
-        </details>
-        <div class="tool-detail-section tool-detail-doc-section" id="toolDetailDocSection" hidden>
-          <div class="tool-detail-section-head">
-            <span class="tool-detail-section-title" id="toolDetailDocTitle" data-i18n="详细文档">详细文档</span>
-            <div class="tool-detail-doc-tools">
-              <span class="tool-detail-doc-status" id="toolDetailDocStatus" hidden></span>
-              <div class="tool-detail-doc-tabs" id="toolDetailDocTabs" role="tablist" aria-label="文档视图" data-i18n-aria-label="文档视图" hidden>
-                <button type="button" role="tab" class="tool-detail-doc-tab is-active" data-doc-mode="preview" aria-selected="true" data-i18n="预览">预览</button>
-                <button type="button" role="tab" class="tool-detail-doc-tab" data-doc-mode="raw" aria-selected="false" data-i18n="源码">源码</button>
-              </div>
-            </div>
+      <div class="tool-detail-tabs-bar" id="toolDetailTabsBar" hidden>
+        <div class="tool-detail-tabs" id="toolDetailTabs" role="tablist" aria-label="详情标签页" data-i18n-aria-label="详情标签页">
+          <button type="button" role="tab" class="tool-detail-tab is-active" id="toolDetailTabDoc" data-detail-tab="doc" aria-selected="true">README</button>
+          <button type="button" role="tab" class="tool-detail-tab" id="toolDetailTabInfo" data-detail-tab="info" aria-selected="false" data-i18n="详细信息">详细信息</button>
+          <span class="tool-detail-tab-ink" id="toolDetailTabInk" aria-hidden="true"></span>
+        </div>
+        <div class="tool-detail-doc-tools" id="toolDetailDocTools">
+          <span class="tool-detail-doc-status" id="toolDetailDocStatus" hidden></span>
+          <div class="tool-detail-doc-tabs" id="toolDetailDocTabs" role="tablist" aria-label="文档视图" data-i18n-aria-label="文档视图" hidden>
+            <button type="button" role="tab" class="tool-detail-doc-tab is-active" data-doc-mode="preview" aria-selected="true" data-i18n="预览">预览</button>
+            <button type="button" role="tab" class="tool-detail-doc-tab" data-doc-mode="raw" aria-selected="false" data-i18n="源码">源码</button>
           </div>
+        </div>
+      </div>
+      <div class="tool-detail-body dialog-body" id="toolDetailBody">
+        <div class="tool-detail-section tool-detail-doc-section" id="toolDetailDocSection" hidden>
+          <span class="sr-only" id="toolDetailDocTitle" data-i18n="详细文档">详细文档</span>
           <div class="tool-detail-doc-loading" id="toolDetailDocLoading" role="status" aria-live="polite" hidden>
             <div class="tool-detail-doc-loading-head">
               <span class="plugin-empty-spinner" aria-hidden="true"></span>
@@ -2356,6 +2352,17 @@
           </div>
           <div class="tool-detail-md" id="toolDetailDocPreview" tabindex="0" hidden></div>
           <pre class="tool-detail-content" id="toolDetailDocContent" tabindex="0"></pre>
+        </div>
+        <div class="tool-detail-info-pane" id="toolDetailInfoPane">
+          <p class="tool-detail-desc" id="toolDetailDesc" hidden></p>
+          <div class="tool-detail-meta-grid" id="toolDetailMeta" hidden></div>
+          <div class="tool-detail-section" id="toolDetailProbeSection" hidden></div>
+          <div class="tool-detail-section" id="toolDetailHighlights" hidden></div>
+          <div class="tool-detail-section" id="toolDetailConfigHints" hidden></div>
+          <details class="tool-detail-yaml-box" id="toolDetailYamlBox" hidden>
+            <summary data-i18n="查看原始 YAML 片段">查看原始 YAML 片段</summary>
+            <pre class="tool-detail-code" id="toolDetailYamlContent" tabindex="0"></pre>
+          </details>
         </div>
         <p class="hint profile-error" id="toolDetailError" role="alert" hidden></p>
       </div>
@@ -2578,7 +2585,7 @@
   </div>
   <script src="/log-view.js"></script>
   <script src="/ui-helpers.js?v=20261212a"></script>
-  <script src="/i18n-en.js?v=20261212a"></script>
+  <script src="/i18n-en.js?v=20261212c"></script>
   <script>
     // ---- 界面双语：字典按中文原文做 key，没翻到的原样显示中文（不会漏、不会崩） ----
     const LANG = '__APP_LANG__'
@@ -3223,7 +3230,7 @@
     document.addEventListener('click', (event) => {
       const summary = event.target.closest('summary')
       const details = summary?.parentElement
-      if (!details?.matches('.plugin-group, .pack-advanced, .pack-import-source, .plugin-packs')
+      if (!details?.matches('.plugin-group, .pack-advanced, .pack-import-source, .plugin-packs, .remote-device-logs, .launch-log-more, .launch-log-tech')
         || event.target.closest('button, a, input, select')) return
       if (isReducedMotion()) return
       event.preventDefault()
@@ -9235,7 +9242,83 @@
       trapPackDialog(toolDetailDialogEl, closeToolDetailDialog)
     }
     let toolDetailDocMode = 'preview'
-    const applyToolDetailDocMode = (mode) => {
+    let toolDetailActiveTab = 'doc'
+    let toolDetailHasDocTabs = false
+    const syncToolDetailTabInk = (instant = false) => {
+      const tabsEl = document.getElementById('toolDetailTabs')
+      const inkEl = document.getElementById('toolDetailTabInk')
+      if (!tabsEl || !inkEl) return
+      const activeBtn = tabsEl.querySelector('[data-detail-tab].is-active')
+      if (!activeBtn) { inkEl.classList.remove('is-ready'); return }
+      const inset = 10
+      const x = (activeBtn.offsetLeft || 0) + inset
+      const w = Math.max(0, (activeBtn.offsetWidth || 0) - inset * 2)
+      if (!w) return
+      if (instant || isReducedMotion()) inkEl.classList.add('is-instant')
+      else inkEl.classList.remove('is-instant')
+      // 直接设置 width + translate3d（避免 width:1px + scaleX 在 125% DPI 下被像素对齐缩成 80% 宽度）
+      inkEl.style.width = `${w}px`
+      inkEl.style.transform = `translate3d(${x}px, 0, 0)`
+      tabsEl.classList.add('has-ink')
+      inkEl.classList.add('is-ready')
+      if (instant && !isReducedMotion()) {
+        requestAnimationFrame(() => inkEl.classList.remove('is-instant'))
+      }
+    }
+    const animateToolDetailSwitch = (el, dx = 0, dy = 0) => {
+      if (!el || isReducedMotion() || typeof el.animate !== 'function') return
+      el.animate(
+        [{ opacity: 0, transform: `translate3d(${dx}px, ${dy}px, 0)` }, { opacity: 1, transform: 'translate3d(0, 0, 0)' }],
+        { duration: MOTION.duration.base, easing: MOTION.ease.decelerate },
+      )
+    }
+    const applyToolDetailTab = (tab, { animate = false } = {}) => {
+      const prevTab = toolDetailActiveTab
+      toolDetailActiveTab = tab === 'info' ? 'info' : 'doc'
+      const cardEl = toolDetailDialogEl?.querySelector?.('.tool-detail-card')
+      const tabsBarEl = document.getElementById('toolDetailTabsBar')
+      const tabsEl = document.getElementById('toolDetailTabs')
+      const docSectionEl = document.getElementById('toolDetailDocSection')
+      const infoPaneEl = document.getElementById('toolDetailInfoPane')
+      const docToolsEl = document.getElementById('toolDetailDocTools')
+      const bodyEl = document.getElementById('toolDetailBody')
+      cardEl?.classList?.toggle?.('has-doc-tabs', toolDetailHasDocTabs)
+      if (tabsEl) {
+        for (const btn of tabsEl.querySelectorAll('[data-detail-tab]')) {
+          const active = btn.dataset.detailTab === toolDetailActiveTab
+          btn.classList.toggle('is-active', active)
+          btn.setAttribute('aria-selected', active ? 'true' : 'false')
+        }
+      }
+      if (!toolDetailHasDocTabs) {
+        if (tabsBarEl) tabsBarEl.hidden = true
+        if (docSectionEl) docSectionEl.hidden = true
+        if (infoPaneEl) infoPaneEl.hidden = false
+        return
+      }
+      if (tabsBarEl) tabsBarEl.hidden = false
+      const showDoc = toolDetailActiveTab === 'doc'
+      if (docSectionEl) docSectionEl.hidden = !showDoc
+      if (infoPaneEl) infoPaneEl.hidden = showDoc
+      if (docToolsEl) docToolsEl.hidden = !showDoc
+      if (bodyEl) bodyEl.scrollTop = 0
+      const changed = animate && prevTab !== toolDetailActiveTab
+      requestAnimationFrame(() => syncToolDetailTabInk(!changed))
+      if (changed) {
+        const dir = toolDetailActiveTab === 'info' ? 12 : -12
+        animateToolDetailSwitch(showDoc ? docSectionEl : infoPaneEl, dir, 0)
+        if (showDoc && docToolsEl && !docToolsEl.hidden) animateToolDetailSwitch(docToolsEl, 0, 0)
+      }
+    }
+    const toolDetailTabsEl = document.getElementById('toolDetailTabs')
+    if (toolDetailTabsEl) {
+      toolDetailTabsEl.addEventListener('click', (event) => {
+        const btn = event.target?.closest?.('[data-detail-tab]')
+        if (btn) applyToolDetailTab(btn.dataset.detailTab, { animate: true })
+      })
+    }
+    const applyToolDetailDocMode = (mode, { animate = false } = {}) => {
+      const prevMode = toolDetailDocMode
       toolDetailDocMode = mode === 'raw' ? 'raw' : 'preview'
       const tabsEl = document.getElementById('toolDetailDocTabs')
       const previewEl = document.getElementById('toolDetailDocPreview')
@@ -9252,12 +9335,15 @@
       const canPreview = Boolean(tabsEl && !tabsEl.hidden && previewEl)
       if (previewEl) previewEl.hidden = !(canPreview && toolDetailDocMode === 'preview')
       if (contentEl) contentEl.hidden = Boolean(canPreview && toolDetailDocMode === 'preview')
+      if (animate && prevMode !== toolDetailDocMode && canPreview) {
+        animateToolDetailSwitch(toolDetailDocMode === 'preview' ? previewEl : contentEl, 0, 5)
+      }
     }
     const toolDetailDocTabsEl = document.getElementById('toolDetailDocTabs')
     if (toolDetailDocTabsEl) {
       toolDetailDocTabsEl.addEventListener('click', (event) => {
         const btn = event.target?.closest?.('[data-doc-mode]')
-        if (btn) applyToolDetailDocMode(btn.dataset.docMode)
+        if (btn) applyToolDetailDocMode(btn.dataset.docMode, { animate: true })
       })
     }
     globalThis.toolDetailModal = {
@@ -9273,6 +9359,7 @@
         const previewEl = document.getElementById('toolDetailDocPreview')
         if (previewEl) previewEl.scrollTop = 0
         showPackDialog(toolDetailDialogEl, document.getElementById('toolDetailClose'))
+        requestAnimationFrame(() => syncToolDetailTabInk(true))
       },
       close: closeToolDetailDialog,
       closeAsync: async () => {
@@ -9280,17 +9367,19 @@
         if (!toolDetailDialogEl || toolDetailDialogEl.hidden) return
         await hidePackDialog(toolDetailDialogEl)
       },
+      setTab: applyToolDetailTab,
       setDocLoading: ({ title = '', statusText = '', loadingText = '' } = {}) => {
-        const sectionEl = document.getElementById('toolDetailDocSection')
         const titleEl = document.getElementById('toolDetailDocTitle')
+        const docTabBtn = document.getElementById('toolDetailTabDoc')
         const statusEl = document.getElementById('toolDetailDocStatus')
         const tabsEl = document.getElementById('toolDetailDocTabs')
         const loadingEl = document.getElementById('toolDetailDocLoading')
         const loadingTextEl = document.getElementById('toolDetailDocLoadingText')
         const previewEl = document.getElementById('toolDetailDocPreview')
         const contentEl = document.getElementById('toolDetailDocContent')
-        if (sectionEl) sectionEl.hidden = false
+        toolDetailHasDocTabs = true
         if (titleEl && title) titleEl.textContent = title
+        if (docTabBtn && title) docTabBtn.textContent = title
         if (statusEl) {
           statusEl.textContent = statusText || ''
           statusEl.classList.toggle('is-loading', Boolean(statusText))
@@ -9301,17 +9390,19 @@
         if (loadingEl) loadingEl.hidden = false
         if (previewEl) { previewEl.textContent = ''; previewEl.hidden = true }
         if (contentEl) { contentEl.textContent = loadingText || t('正在读取…'); contentEl.hidden = true }
+        applyToolDetailTab(toolDetailActiveTab)
       },
       setDocContent: ({ title = '', markdown = '', emptyText = '', errorText = '', statusText = '', repoUrl = '', homepage = '', pageUrl = '', sourceUrl = '', pkgName = '', readmeSource = '' } = {}) => {
-        const sectionEl = document.getElementById('toolDetailDocSection')
         const titleEl = document.getElementById('toolDetailDocTitle')
+        const docTabBtn = document.getElementById('toolDetailTabDoc')
         const statusEl = document.getElementById('toolDetailDocStatus')
         const tabsEl = document.getElementById('toolDetailDocTabs')
         const loadingEl = document.getElementById('toolDetailDocLoading')
         const previewEl = document.getElementById('toolDetailDocPreview')
         const contentEl = document.getElementById('toolDetailDocContent')
-        if (sectionEl) sectionEl.hidden = false
+        toolDetailHasDocTabs = true
         if (titleEl && title) titleEl.textContent = title
+        if (docTabBtn && title) docTabBtn.textContent = title
         if (loadingEl) loadingEl.hidden = true
         if (statusEl) {
           statusEl.classList.remove('is-loading')
@@ -9334,6 +9425,7 @@
           if (tabsEl) tabsEl.hidden = true
           if (contentEl) contentEl.hidden = false
         }
+        applyToolDetailTab(toolDetailActiveTab)
       },
       setDocMode: applyToolDetailDocMode,
       reset: () => {
@@ -9369,7 +9461,12 @@
         const yamlBox = document.getElementById('toolDetailYamlBox')
         if (yamlBox) { yamlBox.hidden = true; yamlBox.open = false }
         setText('toolDetailYamlContent', '')
+        toolDetailHasDocTabs = false
+        toolDetailActiveTab = 'doc'
+        setHidden('toolDetailTabsBar', true)
+        setText('toolDetailTabDoc', 'README')
         setHidden('toolDetailDocSection', true)
+        setHidden('toolDetailInfoPane', false)
         setText('toolDetailDocTitle', t('详细文档'))
         const statusEl = document.getElementById('toolDetailDocStatus')
         if (statusEl) { statusEl.textContent = ''; statusEl.hidden = true; statusEl.classList.remove('is-loading') }
@@ -9380,6 +9477,7 @@
         const contentEl = document.getElementById('toolDetailDocContent')
         if (contentEl) { contentEl.textContent = ''; contentEl.hidden = false }
         toolDetailDocMode = 'preview'
+        applyToolDetailTab('doc')
         setText('toolDetailError', '')
         setHidden('toolDetailError', true)
         const footer = document.getElementById('toolDetailFooter')
@@ -9858,8 +9956,8 @@
   <!-- 延后脚本：首屏主页共享逻辑保留 defer 并严格保序；重型设置子页（mcp-skills / environments / remote-access / sessions）改为进入对应页面时由 loadScriptOnce 按需加载 -->
   <script src="/diagnostics-repair.js?v=20261204" defer></script>
   <script src="/version-manager.js?v=20261204" defer></script>
-  <script src="/launch-log-modal.js?v=20261204" defer></script>
-  <script src="/connections-remote.js?v=20261204" defer></script>
+  <script src="/launch-log-modal.js?v=20261212a" defer></script>
+  <script src="/connections-remote.js?v=20261212b" defer></script>
   <script src="/guided-launch.js?v=20261204" defer></script>
   <script src="/profile-picker.js?v=20261204" defer></script>
   <script src="/env-launch-config.js?v=20261121" defer></script>

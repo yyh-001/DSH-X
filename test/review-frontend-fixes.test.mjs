@@ -360,6 +360,202 @@ test('connections-remote.js：paintRemoteSettings 在内容未变时不覆写 in
   assert.equal(innerHtmlWrites, 2, '远端数据真正变化时正常刷新列表')
 })
 
+test('connections-remote.js：远端设备三点菜单展开时挂载到 document.body 防卡片 transform 劫持定位，关闭后归位', () => {
+  const remoteJs = read('../src/public/connections-remote.js')
+  const motionCss = read('../src/public/motion.css')
+  const remoteSection = sliceBetween(remoteJs, '  const remoteExpanded = new Set()', '  function openRemoteSettingsPage()')
+
+  const bodyChildren = []
+  const body = {
+    appendChild(node) {
+      if (node.parentElement === menu) menu.children = menu.children.filter((c) => c !== node)
+      node.parentElement = body
+      if (!bodyChildren.includes(node)) bodyChildren.push(node)
+      return node
+    },
+  }
+  const panelClasses = new Set()
+  const panel = {
+    parentElement: null,
+    dataset: {},
+    style: {},
+    offsetHeight: 260,
+    classList: {
+      add: (c) => panelClasses.add(c),
+      remove: (c) => panelClasses.delete(c),
+      contains: (c) => panelClasses.has(c),
+    },
+    remove() {
+      const i = bodyChildren.indexOf(panel)
+      if (i !== -1) bodyChildren.splice(i, 1)
+      panel.parentElement = null
+    },
+  }
+  const summary = {
+    getBoundingClientRect: () => ({ left: 680, right: 706, top: 140, bottom: 166 }),
+  }
+  const listeners = new Map()
+  const menu = {
+    open: false,
+    isConnected: true,
+    children: [panel],
+    appendChild(node) {
+      if (node.parentElement === body) {
+        const i = bodyChildren.indexOf(node)
+        if (i !== -1) bodyChildren.splice(i, 1)
+      }
+      node.parentElement = menu
+      if (!menu.children.includes(node)) menu.children.push(node)
+      return node
+    },
+    querySelector: (sel) => (sel === 'summary' ? summary : sel === '.remote-device-menu-panel' ? panel : null),
+    addEventListener: (type, fn) => listeners.set(type, fn),
+  }
+  panel.parentElement = menu
+
+  const remoteListEl = {
+    innerHTML: '',
+    querySelectorAll: (sel) => (sel === '.remote-device-menu' ? [menu] : []),
+  }
+  const ctx = vm.createContext({
+    document: {
+      body,
+      querySelectorAll: (sel) => (sel === 'body > .remote-device-menu-panel' ? [...bodyChildren] : []),
+    },
+    window: { innerWidth: 1000, innerHeight: 800 },
+    remoteDeviceListEl: remoteListEl,
+    remoteDeviceSearchEl: { value: '' },
+    remoteDeviceCountEl: { textContent: '' },
+    connectionsList: () => [{ id: 'c1', kind: 'ssh', name: 'Prod', host: '10.0.0.1', username: 'ops' }],
+    remoteDeviceProjects: () => [],
+    remoteDeviceDisplayName: (c) => c.name,
+    remoteDeviceStatus: () => ({ className: 'is-online', text: '在线' }),
+    connectionTarget: (c) => c.host,
+    connectionRuntime: { c1: { status: 'online' } },
+    remoteRelativeTime: () => '刚刚',
+    escapeHtml: (v) => String(v ?? ''),
+    t: (s, vars = {}) => String(s).replace(/\{(\w+)\}/g, (_, k) => vars[k] ?? ''),
+  })
+  vm.runInContext(remoteSection, ctx)
+  ctx.paintRemoteSettings()
+
+  // 1) 展开菜单：panel 必须挂载到 document.body，且按按钮视口位置紧贴下方右对齐（706 - 280 = 426, 166 + 6 = 172）
+  menu.open = true
+  listeners.get('toggle')()
+  assert.equal(panel.parentElement, body, '展开时弹层应挂载到 document.body，避免被卡片 hover transform 劫持 position: fixed')
+  assert.equal(panel.style.left, '426px')
+  assert.equal(panel.style.top, '172px')
+  assert.equal(panelClasses.has('is-positioned'), true)
+  assert.equal(panel.dataset.placement, undefined)
+
+  // 2) 关闭菜单：panel 必须还原回原 <details> 且清理定位态
+  menu.open = false
+  listeners.get('toggle')()
+  assert.equal(panel.parentElement, menu, '关闭后弹层应归位回原菜单节点')
+  assert.equal(panelClasses.has('is-positioned'), false)
+
+  // 3) 靠窗口底部时自动向上翻转并标记 data-placement="top"
+  summary.getBoundingClientRect = () => ({ left: 680, right: 706, top: 650, bottom: 676 })
+  menu.open = true
+  listeners.get('toggle')()
+  assert.equal(panel.style.top, '384px', '底部空间不足时应向上翻转（650 - 260 - 6 = 384）')
+  assert.equal(panel.dataset.placement, 'top')
+
+  // 4) motion.css 在菜单展开期间不再给该卡片施加 hover transform
+  assert.match(motionCss, /\.remote-device-card:hover:not\(:has\(\.remote-device-menu\[open\]\)\)/)
+})
+
+test('launcher.css：Electron 弹窗声明 no-drag 且打开时暂停顶栏拖动，防止弹窗右上角关闭按钮上半截被拖动区吞掉', () => {
+  const launcherCss = read('../src/public/launcher.css')
+  assert.match(launcherCss, /\.ask,\s*\.ask-card,\s*dialog\s*\{\s*-webkit-app-region:\s*no-drag;?\s*\}/)
+  assert.match(launcherCss, /body:has\(\.ask:not\(\[hidden\]\),\s*dialog\[open\]\)\s+header\s*\{\s*-webkit-app-region:\s*no-drag;?\s*\}/)
+})
+
+test('launcher.css：数据页设备筛选条（.sess-conn-filter-bar）与操作按钮图标具备明确尺寸与弹性排版', () => {
+  const launcherCss = read('../src/public/launcher.css')
+  assert.match(launcherCss, /\.sess-conn-filter-label\s*\{[^}]*display:\s*inline-flex/)
+  assert.match(launcherCss, /\.sess-conn-filter-label\s+svg\s*\{[^}]*width:\s*15px;[^}]*height:\s*15px/)
+  assert.match(launcherCss, /\.sess-conn-filter-actions\s*\{[^}]*display:\s*inline-flex/)
+  assert.match(launcherCss, /\.sess-action-btn\s*\{[^}]*display:\s*inline-flex/)
+  assert.match(launcherCss, /\.sess-action-btn\s+svg\s*\{[^}]*width:\s*14px;[^}]*height:\s*14px/)
+})
+
+test('connections-remote.js：远端设备卡片展开/收起原地切换类并触发网格高度过渡，日志 details 接入平滑展开动画', () => {
+  const remoteJs = read('../src/public/connections-remote.js')
+  const launcherCss = read('../src/public/launcher.css')
+  const html = read('../src/public/index.html')
+  const remoteSection = sliceBetween(remoteJs, '  const remoteExpanded = new Set()', '  function openRemoteSettingsPage()')
+
+  assert.match(launcherCss, /\.remote-device-detail-wrap\s*\{[^}]*grid-template-rows:\s*0fr/)
+  assert.match(launcherCss, /\.remote-device-card\.is-expanded\s+\.remote-device-detail-wrap\s*\{[^}]*grid-template-rows:\s*1fr/)
+  assert.match(html, /\.plugin-group,\s*\.pack-advanced,\s*\.pack-import-source,\s*\.plugin-packs,\s*\.remote-device-logs/)
+
+  const cardClasses = new Set()
+  const wrapAttrs = {}
+  const wrap = {
+    inert: true,
+    setAttribute: (k, v) => { wrapAttrs[k] = String(v) },
+    removeAttribute: (k) => { delete wrapAttrs[k] },
+  }
+  const triggerAttrs = {}
+  const trigger = {
+    dataset: { remoteExpand: 'c1' },
+    setAttribute: (k, v) => { triggerAttrs[k] = String(v) },
+    closest: (sel) => (sel === '.remote-device-card' ? card : null),
+  }
+  const card = {
+    dataset: { remoteId: 'c1' },
+    classList: {
+      toggle: (cls, force) => { if (force) cardClasses.add(cls); else cardClasses.delete(cls) },
+    },
+    querySelector: (sel) => (sel === '.remote-device-detail-wrap' ? wrap : null),
+    querySelectorAll: (sel) => (sel === '[data-remote-expand]' ? [trigger] : []),
+  }
+
+  let innerHtmlWrites = 0
+  const remoteListEl = {
+    _html: '',
+    get innerHTML() { return this._html },
+    set innerHTML(v) { innerHtmlWrites += 1; this._html = v },
+    querySelectorAll: (sel) => (sel === '.remote-device-card' ? [card] : sel === '[data-remote-expand]' ? [trigger] : []),
+  }
+  const ctx = vm.createContext({
+    remoteDeviceListEl: remoteListEl,
+    remoteDeviceSearchEl: { value: '' },
+    remoteDeviceCountEl: { textContent: '' },
+    connectionsList: () => [{ id: 'c1', kind: 'wsl', name: 'Debian', wslDistro: 'Debian' }],
+    remoteDeviceProjects: () => [],
+    remoteDeviceDisplayName: (c) => c.name,
+    remoteDeviceStatus: () => ({ className: '', text: '未连接' }),
+    connectionTarget: (c) => c.wslDistro,
+    connectionRuntime: {},
+    remoteRelativeTime: () => '刚刚',
+    escapeHtml: (v) => String(v ?? ''),
+    t: (s, vars = {}) => String(s).replace(/\{(\w+)\}/g, (_, k) => vars[k] ?? ''),
+  })
+  vm.runInContext(remoteSection, ctx)
+  ctx.paintRemoteSettings()
+  assert.equal(innerHtmlWrites, 1)
+  assert.equal(cardClasses.has('is-expanded'), false)
+  assert.equal(wrap.inert, true)
+
+  // 点击展开：原地切换类，不得重写 innerHTML（否则 CSS 高度与箭头旋转过渡会被打断）
+  trigger.onclick()
+  assert.equal(innerHtmlWrites, 1, '展开设备卡片不得重建 innerHTML')
+  assert.equal(cardClasses.has('is-expanded'), true)
+  assert.equal(triggerAttrs['aria-expanded'], 'true')
+  assert.equal(wrap.inert, false)
+  assert.equal(wrapAttrs['aria-hidden'], undefined)
+
+  // 再次点击收起：原地收起且恢复 inert
+  trigger.onclick()
+  assert.equal(innerHtmlWrites, 1, '收起设备卡片不得重建 innerHTML')
+  assert.equal(cardClasses.has('is-expanded'), false)
+  assert.equal(triggerAttrs['aria-expanded'], 'false')
+  assert.equal(wrap.inert, true)
+  assert.equal(wrapAttrs['aria-hidden'], 'true')
+})
+
 test('index.html：listenEvents 的 log 处理合并单批多次进度 render() 且在英文模式下识别「正在解析依赖…」', () => {
   const html = read('../src/public/index.html')
   const logListener = sliceBetween(

@@ -124,7 +124,7 @@
     }))
   }
 
-  /** 启动 CPU 账本：插件按「依赖加载 + 运行」归并，剩余是运行时与未归属原生/GC。 */
+  /** 启动 CPU 账本：插件按「依赖加载 + 运行」归并，剩余拆为运行时、空闲等待与未归属原生/GC。 */
   function renderLaunchReport(report) {
     const packages = Array.isArray(report?.packages) ? report.packages : []
     const native = Array.isArray(report?.native) ? report.native : []
@@ -144,8 +144,10 @@
     const unattributed = Number(report?.nativeUnattributedMs)
     const nativeMs = Number.isFinite(unattributed) ? unattributed : native.reduce((sum, row) => sum + (Number(row.cpuMs) || 0), 0)
     const cpu = Math.max(1, Number(report.cpuMs) || 0)
-    const runtimeMs = Math.max(0, cpu - pluginMs - nativeMs)
-    const ledger = pluginMs + runtimeMs + nativeMs
+    const rawIdleMs = Math.max(0, Number(report?.idleMs) || 0)
+    const idleMs = Math.min(rawIdleMs, Math.max(0, cpu - pluginMs - nativeMs))
+    const runtimeMs = Math.max(0, cpu - pluginMs - nativeMs - idleMs)
+    const ledger = pluginMs + runtimeMs + idleMs + nativeMs
     // 没有采样（连包和原生调用都没有）时没有账本可画，别只显示一条 100% 的运行时。
     if (ledger < 1 || (!packages.length && !native.length && pluginMs < 1)) {
       launchLogPluginsEl.hidden = true
@@ -161,6 +163,7 @@
     const segments = [
       { key: 'plugin', label: t('插件（加载+运行）'), ms: pluginMs },
       { key: 'node', label: t('运行时与其它'), ms: runtimeMs },
+      { key: 'idle', label: t('空闲/I/O 等待'), ms: idleMs },
       { key: 'native', label: t('未归属原生/GC'), ms: nativeMs },
     ].filter((segment) => segment.ms >= 1)
     const splitTitle = (row) => t('JS {cpu} · 原生 {native}', { cpu: formatProfileMs(Number(row.cpuMs) || 0), native: formatProfileMs(Number(row.nativeMs) || 0) })
@@ -176,10 +179,14 @@
       ? t('加载 {load} · 运行 {run}', { load: formatProfileMs(row.loadMs), run: formatProfileMs(row.runMs) })
       : splitTitle(row)
     const pluginValue = (row) => pluginList ? row.totalMs : totalOf(row)
-    const pluginRows = pluginList
-      ? pluginList.slice(0, 5)
-      : packages.filter((row) => row.plugin && totalOf(row) >= 1).sort((left, right) => totalOf(right) - totalOf(left)).slice(0, 5)
-    const pluginMax = Math.max(...pluginRows.map(pluginValue), 1)
+    const allPluginRows = pluginList
+      ? pluginList
+      : packages.filter((row) => row.plugin && totalOf(row) >= 1).sort((left, right) => totalOf(right) - totalOf(left))
+    const pluginRows = allPluginRows.slice(0, 5)
+    const extraPluginRows = allPluginRows.slice(5)
+    const extraPluginMs = extraPluginRows.reduce((sum, row) => sum + pluginValue(row), 0)
+    const pluginMax = Math.max(...allPluginRows.map(pluginValue), 1)
+    const renderPluginRow = (row) => `<div class="launch-log-bar-row is-plugin"><span class="name" title="${escapeHtml(`${row.name} · ${pluginTitle(row)}`)}">${escapeHtml(row.name)}</span><span class="track"><span class="fill" style="width:${Math.max(2, pluginValue(row) / pluginMax * 100).toFixed(1)}%"></span></span><span class="value">${escapeHtml(formatProfileMs(pluginValue(row)))}</span></div>`
     // Node 内部的采样大多是模块加载/文件扫描，已经体现在插件的加载耗时和运行时里，单列会重复加总。
     const rows = packages
       .filter((row) => row.name !== '(Node 内部)' && row.name !== '(启动器钩子)' && totalOf(row) >= 1)
@@ -188,18 +195,23 @@
     const max = Math.max(...rows.map((row) => totalOf(row)), 1)
     const nativeRows = native.filter((row) => Number(row.cpuMs) >= 1).sort((left, right) => right.cpuMs - left.cpuMs).slice(0, 6)
     const nativeMax = Math.max(...nativeRows.map((row) => Number(row.cpuMs) || 0), 1)
+    const chevronSvg = '<svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-chevron-right"/></svg>'
+    const hasTechDetails = rows.length > 0 || nativeRows.length > 0
     launchLogWindowEl.textContent = t('窗口 {window} · CPU {cpu}', { window: formatProfileMs(report.windowMs), cpu: formatProfileMs(report.cpuMs) })
     launchLogPluginsEl.innerHTML = `
-      <div class="launch-log-ledger" role="img" aria-label="${escapeHtml(segments.map((segment) => `${segment.label} ${formatProfileMs(segment.ms)}`).join('，'))}">${segments.map((segment) => `<span class="ledger-${escapeHtml(segment.key)}" style="flex:${Math.max(segment.ms, total * 0.004)} 1 0" title="${escapeHtml(`${segment.label} ${formatProfileMs(segment.ms)}`)}"><span>${percent(segment.ms)}%</span></span>`).join('')}</div>
+      <div class="launch-log-ledger" role="img" aria-label="${escapeHtml(segments.map((segment) => `${segment.label} ${formatProfileMs(segment.ms)}`).join('，'))}">${segments.map((segment) => { const pct = percent(segment.ms); return `<span class="ledger-${escapeHtml(segment.key)}" style="flex:${Math.max(segment.ms, total * 0.004)} 1 0" title="${escapeHtml(`${segment.label} ${formatProfileMs(segment.ms)}`)}">${pct >= 6 ? `<span>${pct}%</span>` : ''}</span>` }).join('')}</div>
       <div class="launch-log-legend">${segments.map((segment) => `<span><i class="ledger-${escapeHtml(segment.key)}"></i>${escapeHtml(segment.label)} <b>${escapeHtml(formatProfileMs(segment.ms))}</b></span>`).join('')}</div>
       ${pluginRows.length ? `<div class="launch-log-subhead">${escapeHtml(t('各插件耗时（含依赖加载与运行）'))}</div>
-      <div class="launch-log-bars">${pluginRows.map((row) => `<div class="launch-log-bar-row is-plugin"><span class="name" title="${escapeHtml(`${row.name} · ${pluginTitle(row)}`)}">${escapeHtml(row.name)}</span><span class="track"><span class="fill" style="width:${Math.max(2, pluginValue(row) / pluginMax * 100).toFixed(1)}%"></span></span><span class="value">${escapeHtml(formatProfileMs(pluginValue(row)))}</span></div>`).join('')}</div>` : ''}
-      <div class="launch-log-subhead">${escapeHtml(t('最耗时的 5 项（不含 Node 内部）'))}</div>
-      <div class="launch-log-bars">${rows.map((row) => `<div class="launch-log-bar-row${row.plugin ? ' is-plugin' : ''}"><span class="name" title="${escapeHtml(`${row.name} · ${packageTitle(row)}`)}">${escapeHtml(row.name)}</span><span class="track"><span class="fill" style="width:${Math.max(2, totalOf(row) / max * 100).toFixed(1)}%"></span></span><span class="value">${escapeHtml(formatProfileMs(totalOf(row)))}</span></div>`).join('')}</div>
-      ${nativeRows.length ? `<div class="launch-log-subhead">${escapeHtml(t('原生与 GC 明细'))}</div>
-      <div class="launch-log-bars">${nativeRows.map((row) => `<div class="launch-log-bar-row"><span class="name" title="${escapeHtml(row.name)}">${escapeHtml(row.name)}</span><span class="track"><span class="fill" style="width:${Math.max(2, (Number(row.cpuMs) || 0) / nativeMax * 100).toFixed(1)}%"></span></span><span class="value">${escapeHtml(formatProfileMs(row.cpuMs))}</span></div>`).join('')}</div>` : ''}
-      ${nativeRows.length ? `<p class="hint launch-log-note">${escapeHtml(t('原生/GC 已按最近的 JS 调用方归到包；这里只按系统调用/GC 类型汇总。'))}</p>` : ''}
-      <p class="hint launch-log-note">${escapeHtml(t('插件合计 {plugin}%（含它带进来的依赖）；其余为运行时启动、文件扫描与未归属。', { plugin: percent(pluginMs) }))}</p>`
+      <div class="launch-log-bars">${pluginRows.map(renderPluginRow).join('')}</div>
+      ${extraPluginRows.length ? `<details class="launch-log-more"><summary>${chevronSvg}<span>${escapeHtml(t('展开其余 {n} 个插件（合计 {ms}）', { n: extraPluginRows.length, ms: formatProfileMs(extraPluginMs) }))}</span></summary><div class="launch-log-bars launch-log-more-bars">${extraPluginRows.map(renderPluginRow).join('')}</div></details>` : ''}` : ''}
+      <p class="hint launch-log-note">${escapeHtml(t('插件合计 {plugin}%（含它带进来的依赖）；其余为运行时启动、文件扫描与未归属。', { plugin: percent(pluginMs) }))}</p>
+      ${hasTechDetails ? `<details class="launch-log-tech"><summary>${chevronSvg}<span>${escapeHtml(t('底层明细（模块与原生调用）'))}</span></summary><div class="launch-log-tech-body">
+        ${rows.length ? `<div class="launch-log-subhead">${escapeHtml(t('最耗时的 5 项（不含 Node 内部）'))}</div>
+        <div class="launch-log-bars">${rows.map((row) => `<div class="launch-log-bar-row${row.plugin ? ' is-plugin' : ''}"><span class="name" title="${escapeHtml(`${row.name} · ${packageTitle(row)}`)}">${escapeHtml(row.name)}</span><span class="track"><span class="fill" style="width:${Math.max(2, totalOf(row) / max * 100).toFixed(1)}%"></span></span><span class="value">${escapeHtml(formatProfileMs(totalOf(row)))}</span></div>`).join('')}</div>` : ''}
+        ${nativeRows.length ? `<div class="launch-log-subhead">${escapeHtml(t('原生与 GC 明细'))}</div>
+        <div class="launch-log-bars">${nativeRows.map((row) => `<div class="launch-log-bar-row"><span class="name" title="${escapeHtml(row.name)}">${escapeHtml(row.name)}</span><span class="track"><span class="fill" style="width:${Math.max(2, (Number(row.cpuMs) || 0) / nativeMax * 100).toFixed(1)}%"></span></span><span class="value">${escapeHtml(formatProfileMs(row.cpuMs))}</span></div>`).join('')}</div>
+        <p class="hint launch-log-note">${escapeHtml(t('原生/GC 已按最近的 JS 调用方归到包；这里只按系统调用/GC 类型汇总。'))}</p>` : ''}
+      </div></details>` : ''}`
     launchLogPluginsEl.hidden = false
     showLaunchLogEmpty(launchLogTimeEmptyEl, '')
     syncLaunchLogVisual()

@@ -857,6 +857,39 @@
   const remoteExpanded = new Set()
   let remoteSettingsMarkup = ''
 
+  function restoreRemoteMenuPanel(menu, panel) {
+    if (!panel) return
+    panel.classList.remove('is-positioned')
+    delete panel.dataset.placement
+    if (menu?.isConnected) {
+      if (panel.parentElement !== menu) menu.appendChild(panel)
+    } else if (typeof document !== 'undefined' && panel.parentElement === document.body) {
+      panel.remove()
+    }
+  }
+
+  function closeRemoteMenuFor(node) {
+    const panel = node?.closest?.('.remote-device-menu-panel')
+    const menu = panel?._originMenu || node?.closest?.('.remote-device-menu')
+    if (menu) {
+      menu.open = false
+      restoreRemoteMenuPanel(menu, menu._portalPanel || panel)
+    } else if (typeof document !== 'undefined' && panel?.parentElement === document.body) {
+      panel.remove()
+    }
+  }
+
+  function cleanupPortaledRemoteMenus() {
+    if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return
+    for (const panel of document.querySelectorAll('body > .remote-device-menu-panel')) {
+      const origin = panel._originMenu
+      if (origin) origin.open = false
+      panel.classList.remove('is-positioned')
+      delete panel.dataset.placement
+      panel.remove()
+    }
+  }
+
   function paintRemoteSettings() {
     if (!remoteDeviceListEl) return
     if (typeof maybeRefreshRemoteOverview === 'function') maybeRefreshRemoteOverview()
@@ -908,13 +941,12 @@
           ? ''
           : `<button class="remote-device-connect${isPreparing ? ' is-preparing' : ''}" type="button" data-remote-connect="${escapeHtml(connection.id)}" title="${escapeHtml(wakeLabel)}" aria-label="${escapeHtml(wakeLabel)}"${isPreparing ? ' disabled' : ''}>${isPreparing ? connectingIcon : connectIcon}</button>`
         const quickActions = `<div class="conn-quick-actions"><button class="conn-quick-btn" type="button" data-remote-manage-envs="${escapeHtml(connection.id)}" title="${escapeHtml(t('管理实例'))}" aria-label="${escapeHtml(t('管理实例'))}">${pkgIcon}</button><button class="conn-quick-btn" type="button" data-remote-manage-sessions="${escapeHtml(connection.id)}" title="${escapeHtml(t('管理数据'))}" aria-label="${escapeHtml(t('管理数据'))}">${dataIcon}</button>${connectAction}</div>`
-        const expanded = remoteExpanded.has(connection.id)
         const effectiveVersion = runtime.version || overview?.coreVersion || ''
         const effectiveHome = runtime.remoteHome || overview?.remoteHome || '~/.dsh'
         const lastErrorRow = status.error
           ? `<dt>${escapeHtml(t('最近错误'))}</dt><dd class="remote-device-err-note">${escapeHtml(status.error)}</dd>`
           : ''
-        const detail = `<div class="remote-device-detail"${expanded ? '' : ' hidden'}><dl><dt>${escapeHtml(t('远端目录'))}</dt><dd>${escapeHtml(effectiveHome)}</dd><dt>${escapeHtml(t('安装位置'))}</dt><dd>${escapeHtml(runtime.installPath || t('暂无法获取'))}</dd><dt>${escapeHtml(t('版本'))}</dt><dd>${escapeHtml(effectiveVersion || t('暂无法获取'))}</dd><dt>${escapeHtml(t('项目'))}</dt><dd>${projects.length ? projects.map((entry) => escapeHtml(entry.name)).join('、') : escapeHtml(t('还没有项目'))}</dd>${lastErrorRow}</dl><details class="remote-device-logs" data-remote-logs="${escapeHtml(connection.id)}"><summary><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-chevron-right"/></svg><span>${escapeHtml(t('查看最近日志'))}</span></summary><pre data-remote-logs-body>${escapeHtml(t('加载中…'))}</pre></details></div>`
+        const detail = `<div class="remote-device-detail-wrap"><div class="remote-device-detail-inner"><div class="remote-device-detail"><dl><dt>${escapeHtml(t('远端目录'))}</dt><dd>${escapeHtml(effectiveHome)}</dd><dt>${escapeHtml(t('安装位置'))}</dt><dd>${escapeHtml(runtime.installPath || t('暂无法获取'))}</dd><dt>${escapeHtml(t('版本'))}</dt><dd>${escapeHtml(effectiveVersion || t('暂无法获取'))}</dd><dt>${escapeHtml(t('项目'))}</dt><dd>${projects.length ? projects.map((entry) => escapeHtml(entry.name)).join('、') : escapeHtml(t('还没有项目'))}</dd>${lastErrorRow}</dl><details class="remote-device-logs" data-remote-logs="${escapeHtml(connection.id)}"><summary><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-chevron-right"/></svg><span>${escapeHtml(t('查看最近日志'))}</span></summary><pre data-remote-logs-body>${escapeHtml(t('加载中…'))}</pre></details></div></div></div>`
         const infoRows = [
           [t('版本'), effectiveVersion || '—'],
           [t('主机名'), runtime.hostname || overview?.hostname || (connection.kind === 'wsl' ? connection.wslDistro : connection.host) || '—'],
@@ -923,38 +955,67 @@
         ].map(([label, value]) => `<p><span>${escapeHtml(label)}:</span> ${escapeHtml(value)}</p>`).join('')
         const menu = `<details class="remote-device-menu"><summary title="${escapeHtml(t('更多'))}" aria-label="${escapeHtml(t('更多'))}">⋯</summary><div class="remote-device-menu-panel"><button type="button" data-remote-manage-envs="${escapeHtml(connection.id)}">${pkgIcon}${escapeHtml(t('管理实例'))}</button><button type="button" data-remote-manage-sessions="${escapeHtml(connection.id)}">${dataIcon}${escapeHtml(t('管理数据'))}</button><div class="remote-device-menu-sep"></div><button type="button" data-remote-edit="${escapeHtml(connection.id)}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-pencil"/></svg>${escapeHtml(t('编辑'))}</button>${isOnline ? `<button type="button" data-remote-action="disconnect" data-remote-id="${escapeHtml(connection.id)}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-ban"/></svg><span>${escapeHtml(t('断开'))}<small>${escapeHtml(t('断开后，远端任务会继续运行。'))}</small></span></button>` : ''}<div class="remote-device-menu-info">${infoRows}</div><button type="button" data-remote-copy-id="${escapeHtml(connection.id)}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-copy"/></svg>${escapeHtml(t('复制设备 ID'))}</button><div class="remote-device-menu-sep"></div><button type="button" data-remote-action="restart" data-remote-id="${escapeHtml(connection.id)}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-rotate-cw"/></svg>${escapeHtml(t('重启远端服务'))}</button><button type="button" class="danger" data-remote-action="stop" data-remote-id="${escapeHtml(connection.id)}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-ban"/></svg>${escapeHtml(t('停止远端服务'))}</button><div class="remote-device-menu-sep"></div><button type="button" class="danger" data-remote-remove="${escapeHtml(connection.id)}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-trash-2"/></svg>${escapeHtml(t('移除设备'))}</button></div></details>`
         const chipTitle = status.error ? `${status.text}：${status.error}` : status.text
-        return `<article class="remote-device-card${expanded ? ' is-expanded' : ''}" data-remote-id="${escapeHtml(connection.id)}"><div class="remote-device-row"><button class="remote-device-hit" type="button" data-remote-expand="${escapeHtml(connection.id)}" aria-expanded="${expanded}"><span class="remote-device-icon">${connection.kind === 'wsl' ? box : globe}</span><span class="remote-device-identity"><strong>${escapeHtml(remoteDeviceDisplayName(connection))}</strong><small>${escapeHtml(displayTarget)}</small></span><span class="remote-device-projects">${escapeHtml(metaText)}</span><span class="remote-device-chip ${status.className}" title="${escapeHtml(chipTitle)}">${escapeHtml(status.text)}</span></button>${quickActions}${menu}<button class="remote-device-chevron-btn" type="button" data-remote-expand="${escapeHtml(connection.id)}" aria-expanded="${expanded}" aria-label="${escapeHtml(t('展开'))}">${chevron}</button></div>${detail}</article>`
+        return `<article class="remote-device-card" data-remote-id="${escapeHtml(connection.id)}"><div class="remote-device-row"><button class="remote-device-hit" type="button" data-remote-expand="${escapeHtml(connection.id)}" aria-expanded="false"><span class="remote-device-icon">${connection.kind === 'wsl' ? box : globe}</span><span class="remote-device-identity"><strong>${escapeHtml(remoteDeviceDisplayName(connection))}</strong><small>${escapeHtml(displayTarget)}</small></span><span class="remote-device-projects">${escapeHtml(metaText)}</span><span class="remote-device-chip ${status.className}" title="${escapeHtml(chipTitle)}">${escapeHtml(status.text)}</span></button>${quickActions}${menu}<button class="remote-device-chevron-btn" type="button" data-remote-expand="${escapeHtml(connection.id)}" aria-expanded="false" aria-label="${escapeHtml(t('展开'))}">${chevron}</button></div>${detail}</article>`
       }).join('')
     }
+    const syncRemoteCardExpanded = (card, expanded) => {
+      if (!card) return
+      card.classList?.toggle?.('is-expanded', expanded)
+      for (const trigger of card.querySelectorAll?.('[data-remote-expand]') || []) {
+        trigger.setAttribute?.('aria-expanded', String(expanded))
+      }
+      const wrap = card.querySelector?.('.remote-device-detail-wrap')
+      if (wrap) {
+        wrap.inert = !expanded
+        if (expanded) wrap.removeAttribute?.('aria-hidden')
+        else wrap.setAttribute?.('aria-hidden', 'true')
+      }
+    }
     // SSE 状态刷新频繁；内容未变时跳过重写 DOM，避免折掉已展开的菜单/日志或丢掉刚拉到的日志
-    if (markup === remoteSettingsMarkup) return
+    if (markup === remoteSettingsMarkup) {
+      for (const card of remoteDeviceListEl.querySelectorAll('.remote-device-card')) {
+        syncRemoteCardExpanded(card, remoteExpanded.has(card.dataset?.remoteId))
+      }
+      return
+    }
+    cleanupPortaledRemoteMenus()
     remoteSettingsMarkup = markup
     remoteDeviceListEl.innerHTML = markup
+    for (const card of remoteDeviceListEl.querySelectorAll('.remote-device-card')) {
+      syncRemoteCardExpanded(card, remoteExpanded.has(card.dataset?.remoteId))
+    }
     for (const button of remoteDeviceListEl.querySelectorAll('[data-remote-expand]')) {
       button.onclick = () => {
         const id = button.dataset.remoteExpand
-        if (remoteExpanded.has(id)) remoteExpanded.delete(id)
-        else remoteExpanded.add(id)
-        if (typeof skipOverviewOnNextPaint !== 'undefined') skipOverviewOnNextPaint = true
-        paintRemoteSettings()
+        const expanded = !remoteExpanded.has(id)
+        if (expanded) remoteExpanded.add(id)
+        else remoteExpanded.delete(id)
+        // 原地切换展开态，保留原 DOM 以触发平滑高度、透明度与箭头旋转过渡
+        const card = button.closest?.('.remote-device-card')
+        if (card) syncRemoteCardExpanded(card, expanded)
+        else {
+          if (typeof skipOverviewOnNextPaint !== 'undefined') skipOverviewOnNextPaint = true
+          paintRemoteSettings()
+        }
       }
     }
     for (const button of remoteDeviceListEl.querySelectorAll('[data-remote-manage-envs]')) {
       button.onclick = (event) => {
         event.stopPropagation()
-        button.closest('details')?.removeAttribute('open')
+        closeRemoteMenuFor(button)
         void globalThis.openEnvironmentsForConnection?.(button.dataset.remoteManageEnvs)
       }
     }
     for (const button of remoteDeviceListEl.querySelectorAll('[data-remote-manage-sessions]')) {
       button.onclick = (event) => {
         event.stopPropagation()
-        button.closest('details')?.removeAttribute('open')
+        closeRemoteMenuFor(button)
         void globalThis.openSessionsForConnection?.(button.dataset.remoteManageSessions)
       }
     }
     for (const button of remoteDeviceListEl.querySelectorAll('[data-remote-edit]')) {
       button.onclick = () => {
+        closeRemoteMenuFor(button)
         const connection = connectionById(button.dataset.remoteEdit)
         if (connection) void openConnectionDialog(connection)
       }
@@ -969,7 +1030,7 @@
       button.onclick = async () => {
         const action = button.dataset.remoteAction
         const id = button.dataset.remoteId
-        button.closest('details')?.removeAttribute('open')
+        closeRemoteMenuFor(button)
         button.disabled = true
         try {
           await post('/api/connections/remote', { id, action })
@@ -986,6 +1047,7 @@
     }
     for (const button of remoteDeviceListEl.querySelectorAll('[data-remote-copy-id]')) {
       button.onclick = async () => {
+        closeRemoteMenuFor(button)
         try {
           await navigator.clipboard.writeText(button.dataset.remoteCopyId)
           notify(t('设备 ID 已复制'), t('连接'))
@@ -995,28 +1057,48 @@
       }
     }
     for (const menu of remoteDeviceListEl.querySelectorAll('.remote-device-menu')) {
+      const panel = menu.querySelector('.remote-device-menu-panel')
+      if (panel) {
+        menu._portalPanel = panel
+        panel._originMenu = menu
+      }
       menu.addEventListener('toggle', () => {
         const summary = menu.querySelector('summary')
-        const panel = menu.querySelector('.remote-device-menu-panel')
-        if (!panel) return
-        panel.classList.remove('is-positioned')
-        if (!menu.open || !summary) return
+        const activePanel = menu._portalPanel || menu.querySelector('.remote-device-menu-panel')
+        if (!activePanel) return
+        activePanel.classList.remove('is-positioned')
+        delete activePanel.dataset.placement
+        if (!menu.open || !summary) {
+          restoreRemoteMenuPanel(menu, activePanel)
+          return
+        }
         for (const other of remoteDeviceListEl.querySelectorAll('.remote-device-menu[open]')) {
           if (other !== menu) other.open = false
+        }
+        // 卡片 hover 带有 transform（motion.css），会劫持内部 position: fixed 的包含块导致菜单飞到右下角；
+        // 展开时将弹层挂载到 document.body，按视口坐标定位，关闭或重绘时归位清理。
+        if (document.body && activePanel.parentElement !== document.body) {
+          document.body.appendChild(activePanel)
         }
         const rect = summary.getBoundingClientRect()
         const width = Math.min(280, window.innerWidth - 24)
         const left = Math.max(12, Math.min(rect.right - width, window.innerWidth - width - 12))
+        activePanel.style.width = `${width}px`
+        activePanel.style.left = `${left}px`
+        activePanel.style.top = '0px'
+        const panelHeight = activePanel.offsetHeight || 0
         let top = rect.bottom + 6
-        panel.style.width = `${width}px`
-        panel.style.left = `${left}px`
-        panel.style.top = `${top}px`
-        // 先量高度再显示，避免弹层先在左上角画一帧再跳过来。
-        if (top + panel.offsetHeight > window.innerHeight - 12) {
-          top = Math.max(12, rect.top - panel.offsetHeight - 6)
-          panel.style.top = `${top}px`
+        if (top + panelHeight > window.innerHeight - 12) {
+          const above = rect.top - panelHeight - 6
+          if (above >= 12 || rect.top > window.innerHeight - rect.bottom) {
+            top = Math.max(12, above)
+            activePanel.dataset.placement = 'top'
+          } else {
+            top = Math.max(12, window.innerHeight - panelHeight - 12)
+          }
         }
-        panel.classList.add('is-positioned')
+        activePanel.style.top = `${top}px`
+        activePanel.classList.add('is-positioned')
       })
     }
     for (const details of remoteDeviceListEl.querySelectorAll('[data-remote-logs]')) {
@@ -1039,7 +1121,7 @@
       button.onclick = async () => {
         const connection = connectionById(button.dataset.remoteRemove)
         if (!connection) return
-        button.closest('details')?.removeAttribute('open')
+        closeRemoteMenuFor(button)
         if (!await appConfirm(t('删除连接「{name}」？（不会卸载远端，也不会删除远端文件）', { name: connection.name }), { title: t('删除连接') })) return
         try {
           await post('/api/connections/remove', { id: connection.id })
@@ -1069,14 +1151,32 @@
   document.getElementById('remoteDeviceAdd')?.addEventListener('click', () => void openConnectionDialog())
   remoteDeviceSearchEl?.addEventListener('input', paintRemoteSettings)
   document.addEventListener('click', (event) => {
-    if (event.target.closest?.('.remote-device-menu')) return
-    for (const menu of document.querySelectorAll('.remote-device-menu[open]')) menu.open = false
+    if (event.target.closest?.('.remote-device-menu, .remote-device-menu-panel')) return
+    for (const menu of document.querySelectorAll('.remote-device-menu[open]')) {
+      menu.open = false
+      restoreRemoteMenuPanel(menu, menu._portalPanel)
+    }
   })
   window.addEventListener('scroll', (event) => {
     for (const menu of document.querySelectorAll('.remote-device-menu[open]')) {
-      if (!menu.contains?.(event.target)) menu.open = false
+      if (menu.contains?.(event.target) || menu._portalPanel?.contains?.(event.target)) continue
+      menu.open = false
+      restoreRemoteMenuPanel(menu, menu._portalPanel)
     }
   }, true)
+  window.addEventListener('resize', () => {
+    for (const menu of document.querySelectorAll('.remote-device-menu[open]')) {
+      menu.open = false
+      restoreRemoteMenuPanel(menu, menu._portalPanel)
+    }
+  })
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape') return
+    for (const menu of document.querySelectorAll('.remote-device-menu[open]')) {
+      menu.open = false
+      restoreRemoteMenuPanel(menu, menu._portalPanel)
+    }
+  })
 
   function openProjectDialog(project = null, options = {}) {
     editingProject = project || null

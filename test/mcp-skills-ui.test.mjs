@@ -821,7 +821,15 @@ test('回归：curated/github（streamable-http）归并去重 Authorization 请
 })
 
 test('详情弹窗加载动画与安全 README/Markdown 实时预览：纯 DOM 构造、相对路径解析、防 XSS 与视图切换', () => {
-  // 1) HTML 与 CSS 合约：加载骨架屏、状态转圈、预览容器与预览/源码切换、reduce-motion 降级
+  // 1) HTML 与 CSS 合约：加载骨架屏、状态转圈、预览容器、双标签页（README 在前 / 详细信息在后）与 reduce-motion 降级
+  assert.match(html, /id="toolDetailTabsBar"/)
+  assert.match(html, /id="toolDetailTabDoc"[^>]*data-detail-tab="doc"/)
+  assert.match(html, /id="toolDetailTabInfo"[^>]*data-detail-tab="info"/)
+  assert.ok(html.indexOf('id="toolDetailTabDoc"') < html.indexOf('id="toolDetailTabInfo"'), 'README 标签页必须排在详细信息标签页前面')
+  assert.match(html, /id="toolDetailTabInk"/)
+  assert.match(css, /\.tool-detail-card\.has-doc-tabs\s*\{[^}]*height:\s*min\(680px/)
+  assert.match(css, /\.tool-detail-tab-ink\s*\{[^}]*transition:/)
+  assert.match(html, /id="toolDetailInfoPane"/)
   assert.match(html, /id="toolDetailDocLoading"/)
   assert.match(html, /id="toolDetailDocPreview"/)
   assert.match(html, /id="toolDetailDocTabs"/)

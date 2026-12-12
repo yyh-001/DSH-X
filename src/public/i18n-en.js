@@ -2268,6 +2268,11 @@ const EN = {
   "文档视图": "Document view",
   "预览": "Preview",
   "源码": "Source",
+  "详情标签页": "Detail tabs",
+  "详细信息": "Details",
+  "空闲/I/O 等待": "Idle / I/O wait",
+  "展开其余 {n} 个插件（合计 {ms}）": "Show {n} more plugins ({ms} total)",
+  "底层明细（模块与原生调用）": "Low-level details (modules & native calls)",
 }
 // 中文首屏跳过静态引入时，按需注入脚本需要把词典挂到全局供主脚本读取。
 globalThis.EN = EN

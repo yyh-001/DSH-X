@@ -360,7 +360,7 @@ html[data-color-scheme="dark"] .env-device-bar.has-motion-indicator .motion-indi
 .theme-swatch:hover,
 .font-option:hover,
 .font-card:hover,
-.remote-device-card:hover {
+.remote-device-card:hover:not(:has(.remote-device-menu[open])) {
   transform: translate3d(0, -1.5px, 0);
   border-color: color-mix(in srgb, var(--accent) 38%, var(--line));
   box-shadow: var(--shadow-md, 0 10px 24px rgba(15, 23, 42, 0.08));
@@ -490,6 +490,11 @@ html[data-color-scheme="dark"] .market-skeleton-bone::after {
 .remote-device-menu-panel.is-positioned {
   transform-origin: top right;
   animation: dsh-popover-down var(--motion-fast, 150ms) var(--ease-silk) both;
+}
+
+.remote-device-menu-panel.is-positioned[data-placement="top"] {
+  transform-origin: bottom right;
+  animation: dsh-popover-up var(--motion-fast, 150ms) var(--ease-silk) both;
 }
 
 .launch-link-popover {
