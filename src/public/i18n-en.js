@@ -2265,6 +2265,9 @@ const EN = {
   "暂无 README 说明文档。": "No README available.",
   "内容较长，已截断展示": "Content truncated for display",
   "适用场景": "When to use",
+  "文档视图": "Document view",
+  "预览": "Preview",
+  "源码": "Source",
 }
 // 中文首屏跳过静态引入时，按需注入脚本需要把词典挂到全局供主脚本读取。
 globalThis.EN = EN

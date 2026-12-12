@@ -1799,11 +1799,36 @@ function syncSkillSubtabs() {
 }
 const skillDetailDialogEl = document.getElementById('skillDetailDialog')
 const skillDetailContentEl = document.getElementById('skillDetailContent')
+const skillDetailPreviewEl = document.getElementById('skillDetailPreview')
+const skillDetailLoadingEl = document.getElementById('skillDetailLoading')
+const skillDetailDocTabsEl = document.getElementById('skillDetailDocTabs')
 let skillDetailRequest = 0
 let skillDetailOrigin = null
+let skillDetailDocMode = 'preview'
+function applySkillDetailDocMode(mode) {
+  skillDetailDocMode = mode === 'raw' ? 'raw' : 'preview'
+  if (skillDetailDocTabsEl) {
+    for (const btn of skillDetailDocTabsEl.querySelectorAll('[data-doc-mode]')) {
+      const active = btn.dataset.docMode === skillDetailDocMode
+      btn.classList.toggle('is-active', active)
+      btn.setAttribute('aria-selected', active ? 'true' : 'false')
+    }
+  }
+  if (skillDetailLoadingEl && !skillDetailLoadingEl.hidden) return
+  const canPreview = Boolean(skillDetailDocTabsEl && !skillDetailDocTabsEl.hidden && skillDetailPreviewEl)
+  if (skillDetailPreviewEl) skillDetailPreviewEl.hidden = !(canPreview && skillDetailDocMode === 'preview')
+  if (skillDetailContentEl) skillDetailContentEl.hidden = Boolean(canPreview && skillDetailDocMode === 'preview')
+}
+if (skillDetailDocTabsEl) {
+  skillDetailDocTabsEl.addEventListener('click', (event) => {
+    const btn = event.target?.closest?.('[data-doc-mode]')
+    if (btn) applySkillDetailDocMode(btn.dataset.docMode)
+  })
+}
 async function openSkillDetail(skill, origin) {
   const request = ++skillDetailRequest
   skillDetailOrigin = origin
+  skillDetailDocMode = 'preview'
   document.getElementById('skillDetailTitle').textContent = skill.name || skill.dirName
   const badgesEl = document.getElementById('skillDetailBadges')
   if (badgesEl) {
@@ -1819,16 +1844,42 @@ async function openSkillDetail(skill, origin) {
   document.getElementById('skillDetailDescription').textContent = skill.description || skill.frontmatterIssue || ''
   skillDetailContentEl.textContent = t('正在读取…')
   skillDetailContentEl.scrollTop = 0
+  if (skillDetailPreviewEl) { skillDetailPreviewEl.textContent = ''; skillDetailPreviewEl.hidden = true; skillDetailPreviewEl.scrollTop = 0 }
+  if (skillDetailDocTabsEl) skillDetailDocTabsEl.hidden = true
+  if (skillDetailLoadingEl) {
+    skillDetailLoadingEl.hidden = false
+    skillDetailContentEl.hidden = true
+  } else {
+    skillDetailContentEl.hidden = false
+  }
   showDialog(skillDetailDialogEl)
   document.getElementById('skillDetailClose').focus()
   try {
     const params = new URLSearchParams({ root: skill.root, path: skill.relPath, ...(instanceToolScope.profile ? { profile: instanceToolScope.profile } : {}) })
     const data = await getJson(`/api/skills/detail?${params}`, toolScopeOptions())
     if (request !== skillDetailRequest) return
-    // 技能里的 Markdown/HTML 只显示原文，避免本地技能文件变成页面脚本。
-    skillDetailContentEl.textContent = data.content
+    if (skillDetailLoadingEl) skillDetailLoadingEl.hidden = true
+    // 技能里的 Markdown/HTML 原文严格经 textContent 写入，预览区经纯 DOM 构造，避免本地技能文件变成页面脚本。
+    const mdText = String(data?.content || '')
+    skillDetailContentEl.textContent = mdText
+    if (mdText && skillDetailPreviewEl && typeof renderMarkdownPreview === 'function') {
+      renderMarkdownPreview(skillDetailPreviewEl, mdText)
+      skillDetailPreviewEl.scrollTop = 0
+      if (skillDetailDocTabsEl) skillDetailDocTabsEl.hidden = false
+      applySkillDetailDocMode('preview')
+    } else {
+      if (skillDetailPreviewEl) skillDetailPreviewEl.hidden = true
+      if (skillDetailDocTabsEl) skillDetailDocTabsEl.hidden = true
+      skillDetailContentEl.hidden = false
+    }
   } catch (error) {
-    if (request === skillDetailRequest) skillDetailContentEl.textContent = error.message
+    if (request === skillDetailRequest) {
+      if (skillDetailLoadingEl) skillDetailLoadingEl.hidden = true
+      if (skillDetailPreviewEl) skillDetailPreviewEl.hidden = true
+      if (skillDetailDocTabsEl) skillDetailDocTabsEl.hidden = true
+      skillDetailContentEl.hidden = false
+      skillDetailContentEl.textContent = error.message
+    }
   }
 }
 async function closeSkillDetail() {
@@ -2184,7 +2235,13 @@ async function openSkillMarketDetail(item, { toneOverride = '' } = {}) {
   const docTitle = document.getElementById('toolDetailDocTitle')
   const docStatus = document.getElementById('toolDetailDocStatus')
   const docContent = document.getElementById('toolDetailDocContent')
-  if (docSection && docContent) {
+  if (typeof modal.setDocLoading === 'function') {
+    modal.setDocLoading({
+      title: 'SKILL.md',
+      statusText: t('正在读取 SKILL.md…'),
+      loadingText: t('正在读取 SKILL.md…'),
+    })
+  } else if (docSection && docContent) {
     docSection.hidden = false
     if (docTitle) docTitle.textContent = 'SKILL.md'
     if (docStatus) {
@@ -2271,14 +2328,30 @@ async function openSkillMarketDetail(item, { toneOverride = '' } = {}) {
       extEl.href = remoteHref
       extEl.hidden = false
     }
-    // 严格通过 textContent 写入外部 SKILL.md，杜绝任何 HTML/脚本注入
-    if (docContent) {
-      docContent.textContent = data?.content || (data?.error ? t('读取 SKILL.md 失败：{error}', { error: data.error }) : t('暂无 SKILL.md 内容。'))
+    // 严格通过 textContent 写入原文，预览区经纯 DOM 构造，杜绝任何 HTML/脚本注入
+    const skillError = !data?.content && data?.error ? t('读取 SKILL.md 失败：{error}', { error: data.error }) : ''
+    if (typeof modal.setDocContent === 'function') {
+      modal.setDocContent({
+        title: 'SKILL.md',
+        markdown: data?.content || '',
+        errorText: skillError,
+        emptyText: t('暂无 SKILL.md 内容。'),
+        statusText: data?.truncated ? t('内容较长，已截断展示') : '',
+        pageUrl: data?.pageUrl || item.pageUrl || '',
+        sourceUrl: data?.sourceUrl || item.sourceUrl || '',
+      })
+    } else if (docContent) {
+      docContent.textContent = data?.content || (skillError || t('暂无 SKILL.md 内容。'))
     }
   } catch (error) {
     if (!modal.isCurrent(seq)) return
-    if (docStatus) docStatus.hidden = true
-    if (docContent) docContent.textContent = t('读取 SKILL.md 失败：{error}', { error: error.message })
+    const errText = t('读取 SKILL.md 失败：{error}', { error: error.message })
+    if (typeof modal.setDocContent === 'function') {
+      modal.setDocContent({ title: 'SKILL.md', errorText: errText })
+    } else {
+      if (docStatus) docStatus.hidden = true
+      if (docContent) docContent.textContent = errText
+    }
   }
 }
 

@@ -1335,6 +1335,7 @@ async function fetchRemotePluginSupplement({
   let ghRepo = extractGithubRepoFromAny(repository)
     || extractGithubRepoFromAny(homepage)
     || extractGithubRepoFromAny(installSpec)
+  let repoDir = ''
 
   const isLocalOrGitOnly = /^(?:file:|link:|portal:)/i.test(String(installSpec || ''))
     || /@(?:file:|link:|portal:|git\+|github:)/i.test(String(installSpec || ''))
@@ -1360,6 +1361,12 @@ async function fetchRemotePluginSupplement({
           out.license = normalizeLicenseText(doc.license)
           out.homepage = cleanSafeHttpUrl(doc.homepage)
           out.repository = normalizeRepositoryUrl(doc.repository)
+          if (doc.repository && typeof doc.repository === 'object' && typeof doc.repository.directory === 'string') {
+            const cleanDir = doc.repository.directory.trim().replace(/^\/+|\/+$/g, '')
+            if (cleanDir && !cleanDir.includes('..') && /^[A-Za-z0-9._/-]+$/.test(cleanDir)) {
+              repoDir = cleanDir
+            }
+          }
           out.keywords = Array.isArray(doc.keywords)
             ? doc.keywords.filter((k) => typeof k === 'string' && k.trim()).map((k) => k.trim())
             : []
@@ -1384,38 +1391,9 @@ async function fetchRemotePluginSupplement({
     }
   }
 
-  // 2. 若仍缺 README：优先从 GitHub 镜像链拉 README.md，其次尝试 jsDelivr npm CDN
-  if (!out.readme && ghRepo && now() < deadline) {
-    const rawUrl = `https://raw.githubusercontent.com/${ghRepo.owner}/${ghRepo.repo}/HEAD/README.md`
-    const candidates = curatedUrlCandidates(rawUrl, updateSource)
-    for (const candidate of candidates) {
-      if (now() >= deadline) break
-      const controller = new AbortController()
-      const timer = setTimeout(() => controller.abort(), Math.max(500, Math.min(2500, deadline - now())))
-      try {
-        const res = await doFetch(candidate, {
-          headers: { accept: 'text/plain, text/markdown, */*' },
-          signal: controller.signal,
-        })
-        if (res.status === 404) break
-        if (!res.ok) continue
-        const { text, truncated } = await readResponseBoundedText(res, MAX_PLUGIN_README_BYTES)
-        if (/^\s*(?:<!doctype\s+html|<html\b)/i.test(text)) continue
-        if (text.trim()) {
-          out.readme = text
-          out.readmeFile = 'README.md'
-          out.readmeTruncated = truncated
-          out.readmeSource = 'github'
-          break
-        }
-      } catch {
-        // 尝试下一个镜像
-      } finally {
-        clearTimeout(timer)
-      }
-    }
-  }
-
+  // 2. 若仍缺 README：
+  //    - npm 包优先尝试 jsDelivr 读取随包发布的自身 README.md（避免 monorepo 仓库误读根 README）
+  //    - 再回退 GitHub 镜像链（优先使用 package.json 的 repository.directory 子目录）
   if (!out.readme && !isLocalOrGitOnly && !PROTECTED_PACKAGE_RE.test(pkgName) && now() < deadline) {
     const cdnUrls = [
       `https://fastly.jsdelivr.net/npm/${pkgName}/README.md`,
@@ -1443,6 +1421,38 @@ async function fetchRemotePluginSupplement({
         }
       } catch {
         // 尝试下一个源
+      } finally {
+        clearTimeout(timer)
+      }
+    }
+  }
+
+  if (!out.readme && ghRepo && now() < deadline) {
+    const subPath = repoDir ? `${repoDir}/README.md` : 'README.md'
+    const rawUrl = `https://raw.githubusercontent.com/${ghRepo.owner}/${ghRepo.repo}/HEAD/${subPath}`
+    const candidates = curatedUrlCandidates(rawUrl, updateSource)
+    for (const candidate of candidates) {
+      if (now() >= deadline) break
+      const controller = new AbortController()
+      const timer = setTimeout(() => controller.abort(), Math.max(500, Math.min(2500, deadline - now())))
+      try {
+        const res = await doFetch(candidate, {
+          headers: { accept: 'text/plain, text/markdown, */*' },
+          signal: controller.signal,
+        })
+        if (res.status === 404) break
+        if (!res.ok) continue
+        const { text, truncated } = await readResponseBoundedText(res, MAX_PLUGIN_README_BYTES)
+        if (/^\s*(?:<!doctype\s+html|<html\b)/i.test(text)) continue
+        if (text.trim()) {
+          out.readme = text
+          out.readmeFile = 'README.md'
+          out.readmeTruncated = truncated
+          out.readmeSource = 'github'
+          break
+        }
+      } catch {
+        // 尝试下一个镜像
       } finally {
         clearTimeout(timer)
       }

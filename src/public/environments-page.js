@@ -2088,24 +2088,48 @@
       const docStatus = byId('toolDetailDocStatus')
       const docContent = byId('toolDetailDocContent')
       if (docSection && docContent) {
-        docSection.hidden = false
-        if (docTitle) docTitle.textContent = 'README'
         if (readmeLoading) {
-          if (docStatus) { docStatus.textContent = t('正在读取插件详情与说明文档…'); docStatus.hidden = false }
-          docContent.textContent = t('正在读取…')
-        } else {
-          if (docStatus) {
-            if (remoteData?.readmeTruncated) {
-              docStatus.textContent = t('内容较长，已截断展示')
-              docStatus.hidden = false
-            } else {
-              docStatus.hidden = true
-            }
+          if (typeof modal.setDocLoading === 'function') {
+            modal.setDocLoading({
+              title: 'README',
+              statusText: t('正在读取插件详情与说明文档…'),
+              loadingText: t('正在读取插件详情与说明文档…'),
+            })
+          } else {
+            docSection.hidden = false
+            if (docTitle) docTitle.textContent = 'README'
+            if (docStatus) { docStatus.textContent = t('正在读取插件详情与说明文档…'); docStatus.hidden = false }
+            docContent.textContent = t('正在读取…')
           }
-          // 严格通过 textContent 渲染外部 README 文本，防止恶意插件包注入 HTML/脚本
-          docContent.textContent = readmeError
-            ? t('读取说明文档失败：{error}', { error: readmeError })
-            : (remoteData?.readme || t('暂无 README 说明文档。'))
+        } else {
+          const errorText = readmeError ? t('读取说明文档失败：{error}', { error: readmeError }) : ''
+          const rawDoc = errorText || remoteData?.readme || t('暂无 README 说明文档。')
+          if (typeof modal.setDocContent === 'function') {
+            modal.setDocContent({
+              title: 'README',
+              markdown: readmeError ? '' : (remoteData?.readme || ''),
+              errorText,
+              emptyText: t('暂无 README 说明文档。'),
+              statusText: remoteData?.readmeTruncated ? t('内容较长，已截断展示') : '',
+              repoUrl,
+              homepage: remoteData?.homepage || localMarket?.homepage || '',
+              pkgName,
+              readmeSource: remoteData?.readmeSource || '',
+            })
+          } else {
+            docSection.hidden = false
+            if (docTitle) docTitle.textContent = 'README'
+            if (docStatus) {
+              if (remoteData?.readmeTruncated) {
+                docStatus.textContent = t('内容较长，已截断展示')
+                docStatus.hidden = false
+              } else {
+                docStatus.hidden = true
+              }
+            }
+            // 严格通过 textContent 渲染外部 README 文本，防止恶意插件包注入 HTML/脚本
+            docContent.textContent = rawDoc
+          }
         }
       }
 

@@ -8,6 +8,7 @@ const html = read('../src/public/index.html')
 const css = read('../src/public/launcher.css')
 const mcpSkillsJs = read('../src/public/mcp-skills-page.js')
 const envPageJs = read('../src/public/environments-page.js')
+const uiHelpersJs = read('../src/public/ui-helpers.js')
 
 function createMiniDom() {
   const byIdMap = new Map()
@@ -649,7 +650,7 @@ test('样式与 HTML 合约：无 overflow 裁切圆点、z-index 层级、降�
 
   // 4) 确认 mobile/scripts/sync-web.mjs 的 minifyJs 不会把新代码压坏
   const { minifyJs } = await import('../mobile/scripts/sync-web.mjs')
-  for (const [name, src] of [['mcp-skills-page.js', mcpSkillsJs], ['environments-page.js', envPageJs]]) {
+  for (const [name, src] of [['ui-helpers.js', uiHelpersJs], ['mcp-skills-page.js', mcpSkillsJs], ['environments-page.js', envPageJs]]) {
     const min = minifyJs(src)
     assert.doesNotThrow(() => new vm.Script(min), `${name} 经 minifyJs 压缩后必须仍是合法 JS`)
   }
@@ -818,4 +819,109 @@ test('回归：curated/github（streamable-http）归并去重 Authorization 请
   assert.equal(h.document.getElementById('mcpEnv').value, '', 'HTTP 预设不应往 #mcpEnv 塞入 Authorization')
   assert.equal(focusedIds.at(-1), 'mcpHeaders', 'streamable-http 预设应聚焦 mcpHeaders 输入框')
 })
+
+test('详情弹窗加载动画与安全 README/Markdown 实时预览：纯 DOM 构造、相对路径解析、防 XSS 与视图切换', () => {
+  // 1) HTML 与 CSS 合约：加载骨架屏、状态转圈、预览容器与预览/源码切换、reduce-motion 降级
+  assert.match(html, /id="toolDetailDocLoading"/)
+  assert.match(html, /id="toolDetailDocPreview"/)
+  assert.match(html, /id="toolDetailDocTabs"/)
+  assert.match(html, /id="skillDetailLoading"/)
+  assert.match(html, /id="skillDetailPreview"/)
+  assert.match(html, /id="skillDetailDocTabs"/)
+  assert.match(html, /setDocLoading:\s*\(/)
+  assert.match(html, /setDocContent:\s*\(/)
+  assert.match(css, /\.tool-detail-doc-loading\s*\{/)
+  assert.match(css, /\.tool-detail-doc-status\.is-loading::before\s*\{/)
+  assert.match(css, /\.tool-detail-md\s*\{/)
+  assert.match(css, /html\.reduce-motion[\s\S]*?\.tool-detail-doc-status\.is-loading::before\s*\{\s*animation:\s*none;?\s*\}/)
+
+  // 2) 在 MiniDom 沙箱中执行 ui-helpers.js 验证 renderMarkdownPreview
+  const { document } = createMiniDom()
+  const sandbox = vm.createContext({ document, URL })
+  vm.runInContext(uiHelpersJs, sandbox, { filename: 'ui-helpers.js' })
+
+  const collectNodes = (root) => {
+    const list = []
+    const walk = (n) => {
+      list.push(n)
+      for (const c of n.children || []) walk(c)
+    }
+    walk(root)
+    return list
+  }
+
+  const host = document.createElement('div')
+  const sampleReadme = [
+    '---',
+    'name: demo-skill',
+    'description: Demo description',
+    '---',
+    '<div align="center">',
+    '  <img src="src/public/mobile/icon.png" alt="DSH-X" width="84" />',
+    '  <h1>DSH-X</h1>',
+    '  <p><strong>开源启动器</strong> · <a href="README.en.md">English</a></p>',
+    '</div>',
+    '',
+    '## 安装',
+    '',
+    '| 平台 | 命令 |',
+    '| --- | :---: |',
+    '| Windows | `npx dsh-x-core` |',
+    '',
+    '- [x] 已完成任务',
+    '- [ ] 待办任务',
+    '',
+    '```sh',
+    'npx dsh-x-core',
+    '```',
+    '',
+    '<script>window.__pwned = 1</script>',
+    '<img src="https://evil.example/a.png" onerror="alert(1)" />',
+    '<iframe src="https://evil.example"></iframe>',
+    '<svg onload="alert(2)"></svg>',
+    '[恶意链接](javascript:alert(3))',
+    '<a href="javascript:alert(4)">坏链接</a>',
+  ].join('\n')
+
+  sandbox.renderMarkdownPreview(host, sampleReadme, {
+    repoUrl: 'https://github.com/yyh-001/DSH-X',
+  })
+
+  const nodes = collectNodes(host)
+  const tags = new Set(nodes.map((n) => n.tagName))
+  assert.equal(host.innerHTML, '', 'renderMarkdownPreview 严禁写入 innerHTML')
+  assert.ok(tags.has('H1') && tags.has('H2'), '应渲染标题节点')
+  assert.ok(tags.has('TABLE') && tags.has('THEAD') && tags.has('TBODY'), '应渲染 GFM 表格')
+  assert.ok(tags.has('PRE') && tags.has('CODE'), '应渲染围栏代码块与行内代码')
+  assert.ok(nodes.some((n) => n.classList.contains('md-frontmatter')), '应渲染 YAML frontmatter 信息条')
+  assert.ok(nodes.some((n) => n.classList.contains('md-align-center')), '应保留 align="center" 居中样式')
+  assert.ok(nodes.some((n) => n.classList.contains('md-task-box') && n.classList.contains('is-checked')), '应渲染任务勾选框')
+
+  const imgs = nodes.filter((n) => n.tagName === 'IMG')
+  const iconImg = imgs.find((img) => img.getAttribute('alt') === 'DSH-X')
+  assert.equal(
+    iconImg?.getAttribute('src'),
+    'https://raw.githubusercontent.com/yyh-001/DSH-X/HEAD/src/public/mobile/icon.png',
+    '相对路径图片应按仓库地址解析到 raw.githubusercontent.com',
+  )
+  assert.equal(iconImg?.getAttribute('width'), '84')
+
+  const enLink = nodes.find((n) => n.tagName === 'A' && n.textContent === 'English')
+  assert.equal(enLink?.href, 'https://github.com/yyh-001/DSH-X/blob/HEAD/README.en.md', '相对路径链接应解析到 GitHub blob 地址')
+
+  // XSS 断言：绝不生成危险标签、事件属性或 javascript: 协议
+  for (const dangerous of ['SCRIPT', 'IFRAME', 'SVG', 'STYLE', 'OBJECT', 'EMBED']) {
+    assert.equal(tags.has(dangerous), false, `绝不能创建危险标签 <${dangerous}>`)
+  }
+  for (const n of nodes) {
+    assert.equal(n.innerHTML, '', '任意子节点都不得使用 innerHTML')
+    for (const attr of Object.keys(n.attributes || {})) {
+      assert.equal(attr.toLowerCase().startsWith('on'), false, `绝不能保留事件属性 ${attr}`)
+    }
+    if (n.href) {
+      assert.doesNotMatch(String(n.href), /^\s*javascript:/i, '绝不能保留 javascript: 链接')
+    }
+  }
+})
+
 

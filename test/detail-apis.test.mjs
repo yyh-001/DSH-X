@@ -257,6 +257,39 @@ test('readPluginDetail：精选/市场插件整合元数据、拉取远端 READM
   assert.equal(offlineDetail.author, 'maker')
   assert.equal(offlineDetail.description, 'From market index')
   assert.equal(offlineDetail.readme, '')
+
+  // 3. monorepo 内的 npm 插件应优先读取随包发布的 jsDelivr README，而非误读整个 monorepo 根仓库的 README
+  clearPluginDetailCache()
+  const monoDetail = await readPluginDetail({
+    name: 'dsh-x-desktop-notify',
+    source: 'curated',
+    curatedPlugin: {
+      name: 'dsh-x-desktop-notify',
+      title: '原生通知',
+      version: '0.1.1',
+      repository: 'https://github.com/yyh-001/DSH-X',
+    },
+    fetchFn: async (url) => {
+      if (url.includes('/dsh-x-desktop-notify/latest')) {
+        return new Response(JSON.stringify({
+          name: 'dsh-x-desktop-notify',
+          version: '0.1.1',
+          repository: { type: 'git', url: 'git+https://github.com/yyh-001/DSH-X.git' },
+        }))
+      }
+      if (url.includes('jsdelivr.net/npm/dsh-x-desktop-notify/README.md')) {
+        return new Response('# dsh-x-desktop-notify\n\nPackage own README.\n')
+      }
+      if (url.includes('/yyh-001/DSH-X/HEAD/README.md')) {
+        return new Response('# DSH-X\n\nMonorepo root README.\n')
+      }
+      return new Response('', { status: 404 })
+    },
+    updateSource: 'direct',
+  })
+  assert.equal(monoDetail.readmeSource, 'npm')
+  assert.match(monoDetail.readme, /Package own README/)
+  assert.doesNotMatch(monoDetail.readme, /Monorepo root README/)
 })
 
 test('HTTP API 端到端：插件/技能/MCP 详情、MCP 分类精选、save-raw、forceReplace/adoptToInsert 与探测缓存', async (t) => {
