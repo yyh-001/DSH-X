@@ -1,6 +1,36 @@
-<p align="center">
-  <a href="README.md">简体中文</a> · <b>English</b>
-</p>
+<div align="center">
+  <img src="docs/icon-app.png" alt="DSH-X" width="84" />
+  <h1>DSH-X</h1>
+  <p>
+    <strong>An open-source, local-first cross-platform launcher and control center for DeepSeek Harness with multi-instance isolation, plugin &amp; MCP ecosystem, remote/mobile control, and an AI-native CLI.</strong>
+  </p>
+  <p>
+    English | <a href="README.md">简体中文</a>
+  </p>
+  <p>
+    <a href="https://yyh-001.github.io/DSH-X/">Website</a> ·
+    <a href="#installation">Installation</a> ·
+    <a href="#core-concepts">Core Concepts</a> ·
+    <a href="#features">Features</a> ·
+    <a href="#dshx-cli">dshx CLI</a> ·
+    <a href="docs/releases">Changelog</a> ·
+    <a href="CONTRIBUTING.en.md">Contributing</a>
+  </p>
+  <p>
+    <a href="https://github.com/yyh-001/DSH-X/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/yyh-001/DSH-X/ci.yml?logo=github&label=CI" /></a>
+    <a href="https://github.com/yyh-001/DSH-X/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/yyh-001/DSH-X?label=release&color=2563EB" /></a>
+    <a href="#installation"><img alt="Platforms" src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-0078D4" /></a>
+    <a href="#installation"><img alt="Architecture" src="https://img.shields.io/badge/architecture-x64%20%7C%20ARM64-6F42C1" /></a>
+    <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-MIT-0284C7" /></a>
+    <a href="https://github.com/yyh-001/DSH-X/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/yyh-001/DSH-X?label=stars&color=D4A72C" /></a>
+    <a href="https://github.com/yyh-001/DSH-X/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/yyh-001/DSH-X/total?label=downloads&color=2EA44F" /></a>
+    <br />
+    <a href="https://www.npmjs.com/package/dsh-x-core"><img alt="npm dsh-x-core" src="https://img.shields.io/npm/v/dsh-x-core?logo=npm&label=dsh-x-core&color=CB3837" /></a>
+    <a href="https://qm.qq.com/q/7AD2g70HqS"><img alt="QQ Group" src="https://img.shields.io/badge/QQ%20Group-993579665-12B7F5" /></a>
+  </p>
+</div>
+
+> **Project scope:** DSH-X is an independent community open-source project, not an official DeepSeek product. It launches the official [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) web UI untouched without modifying its interface. Bug reports, feature ideas, plugins, and PRs are warmly welcomed via [GitHub Issues](https://github.com/yyh-001/DSH-X/issues) — see [CONTRIBUTING.en.md](CONTRIBUTING.en.md).
 
 <p align="center">
   <picture>
@@ -9,28 +39,7 @@
   </picture>
 </p>
 
-<p align="center">
-  <strong>DSH-X</strong> is a cross-platform community launcher and control center for <a href="https://github.com/deepseek-ai/deepseek-harness">DeepSeek Harness</a> (DSH), offering version &amp; multi-instance isolation, plugin / MCP / skills markets, WSL / SSH remote management, mobile control, and an AI-native CLI (<code>dshx</code>).<br />
-  <sub>DSH-X launches DeepSeek Harness's official web UI untouched. Independent open-source project, not an official DeepSeek product.</sub>
-</p>
-
-<p align="center">
-  <a href="https://github.com/yyh-001/DSH-X/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/yyh-001/DSH-X?style=flat-square&label=Release&color=4D6BFE&labelColor=2B3245" /></a>
-  <a href="https://github.com/yyh-001/DSH-X/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/yyh-001/DSH-X/total?style=flat-square&label=Downloads&color=4D6BFE&labelColor=2B3245" /></a>
-  <a href="https://github.com/yyh-001/DSH-X/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/yyh-001/DSH-X?style=flat-square&label=Stars&color=4D6BFE&labelColor=2B3245" /></a>
-  <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/License-MIT-4D6BFE?style=flat-square&labelColor=2B3245" /></a>
-  <a href="https://qm.qq.com/q/7AD2g70HqS"><img alt="QQ Group" src="https://img.shields.io/badge/QQ%20Group-993579665-4D6BFE?style=flat-square&labelColor=2B3245" /></a>
-</p>
-
-<p align="center">
-  <a href="https://yyh-001.github.io/DSH-X/">Website</a> ·
-  <a href="#installation">Installation</a> ·
-  <a href="#core-concepts">Core Concepts</a> ·
-  <a href="#features">Features</a> ·
-  <a href="#dshx-cli">dshx CLI</a> ·
-  <a href="docs/releases">Changelog</a> ·
-  <a href="CONTRIBUTING.en.md">Contributing</a>
-</p>
+Built on a zero-build **Node.js 22.18+** core and an **Electron** cross-platform desktop shell (paired with a native **Android app** and browser PWA), DSH-X adds a complete management layer over [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH) without modifying its upstream UI or taking over your conversation data. It brings multi-version and multi-instance isolation, built-in plugin / MCP / skills markets with portable `.dspack` packs, cross-directory session data management, WSL / SSH remote host management, mobile remote control over LAN and Cloudflare Tunnel, and an AI-native control-plane CLI (`dshx`).
 
 ## Installation
 

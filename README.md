@@ -1,6 +1,36 @@
-<p align="center">
-  <b>简体中文</b> · <a href="README.en.md">English</a>
-</p>
+<div align="center">
+  <img src="docs/icon-app.png" alt="DSH-X" width="84" />
+  <h1>DSH-X</h1>
+  <p>
+    <strong>一款开源、本地优先的 DeepSeek Harness 跨平台启动器与管理台，提供多实例隔离、插件 / MCP 生态、远端与手机遥控及 AI 原生控制面 CLI。</strong>
+  </p>
+  <p>
+    简体中文 | <a href="README.en.md">English</a>
+  </p>
+  <p>
+    <a href="https://yyh-001.github.io/DSH-X/">官网下载</a> ·
+    <a href="#安装">安装</a> ·
+    <a href="#核心概念">核心概念</a> ·
+    <a href="#功能概览">功能概览</a> ·
+    <a href="#dshx-cli">dshx CLI</a> ·
+    <a href="docs/releases">更新日志</a> ·
+    <a href="CONTRIBUTING.md">参与贡献</a>
+  </p>
+  <p>
+    <a href="https://github.com/yyh-001/DSH-X/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/yyh-001/DSH-X/ci.yml?logo=github&label=CI" /></a>
+    <a href="https://github.com/yyh-001/DSH-X/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/yyh-001/DSH-X?label=release&color=2563EB" /></a>
+    <a href="#安装"><img alt="Platforms" src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-0078D4" /></a>
+    <a href="#安装"><img alt="Architecture" src="https://img.shields.io/badge/architecture-x64%20%7C%20ARM64-6F42C1" /></a>
+    <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-MIT-0284C7" /></a>
+    <a href="https://github.com/yyh-001/DSH-X/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/yyh-001/DSH-X?label=stars&color=D4A72C" /></a>
+    <a href="https://github.com/yyh-001/DSH-X/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/yyh-001/DSH-X/total?label=downloads&color=2EA44F" /></a>
+    <br />
+    <a href="https://www.npmjs.com/package/dsh-x-core"><img alt="npm dsh-x-core" src="https://img.shields.io/npm/v/dsh-x-core?logo=npm&label=dsh-x-core&color=CB3837" /></a>
+    <a href="https://qm.qq.com/q/7AD2g70HqS"><img alt="QQ 群" src="https://img.shields.io/badge/QQ%20%E7%BE%A4-993579665-12B7F5" /></a>
+  </p>
+</div>
+
+> **项目说明：** DSH-X 是独立的社区开源项目，非 DeepSeek 官方产品。它直接启动 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 官方原版 Web 页面而不修改其前端界面；欢迎通过 [GitHub Issues](https://github.com/yyh-001/DSH-X/issues) 反馈问题、提交插件或参与共建 — 详见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 <p align="center">
   <picture>
@@ -9,28 +39,7 @@
   </picture>
 </p>
 
-<p align="center">
-  <strong>DSH-X</strong> 是 <a href="https://github.com/deepseek-ai/deepseek-harness">DeepSeek Harness</a>（DSH）的跨平台社区启动器与管理台，提供版本与多实例隔离、插件 / MCP / 技能市场、WSL / SSH 远程管理、手机端遥控及 AI 原生控制面 CLI（<code>dshx</code>）。<br />
-  <sub>DSH-X 启动的是 DeepSeek Harness 官方原版 Web 页面，不修改其界面；独立社区开源项目，非 DeepSeek 官方产品。</sub>
-</p>
-
-<p align="center">
-  <a href="https://github.com/yyh-001/DSH-X/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/yyh-001/DSH-X?style=flat-square&label=Release&color=4D6BFE&labelColor=2B3245" /></a>
-  <a href="https://github.com/yyh-001/DSH-X/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/yyh-001/DSH-X/total?style=flat-square&label=Downloads&color=4D6BFE&labelColor=2B3245" /></a>
-  <a href="https://github.com/yyh-001/DSH-X/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/yyh-001/DSH-X?style=flat-square&label=Stars&color=4D6BFE&labelColor=2B3245" /></a>
-  <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/License-MIT-4D6BFE?style=flat-square&labelColor=2B3245" /></a>
-  <a href="https://qm.qq.com/q/7AD2g70HqS"><img alt="QQ 群" src="https://img.shields.io/badge/QQ%20%E7%BE%A4-993579665-4D6BFE?style=flat-square&labelColor=2B3245" /></a>
-</p>
-
-<p align="center">
-  <a href="https://yyh-001.github.io/DSH-X/">官网下载</a> ·
-  <a href="#安装">安装</a> ·
-  <a href="#核心概念">核心概念</a> ·
-  <a href="#功能概览">功能概览</a> ·
-  <a href="#dshx-cli">dshx CLI</a> ·
-  <a href="docs/releases">更新日志</a> ·
-  <a href="CONTRIBUTING.md">参与贡献</a>
-</p>
+基于 **Node.js 22.18+** 无构建步骤核心与 **Electron** 跨平台桌面壳（并配套 **Android 原生 App** 与浏览器 PWA），DSH-X 在不侵入上游源码、不接管对话数据的前提下，为 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH）提供完整的运行管理层。它支持多版本与多实例隔离、插件 / MCP / 技能市场及 `.dspack` 整合包、跨目录会话数据管理、WSL / SSH 远端互联、手机端局域网与公网穿透遥控，以及面向 AI 代理与自动化脚本的控制面 CLI（`dshx`）。
 
 ## 安装
 
