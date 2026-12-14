@@ -1370,6 +1370,10 @@ section[data-category="advanced"] .set-group + .set-label + .set-group { margin-
 .set-control select { width: 150px; }
 .set-control .ui-select { width: 160px; }
 .set-control .ui-select:has(#webBind) { width: 206px; }
+.set-control .ui-select:has(#raLanHost) { width: 240px; }
+/* 「局域网地址」的当前生效值：跟说明同一列的第二行小字，没内容时整行收起 */
+.ra-lan-hint { margin-top: 2px; font-size: 12px; }
+.ra-lan-hint[hidden] { display: none; }
 /* 英文的选项名（Standalone browser window / Tabs inside DSH-X）在 160px 里会被截成省略号 */
 .set-control .ui-select:has(#openMode) { width: 220px; }
 /* 运行 dsh 的 Node：下拉固定在行尾；切到「系统 Node」时路径输入在它下面展开，不再整行竖排 */
@@ -1555,7 +1559,7 @@ html.reduce-motion .choice-check svg path {
   .set-control select { width: 118px; }
   .set-row:has(.ui-select) { flex-wrap: wrap; }
   .set-row:has(.ui-select) .set-text, .set-row:has(.ui-select) .set-control { flex: 1 1 100%; }
-  .set-control .ui-select, .set-control .ui-select:has(#webBind) { width: 100%; }
+  .set-control .ui-select, .set-control .ui-select:has(#webBind), .set-control .ui-select:has(#raLanHost) { width: 100%; }
   #nodeRuntimeRow .set-control { width: 100%; align-items: stretch; }
   #nodeRuntimeRow .set-control .ui-select { width: 100%; }
   #proxyRow .set-control { width: 100%; align-items: stretch; }

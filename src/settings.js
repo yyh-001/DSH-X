@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { existsSync, lstatSync, readFileSync, statSync } from 'node:fs'
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { isIPv4 } from 'node:net'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -664,6 +665,8 @@ export const DEFAULT_REMOTE_ACCESS = {
   enabled: false,
   gatewayPort: 0,
   bindLan: false,
+  // 局域网直连钉哪张网卡：空串 = 自动挑（跳过隧道 / 虚拟网卡），填地址 = 用户点名要那一条。
+  lanHost: '',
   customPublicUrl: '',
   tunnel: {
     enabled: false,
@@ -698,6 +701,20 @@ function safeOptionalHttpUrl(value, label, { strict = false } = {}) {
     return ''
   }
   return parsed.href.replace(/\/+$/, '')
+}
+
+/**
+ * 局域网地址：只收能绑的 IPv4。回环、通配和组播 / 保留段绑上了也没有设备连得到，
+ * 与其让用户对着一个永远连不上的地址排查，不如在保存时就拒掉（读盘时退回自动）。
+ * 地址是否仍在这台机器的网卡上由运行期判断（见 remote-access.js 的 resolveGatewayLanHost）。
+ */
+function safeLanHost(value, { strict = false } = {}) {
+  const text = String(value ?? '').trim()
+  if (!text) return ''
+  const [first] = text.split('.').map(Number)
+  if (isIPv4(text) && first !== 0 && first !== 127 && first < 224) return text
+  if (strict) throw new Error('局域网地址要填本机网卡上的 IPv4 地址，例如 192.168.1.10')
+  return ''
 }
 
 /**
@@ -776,6 +793,7 @@ export function safeRemoteAccess(value, { strict = false } = {}) {
     enabled: source.enabled === true,
     gatewayPort,
     bindLan: source.bindLan === true,
+    lanHost: safeLanHost(source.lanHost, { strict }),
     customPublicUrl,
     tunnel: {
       enabled: rawTunnel.enabled === true,

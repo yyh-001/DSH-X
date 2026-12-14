@@ -161,9 +161,9 @@ export const COMMAND_GROUPS = {
     summary: 'Manage mobile PWA remote-access gateway, pairing, authorized devices, and Cloudflare tunnel',
     commands: {
       status: { args: '', flags: [], description: 'Get mobile gateway, LAN, pairing, and tunnel status' },
-      enable: { args: '', flags: ['--port <n>', '--lan / --no-lan'], description: 'Enable and start the mobile remote-access gateway' },
+      enable: { args: '', flags: ['--port <n>', '--lan / --no-lan', '--lan-host <ip>'], description: 'Enable and start the mobile remote-access gateway' },
       disable: { args: '', flags: [], description: 'Stop and disable the mobile remote-access gateway' },
-      config: { args: '', flags: ['--json <obj>', '--port <n>', '--lan / --no-lan', '--tunnel-enabled / --no-tunnel-enabled', '--tunnel-mode <quick|named|worker>', '--public-url <u>'], description: 'Apply mobile/tunnel configuration patch' },
+      config: { args: '', flags: ['--json <obj>', '--port <n>', '--lan / --no-lan', '--lan-host <ip>', '--tunnel-enabled / --no-tunnel-enabled', '--tunnel-mode <quick|named|worker>', '--public-url <u>'], description: 'Apply mobile/tunnel configuration patch' },
       pair: { args: '', flags: ['--full'], description: 'Generate a one-time mobile pairing session (code + URLs)' },
       devices: { args: '', flags: [], description: 'List authorized mobile devices' },
       'rename-device': { args: '<deviceId>', flags: ['--name <n>'], description: 'Rename an authorized mobile device' },

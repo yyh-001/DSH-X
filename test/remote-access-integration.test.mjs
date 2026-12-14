@@ -251,6 +251,7 @@ test('safeRemoteAccess：默认关闭、严格校验非法值并始终剥离 tun
   assert.equal(def.enabled, false)
   assert.equal(def.gatewayPort, 0)
   assert.equal(def.bindLan, false)
+  assert.equal(def.lanHost, '')
   assert.equal(def.tunnel.mode, 'quick')
   assert.equal('token' in def.tunnel, false)
 
@@ -276,6 +277,13 @@ test('safeRemoteAccess：默认关闭、严格校验非法值并始终剥离 tun
   assert.throws(() => safeRemoteAccess({ gatewayPort: 70000 }, { strict: true }))
   assert.throws(() => safeRemoteAccess({ customPublicUrl: 'ftp://bad.example.com' }, { strict: true }))
   assert.throws(() => safeRemoteAccess({ tunnel: { mode: 'bogus' } }, { strict: true }))
+
+  // 局域网地址：合法的 IPv4 原样保留；回环 / 通配这些绑了也没人能连的值在读盘时退回自动、保存时拒掉
+  assert.equal(safeRemoteAccess({ lanHost: '192.168.31.76' }, { strict: true }).lanHost, '192.168.31.76')
+  assert.equal(safeRemoteAccess({ lanHost: ' 10.0.0.9 ' }).lanHost, '10.0.0.9')
+  assert.equal(safeRemoteAccess({ lanHost: '127.0.0.1' }).lanHost, '')
+  assert.equal(safeRemoteAccess({ lanHost: 'localhost' }).lanHost, '')
+  assert.throws(() => safeRemoteAccess({ lanHost: '0.0.0.0' }, { strict: true }), /局域网地址/)
 })
 
 test('端到端离线集成：配对扫码 → 多实例切换与认证桥接 → 胶囊注入 → WS 短票据 → 吊销即断 → 静态壳与隧道托管', async () => {
@@ -2913,6 +2921,50 @@ test('Wave 12 局域网 UDP 发现守卫：bindLan=false / 无 lanUrl / 显式�
     for (const d of [dirConflict, dirNegPort, dirDisabled, dirEmptyLan, dirNoLan]) {
       rmSync(d, { recursive: true, force: true })
     }
+  }
+})
+
+test('局域网地址手动指定：网关绑设置里点名的那张网卡，网卡不在了退回自动并在状态里说明', { skip: !pickLanAddress() && '这台机器没有局域网 IPv4' }, async () => {
+  const lanHost = pickLanAddress()
+  assert.ok(lanHost)
+  const appDir = mkdtempSync(join(SUITE_ROOT, 'lan-pick-'))
+  // 网卡列表是可变的：模拟用户换 Wi-Fi / 组网工具退出后那条地址消失
+  let visibleAddresses = [{ address: lanHost, name: 'WLAN', recommended: true }]
+  let settingsState = {
+    remoteAccess: safeRemoteAccess({ enabled: true, gatewayPort: 0, bindLan: true, lanHost }),
+  }
+  const ctrl = createRemoteAccessController({
+    appDir,
+    publicDir: PUBLIC_DIR,
+    getSettings: () => settingsState,
+    updateSettings: async (next) => { settingsState = { ...settingsState, remoteAccess: next } },
+    // 自动选择给同一个地址：指定地址没生效时用例也不会「碰巧」通过
+    pickLanAddressFn: () => lanHost,
+    listLanAddressesFn: () => visibleAddresses,
+    discoveryPort: 0,
+  })
+
+  try {
+    const started = await ctrl.start()
+    assert.equal(started.gateway.running, true)
+    assert.equal(started.gateway.error, '', '指定的地址还在网卡上，不该报错')
+    assert.equal(started.gateway.lanUrl, `http://${lanHost}:${started.gateway.port}`)
+    assert.equal(started.config.lanHost, lanHost)
+    assert.equal(started.lan.auto, lanHost)
+    assert.deepEqual(started.lan.addresses, visibleAddresses)
+
+    // 换成一条已经不在本机的地址：网关重绑到自动选出的地址，并把原因挂进 gateway.error
+    visibleAddresses = []
+    const switched = await ctrl.applyConfig({ lanHost: '192.168.250.250' })
+    assert.equal(switched.gateway.running, true)
+    assert.equal(switched.gateway.lanUrl, `http://${lanHost}:${switched.gateway.port}`)
+    assert.match(switched.gateway.error, /192\.168\.250\.250/)
+    assert.match(switched.gateway.error, /已自动改用/)
+    assert.equal(switched.config.lanHost, '192.168.250.250')
+    assert.deepEqual(switched.lan.addresses, [])
+  } finally {
+    await ctrl.stop()
+    rmSync(appDir, { recursive: true, force: true })
   }
 })
 

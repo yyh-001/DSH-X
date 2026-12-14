@@ -19,7 +19,7 @@ import {
   extractDeviceToken,
   isLoopbackAddress,
 } from './device-auth.js'
-import { pickLanAddress } from './lan-proxy.js'
+import { listLanAddresses, pickLanAddress } from './lan-proxy.js'
 import { renderQrSvg } from './qrcode.js'
 import {
   COMPRESS_MIN_BYTES,
@@ -623,6 +623,7 @@ function sanitizePublicSync(data) {
  * @param {(message: string) => void} [options.onLog]
  * @param {() => void} [options.onChange]
  * @param {() => string} [options.pickLanAddressFn]
+ * @param {() => Array<{ address: string, name: string, recommended: boolean }>} [options.listLanAddressesFn]
  * @param {(opts?: object) => Promise<object>} [options.probeEdgeFn]
  * @param {object} [options.tunnelOptions] 透传给 CloudflareTunnelManager（测试注入用）
  * @param {number | false} [options.discoveryPort] 局域网 UDP 发现端口（默认 41982；传 0 使用系统空闲端口；传 false 或负数禁用）
@@ -662,6 +663,7 @@ export function createRemoteAccessController({
   onLog = () => {},
   onChange = () => {},
   pickLanAddressFn = pickLanAddress,
+  listLanAddressesFn = listLanAddresses,
   probeEdgeFn = probeCloudflareEdge,
   tunnelOptions = {},
   discoveryPort = LAN_DISCOVERY_PORT,
@@ -1258,6 +1260,11 @@ export function createRemoteAccessController({
           ...config.tunnel,
           hasToken: hasTunnelToken(),
         },
+      },
+      // 设置页的「局域网地址」下拉要的是「自动会选哪一条」和「这台机器有哪些网卡」
+      lan: {
+        auto: pickLanAddressFn(),
+        addresses: listLanAddressesFn(),
       },
       gateway: getGatewayStatusView(),
       tunnel: getTunnelStatusView(),
@@ -3229,6 +3236,20 @@ export function createRemoteAccessController({
     pairingCache = null
   }
 
+  /**
+   * 这次网关要绑的局域网地址：设置里点名了网卡就用它——自动选择认不出 OpenP2P、Tailscale
+   * 这类组网网卡，只能靠用户指定；指定的地址已经不在本机（换 Wi-Fi、拔网线、组网工具退出）时
+   * 退回自动选择，否则用户换一次网络，局域网直连就永远是启动失败。
+   */
+  function resolveGatewayLanHost(config) {
+    const pinned = String(config?.lanHost || '').trim()
+    if (!pinned) return { address: pickLanAddressFn(), missing: false }
+    const rows = listLanAddressesFn()
+    const onNic = Array.isArray(rows) && rows.some((row) => row?.address === pinned)
+    if (onNic) return { address: pinned, missing: false }
+    return { address: pickLanAddressFn(), missing: true }
+  }
+
   async function startGateway(config) {
     await stopGateway()
     const desiredPort = config.gatewayPort || 0
@@ -3291,11 +3312,16 @@ export function createRemoteAccessController({
     let lanError = ''
 
     if (config.bindLan) {
-      const candidateLan = pickLanAddressFn()
+      const pinnedLanHost = String(config.lanHost || '').trim()
+      const { address: candidateLan, missing: pinnedMissing } = resolveGatewayLanHost(config)
       if (!candidateLan) {
         lanError = '未检测到可用的局域网 IPv4 地址，当前仅支持本机/隧道接入'
         onLog(lanError)
       } else {
+        if (pinnedMissing) {
+          lanError = `已选的局域网地址 ${pinnedLanHost} 不在本机网卡上，已自动改用 ${candidateLan}`
+          onLog(lanError)
+        }
         const formatLanError = (err, portNum) => (err?.code === 'EADDRINUSE'
           ? `局域网地址 ${candidateLan}:${portNum} 已被占用，当前仅保留本机/隧道入口`
           : `局域网网关监听失败（${candidateLan}:${portNum}）：${err?.message || err}`)
@@ -3505,6 +3531,7 @@ export function createRemoteAccessController({
       const needRestartGateway = !gatewayState.running
         || current.gatewayPort !== validated.gatewayPort
         || current.bindLan !== validated.bindLan
+        || current.lanHost !== validated.lanHost
 
       const prevPort = gatewayState.port
       if (needRestartGateway) {

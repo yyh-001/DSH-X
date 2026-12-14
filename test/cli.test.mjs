@@ -365,6 +365,14 @@ test('端到端：无头自动拉起守护进程、全量控制面操作、双�
   assert.equal(mobEnable.status, EXIT_CODES.OK, JSON.stringify(mobEnable.json))
   assert.equal(mobEnable.json.data.gateway.running, true)
 
+  // 多网卡（VPN / OpenP2P / 虚拟机）时钉住手机能连的那张网卡；空串恢复自动选择
+  const mobLanHost = runDshx(['mobile', 'config', '--lan-host', '192.168.1.77'], sandboxEnv)
+  assert.equal(mobLanHost.status, EXIT_CODES.OK, JSON.stringify(mobLanHost.json))
+  assert.equal(mobLanHost.json.data.config.lanHost, '192.168.1.77')
+  const mobLanAuto = runDshx(['mobile', 'config', '--lan-host', ''], sandboxEnv)
+  assert.equal(mobLanAuto.status, EXIT_CODES.OK, JSON.stringify(mobLanAuto.json))
+  assert.equal(mobLanAuto.json.data.config.lanHost, '')
+
   const mobPair = runDshx(['mobile', 'pair'], sandboxEnv)
   assert.equal(mobPair.status, EXIT_CODES.OK, JSON.stringify(mobPair.json))
   assert.ok(mobPair.json.data.pairing.code, 'mobile pair 应保留配对码')

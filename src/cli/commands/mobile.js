@@ -25,6 +25,7 @@ export async function runMobile(client, sub, args, flags, globalOpts) {
     const patch = { enabled: true }
     if (flags.has('port')) patch.gatewayPort = flags.int('port', undefined, { min: 1024, max: 65535 })
     if (flags.has('lan')) patch.bindLan = flags.bool('lan')
+    if (flags.has('lan-host')) patch.lanHost = flags.string('lan-host')
     const res = await client.rawRequest('POST', '/api/remote-access/config', { body: patch })
     return !globalOpts.full && res?.pairing ? { ...res, pairing: compactPairing(res.pairing, false) } : res
   }
@@ -39,6 +40,8 @@ export async function runMobile(client, sub, args, flags, globalOpts) {
     if (flags.has('enabled')) patch.enabled = flags.bool('enabled')
     if (flags.has('port')) patch.gatewayPort = flags.int('port', undefined, { min: 1024, max: 65535 })
     if (flags.has('lan')) patch.bindLan = flags.bool('lan')
+    // 多网卡（VPN / OpenP2P / 虚拟机）时自动挑的那张手机可能连不上；传空串退回自动选择
+    if (flags.has('lan-host')) patch.lanHost = flags.string('lan-host')
     const tunnel = patch.tunnel && typeof patch.tunnel === 'object' ? { ...patch.tunnel } : {}
     let touchedTunnel = false
     if (flags.has('tunnel-enabled')) { tunnel.enabled = flags.bool('tunnel-enabled'); touchedTunnel = true }

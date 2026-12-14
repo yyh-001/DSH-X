@@ -112,6 +112,7 @@ dshx remote pull --device <device> --instance <remoteEnv>
 ```bash
 dshx mobile status
 dshx mobile enable --lan
+dshx mobile config --lan-host 192.168.1.10   # 多网卡时钉住手机能连的那张；传空串恢复自动选择
 dshx mobile pair                       # 返回一次性配对码与配对链接
 dshx mobile devices
 dshx mobile tunnel-start

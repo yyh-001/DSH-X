@@ -71,6 +71,39 @@ export function pickLanAddress(interfaces = networkInterfaces()) {
   return ''
 }
 
+/** IPv4 字面量转成可比较的数字，只为了给下拉列表一个稳定顺序。 */
+function ipv4SortKey(address) {
+  return address.split('.').reduce((total, part) => total * 256 + Number(part), 0)
+}
+
+/**
+ * 本机所有可以手动指定的 IPv4（网卡名 + 地址），给「局域网地址」下拉用。
+ *
+ * 和 pickLanAddress 的过滤口径故意不同：自动选择跳过隧道 / 虚拟网卡，是因为默认那一条地址
+ * 得让同网段的手机连得上；手动选择时用户要的可能正是 OpenP2P、Tailscale 这类组网网卡，而它们
+ * 的网卡名我们认不全，所以全部列出来，只把自动会选中的标成 recommended、排在最前。
+ * @param {ReturnType<typeof networkInterfaces>} [interfaces] 测试时注入
+ * @returns {{ address: string, name: string, recommended: boolean }[]} 推荐的在前，同组按地址排序
+ */
+export function listLanAddresses(interfaces = networkInterfaces()) {
+  const rows = []
+  const seen = new Set()
+  for (const [name, addresses] of Object.entries(interfaces)) {
+    for (const item of addresses ?? []) {
+      // 同一地址出现在多张网卡上（多宿主 / 桥接）只留一条，下拉里重复没有意义
+      if (item.family !== 'IPv4' || item.internal) continue
+      if (!net.isIPv4(item.address) || seen.has(item.address)) continue
+      seen.add(item.address)
+      rows.push({
+        address: item.address,
+        name: String(name),
+        recommended: !isTunnelOrVirtual(name) && !isUnreachableIPv4(item.address),
+      })
+    }
+  }
+  return rows.sort((a, b) => Number(b.recommended) - Number(a.recommended) || ipv4SortKey(a.address) - ipv4SortKey(b.address))
+}
+
 /**
  * 把 dsh 打印的访问链接换成局域网地址：只换主机，端口、路径和 token 保持不变
  * （代理和 dsh 用同一个端口）。

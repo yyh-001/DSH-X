@@ -8,6 +8,7 @@ import {
   isTokenExchange,
   isTrustedHost,
   lanUrlOf,
+  listLanAddresses,
   pickLanAddress,
   proxyAddresses,
   startLanProxy,
@@ -29,6 +30,29 @@ test('局域网地址：跳过回环、VPN / 隧道、虚拟网卡和路由不�
   }), '192.168.31.76')
   assert.equal(pickLanAddress({ lo0: [iface('127.0.0.1', { internal: true })], utun0: [iface('10.8.0.2')] }), '', '没有可用地址时返回空串')
   assert.equal(pickLanAddress({ bridge0: [iface('192.168.2.1')] }), '192.168.2.1', 'bridge0 是真桥接，不排除')
+})
+
+test('局域网地址列表：列出全部非 internal IPv4（含隧道 / 虚拟网卡），能直连的排前面并标 recommended', () => {
+  const rows = listLanAddresses({
+    lo0: [iface('127.0.0.1', { internal: true })],
+    utun4: [iface('10.8.0.2')],
+    docker0: [iface('172.17.0.1')],
+    en5: [iface('169.254.3.3'), { family: 'IPv6', internal: false, address: 'fe80::1' }],
+    en0: [iface('192.168.31.76')],
+  })
+  // 自动模式选中的那一条排最前；其余按地址排序，虚拟网卡的地址排最后也不会丢
+  assert.deepEqual(rows, [
+    { address: '192.168.31.76', name: 'en0', recommended: true },
+    { address: '10.8.0.2', name: 'utun4', recommended: false },
+    { address: '169.254.3.3', name: 'en5', recommended: false },
+    { address: '172.17.0.1', name: 'docker0', recommended: false },
+  ])
+  // 同一地址出现在多张网卡上只留一条
+  assert.deepEqual(listLanAddresses({
+    en0: [iface('192.168.31.76')],
+    'bridge0': [iface('192.168.31.76')],
+  }), [{ address: '192.168.31.76', name: 'en0', recommended: true }])
+  assert.deepEqual(listLanAddresses({ lo0: [iface('127.0.0.1', { internal: true })] }), [])
 })
 
 test('局域网链接：只换主机，端口、路径和 token 原样保留', () => {

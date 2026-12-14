@@ -60,6 +60,8 @@
     advDetails: byId('raAdvanced'),
     advSummary: byId('raAdvSummary'),
     bindLan: byId('raBindLan'),
+    lanHost: byId('raLanHost'),
+    lanHostHint: byId('raLanHostHint'),
     gatewayPort: byId('raGatewayPort'),
     customPublicUrl: byId('raCustomPublicUrl'),
     modeRadios: [...panelEl.querySelectorAll('input[name="raTunnelMode"]')],
@@ -111,6 +113,10 @@
   // 把原生 select 接进设置页统一的自绘下拉组件（若主脚本已提供）
   if (dom.edgeIpVersion && typeof createUiSelect === 'function') {
     createUiSelect(dom.edgeIpVersion)
+  }
+  // 局域网地址的选项由状态里的网卡列表现拼，这里先建控件，选项在首次拿到状态后填
+  if (dom.lanHost && typeof createUiSelect === 'function') {
+    createUiSelect(dom.lanHost)
   }
 
   // ---- 工具函数 ----
@@ -407,6 +413,56 @@
     }
     dom.bindLan.disabled = state.busy.gateway
     if (dom.advSave) dom.advSave.disabled = state.busy.gateway || state.busy.tunnel
+    renderLanAddress(st)
+  }
+
+  /**
+   * 局域网地址下拉：选项来自状态里的网卡列表（含隧道 / 虚拟网卡），「自动」项写清楚会选中哪一条。
+   * 只有列表或保存值变了才重建选项——8 秒一次的轮询照着重建会把展开的下拉菜单和焦点一起重置。
+   */
+  function renderLanAddress(st) {
+    const config = st?.config || {}
+    const lan = st?.lan || {}
+    const saved = String(config.lanHost || '')
+    const auto = String(lan.auto || '')
+    const rows = Array.isArray(lan.addresses)
+      ? lan.addresses.filter((row) => row && row.address)
+      : []
+    const signature = JSON.stringify([saved, auto, rows.map((row) => `${row.name || ''}\0${row.address}`)])
+    if (dom.lanHost && dom.lanHost.dataset.signature !== signature) {
+      dom.lanHost.dataset.signature = signature
+      const options = []
+      const automatic = document.createElement('option')
+      automatic.value = ''
+      automatic.textContent = auto ? tr('自动选择（{address}）', { address: auto }) : tr('自动选择')
+      options.push(automatic)
+      for (const row of rows) {
+        const option = document.createElement('option')
+        option.value = String(row.address)
+        option.textContent = `${row.name || 'LAN'} · ${row.address}`
+        options.push(option)
+      }
+      // 保存的地址已经不在本机（换了 Wi-Fi、网卡退出）：仍然列出来，否则下拉会悄悄跳回「自动」，
+      // 用户看不出自己钉的地址失效了
+      if (saved && !rows.some((row) => String(row.address) === saved)) {
+        const stale = document.createElement('option')
+        stale.value = saved
+        stale.textContent = `${saved}${tr('（当前不可用）')}`
+        options.push(stale)
+      }
+      dom.lanHost.replaceChildren(...options)
+    }
+    if (dom.lanHost) {
+      dom.lanHost.disabled = state.busy.gateway
+      // 保存过程中别把用户刚选的地址顶回旧值，其余时候以状态里的保存值为准
+      if (!state.busy.gateway) dom.lanHost.value = saved
+      // 自绘下拉的触发器不会自己跟着选项 / 禁用态变：每次渲染都同步一次（选项没变时只是重写文字）
+      if (typeof syncUiSelect === 'function') syncUiSelect(dom.lanHost)
+    }
+    if (dom.lanHostHint) {
+      const lanUrl = safeHttpUrl(st?.gateway?.lanUrl)
+      showHint(dom.lanHostHint, config.bindLan === true && lanUrl ? tr('当前生效：{url}', { url: lanUrl }) : '')
+    }
   }
 
   function activePairingEntry(pairing) {
@@ -769,6 +825,7 @@
       const parts = []
       const savedPort = Number(config.gatewayPort) || 0
       if (savedPort > 0) parts.push(tr('端口 {port}', { port: savedPort }))
+      if (config.lanHost) parts.push(tr('局域网地址 {address}', { address: config.lanHost }))
       if (config.customPublicUrl) parts.push(tr('自定义公网'))
       if (tCfg.mode === 'worker') parts.push(tr('自建 Worker'))
       else if (tCfg.mode === 'token') parts.push(tr('已有 Tunnel'))
@@ -1007,6 +1064,36 @@
       showHint(dom.advHint, tr('已更新。'))
     } catch (error) {
       inputEl.checked = !checked
+      showHint(dom.advHint, error.message, true)
+    } finally {
+      state.busy.gateway = false
+      renderGatewayCard(state.status || {}, false)
+    }
+  }
+
+  /**
+   * 换局域网地址是即时动作：选中就保存并重启网关（网关地址变了必须重绑），
+   * 不跟「保存高级设置」一起走，免得用户以为选完就生效了。
+   */
+  async function saveLanHost(value) {
+    if (state.busy.gateway) return
+    state.busy.gateway = true
+    if (dom.lanHost) dom.lanHost.disabled = true
+    if (dom.advSave) dom.advSave.disabled = true
+    showHint(dom.advHint, tr('正在应用设置…'))
+    try {
+      const data = await requestJson('/api/remote-access/config', {
+        method: 'POST',
+        body: { lanHost: value },
+      })
+      applyStatus(data, { forceFormSync: !state.gatewayDirty })
+      showHint(dom.advHint, tr('已更新。'))
+    } catch (error) {
+      // 没存进去就把下拉退回状态里真正生效的值，别让界面显示一个没生效的地址
+      if (dom.lanHost) {
+        dom.lanHost.value = String(state.status?.config?.lanHost || '')
+        if (typeof syncUiSelect === 'function') syncUiSelect(dom.lanHost)
+      }
       showHint(dom.advHint, error.message, true)
     } finally {
       state.busy.gateway = false
@@ -1334,6 +1421,7 @@
 
   dom.enabled.onchange = () => void toggleMasterEnabled(dom.enabled.checked)
   dom.bindLan.onchange = () => void saveGatewayToggle('bindLan', dom.bindLan.checked, dom.bindLan)
+  dom.lanHost.onchange = () => void saveLanHost(dom.lanHost.value)
   dom.gatewayPort.oninput = () => { state.gatewayDirty = true }
   dom.customPublicUrl.oninput = () => { state.gatewayDirty = true }
 
