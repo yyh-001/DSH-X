@@ -336,8 +336,6 @@ test('connections-remote.js：paintRemoteSettings 在内容未变时不覆写 in
   const runtime = { c1: { status: 'online', version: '0.2.0', hostname: 'prod-1', osUser: 'ops', remoteHome: '~/.dsh' } }
   const ctx = vm.createContext({
     remoteDeviceListEl: remoteListEl,
-    remoteDeviceSearchEl: { value: '' },
-    remoteDeviceCountEl: { textContent: '' },
     connectionsList: () => connections,
     remoteDeviceProjects: () => [],
     remoteDeviceDisplayName: (c) => c.name,
@@ -424,8 +422,6 @@ test('connections-remote.js：远端设备三点菜单展开时挂载到 documen
     },
     window: { innerWidth: 1000, innerHeight: 800 },
     remoteDeviceListEl: remoteListEl,
-    remoteDeviceSearchEl: { value: '' },
-    remoteDeviceCountEl: { textContent: '' },
     connectionsList: () => [{ id: 'c1', kind: 'ssh', name: 'Prod', host: '10.0.0.1', username: 'ops' }],
     remoteDeviceProjects: () => [],
     remoteDeviceDisplayName: (c) => c.name,
@@ -521,8 +517,6 @@ test('connections-remote.js：远端设备卡片展开/收起原地切换类并�
   }
   const ctx = vm.createContext({
     remoteDeviceListEl: remoteListEl,
-    remoteDeviceSearchEl: { value: '' },
-    remoteDeviceCountEl: { textContent: '' },
     connectionsList: () => [{ id: 'c1', kind: 'wsl', name: 'Debian', wslDistro: 'Debian' }],
     remoteDeviceProjects: () => [],
     remoteDeviceDisplayName: (c) => c.name,

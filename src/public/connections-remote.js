@@ -906,16 +906,10 @@
     if (!remoteDeviceListEl) return
     if (typeof maybeRefreshRemoteOverview === 'function') maybeRefreshRemoteOverview()
     const getOverview = typeof getRemoteOverviewEntry === 'function' ? getRemoteOverviewEntry : () => null
-    const query = String(remoteDeviceSearchEl?.value || '').trim().toLowerCase()
-    const connections = connectionsList().filter((connection) => {
-      if (!query) return true
-      const projects = remoteDeviceProjects(connection).map((entry) => entry.name).join(' ')
-      return `${remoteDeviceDisplayName(connection)} ${connection.name} ${connectionTarget(connection) || ''} ${connection.host || ''} ${projects}`.toLowerCase().includes(query)
-    })
-    remoteDeviceCountEl.textContent = String(connections.length)
+    const connections = connectionsList()
     let markup = ''
     if (!connections.length) {
-      markup = `<div class="remote-device-empty"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-server"/></svg><strong>${escapeHtml(query ? t('没有匹配的设备') : t('还没有远程设备'))}</strong><small>${escapeHtml(query ? t('换个关键词试试') : t('新建一个 WSL 或 SSH 连接后，就能在这里管理。'))}</small></div>`
+      markup = `<div class="remote-device-empty"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-server"/></svg><strong>${escapeHtml(t('还没有远程设备'))}</strong><small>${escapeHtml(t('新建一个 WSL 或 SSH 连接后，就能在这里管理。'))}</small></div>`
     } else {
       const box = '<svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-box"/></svg>'
       const globe = '<svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-globe"/></svg>'
@@ -1171,7 +1165,6 @@
   }
 
   document.getElementById('remoteDeviceAdd')?.addEventListener('click', () => void openConnectionDialog())
-  remoteDeviceSearchEl?.addEventListener('input', paintRemoteSettings)
   document.addEventListener('click', (event) => {
     if (event.target.closest?.('.remote-device-menu, .remote-device-menu-panel')) return
     for (const menu of document.querySelectorAll('.remote-device-menu[open]')) {

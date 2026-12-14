@@ -2025,8 +2025,7 @@ html.reduce-motion .launch-log-tech > summary svg { transition: none; }
 .connection-import-search svg { flex: none; width: 14px; height: 14px; }
 .connection-import-search input { flex: 1 1 auto; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--text); font: inherit; font-size: 12.5px; }
 .connection-import-panel .connection-import-search input { height: 100%; padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; }
-#connectionSshImportSearch:focus, #connectionSshImportSearch:focus-visible,
-#remoteDeviceSearch:focus, #remoteDeviceSearch:focus-visible { outline: none; box-shadow: none; }
+#connectionSshImportSearch:focus, #connectionSshImportSearch:focus-visible { outline: none; box-shadow: none; }
 .connection-import-search input::placeholder { color: var(--muted); }
 .connection-import-list { display: grid; align-content: start; gap: 2px; min-height: 0; padding: 4px 0 2px; overflow-y: auto; scrollbar-width: thin; }
 .connection-import-option { display: flex; align-items: center; gap: 10px; width: 100%; padding: 7px 8px; border: 0; border-radius: 8px; background: transparent; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
@@ -2110,13 +2109,8 @@ html.reduce-motion .connection-import-caret { transition: none; }
 .remote-device-section { margin-top: 18px; }
 .remote-device-search { display: flex; align-items: center; gap: 8px; width: min(360px, 100%); height: 34px; padding: 0 11px; border: 1px solid var(--line); border-radius: 9px; background: var(--card); color: var(--muted); }
 .remote-device-search:focus-within { border-color: var(--accent); }
-#pane-remote .remote-device-search input { flex: 1 1 auto; min-width: 0; height: 100%; padding: 0; border: 0; border-radius: 0; outline: 0; background: transparent; box-shadow: none; color: var(--text); font: inherit; font-size: 12.5px; }
 .remote-device-search svg { flex: none; width: 15px; height: 15px; }
 .remote-device-search input::placeholder { color: var(--muted); }
-.remote-device-section-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
-.remote-device-section-title { display: flex; align-items: center; gap: 7px; min-width: 0; }
-.remote-device-section-head h2 { margin: 0; font-size: 12.5px; font-weight: 600; }
-.remote-device-count { color: var(--muted); font-size: 11.5px; }
 .remote-device-list { display: grid; gap: 8px; }
 .remote-device-card { overflow: visible; border: 1px solid var(--line); border-radius: 11px; background: var(--card); }
 .remote-device-row { display: flex; align-items: center; gap: 4px; }
@@ -7203,7 +7197,6 @@ html[data-color-scheme="dark"] .field input:focus {
   .environment-config-version-row .launch-channel-control { flex: 1 1 auto; }
   .plugin-group > summary { padding-right: 112px; }
   .plugin-group-tools { right: 10px; }
-  .remote-device-section-head { flex-wrap: wrap; gap: 8px; }
   .remote-device-search { width: 100%; max-width: 100%; }
   .sess-detail-toolbar { flex-wrap: wrap; gap: 8px; }
   .ra-qr-frame { margin-inline: auto; }

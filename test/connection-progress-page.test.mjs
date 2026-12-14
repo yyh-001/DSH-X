@@ -63,11 +63,11 @@ test('环境行的铅笔打开项目编辑，不再直接改连接', () => {
   assert.match(page, /openProjectDialog\(project, \{ connectionId: connection\.id \}\)/)
 })
 
-test('设置里有独立的远程页：列表、搜索、新建', () => {
+test('设置里有独立的远程页：列表、新建', () => {
   assert.match(page, /data-pane="remote"/)
   assert.match(page, /id="pane-remote"/)
   assert.match(page, /id="remoteDeviceList"/)
-  assert.match(page, /id="remoteDeviceSearch"/)
+  assert.doesNotMatch(page, /id="remoteDeviceSearch"/, '设备计数与搜索行已移除')
   assert.match(page, /id="remoteDeviceAdd"/)
   assert.doesNotMatch(page, /id="remoteDeviceIncomplete"/, '未完成连接区块已移除')
   assert.match(page, /function paintRemoteSettings\(\)/)

@@ -655,8 +655,6 @@ function createHarness({ connections = [], runtime = {}, fetchHandler } = {}) {
     profilePickDialogEl: doc.getElementById('profilePickDialog'),
     pickHomeAddDialogEl: doc.getElementById('pickHomeAddDialog'),
     remoteDeviceListEl: doc.getElementById('remoteDeviceList'),
-    remoteDeviceCountEl: doc.getElementById('remoteDeviceCount'),
-    remoteDeviceSearchEl: doc.getElementById('remoteDeviceSearch'),
     launchDialogEl: doc.getElementById('launchDialog'),
     launchPluginsDialogEl: doc.getElementById('launchPluginsDialog'),
     pluginLaunchEntry: null,
