@@ -3784,7 +3784,13 @@ function targetSkillsProfile(url, body) {
 function syncActiveProfileSkills(profile) {
   if (!profile) return
   if (profile === PROFILE_NAME || instanceList().some((proc) => proc.profile === profile && fileManager.samePath(proc.home, homeDir()))) {
-    syncProfileSkills(homeDir(), profile)
+    // 切换开关或删除技能后重建镜像。该步骤可失败：镜像无法删除时，
+    // 启用技能等操作不应整体报错，记录一行日志即可。
+    try {
+      syncProfileSkills(homeDir(), profile)
+    } catch (error) {
+      pushLog(`技能同步失败，继续用上一份副本：${error instanceof Error ? error.message : error}`)
+    }
   }
 }
 function skillsPayload(profile = '') {
@@ -5142,7 +5148,14 @@ async function bootOnce(ver, prof, onStarted) {
     && typeof existsSync === 'function'
     && typeof profileSkillsDir === 'function' && typeof syncProfileSkills === 'function'
     && existsSync(profileSkillsDir(homeDir(), prof))) {
-    syncProfileSkills(homeDir(), prof)
+    // 镜像技能失败不阻断启动。此处原先没有捕获，无法删除的只读文件（git 的
+    // objects/pack/*）会把异常抛到 startWithRepair 的 catch，使启动在 spawn 之前失败。
+    // 同步只负责让 <DSH_HOME>/skills 跟随实例目录的副本，失败时沿用上一份继续启动。
+    try {
+      syncProfileSkills(homeDir(), prof)
+    } catch (error) {
+      pushLog(`技能同步失败，继续用上一份副本启动：${error instanceof Error ? error.message : error}`)
+    }
   }
   const alongside = instances.size > 0
   const pinned = pinnedPort(ver, prof)

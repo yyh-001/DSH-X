@@ -1,9 +1,11 @@
 import { randomBytes } from 'node:crypto'
-import { chmodSync, copyFileSync, existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { chmod, mkdir, rename, rm, writeFile } from 'node:fs/promises'
-import { dirname } from 'node:path'
+import { dirname, join } from 'node:path'
 
 const RETRYABLE_RENAME_CODES = new Set(['EPERM', 'EACCES', 'EBUSY'])
+/** rmSync 在 Windows 上因只读属性、并发写入或句柄占用而失败时返回的码。 */
+const RETRYABLE_RM_CODES = new Set(['EPERM', 'EACCES', 'EBUSY', 'ENOTEMPTY'])
 const SLEEP_CELL = new Int32Array(new SharedArrayBuffer(4))
 
 function sleepSyncMs(ms) {
@@ -16,6 +18,57 @@ export function backupOnce(file) {
     if (existsSync(file)) copyFileSync(file, `${file}.bak`)
   } catch {
     // 备份失败不阻塞开关/写入本身
+  }
+}
+
+/**
+ * 递归清掉只读属性（Windows 的 FILE_ATTRIBUTE_READONLY）。
+ *
+ * Electron 内置运行时的 `fs.rmSync` 遇到只读文件抛出 `EPERM, Permission denied:`，
+ * 独立 Node 会先清除只读位再重试。同一个 node 24.22.3 在 `ELECTRON_RUN_AS_NODE` 下失败、
+ * 独立运行成功，差异来自 Electron，与 node 版本无关，升级运行时无法绕开。git 的
+ * `objects/pack/*.{idx,pack,rev}` 为只读属性，带 `.git` 的技能目录都会触发。
+ * chmod 在 Windows 上将写权限位映射为只读属性，0o666 即清除；单个条目失败不抛，
+ * 由删除步骤报出实际原因。
+ */
+function clearReadOnlySync(target) {
+  let info
+  try {
+    info = lstatSync(target)
+  } catch {
+    return
+  }
+  // 链接没有可清除的属性，也不能沿链接修改目标
+  if (info.isSymbolicLink()) return
+  try {
+    chmodSync(target, info.isDirectory() ? 0o777 : 0o666)
+  } catch {
+    // 忽略：无法修改属性的条目由删除步骤报错
+  }
+  if (!info.isDirectory()) return
+  let entries
+  try {
+    entries = readdirSync(target)
+  } catch {
+    return
+  }
+  for (const name of entries) clearReadOnlySync(join(target, name))
+}
+
+/**
+ * 删一个文件或整棵目录树，`force` 语义等同 `rmSync({ recursive: true, force: true })`。
+ *
+ * 失败时先清除只读属性并重试一次，仍失败则原样抛出。删除旧副本再重建的路径（技能镜像、
+ * 实例目录）都会经过这里，单个文件的属性不应导致整次操作失败；重试失败后由调用方
+ * 决定降级还是上报。
+ */
+export function removePathSync(target) {
+  try {
+    rmSync(target, { recursive: true, force: true })
+  } catch (error) {
+    if (!RETRYABLE_RM_CODES.has(error?.code)) throw error
+    clearReadOnlySync(target)
+    rmSync(target, { recursive: true, force: true })
   }
 }
 
