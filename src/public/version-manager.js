@@ -553,6 +553,10 @@
     setLaunchIsolation(entry ? 'custom' : launchIsolationSaved, !entry)
     setLaunchBackend(launchBackend, entry)
     launchPortEl.value = entry?.port ? String(entry.port) : ''
+    // 启动项代理回填：没设过的老启动项就是「继承全局设置」；manual 才把地址带进来。
+    launchProxyModeEl.value = ['system', 'manual', 'off'].includes(entry?.proxyMode) ? entry.proxyMode : 'inherit'
+    launchProxyUrlEl.value = entry?.proxyMode === 'manual' ? String(entry.proxyUrl || '') : ''
+    paintLaunchProxyUrl()
     if (typeof syncLaunchAutoLaunch === 'function') syncLaunchAutoLaunch(entry?.autoLaunch === true)
     launchUpdateChannelEl.value = String(UPDATE_CHANNELS.indexOf(launchChannel(entry)))
     paintLaunchChannel()
@@ -619,6 +623,11 @@
     render()
   }
   launchAddEl.onclick = () => openLaunchEditor()
+  // 启动项代理的地址框只在选「手动填写」时露出（同全局设置里那一行的摆法）。
+  function paintLaunchProxyUrl() {
+    launchProxyUrlEl.hidden = launchProxyModeEl.value !== 'manual'
+  }
+  launchProxyModeEl.onchange = paintLaunchProxyUrl
   // render 在弹窗开着时会重画开关的档名与说明，也会按新类型重算「自动最新版本」落到的版本
   launchUpdateChannelEl.oninput = render
   document.getElementById('launchDialogClose').onclick = closeLaunchEditor
@@ -688,6 +697,11 @@
         ...(guided && target.copyFrom ? { copyFrom: target.copyFrom } : {}),
         autoLaunch: launchAutoLaunchEl.checked,
         updateChannel: draftLaunchChannel(),
+        // 启动项代理：引导档没有这行控件，什么都不带（新建就是继承全局，编辑走自定义档才带）。
+        ...(!guided ? {
+          proxyMode: launchProxyModeEl.value,
+          ...(launchProxyModeEl.value === 'manual' ? { proxyUrl: launchProxyUrlEl.value.trim() } : {}),
+        } : {}),
         // 让服务端保存前补建缺失的 Profile（要复制就先复制）：一次请求就落定，
         // 不会出现「Profile 建了、启动项没存上」。
         ...(guided ? { ensureProfile: true } : {}),

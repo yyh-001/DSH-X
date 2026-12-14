@@ -167,6 +167,23 @@ export function safeProxyMode(value) {
 }
 
 /**
+ * 启动项自己的代理模式：在全局三档之上多一档「inherit」（继承全局设置）。
+ * 默认值没有字段（存盘时不写），只有显式选了非 inherit 才在启动项上落字段——
+ * 这样老启动项、别的入口保存的启动项读回来全是 inherit，行为和改动前一致。
+ */
+export const LAUNCH_PROXY_MODES = ['inherit', 'system', 'manual', 'off']
+export const DEFAULT_LAUNCH_PROXY_MODE = 'inherit'
+
+export function safeLaunchProxyMode(value) {
+  const name = String(value ?? '').trim().toLowerCase()
+  return LAUNCH_PROXY_MODES.includes(name) ? name : DEFAULT_LAUNCH_PROXY_MODE
+}
+
+export function safeLaunchProxyUrl(value) {
+  return safeProxyUrl(value)
+}
+
+/**
  * 代理地址规范化：认 `http://127.0.0.1:7890`，也认只填 `127.0.0.1:7890` 的简写；路径和
  * 查询串丢掉（代理地址没有这些）。认不出来返回空串——探测系统代理时用这个版本，探测不该抛错。
  */
@@ -1107,6 +1124,21 @@ export function safeLaunchPresets(value) {
     // 启动项用的环境（见 environments.js）。坏值只丢这个字段：启动时的收养会按目录、profile
     // 和版本把它接回原来的环境，不值得为它丢掉整条启动项。
     const environment = typeof item.environment === 'string' && ENVIRONMENT.ID_RE.test(item.environment) ? item.environment : ''
+    // 启动项级代理：只有本机启动项有意义（远端实例的网络出口在远端机器上）。
+    // 坏的模式/地址只丢这两个字段、退回继承全局，不值得为它让整个启动项消失。
+    let proxyMode = ''
+    let proxyUrl = ''
+    if (backend === 'local') {
+      const mode = safeLaunchProxyMode(item.proxyMode)
+      if (mode !== DEFAULT_LAUNCH_PROXY_MODE) {
+        if (mode === 'manual') {
+          try { proxyUrl = safeLaunchProxyUrl(item.proxyUrl) } catch { proxyUrl = '' }
+          if (proxyUrl) proxyMode = mode
+        } else {
+          proxyMode = mode
+        }
+      }
+    }
     // 远端启动项可额外绑定远端设备上的环境 ID（与本机 environment 分开存放，避免本机环境收养误碰远端项）。
     const environmentId = remote && typeof item.environmentId === 'string' && ENVIRONMENT.ID_RE.test(item.environmentId) ? item.environmentId : ''
     return [{ id, name, version, profile, port,
@@ -1114,6 +1146,7 @@ export function safeLaunchPresets(value) {
       ...(environmentId ? { environmentId } : {}),
       ...(item.autoLaunch === true ? { autoLaunch: true } : {}),
       ...(updateChannel !== DEFAULT_UPDATE_CHANNEL ? { updateChannel } : {}),
+      ...(proxyMode ? { proxyMode, ...(proxyMode === 'manual' ? { proxyUrl } : {}) } : {}),
       // auto 只是启动项的取值方式，不是用过的版本；留在历史里会把清理规则带偏。
       ...(VERSION_RE.test(usedVersion) && usedVersion !== 'auto' ? { usedVersion } : {}),
       ...(VERSION_RE.test(prevVersion) && prevVersion !== 'auto' ? { prevVersion } : {}),

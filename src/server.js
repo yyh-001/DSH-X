@@ -231,6 +231,8 @@ import {
   safeProfile,
   safeProxyMode,
   safeProxyUrl,
+  safeLaunchProxyMode,
+  safeLaunchProxyUrl,
   safeNodeRuntime,
   safeSystemNodePath,
   safeArgs,
@@ -250,7 +252,7 @@ import { allocateWslPort, createWslBackend, inspectWslDistro, invalidateWslCache
 import { findWslRemoteCore, getWslRemoteCore, resolveWslInstallRoot, stopAllRemoteCores, stopWslRemoteCore } from './remote-core.js'
 import { formatProxyForLog, pickDistro, remoteError, remoteErrorFields, REMOTE_REASON } from './remote.js'
 // 带代理的 fetch：Node 的全局 fetch 既不看系统代理也不看 HTTP_PROXY，外网请求都走 netFetch
-import { netFetch, proxyEnv, resetProxyCache, resolveProxy } from './proxy.js'
+import { launchProxyEnv, netFetch, proxyEnv, resetProxyCache, resolveProxy } from './proxy.js'
 import { APP_DIR, fileManager } from './filemanager.js'
 import { detectCapabilities } from './capabilities.js'
 import { ManagerAuth } from './manager-auth.js'
@@ -2964,6 +2966,11 @@ async function saveLaunchPresetNow(body) {
   // 没带这个字段就沿用原来的通道（同 autoLaunch）：只改别的字段的调用方，比如「更新到新版」时
   // 把版本钉子挪过去，不该顺手把通道重置成正式版。坏值在动设置之前就报错。
   const requestedChannel = body.updateChannel === undefined ? undefined : safeUpdateChannel(body.updateChannel)
+  // 启动项级代理：没带字段就沿用原来的（同 autoLaunch/通道，别的入口的局部保存不该清空它）；
+  // 带了就校验——manual 的坏地址当场报错（页面能显示），不要静默吞掉让用户以为设上了。
+  // 远端启动项没有这个字段的意义（出口在远端机器上），强制按 inherit 存、不落字段。
+  const requestedProxyMode = body.proxyMode === undefined ? undefined : safeLaunchProxyMode(body.proxyMode)
+  const requestedProxyUrl = requestedProxyMode === 'manual' ? safeLaunchProxyUrl(body.proxyUrl) : ''
   const stored = await loadSettings()
   if (installing) throw new Error('正在安装，稍后再编辑启动项')
   const presets = safeLaunchPresets(stored.launchPresets)
@@ -3032,6 +3039,13 @@ async function saveLaunchPresetNow(body) {
     if (presets.some((item) => item.id !== id && item.port === port)) throw new Error(`端口 ${port} 已被其他启动项使用，换一个`)
   }
   // 编辑只保存启动项，不提前改正在使用的实例参数；端口在点击启动时再应用。
+  // 这次保存生效的启动项代理：没带字段沿用原来的；manual 但地址为空（含只改了模式没填地址）退回 inherit 不落字段。
+  const effectiveProxyMode = backend !== 'local' ? 'inherit'
+    : requestedProxyMode === undefined ? safeLaunchProxyMode(existingEntry?.proxyMode)
+    : requestedProxyMode
+  const effectiveProxyUrl = effectiveProxyMode === 'manual'
+    ? (requestedProxyMode === 'manual' ? requestedProxyUrl : String(existingEntry?.proxyUrl ?? ''))
+    : ''
   const icon = safeLaunchIcon(body.icon)
   const remoteEnvironmentId = backend === 'local'
     ? ''
@@ -3039,6 +3053,10 @@ async function saveLaunchPresetNow(body) {
   let entry = { id, name, version, profile, port,
     ...((body.autoLaunch === undefined ? existingEntry?.autoLaunch : body.autoLaunch === true) ? { autoLaunch: true } : {}),
     ...(updateChannel !== DEFAULT_UPDATE_CHANNEL ? { updateChannel } : {}),
+    // 启动项代理：inherit 不落字段；manual 地址为空也当 inherit（地址在上面已校验，这里只是别存下半截配置）。
+    ...(effectiveProxyMode !== 'inherit' && (effectiveProxyMode !== 'manual' || effectiveProxyUrl)
+      ? { proxyMode: effectiveProxyMode, ...(effectiveProxyMode === 'manual' ? { proxyUrl: effectiveProxyUrl } : {}) }
+      : {}),
     // 用过的版本记录跟着启动项走，编辑参数不该抹掉回退历史。
     ...(existingEntry?.usedVersion ? { usedVersion: existingEntry.usedVersion } : {}),
     ...(existingEntry?.prevVersion ? { prevVersion: existingEntry.prevVersion } : {}),
@@ -4307,6 +4325,14 @@ function spawnDsh(version, extra, profile = '', options = {}) {
   // 统一用 RUNTIME_NODE 拉起 dsh（打包后就是 Electron 自带的 Node，见 platform.js）；#61 的诊断
   // 上下文仍要在这之前建好 env。
   const env = { ...dshEnv(version, options), ...options.instanceLink?.env, ...(options.env || {}) }
+  // 启动项自己设了代理（四档里的非 inherit）就盖掉 dshEnv 里按全局设置注入的那份：
+  // 「不走代理」必须能删掉父进程或全局带进来的地址，所以 launchProxyEnv 同时给要清的键名。
+  // 没带 launchId（诊断修复等非启动项入口）就当 inherit，不动现行行为。
+  const launchProxy = launchProxyEnv(safeLaunchPresets(loadSettingsSync().launchPresets).find((item) => item.id === launchScope.getStore()?.launchId))
+  if (launchProxy) {
+    for (const key of launchProxy.clear) delete env[key]
+    Object.assign(env, launchProxy.set)
+  }
   if (options.instanceLink) {
     env.NODE_OPTIONS = [env.NODE_OPTIONS, `--require ${nodeOptionsPath(join(ROOT, 'compat', 'instance-link.cjs'))}`].join(' ')
   }

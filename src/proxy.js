@@ -3,7 +3,7 @@ import { request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
 import { Readable } from 'node:stream'
 import { connect as tlsConnect } from 'node:tls'
-import { loadSettingsSync, normalizeProxyUrl, safeProxyMode, safeProxyUrl } from './settings.js'
+import { loadSettingsSync, normalizeProxyUrl, safeLaunchProxyMode, safeProxyMode, safeProxyUrl } from './settings.js'
 
 /**
  * 网络代理：怎么知道该走哪个代理、以及一个「带代理的 fetch」。
@@ -253,6 +253,41 @@ export function proxyEnv(proxy = resolveProxy()) {
     npm_config_https_proxy: proxy.url,
     npm_config_noproxy: noProxy,
   }
+}
+
+/**
+ * 启动项级代理的解析结果：`null` 表示没设这个字段、完全按全局设置走。
+ * 「manual 但地址坏了/为空」在存盘的 safeLaunchPresets 里已经被清掉，到这里只剩
+ * off/system/manual 三种显式情况；manual 再坏一次也只当直连，不让启动失败。
+ */
+export function resolveLaunchProxy(preset, settings = loadSettingsSync()) {
+  const mode = safeLaunchProxyMode(preset?.proxyMode)
+  if (mode === 'inherit') return null
+  if (mode === 'off') return { url: '', bypass: [], note: '', detail: '', from: 'launch', mode }
+  if (mode === 'system') return { ...systemProxy(), mode }
+  let url = ''
+  let note = ''
+  try { url = safeProxyUrl(preset?.proxyUrl) } catch { note = 'bad-url' }
+  return { url, bypass: [], note, detail: String(preset?.proxyUrl ?? ''), from: 'launch-manual', mode }
+}
+
+/** 启动项显式设了代理时要清掉的变量名：dshEnv 先展开 process.env、再叠全局代理，
+ *  不清的话父进程或全局设置带进来的地址会在上面盖一层，这里用「显式不走」把它们删掉。 */
+const LAUNCH_PROXY_CLEAR_KEYS = [
+  'HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy', 'ALL_PROXY', 'all_proxy',
+  'npm_config_proxy', 'npm_config_https_proxy', 'npm_config_https-proxy', 'npm_config_http_proxy',
+]
+
+/**
+ * 这次启动该给子进程落什么代理环境：没设启动项代理就返回 `null`（沿用 dshEnv 的全局结果）；
+ * 设了就返回 `{ set, clear }`，调用方先 delete 掉 clear 里的键、再 Object.assign 上 set。
+ * manual 的 bypass 名单给回环兜底，和全局 manual 一致。
+ */
+export function launchProxyEnv(preset) {
+  const resolved = resolveLaunchProxy(preset)
+  if (resolved === null) return null
+  if (!resolved.url) return { set: {}, clear: LAUNCH_PROXY_CLEAR_KEYS }
+  return { set: proxyEnv(resolved), clear: LAUNCH_PROXY_CLEAR_KEYS }
 }
 
 /* ------------------------------------------------------------------ 请求 */

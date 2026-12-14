@@ -236,6 +236,7 @@ test('直接回车保存也先检查新目录；坏路径不落盘，不改全�
     Object.assign(c, {
       launchFormEl: {}, launchSaveEl: { disabled: false }, launchNameEl: { value: '独立工作' },
       launchIcon: 'terminal', versionValue: 'auto', launchPortEl: { value: '' }, launchAutoLaunchEl: { checked: true },
+      launchProxyModeEl: { value: 'inherit' }, launchProxyUrlEl: { value: '', hidden: true },
       launchDesktopEnhanceEl: { checked: false, disabled: false }, launchDesktopEnhanceHintEl: { textContent: '' },
       draftLaunchChannel: () => 'rc', closeLaunchEditor() {}, render() {},
     })

@@ -2083,6 +2083,21 @@
               <button class="ghost browse-btn" id="pickLaunchWslWorkdir" type="button" title="浏览…" aria-label="浏览…" data-i18n-title="浏览…" data-i18n-aria-label="浏览…"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-folder"/></svg></button>
             </div>
           </div>
+          <!-- 启动项级网络代理：默认「继承全局设置」就和以前一样走全局那份；显式选了才盖掉它。
+               只对本机启动项有意义（远端实例的出口在远端机器上），远端时整行藏掉。 -->
+          <div class="home-field" id="launchProxyField">
+            <label for="launchProxyMode" data-i18n="网络代理">网络代理</label>
+            <div class="launch-proxy-control">
+              <select id="launchProxyMode">
+                <option value="inherit" data-i18n="继承全局设置">继承全局设置</option>
+                <option value="system" data-i18n="跟随系统">跟随系统</option>
+                <option value="manual" data-i18n="手动填写">手动填写</option>
+                <option value="off" data-i18n="不走代理">不走代理</option>
+              </select>
+              <input id="launchProxyUrl" type="text" autocomplete="off" spellcheck="false" placeholder="http://127.0.0.1:7890" hidden />
+            </div>
+            <p class="hint" data-i18n="留默认就走全局设置里的网络代理。">留默认就走全局设置里的网络代理。</p>
+          </div>
           <!-- 自动启动开关：前两档展开折叠里各有一份，自定义档里放这一份；三份互相同步，
                保存永远读 #launchAutoLaunch，见 syncLaunchAutoLaunch。 -->
           <label class="toggle launch-auto-launch">
@@ -2700,6 +2715,9 @@
     // 本机「目录与 Profile」整组（隐藏的 dshHome + profile 两个下拉）：WSL 下整组藏掉
     const launchEnvFieldEl = document.getElementById('launchEnvField')
     const launchPortEl = document.getElementById('launchPort')
+    const launchProxyFieldEl = document.getElementById('launchProxyField')
+    const launchProxyModeEl = document.getElementById('launchProxyMode')
+    const launchProxyUrlEl = document.getElementById('launchProxyUrl')
     const launchAutoLaunchEl = document.getElementById('launchAutoLaunch')
     const launchAutoLaunchGuidedEl = document.getElementById('launchAutoLaunchGuided')
     const launchIsolationFieldEl = document.getElementById('launchIsolationField')
@@ -3182,7 +3200,7 @@
       })
       syncUiSelect(select)
     }
-    for (const select of document.querySelectorAll('#launchDshHome, #launchHomeCustom, #launchProfile, #launchCopyHome, #launchCopyProfile, #pluginHome, #uiLang, #webBind, #downloadSource, #proxyMode, #nodeRuntime, #versionInstallSelect, #openMode, #mcpTransport, #skillRoot, #skillInstallRoot, #pickHomeWslDistro, #connectionWslDistro')) createUiSelect(select)
+    for (const select of document.querySelectorAll('#launchDshHome, #launchHomeCustom, #launchProfile, #launchCopyHome, #launchCopyProfile, #pluginHome, #uiLang, #webBind, #downloadSource, #proxyMode, #launchProxyMode, #nodeRuntime, #versionInstallSelect, #openMode, #mcpTransport, #skillRoot, #skillInstallRoot, #pickHomeWslDistro, #connectionWslDistro')) createUiSelect(select)
     document.addEventListener('pointerdown', (event) => {
       if (openUiSelect && !openUiSelect.root.contains(event.target) && !openUiSelect.panel.contains(event.target)) closeUiSelect()
       // 环境详情的「更多操作」下拉同理：点外面就合上
@@ -4530,6 +4548,8 @@
       // SSH 的实例由远端 core 按远端 HOME 拉起，启动项里的项目目录不会生效；
       // 环境（连接 + Profile）已经决定在哪跑，这一栏只留给 WSL（它真的会 cd 进去）。
       launchWslWorkdirFieldEl.hidden = !wsl
+      // 启动项代理只对本机实例生效（出口在远端机器上时本机代理地址毫无用处，还容易误导）。
+      if (typeof launchProxyFieldEl !== 'undefined' && launchProxyFieldEl) launchProxyFieldEl.hidden = remote
       if (launchConnectionIdEl) launchConnectionIdEl.value = options.connectionId || entry?.connectionId || ''
       if (launchRemoteHomeEl) launchRemoteHomeEl.value = options.remoteHome ?? entry?.remoteHome ?? entry?.wslHome ?? ''
       // 远端（WSL / SSH）启动项不接环境（Profile 目录在远端，启动器写不进去），环境下拉一起藏
