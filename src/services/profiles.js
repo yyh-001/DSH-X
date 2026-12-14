@@ -76,6 +76,40 @@ export function rebaseLocalDeps(manifest, fromDir, toDir) {
 }
 
 /**
+ * 从主目录的 settings.yaml 里把 llm-pi-ai 那一段原样抠出来，拼成一份可直接落盘的
+ * cordis.patch.yml：新建空白配置时种进去，模型路由就不用每个配置重配一遍。
+ *
+ * 只做文本搬运、不解析成对象再序列化：核心没有 YAML 依赖，块缩进搬运后结构和原文一致，
+ * 交给 dsh 自己的 YAML 解析器读。抠不到 providers（没有这一段、或是流式写法）就返回空串，
+ * 当作没这回事——种入失败不能挡住建配置。
+ */
+export function homeModelPatchText(settingsYamlText) {
+  const lines = String(settingsYamlText ?? '').split(/\r?\n/)
+  const start = lines.findIndex((line) => /^llm-pi-ai:\s*$/.test(line))
+  if (start < 0) return ''
+  const block = []
+  for (let i = start + 1; i < lines.length; i++) {
+    const line = lines[i]
+    if (line.trim() === '' || line.startsWith(' ') || line.startsWith('#')) block.push(line)
+    else break
+  }
+  // 段里没有 providers 就没有可种的模型路由（空段、只有别的设置）。
+  if (!block.some((line) => /^\s+providers:\s*$/.test(line) || /^\s+providers:\s+\S/.test(line))) return ''
+  const body = block
+    .map((line) => (line.startsWith('  ') ? line.slice(2) : line))
+    .join('\n')
+    .replace(/\n+$/, '')
+  return [
+    '# 从主目录 settings.yaml 种入的模型配置：新建配置时带过来的，之后在本配置的补丁层里单独改，互不影响。',
+    '- id: llm-pi-ai',
+    '  name: "@deepseek-ai/dsh-llm-pi-ai"',
+    '  config:',
+    body.split('\n').map((line) => (line.trim() ? `    ${line}` : line)).join('\n'),
+    '',
+  ].join('\n')
+}
+
+/**
  * 构建 Profile 管理服务（列举、创建/复制、原子重命名与失败回滚）。
  */
 export function createProfilesService(deps = {}) {
@@ -307,6 +341,18 @@ export function createProfilesService(deps = {}) {
         await mkdir(target)
         created = true
         await cp(staging, target, { recursive: true })
+        // 新建空白配置时把主目录 settings.yaml 里的模型路由种进来，不然每个新配置都要
+        // 重新配一遍模型（复制来源的分支上面已经连补丁层一起拷了，这里只补空白那条路）。
+        // dsh 初始化 profile 时只在补丁层不存在才写模板，预置的这份不会被覆盖。
+        if (!from) {
+          let patch = ''
+          try { patch = homeModelPatchText(readFileSync(join(home, 'settings.yaml'), 'utf8')) } catch { patch = '' }
+          const patchPath = join(target, 'cordis.patch.yml')
+          if (patch && !existsSync(patchPath)) {
+            writeFileSync(patchPath, patch)
+            pushLog(`已把主目录设置里的模型配置带到「${name}」`)
+          }
+        }
         if (['dependencies', 'devDependencies', 'optionalDependencies'].some((key) => Object.keys(manifest[key] || {}).length)) {
           await runProfileInstall(await pluginCommandVersion(name), { profile: name })
         }

@@ -181,6 +181,7 @@ function editor({ fail = false, confirm = true, wsl = false, entries = [{ id: 'a
     editingLaunchId: savedEntry.id === 'c' ? 'b' : savedEntry.id, DEFAULT_LAUNCH_ID: 'a', state: { launchPresets: entries },
     launchNameEl: { value: '新增项' }, launchIcon: 'terminal', versionValue: 'auto', launchProfile: 'web',
     launchPortEl: { value: '' }, launchDshHomeEl: { value: '' }, launchAutoLaunchEl: { checked: false }, draftLaunchChannel: () => 'official',
+    launchProxyModeEl: { value: 'inherit' }, launchProxyUrlEl: { value: '', hidden: true },
     launchDesktopEnhanceEl: { checked: false, disabled: false }, launchDesktopEnhanceHintEl: { textContent: '' },
     refreshLaunchHomeProfiles: async () => true,
     t: (text) => text, appConfirm: async () => confirm,

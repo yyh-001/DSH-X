@@ -48,10 +48,10 @@ const settings = await import('../src/settings.js')
 const { startFakeProxy } = await import('./fake-proxy.mjs')
 
 const {
-  detectSystemProxy, hostBypassed, isLoopbackHost, parseScutilProxy, parseWindowsProxy,
-  pickProxyServer, proxyEnv, proxyFetch, resetProxyCache, resolveProxy, systemProxy,
+  detectSystemProxy, hostBypassed, isLoopbackHost, launchProxyEnv, parseScutilProxy, parseWindowsProxy,
+  pickProxyServer, proxyEnv, proxyFetch, resetProxyCache, resolveLaunchProxy, resolveProxy, systemProxy,
 } = core
-const { DEFAULTS, normalizeProxyUrl, safeProxyMode, safeProxyUrl } = settings
+const { DEFAULTS, normalizeProxyUrl, safeLaunchProxyMode, safeLaunchPresets, safeProxyMode, safeProxyUrl } = settings
 
 const SETTINGS_FILE = join(SETTINGS_DIR, 'settings.json')
 /** 把设置写进临时 settings.json，然后按它解析一遍（探测缓存要清掉）。 */
@@ -406,11 +406,66 @@ test('系统探测结果有缓存，改设置要能立刻失效', async () => {
   }
 })
 
+/* ------------------------------------------------------- 启动项级代理 */
+
+test('启动项代理：四档校验，没设就是 inherit，坏值退回 inherit', () => {
+  assert.equal(safeLaunchProxyMode(undefined), 'inherit')
+  assert.equal(safeLaunchProxyMode(''), 'inherit')
+  assert.equal(safeLaunchProxyMode('SYSTEM'), 'system')
+  assert.equal(safeLaunchProxyMode('manual'), 'manual')
+  assert.equal(safeLaunchProxyMode('off'), 'off')
+  assert.equal(safeLaunchProxyMode('inherit'), 'inherit')
+  assert.equal(safeLaunchProxyMode('nonsense'), 'inherit')
+})
+
+test('启动项代理：safeLaunchPresets 只在本机启动项非 inherit 时落字段', () => {
+  const base = { id: '0123456789abcdef', name: '测试', version: 'auto', profile: 'web', port: 0 }
+  const one = (item) => safeLaunchPresets([item]).find((entry) => entry.id === item.id)
+  // 没字段（老启动项）→ 读回来也没有 proxyMode，行为不变
+  assert.equal(one(base).proxyMode, undefined)
+  assert.equal(one({ ...base, proxyMode: 'inherit' }).proxyMode, undefined)
+  // system/off 直接落
+  assert.equal(one({ ...base, proxyMode: 'system' }).proxyMode, 'system')
+  assert.equal(one({ ...base, proxyMode: 'off' }).proxyMode, 'off')
+  // manual 带地址才落，地址归一化
+  const manual = one({ ...base, proxyMode: 'manual', proxyUrl: '127.0.0.1:7890' })
+  assert.equal(manual.proxyMode, 'manual')
+  assert.equal(manual.proxyUrl, 'http://127.0.0.1:7890')
+  // manual 但地址是垃圾 → 丢字段退回 inherit，不整条丢弃
+  assert.equal(one({ ...base, proxyMode: 'manual', proxyUrl: 'socks5://x:1080' }).proxyMode, undefined)
+  assert.equal(one({ ...base, proxyMode: 'manual', proxyUrl: '' }).proxyMode, undefined)
+  // 远端启动项不写这个字段
+  const remote = one({ ...base, backend: 'ssh', connectionId: '1111111111111111', remoteHome: '/srv/.dsh', proxyMode: 'off' })
+  assert.equal(remote.proxyMode, undefined)
+})
+
+test('启动项代理：解析与要给子进程落的环境变量', () => {
+  // 没设 → null，调用方不动全局那份
+  assert.equal(resolveLaunchProxy(null), null)
+  assert.equal(resolveLaunchProxy({}), null)
+  assert.equal(resolveLaunchProxy({ proxyMode: 'inherit' }), null)
+  assert.equal(launchProxyEnv({ proxyMode: 'inherit' }), null)
+  // 不走代理 → set 为空但要清掉键（父进程/全局带进来的地址不能漏过去）
+  const off = launchProxyEnv({ proxyMode: 'off' })
+  assert.deepEqual(off.set, {})
+  assert.ok(off.clear.includes('HTTP_PROXY') && off.clear.includes('HTTPS_PROXY'))
+  // 手动地址 → 和全局 manual 一套环境变量（含回环 NO_PROXY）
+  const manual = launchProxyEnv({ proxyMode: 'manual', proxyUrl: 'http://127.0.0.1:7890' })
+  assert.equal(manual.set.HTTP_PROXY, 'http://127.0.0.1:7890')
+  assert.equal(manual.set.HTTPS_PROXY, 'http://127.0.0.1:7890')
+  assert.match(manual.set.NO_PROXY, /127\.0\.0\.1/)
+  // manual 但地址坏了 → 直连（set 空 + 清键），不抛错
+  const bad = launchProxyEnv({ proxyMode: 'manual', proxyUrl: 'socks5://x:1080' })
+  assert.deepEqual(bad.set, {})
+  assert.ok(bad.clear.includes('HTTPS_PROXY'))
+})
+
 /* ---------------------------------------------------------------- 接线 */
 
 test('server.js：外网请求走 netFetch，回环请求不折腾', () => {
   const server = read('src/server.js')
-  assert.match(server, /import \{ netFetch, proxyEnv, resetProxyCache, resolveProxy \} from '\.\/proxy\.js'/)
+  assert.match(server, /import \{ launchProxyEnv, netFetch, proxyEnv, resetProxyCache, resolveProxy \} from '\.\/proxy\.js'/)
+  assert.match(server, /const launchProxy = launchProxyEnv\(safeLaunchPresets\(loadSettingsSync\(\)\.launchPresets\)\.find\(\(item\) => item\.id === launchScope\.getStore\(\)\?\.launchId\)\)/, '启动项级代理在拉起实例时生效')
   // 外网那几个点都换掉了
   for (const site of [
     /await netFetch\(url, \{ redirect: 'follow', signal: AbortSignal\.timeout\(10 \* 60 \* 1000\) \}\)/,

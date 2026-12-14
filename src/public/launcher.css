@@ -668,6 +668,9 @@ main.home .settings-body { padding-top: 34px; }
 /* 端口只填四五位数，别和版本/Profile 抢一样宽 */
 .home-field.port { flex: 0 1 108px; }
 .home-field .ui-select { width: 100%; flex: 1 1 auto; }
+/* 启动项代理：下拉在上、手动地址在下（选「手动填写」才露出），和全局设置里那一行同一种摆法 */
+.launch-proxy-control { display: grid; gap: 8px; }
+.launch-proxy-control .ui-select { width: 100%; }
 /* 首页统一为启动项列表；参数在编辑窗口里一次保存。 */
 .launch-presets { display: grid; grid-template-columns: minmax(0, 1fr); position: relative; align-content: start; }
 .launch-preset { position: relative; display: flex; align-items: center; gap: 14px; padding: 14px 0; min-width: 0; border-bottom: 1px solid color-mix(in srgb, var(--line) 65%, transparent); }

@@ -326,6 +326,8 @@ const EN = {
   "已保存。下次打开 dsh 就走新的方式。": "Saved. The next time dsh opens it uses the new way.",
   "更新下载源": "Update download source",
   "网络代理": "Network proxy",
+  "继承全局设置": "Inherit global setting",
+  "留默认就走全局设置里的网络代理。": "Leave the default to use the proxy from global settings.",
   "手动填写": "Enter manually",
   "不走代理": "No proxy",
   "测试": "Test",
