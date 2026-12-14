@@ -1,6 +1,6 @@
 /**
- * 启动项保存接口的隔离引导配套：body.ensureProfile 在目标目录里补建缺失的 Profile。
- * 页面「新建启动项」的插件隔离 / 会话隔离两档只填名字和目录，Profile 由服务端在这里一次建好，
+ * 启动项保存接口给「自动新建 / 继承已有实例」的配套：body.ensureProfile 在目标目录里补建缺失的
+ * Profile，copyFrom 由服务端一次完成复制。页面的数据目录 / 实例下拉都通过这里落定，
  * 免得页面先建 Profile 再存启动项、两步之间失败留下半截环境。
  */
 import assert from 'node:assert/strict'
@@ -73,4 +73,18 @@ test('指定实例但所选用户目录还没建出对应配置时，保存会�
   assert.equal(result.data.entry.environment, created.data.environment.id)
   assert.equal(result.data.entry.dshHome, extraHome)
   assert.ok(existsSync(profileManifest(extraHome, 'work-env')), '指定实例时应自动在目标用户目录下补建缺失的配置')
+})
+
+test('自动新建独立目录用模板配置 web：不调 createProfile 撞保留名，模板由 dsh 首次启动自动初始化', async () => {
+  // 当前全局 profile 不是 web 时，listProfiles 不会替新目录补 web；此前 ensureProfile 会直接拿
+  // 模板名去 createProfile，被系统保留名检查拒绝。模板名应跳过补建，留给 dsh 自己初始化。
+  const changed = await env.call('/api/settings', { profile: 'work' })
+  assert.ok(changed.ok, `切当前 profile 失败：${JSON.stringify(changed.data)}`)
+  const home = join(env.root, 'template-auto-home')
+  const result = await save({ name: '模板自动目录', version: 'auto', profile: 'web', dshHome: home, ensureProfile: true })
+  assert.ok(result.ok, `保存失败：HTTP ${result.status} ${JSON.stringify(result.data)}`)
+  assert.equal(result.data.entry.profile, 'web')
+  assert.equal(result.data.entry.dshHome, home)
+  assert.ok(!existsSync(profileManifest(home, 'web')), '不在这里伪造模板 manifest')
+  await env.call('/api/settings', { profile: 'web' })
 })

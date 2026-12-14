@@ -10,6 +10,33 @@
   let versionSizesLoading = false
   let versionInstallOptions = ''
 
+  // 和本机启动项编辑弹窗同一套「常规 / 高级」tab：只切显示哪一块字段，保存仍读同一份表单。
+  const launchFieldTabsEl = document.getElementById('launchFieldTabs')
+  const launchFieldTabButtons = launchFieldTabsEl?.querySelectorAll?.('[data-launch-tab]') || []
+  const launchBasicFieldsEl = document.getElementById('launchBasicFields')
+  const launchAdvancedFieldsEl = document.getElementById('launchAdvancedFields')
+  let launchFieldTab = 'basic'
+  function paintLaunchFieldTab() {
+    if (!launchFieldTabsEl) return
+    if (launchFieldTabsEl.dataset) launchFieldTabsEl.dataset.active = launchFieldTab
+    for (const tab of launchFieldTabButtons) tab.setAttribute('aria-selected', String(tab.dataset.launchTab === launchFieldTab))
+    // 两块面板叠在同一格：非当前 tab 只用 visibility 隐藏仍占位，切 tab 时弹窗高度保持稳定。
+    if (launchBasicFieldsEl) {
+      launchBasicFieldsEl.classList?.toggle?.('is-inactive', launchFieldTab !== 'basic')
+      launchBasicFieldsEl.setAttribute?.('aria-hidden', String(launchFieldTab !== 'basic'))
+    }
+    if (launchAdvancedFieldsEl) {
+      launchAdvancedFieldsEl.classList?.toggle?.('is-inactive', launchFieldTab !== 'advanced')
+      launchAdvancedFieldsEl.setAttribute?.('aria-hidden', String(launchFieldTab !== 'advanced'))
+    }
+  }
+  for (const tab of launchFieldTabButtons) {
+    tab.onclick = () => {
+      launchFieldTab = tab.dataset.launchTab === 'advanced' ? 'advanced' : 'basic'
+      paintLaunchFieldTab()
+    }
+  }
+
   function versionTargetIsRemote() {
     if (typeof launchBackendIsRemote !== 'function') return false
     if (typeof launchDialogEl === 'undefined' || !launchDialogEl) return false
@@ -516,6 +543,8 @@
     ++launchHomeRevision
     launchDialogClosing = false
     launchFormEl.inert = false
+    launchFieldTab = 'basic'
+    paintLaunchFieldTab()
     editingLaunchId = entry?.id || ''
     launchNameEl.value = entry?.name || ''
     launchIcon = entry?.icon || 'terminal'
@@ -541,6 +570,7 @@
     // 复制档代填过的名字也要忘掉，否则下一次打开会把旧名字当成「用户手填的」留着
     launchCopyNameAuto.profile = ''
     launchCopyNameAuto.home = ''
+    if (typeof resetLaunchCustomDraft === 'function') resetLaunchCustomDraft()
     if (typeof paintLaunchCopy === 'function') paintLaunchCopy()
     // 第二排 tab 回到「新建 Profile」：新建每次从自己起名开始；编辑时引导块整个藏着，顺手复位
     launchSourceMode = 'name'
@@ -549,8 +579,8 @@
     launchGuideBackend = 'local'
     launchGuideConnectionId = ''
     if (launchGuideWslHomeEl) launchGuideWslHomeEl.value = ''
-    // 编辑老启动项只走自定义档（它的目录/Profile 组合可能本来就不在引导范围里），新建才从引导开始。
-    setLaunchIsolation(entry ? 'custom' : launchIsolationSaved, !entry)
+    // 三档隔离方式已收进这张自定义表单：新建和编辑都直接走它，不再有引导档位。
+    setLaunchIsolation('custom', !entry)
     setLaunchBackend(launchBackend, entry)
     launchPortEl.value = entry?.port ? String(entry.port) : ''
     // 启动项代理回填：没设过的老启动项就是「继承全局设置」；manual 才把地址带进来。
@@ -570,6 +600,9 @@
     if (!launchBackendIsWsl()) void loadRecovery(launchProfile)
     // 环境下拉在 environments-page.js 里填（它挂上这个钩子；钩子不在时就是没有环境页）
     globalThis.onLaunchEditorOpen?.(entry || null)
+    // 新建默认就是「自动新建实例」：沿用当前数据目录，建议的配置名 / 启动项名都直接填好，
+    // 用户什么都不用改，点保存即可。编辑老启动项仍保持原来的现成实例，不改变编辑语义。
+    if (!entry && typeof setLaunchProfileMode === 'function') setLaunchProfileMode('new')
     if (typeof paintLaunchEnvironmentPick === 'function') paintLaunchEnvironmentPick()
     // 打开添加/编辑启动项弹窗都不自动聚焦名称输入框；聚焦弹窗容器保留 Esc / Tab 键盘导航
     launchFormEl.focus?.()
@@ -679,32 +712,31 @@
         render()
         return
       }
-      // 新建按隔离引导走时，目录和 Profile 由 prepareGuidedLaunch 算；编辑和「自定义」档还是
-      // 原来的下拉值。引导模式不再刷新下拉——它已经把新目录/新 Profile 交给服务端处理了。
-      const guided = !editingLaunchId && launchIsolation !== 'custom'
-      const target = guided ? await prepareGuidedLaunch() : null
+      // 自定义表单里的「自动新建目录 / 自动新建配置 / 继承已有实例」在保存前落成具体的目录与配置名；
+      // 用现成配置（或编辑已有启动项）时返回 null，仍走原来的下拉值。
+      const autoTarget = !editingLaunchId && typeof prepareCustomLaunchTarget === 'function'
+        ? await prepareCustomLaunchTarget()
+        : null
       // 手填目录后直接按回车也要先刷新 Profile，不能沿用上一份目录的环境列表。
-      if (!guided && !await refreshLaunchHomeProfiles(true)) return
+      if (!autoTarget && !await refreshLaunchHomeProfiles(true)) return
       const data = await post('/api/launch-presets', {
-        id: editingLaunchId || undefined, name: guided ? target.name : launchNameEl.value, icon: launchIcon,
+        id: editingLaunchId || undefined, name: launchNameEl.value.trim() || autoTarget?.name || '', icon: launchIcon,
         version: versionValue || 'auto',
         // 环境下拉（由 environments-page.js 填）：换了环境，服务端就用那个环境的版本；
-        // 引导档不带这个字段，按新建的 Profile 自动生成环境。经表单取值，不多引一个全局。
-        ...(!guided && launchFormEl.elements?.launchEnvironment ? { environment: launchFormEl.elements.launchEnvironment.value } : {}),
-        profile: guided ? target.profile : launchProfile,
+        // 自动新建 / 继承的目标还没有对应实例，不带这个字段，服务端会按新配置自动接回或新建实例。
+        ...(!autoTarget && launchFormEl.elements?.launchEnvironment ? { environment: launchFormEl.elements.launchEnvironment.value } : {}),
+        profile: autoTarget ? autoTarget.profile : launchProfile,
         port: launchPortEl.value.trim(),
-        dshHome: guided ? target.dshHome : launchDshHomeEl.value.trim(),
-        ...(guided && target.copyFrom ? { copyFrom: target.copyFrom } : {}),
+        dshHome: autoTarget ? autoTarget.dshHome : launchDshHomeEl.value.trim(),
+        ...(autoTarget?.copyFrom ? { copyFrom: autoTarget.copyFrom } : {}),
         autoLaunch: launchAutoLaunchEl.checked,
         updateChannel: draftLaunchChannel(),
-        // 启动项代理：引导档没有这行控件，什么都不带（新建就是继承全局，编辑走自定义档才带）。
-        ...(!guided ? {
-          proxyMode: launchProxyModeEl.value,
-          ...(launchProxyModeEl.value === 'manual' ? { proxyUrl: launchProxyUrlEl.value.trim() } : {}),
-        } : {}),
+        // 启动项代理：自定义表单里新建 / 编辑都有这行控件，跟着一起提交。
+        proxyMode: launchProxyModeEl.value,
+        ...(launchProxyModeEl.value === 'manual' ? { proxyUrl: launchProxyUrlEl.value.trim() } : {}),
         // 让服务端保存前补建缺失的 Profile（要复制就先复制）：一次请求就落定，
         // 不会出现「Profile 建了、启动项没存上」。
-        ...(guided ? { ensureProfile: true } : {}),
+        ...(autoTarget ? { ensureProfile: true } : {}),
       })
       updateLaunchEntry(data.entry)
       launchSaveEl.disabled = false

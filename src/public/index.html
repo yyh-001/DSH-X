@@ -1912,6 +1912,10 @@
           <button class="launch-isolation-tab" type="button" role="tab" data-isolation="custom" aria-selected="false" data-i18n="自定义">自定义</button>
         </div>
       </div>
+      <div class="pick-home-tabs env-launch-tabs launch-dialog-tabs" id="launchFieldTabs" role="tablist" aria-label="启动项设置" data-i18n-aria-label="启动项设置" data-active="basic">
+        <button class="pick-home-tab" id="launchFieldBasicTab" type="button" role="tab" data-launch-tab="basic" aria-selected="true" aria-controls="launchBasicFields" data-i18n="常规">常规</button>
+        <button class="pick-home-tab" id="launchFieldAdvancedTab" type="button" role="tab" data-launch-tab="advanced" aria-selected="false" aria-controls="launchAdvancedFields" data-i18n="高级">高级</button>
+      </div>
       <div class="launch-modal-fields">
         <!-- 启动位置放最上面：新建时先定跑在本机还是 WSL，再填对应那一侧的字段；编辑老启动项时
              退化成静态标签（类型保存后不再变），避免在一个已存在的条目里切后端。 -->
@@ -1971,10 +1975,7 @@
                 <input id="launchGuideWslHome" type="text" autocomplete="off" spellcheck="false" placeholder="~/.dsh" />
               </div>
               <p class="hint" id="launchGuideTargetHint" hidden></p>
-              <!-- 新 Profile 的名字两档都要：自己起名时留空由页面代算，复制档预填「来源-copy」并可改。
-                   两个输入各给一档用：插件隔离在全局目录里新建，会话隔离给新目录里的 Profile 取名。
-                   占位符就是自动会取的名字，填了就按填的来（见 paintLaunchIsolation） -->
-              <input id="launchProfileCustom" type="text" maxlength="32" autocomplete="off" spellcheck="false" aria-label="实例名称" data-i18n-aria-label="实例名称" />
+              <!-- 会话隔离那档的名字输入；自定义档的「自动新建配置」复用同一条输入，放在自定义字段区内。 -->
               <input id="launchHomeProfile" type="text" maxlength="32" autocomplete="off" spellcheck="false" aria-label="实例名称" data-i18n-aria-label="实例名称" />
             </div>
             <!-- 自动启动跟「Profile 从哪来」无关：两档共用这一份，切 tab 也不跟着藏 -->
@@ -1987,6 +1988,8 @@
         <!-- 自定义档就是原来那张完整表单：版本、端口、名称、目录、Profile 全手动挑。切到「自定义」tab
              才显示，前两档整块藏起来（见 setLaunchIsolation）；编辑老启动项时直接露出来。 -->
         <div class="launch-custom-fields" id="launchCustomFields">
+          <div class="env-launch-panels">
+          <div class="env-launch-panel launch-field-panel" id="launchBasicFields" role="tabpanel" aria-labelledby="launchFieldBasicTab">
           <div class="launch-custom-grid-top">
             <div class="home-field launch-identity-field" id="launchIdentityField">
               <label for="launchName" data-i18n="名称">名称</label>
@@ -2012,6 +2015,7 @@
             </div>
             <select id="launchDshHome" aria-label="数据" data-i18n-aria-label="数据" hidden></select>
             <select id="launchProfile" title="Profile" hidden></select>
+            <p class="hint" id="launchAutoHomeHint" data-i18n="将自动新建独立目录：会话、记忆、插件与配置全部独立。" hidden></p>
           </div>
           <!-- 启动项 = 数据 × 实例：实例定 DSH 版本和插件，选项由 environments-page.js 填。选了实例，下面的
                版本那一组整个藏起来（版本跟着实例走）；「自定义」（值为空）才自己挑版本，保存时按配置现有的
@@ -2028,7 +2032,16 @@
             <select id="launchEnvironment" hidden><option value="" data-i18n="自定义">自定义</option></select>
             <p class="hint" id="launchEnvironmentHint" hidden></p>
           </div>
+          <!-- 「实例」下拉里的「自动新建 / 继承已有实例」共用这条名字输入：留空时用建议名。
+               继承已有实例相当于复制它的配置和插件，会话不跟过来；保存由服务端一次完成。 -->
+          <div class="home-field" id="launchAutoProfileField" hidden>
+            <label for="launchProfileCustom" data-i18n="实例名称">实例名称</label>
+            <input id="launchProfileCustom" type="text" maxlength="32" autocomplete="off" spellcheck="false" data-placeholder-i18n="留空自动取名" />
+            <p class="hint" id="launchAutoProfileHint" hidden></p>
+          </div>
+          </div>
           <!-- 本机版本整组（下拉、版本类型、管理按钮、渠道提示）在 WSL 下一起藏掉，避免残留的版本类型说明串到 WSL 版本下面。 -->
+          <div class="env-launch-panel launch-field-panel is-inactive" id="launchAdvancedFields" role="tabpanel" aria-labelledby="launchFieldAdvancedTab" aria-hidden="true">
           <div class="home-pickers" id="launchLocalVersionGroup">
             <div class="home-field" id="launchVersionField">
               <label for="versionTrigger" data-i18n="版本">版本</label>
@@ -2098,12 +2111,13 @@
             </div>
             <p class="hint" data-i18n="留默认就走全局设置里的网络代理。">留默认就走全局设置里的网络代理。</p>
           </div>
-          <!-- 自动启动开关：前两档展开折叠里各有一份，自定义档里放这一份；三份互相同步，
-               保存永远读 #launchAutoLaunch，见 syncLaunchAutoLaunch。 -->
+          <!-- 自动启动开关归在「高级」tab，和编辑启动项保持一致；保存永远读 #launchAutoLaunch。 -->
           <label class="toggle launch-auto-launch">
             <span data-i18n="打开启动器时启动">打开启动器时启动</span>
             <input id="launchAutoLaunch" type="checkbox" />
           </label>
+          </div>
+          </div>
         </div>
         <!-- /launch-custom-fields -->
       </div>
@@ -2115,11 +2129,12 @@
         </div>
         </div>
         <p class="hint" id="recoveryHint" hidden></p>
-      <div class="launch-save-actions">
-        <button class="ghost launch-repair" id="launchRecover" type="button" title="修复配置" aria-label="修复配置"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-wrench"/></svg></button>
-        <button class="ghost launch-delete" id="launchDelete" type="button" hidden title="删除启动项" aria-label="删除启动项" data-i18n-title="删除启动项" data-i18n-aria-label="删除启动项"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-trash-2"/></svg></button>
-        <span class="launch-save-spacer"></span>
-        <button class="primary" id="launchSave" type="submit" title="保存" aria-label="保存" data-i18n-title="保存" data-i18n-aria-label="保存"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-save"/></svg></button>
+      <div class="env-launch-save-row launch-dialog-save-row">
+        <div class="env-launch-save-left">
+          <button class="ghost env-launch-action-btn" id="launchRecover" type="button" title="修复配置" aria-label="修复配置" data-i18n-title="修复配置" data-i18n-aria-label="修复配置"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-wrench"/></svg><span data-i18n="修复配置">修复配置</span></button>
+          <button class="ghost danger env-launch-action-btn" id="launchDelete" type="button" hidden title="删除启动项" aria-label="删除启动项" data-i18n-title="删除启动项" data-i18n-aria-label="删除启动项"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-trash-2"/></svg><span data-i18n="删除启动项">删除启动项</span></button>
+        </div>
+        <button class="primary environment-config-save env-launch-save-btn" id="launchSave" type="submit" data-i18n="保存">保存</button>
       </div>
     </form>
   </div>
@@ -2413,6 +2428,12 @@
         <button class="ghost icon-btn dialog-close" id="envLaunchConfigClose" type="button" title="关闭" aria-label="关闭" data-i18n-title="关闭" data-i18n-aria-label="关闭"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-x"/></svg></button>
       </div>
       <div class="environment-config-card environment-launch-card" id="envLaunchConfigCard">
+        <div class="pick-home-tabs env-launch-tabs" id="envLaunchTabs" role="tablist" aria-label="启动项设置" data-i18n-aria-label="启动项设置" data-active="basic">
+          <button class="pick-home-tab env-launch-tab" id="envLaunchBasicTab" type="button" role="tab" data-env-launch-tab="basic" aria-selected="true" aria-controls="envLaunchBasicPanel" data-i18n="常规">常规</button>
+          <button class="pick-home-tab env-launch-tab" id="envLaunchAdvancedTab" type="button" role="tab" data-env-launch-tab="advanced" aria-selected="false" aria-controls="envLaunchAdvancedPanel" data-i18n="高级">高级</button>
+        </div>
+        <div class="env-launch-panels">
+        <div class="env-launch-panel" id="envLaunchBasicPanel" role="tabpanel" aria-labelledby="envLaunchBasicTab">
         <div class="env-launch-grid-top">
           <div class="environment-config-field">
             <label for="envLaunchName" data-i18n="名称">名称</label>
@@ -2461,22 +2482,43 @@
             <select id="envLaunchEnvironment" aria-label="实例" data-i18n-aria-label="实例" hidden></select>
           </div>
         </div>
-        <div class="env-launch-toggles">
-          <label class="toggle env-launch-auto-toggle">
-            <span data-i18n="打开启动器时启动">打开启动器时启动</span>
-            <input id="envLaunchAutoLaunch" type="checkbox" />
-          </label>
-          <label class="toggle env-launch-auto-toggle">
-            <span data-i18n="设为环境变量 DSH_HOME">设为环境变量 DSH_HOME</span>
-            <input id="envLaunchDshHomeEnv" type="checkbox" />
-          </label>
         </div>
-        <div class="env-launch-footer-row">
-          <p class="hint env-launch-recovery-hint" id="envLaunchRecoveryHint" role="status" aria-live="polite" hidden></p>
-          <div class="env-launch-footer-actions">
+        <!-- 本机启动项卡片点「编辑」走的是这个弹窗（env-launch-config.js）；新建/远端走主启动项弹窗。
+             端口留在名称右侧；代理和两个开关放在「高级」tab，修复配置在底部左侧。两处入口改的是同一份启动项数据。 -->
+        <div class="env-launch-panel is-inactive" id="envLaunchAdvancedPanel" role="tabpanel" aria-labelledby="envLaunchAdvancedTab" aria-hidden="true">
+            <!-- 启动项级网络代理：只对本机启动项露出来；默认继承全局设置，显式选了才盖掉。 -->
+            <div class="environment-config-field env-launch-proxy-field" id="envLaunchProxyField">
+              <label for="envLaunchProxyMode" data-i18n="网络代理">网络代理</label>
+              <div class="launch-proxy-control">
+                <select id="envLaunchProxyMode">
+                  <option value="inherit" data-i18n="继承全局设置">继承全局设置</option>
+                  <option value="system" data-i18n="跟随系统">跟随系统</option>
+                  <option value="manual" data-i18n="手动填写">手动填写</option>
+                  <option value="off" data-i18n="不走代理">不走代理</option>
+                </select>
+                <input id="envLaunchProxyUrl" type="text" autocomplete="off" spellcheck="false" placeholder="http://127.0.0.1:7890" hidden />
+              </div>
+              <p class="hint" data-i18n="留默认就走全局设置里的网络代理。">留默认就走全局设置里的网络代理。</p>
+            </div>
+            <div class="env-launch-toggles">
+              <label class="toggle env-launch-auto-toggle">
+                <span data-i18n="打开启动器时启动">打开启动器时启动</span>
+                <input id="envLaunchAutoLaunch" type="checkbox" />
+              </label>
+              <label class="toggle env-launch-auto-toggle">
+                <span data-i18n="设为环境变量 DSH_HOME">设为环境变量 DSH_HOME</span>
+                <input id="envLaunchDshHomeEnv" type="checkbox" />
+              </label>
+            </div>
+            <p class="hint env-launch-recovery-hint" id="envLaunchRecoveryHint" role="status" aria-live="polite" hidden></p>
+        </div>
+        </div>
+        <div class="env-launch-save-row">
+          <div class="env-launch-save-left">
             <button class="ghost env-launch-action-btn" id="envLaunchRecover" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-wrench"/></svg><span data-i18n="修复配置">修复配置</span></button>
             <button class="ghost danger env-launch-action-btn" id="envLaunchDelete" type="button" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-trash-2"/></svg><span data-i18n="删除启动项">删除启动项</span></button>
           </div>
+          <button class="primary environment-config-save env-launch-save-btn" id="envLaunchSave" type="button" data-i18n="保存">保存</button>
         </div>
         <p class="hint environment-config-error" id="envLaunchSaveStatus" role="alert" hidden></p>
       </div>
@@ -2751,6 +2793,9 @@
     const launchCopyListEl = document.getElementById('launchCopyList')
     const launchEnvironmentPickEl = document.getElementById('launchEnvironmentPick')
     const launchEnvironmentPickValueEl = document.getElementById('launchEnvironmentPickValue')
+    const launchAutoProfileFieldEl = document.getElementById('launchAutoProfileField')
+    const launchAutoProfileHintEl = document.getElementById('launchAutoProfileHint')
+    const launchAutoHomeHintEl = document.getElementById('launchAutoHomeHint')
     // 自定义档的 Profile 也走同一个选择窗：触发器 + 藏起来的下拉（下拉仍是唯一真相源）
     const launchEnvPickEl = document.getElementById('launchEnvPick')
     const launchEnvPickValueEl = document.getElementById('launchEnvPickValue')
@@ -3200,7 +3245,7 @@
       })
       syncUiSelect(select)
     }
-    for (const select of document.querySelectorAll('#launchDshHome, #launchHomeCustom, #launchProfile, #launchCopyHome, #launchCopyProfile, #pluginHome, #uiLang, #webBind, #downloadSource, #proxyMode, #launchProxyMode, #nodeRuntime, #versionInstallSelect, #openMode, #mcpTransport, #skillRoot, #skillInstallRoot, #pickHomeWslDistro, #connectionWslDistro')) createUiSelect(select)
+    for (const select of document.querySelectorAll('#launchDshHome, #launchHomeCustom, #launchProfile, #launchCopyHome, #launchCopyProfile, #pluginHome, #uiLang, #webBind, #downloadSource, #proxyMode, #launchProxyMode, #envLaunchProxyMode, #nodeRuntime, #versionInstallSelect, #openMode, #mcpTransport, #skillRoot, #skillInstallRoot, #pickHomeWslDistro, #connectionWslDistro')) createUiSelect(select)
     document.addEventListener('pointerdown', (event) => {
       if (openUiSelect && !openUiSelect.root.contains(event.target) && !openUiSelect.panel.contains(event.target)) closeUiSelect()
       // 环境详情的「更多操作」下拉同理：点外面就合上
@@ -4248,8 +4293,14 @@
     function paintLaunchHomes(selected) {
       const current = (selected ?? launchDshHomeEl.value ?? '').trim()
       const homes = homeOptions(current)
+      // 自定义表单点「自动新建」时这里放的是建议路径，还没登记进 homeOptions；仍要给它一个选项，
+      // 否则赋 value 会落到空白，刷新目录列表后路径也一起丢了。保存时才会真正登记。
+      const entries = [...homes]
+      if (current && launchHomeAutoNew && !entries.some(([home]) => sameHomePath(home, current))) {
+        entries.unshift([current, launchHomeAutoNew ? t('自动新建') : current])
+      }
       launchDshHomeEl.innerHTML = `<option value="">${escapeHtml(t('本机（{path}）', { path: state.dshHome || '~/.dsh' }))}</option>` +
-        [...homes].map(([home, name]) => `<option value="${escapeHtml(home)}">${escapeHtml(homeOptionLabel(home, name))}</option>`).join('') +
+        entries.map(([home, name]) => `<option value="${escapeHtml(home)}">${escapeHtml(homeOptionLabel(home, name))}</option>`).join('') +
         `<option value="${PLUGIN_HOME_MANAGE}">${escapeHtml(t('管理目录…'))}</option>`
       // innerHTML 会清掉当前选择，值要在选项铺好之后再写回去。
       launchDshHomeEl.value = current
@@ -4318,6 +4369,10 @@
       // 已保存的非 web profile（老启动项）仍保留显示，避免编辑时被悄悄改掉。
       const web = new Set(home === state.dshHome ? (state.webProfiles || all) : (state.webProfilesByHome?.[home] || all))
       const options = all.filter((name) => web.has(name))
+      // 「自动新建 / 继承已有实例」的目标名还没落进目标目录，不能拿已存在列表去校正它。
+      // 先把它补进选项里，隐藏的 select 才留得住这个值；等保存成功服务端建好配置后它才会在列表里。
+      const autoProfile = typeof launchProfileMode !== 'undefined' && launchProfileMode !== 'existing'
+      if (autoProfile && launchProfile && !options.includes(launchProfile)) options.push(launchProfile)
       // 已保存的 profile 被外部移走时保留原值，让保存报错，避免悄悄改成另一份环境。
       if (!launchDialogEl.hidden && launchProfile && !options.includes(launchProfile)) options.push(launchProfile)
       if (!options.length) {
@@ -4327,7 +4382,7 @@
         return
       }
       launchProfileEl.disabled = false
-      if (!options.includes(launchProfile)) {
+      if (!autoProfile && !options.includes(launchProfile)) {
         launchProfile = options.includes(state.profile) ? state.profile : options[0]
       }
       launchProfileEl.innerHTML = options.map((name) =>
@@ -4559,13 +4614,11 @@
       document.getElementById('launchVersionField').hidden = false
       launchChannelFieldEl.hidden = false
       document.getElementById('launchManageVersions').hidden = false
-      const guided = creating && launchIsolation !== 'custom'
-      // 隔离方式对远端同样适用：引导里选连接后会由远端 core 建 Profile / 目录。
-      launchIsolationFieldEl.hidden = !creating
-      launchIsolationHeadEl.hidden = !creating
-      launchCustomFieldsEl.hidden = guided
-      // 名称输入在引导模式里是藏着的（名字由页面代填），不能让它拦住提交。
-      launchNameEl.required = !guided
+      // 隔离引导已并入自定义表单：三档 tab 和引导块永远收起，新建 / 编辑都直接露完整表单。
+      launchIsolationFieldEl.hidden = true
+      launchIsolationHeadEl.hidden = true
+      launchCustomFieldsEl.hidden = false
+      launchNameEl.required = true
       if (remote) {
         const connection = connectionById(options.connectionId || entry?.connectionId || '')
         if (connection) {
@@ -4643,7 +4696,7 @@
       const revision = ++launchHomeRevision
       const hasChosenEnv = Boolean(document.getElementById('launchEnvironment')?.value)
       if (!home) {
-        if (resetMissing && !hasChosenEnv && !state.profiles?.includes(launchProfile)) {
+        if (resetMissing && !hasChosenEnv && launchProfileMode === 'existing' && !state.profiles?.includes(launchProfile)) {
           const pool = state.webProfiles?.length ? state.webProfiles : (state.profiles || [])
           launchProfile = pool.includes('web') ? 'web' : pool[0] || 'web'
         }
@@ -4658,7 +4711,7 @@
         paintLaunchHomes(data.home)
         state.webProfilesByHome = { ...(state.webProfilesByHome || {}), [data.home]: data.webProfiles || data.profiles }
         state.profilesByHome = { ...(state.profilesByHome || {}), [data.home]: data.profiles }
-        if (resetMissing && !hasChosenEnv && !data.profiles.includes(launchProfile)) launchProfile = data.profiles.includes('web') ? 'web' : data.profiles[0] || 'web'
+        if (resetMissing && !hasChosenEnv && launchProfileMode === 'existing' && !data.profiles.includes(launchProfile)) launchProfile = data.profiles.includes('web') ? 'web' : data.profiles[0] || 'web'
         paintLaunchProfiles()
         void loadRecovery(launchProfile)
         return true
@@ -4710,11 +4763,17 @@
       return visibleVersionList(allVersionList())
     }
 
-    // ---- 启动项引导与三栏 Profile 选择窗共享状态（核心逻辑已拆至 /guided-launch.js 与 /profile-picker.js） ----
-    let launchIsolation = 'profile'
+    // ---- 启动项编辑、自动新建与三栏 Profile 选择窗共享状态（核心逻辑已拆至 /guided-launch.js 与 /profile-picker.js） ----
+    // 隔离方式三档已经收进自定义表单：不再按档切换，打开「添加启动项」永远直接是完整表单。
+    // 数据目录的「自动新建」与实例的「自动新建 / 继承已有实例」都只是这个表单里的下拉项。
+    let launchIsolation = 'custom'
+    // 数据目录下拉选了「自动新建」：launchDshHomeEl 里先放建议路径，保存时再登记成正式目录。
+    let launchHomeAutoNew = false
+    // 实例下拉当前是哪种新建方式：existing = 用现成的配置；new = 新建空配置；copy = 继承（复制）已有实例。
+    let launchProfileMode = 'existing'
     let launchGuideBackend = 'local'
     let launchGuideConnectionId = ''
-    let launchIsolationSaved = 'profile'
+    let launchIsolationSaved = 'custom'
     const normalizeHomePath = (home) => String(home || '').trim().replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
     const sameHomePath = (left, right) => normalizeHomePath(left) === normalizeHomePath(right)
     const RESERVED_PROFILE_NAMES = new Set(['node_modules', 'desktop', 'web', 'headless', 'acp', 'sdk', 'sdk-minimal'])

@@ -823,6 +823,7 @@ html.reduce-motion .launch-edit.launch-new-version.is-installing:not(.is-indeter
 /* 正文只纵向滚动；给焦点描边留出空间，避免边缘控件触发横向滚动或被裁掉。 */
 .launch-modal-fields { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 14px; margin: -2px; padding: 2px; flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; }
 #launchDialog .home-field { display: grid; gap: 6px; min-width: 0; }
+#launchAutoProfileField[hidden] { display: none; }
 #launchDialog .home-field > label { margin: 0; font-size: 12px; font-weight: 550; color: var(--muted); line-height: 1.3; letter-spacing: 0; }
 /* 运行位置下面再挂 WSL 的发行版；与其它字段保持同一段间距。 */
 /* .home-pickers 自带 display:flex，会盖掉浏览器对 hidden 的默认 display:none；这里补一条，
@@ -1097,8 +1098,6 @@ html.reduce-motion .channel-switch { transition: none; }
 .launch-save-actions { display: flex; align-items: center; gap: 8px; margin-top: 22px; padding-top: 16px; border-top: 1px solid var(--line); }
 .launch-save-actions button { display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; width: 80px; min-width: 80px; height: 36px; padding: 0 14px; border: 1px solid var(--line); border-radius: 9px; font-size: 12px; font-weight: 600; line-height: 1; }
 .launch-save-actions .primary { border-color: transparent; }
-#launchDialog #launchSave { width: 36px; min-width: 36px; height: 36px; padding: 8px; }
-#launchSave svg { width: 18px; height: 18px; }
 /* 删除与旁边的修复扳手同规格：36px 图标方框，但用危险色、悬停铺红底 */
 .launch-save-actions .launch-delete { flex: 0 0 auto; width: 36px; min-width: 36px; height: 36px; padding: 8px; color: var(--danger); }
 .launch-save-actions .launch-delete svg { flex: 0 0 18px; width: 18px; height: 18px; }
@@ -2081,6 +2080,7 @@ html.reduce-motion .connection-import-caret { transition: none; }
 .project-device-option.is-add { color: var(--muted); }
 .project-device-option.is-add .project-device-option-icon { background: transparent; border: 1px dashed var(--line); color: var(--muted); }
 .project-device-option.is-add:hover { color: var(--accent); }
+.project-device-empty { margin: 0; padding: 8px; color: var(--muted); font-size: 12px; }
 .project-device-option.is-manage { color: var(--muted); }
 .project-device-option.is-manage .project-device-option-icon { background: transparent; border: 1px solid var(--line); color: var(--muted); }
 .project-device-option.is-manage:hover { color: var(--accent); }
@@ -3511,6 +3511,18 @@ html.reduce-motion .environment-market-tools .icon-btn.is-loading svg { animatio
 .environment-launch-card .launch-icon-trigger svg,
 .environment-launch-card .launch-icon-trigger img { width: 20px; height: 20px; flex-basis: 20px; }
 .env-launch-grid-mid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; align-items: start; }
+.env-launch-proxy-field .hint { margin: 0; }
+.env-launch-tabs { width: 100%; }
+.env-launch-tabs[data-active="advanced"]::after { transform: translateX(calc(100% + 2px)); }
+.launch-dialog-tabs { margin-bottom: 14px; }
+.env-launch-panels { display: grid; min-width: 0; }
+.env-launch-panels > .env-launch-panel { grid-area: 1 / 1; align-self: start; min-width: 0; }
+.env-launch-panel { display: grid; gap: 14px; }
+.env-launch-panel[hidden] { display: none; }
+.env-launch-panel.is-inactive { visibility: hidden; pointer-events: none; }
+.env-launch-save-row { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding-top: 2px; }
+.env-launch-save-left { display: flex; align-items: center; gap: 8px; min-width: 0; margin-right: auto; }
+#launchDialog .launch-dialog-save-row { flex: 0 0 auto; margin-top: 14px; padding-top: 12px; border-top: 1px solid color-mix(in srgb, var(--line) 65%, transparent); }
 .environment-launch-card .project-device-control { width: 100%; min-width: 0; }
 .environment-launch-card .ui-select { width: 100%; }
 .env-launch-toggles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
@@ -7250,9 +7262,3 @@ html[data-color-scheme="dark"] .field input:focus {
   .remote-host-chip { padding: 0 8px; font-size: 11px; }
   .remote-shell-section-actions { width: 100%; justify-content: flex-start; }
 }
-
-
-
-
-
-

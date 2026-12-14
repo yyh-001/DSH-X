@@ -87,7 +87,7 @@ test('三档 tab：默认插件隔离，顺序固定，tab 带无障碍角色和
   const tabs = [...dialog.matchAll(/<button class="launch-isolation-tab"[^>]*data-isolation="(profile|home|custom)"[^>]*>/g)]
   assert.deepEqual(tabs.map((match) => match[1]), ['profile', 'home', 'custom'], 'tab 顺序：插件隔离 → 会话隔离 → 自定义')
   assert.equal((dialog.match(/<button class="launch-isolation-tab" type="button" role="tab" data-isolation=/g) || []).length, 3, '三个 tab 都要 role=tab')
-  assert.equal((dialog.match(/aria-selected="true"/g) || []).length, 2, '两排 tab 各有一档选中')
+  assert.equal((dialog.match(/aria-selected="true"/g) || []).length, 3, '旧两排 tab 与新的常规 / 高级 tab 各有一档选中')
   assert.match(dialog, /data-isolation="profile" aria-selected="true"/, '默认选中插件隔离')
   for (const label of ['插件隔离', '会话隔离', '自定义']) {
     assert.ok(dialog.includes(`data-i18n="${label}">${label}</button>`), `tab 文案要有中英翻译：${label}`)
@@ -100,44 +100,6 @@ test('三档 tab：默认插件隔离，顺序固定，tab 带无障碍角色和
   assert.ok(!page.includes('launchPickHome'), '旧的「选择目录…」按钮已经删掉')
   assert.ok(!page.includes('launchIsolationOption'), '旧的单选卡片已经换成 tab')
   assert.ok(!page.includes('launch-isolation-option'), '旧的单选卡片样式已经换成 tab')
-})
-
-test('前两档下面挂一条两档 tab：自己起名 / 从已有配置复制，同一时间只露一块', () => {
-  const isolation = section('<div class="launch-isolation" id="launchIsolationField">', '<div class="launch-custom-fields" id="launchCustomFields">')
-  // 引导块夹在说明行和完整表单之间，不打断原来的字段顺序
-  assert.ok(isolation.indexOf('id="launchIsolationHint"') < isolation.indexOf('id="launchGuideField"'), '引导块放在说明行下面')
-  assert.match(isolation, /<div class="launch-guide" id="launchGuideField">/)
-  // 两档 tab 跟上面三档同款胶囊，只是等分两份；data-active 取值（name / copy）跟三档的错开
-  assert.match(isolation, /<div class="launch-isolation-tabs launch-isolation-tabs--pair" id="launchSourceTabs" role="tablist" aria-label="实例来源" data-i18n-aria-label="实例来源"[^>]*data-active="name">/)
-  const tabs = [...isolation.matchAll(/<button class="launch-isolation-tab launch-source-tab"[^>]*data-source="(name|copy)"[^>]*>/g)]
-  assert.deepEqual(tabs.map((match) => match[1]), ['name', 'copy'], 'tab 顺序：新建实例 → 从已有实例复制')
-  assert.match(isolation, /data-source="name" aria-selected="true" aria-controls="launchSourceNamePanel"/, '默认停在自己起名那档')
-  assert.match(isolation, /data-source="copy" aria-selected="false" aria-controls="launchSourceCopyPanel"/)
-  for (const label of ['新建实例', '从已有实例复制']) {
-    assert.ok(isolation.includes(`data-i18n="${label}">${label}</button>`), `tab 文案要有中英翻译：${label}`)
-  }
-  // 面板：名字那档默认露出来，复制来源那块先藏着
-  assert.match(isolation, /<div class="launch-source-panel" id="launchSourceNamePanel" role="tabpanel">/)
-  assert.match(isolation, /<div class="launch-source-panel" id="launchSourceCopyPanel" role="tabpanel" hidden>/)
-  // 名字输入两档各一个：插件隔离改实例名，会话隔离给新目录里的实例取名
-  assert.match(isolation, /id="launchProfileCustom"[^>]*aria-label="实例名称" data-i18n-aria-label="实例名称"/, '没有可见 label，读屏靠 aria-label')
-  assert.match(isolation, /id="launchHomeProfile"[^>]*aria-label="实例名称" data-i18n-aria-label="实例名称"/)
-  assert.doesNotMatch(isolation, /(?:aria-label|data-i18n)="[^"]*Profile[^"]*"/, '这一块的中文文案不再写 Profile')
-  // 新建配置落在哪：设备列表放在「新建配置」面板里
-  assert.match(isolation, /id="launchSourceNamePanel"[\s\S]*id="launchGuideDirTrigger"/, '新建配置面板里有用户目录列表')
-  assert.ok(isolation.indexOf('id="launchSourceTabs"') < isolation.indexOf('id="launchGuideDeviceField"'), '用户目录列表在来源 tab 下面')
-  const copyPanel = isolation.slice(isolation.indexOf('id="launchSourceCopyPanel"'), isolation.indexOf('id="launchSourceNamePanel"'))
-  assert.ok(!copyPanel.includes('launchGuideDevice'), '复制档不选设备：三级菜单已经把目录与配置选掉了')
-  // 复制来源改用应用内下拉，和「新建实例」同款控件，不再是两串下拉或弹出三栏大窗
-  assert.match(isolation, /id="launchSourceCopyPanel"[\s\S]*id="launchCopyPick" aria-haspopup="listbox"[\s\S]*id="launchCopyPickValue"/)
-  assert.ok(!isolation.includes('id="launchCopyHome"'), '来源目录不再是下拉')
-  assert.ok(!isolation.includes('id="launchCopyProfile"'), '来源 Profile 不再是下拉')
-  // 自动启动跟「Profile 从哪来」无关，两档共用一份，不跟着隐藏
-  assert.match(isolation, /<input id="launchAutoLaunchGuided" type="checkbox"/)
-  assert.ok(!isolation.includes('id="launchAutoLaunchHome"'), '不再每档各放一份自动启动开关')
-  // 旧的折叠条整套撤掉：不再有标题横条和箭头
-  assert.ok(!isolation.includes('launch-isolation-advanced'))
-  assert.ok(!isolation.includes('自定义目录'), '标题变成 tab，不再有「自定义目录」那条横条')
 })
 
 test('自定义档是可显隐的字段块：原来那张完整表单原样搬进来，id 一个没改', () => {
@@ -235,38 +197,6 @@ function isolationHarness() {
   context.launchCopyNameAuto = { profile: '', home: '' }
   return { context, calls }
 }
-
-test('切档只改可见性：前两档收起字段块、名字代填，自定义档把原表单还回来', () => {
-  const { context, calls } = isolationHarness()
-
-  context.setLaunchIsolation('profile', true)
-  assert.equal(context.launchIsolationFieldEl.hidden, false, '新建时 tab 要露出来')
-  assert.equal(context.launchIsolationHeadEl.hidden, false, '切档条也跟着露出来')
-  assert.equal(context.launchCustomFieldsEl.hidden, true, '插件隔离什么都不用填')
-  assert.equal(context.launchGuideFieldEl.hidden, false, '插件隔离的引导块露出来')
-  assert.equal(context.launchGuideDirFieldEl.hidden, true, '插件隔离沿用全局目录，没得挑')
-  assert.equal(context.launchProfileCustomEl.hidden, false, '名字输入给插件隔离用')
-  assert.equal(context.launchHomeProfileEl.hidden, true, '另一档的名字输入不露')
-  assert.equal(context.launchNameEl.value, 'auto-name', '名字代填好，用户不用填')
-  assert.equal(context.launchNameEl.required, false, '藏起来的名称输入不能拦着提交')
-  assert.equal(context.launchRecoverEl.hidden, true, '一键新建没什么可修的，修复环境按钮不露')
-  assert.ok(calls.paint > 0, '切档后要重画选中态和说明')
-
-  context.launchNameEl.value = ''
-  context.setLaunchIsolation('home', true)
-  assert.equal(context.launchCustomFieldsEl.hidden, true, '会话隔离同样什么都不用填')
-  assert.equal(context.launchGuideFieldEl.hidden, false)
-  assert.equal(context.launchGuideDirFieldEl.hidden, false, '会话隔离要挑建到哪个目录')
-  assert.equal(context.launchProfileCustomEl.hidden, true)
-  assert.equal(context.launchHomeProfileEl.hidden, false, '会话隔离的名字输入露出来')
-  assert.equal(context.launchNameEl.value, 'auto-name')
-
-  context.setLaunchIsolation('custom', true)
-  assert.equal(context.launchCustomFieldsEl.hidden, false, '自定义档把完整表单还回来')
-  assert.equal(context.launchGuideFieldEl.hidden, true, '完整表单里不重复给引导块')
-  assert.equal(context.launchNameEl.required, true, '自定义档名称仍然是必填')
-  assert.equal(context.launchRecoverEl.hidden, false, '自定义档照旧给修复环境入口')
-})
 
 test('编辑已有启动项不显示隔离 tab，字段块直接露出来', () => {
   const { context, calls } = isolationHarness()
@@ -382,36 +312,6 @@ test('名字或目录填了就用填的：Profile 名称 / 目录 / Profile 都�
   // 自定义目录里已有的非网页 Profile 也拦（不能用 headless：那是保留名，会先被保留名检查挡下）
   const notWebHome = guidedHarness({ mode: 'home', homeCustom: 'D:\\custom\\dsh', homeProfile: 'job', profiles: ['web', 'job'] })
   await assert.rejects(notWebHome.context.prepareGuidedLaunch(), /不能启动网页/)
-})
-
-test('引导接线：说明行/占位符随档刷新、目录下拉由登记目录铺开、打开新建时清空上次填的值', () => {
-  const paint = section('    function paintLaunchIsolation() {', '    // 名字边打边更新说明行')
-  assert.match(paint, /tabsEl\.dataset\.active = launchIsolation/, '切档把胶囊浮块滑到对应位置')
-  assert.match(paint, /paintLaunchHomeCustom\(\)/, '切档时重画目录下拉（第一项跟着自动目录变）')
-  assert.match(paint, /launchProfileCustomEl\.placeholder = suggestIsolatedProfile\(\)/, '实例名称占位符就是自动会取的名字')
-  assert.match(paint, /launchHomeProfileEl\.placeholder = t\('实例名称，留空用 web'\)/)
-  assert.match(paint, /paintLaunchHint\(\)/, '说明行由单独的函数画（改名字时只重画它）')
-  // 名字边打边更新：说明行和启动项名都跟着变
-  const typing = section('    for (const input of [launchProfileCustomEl, launchHomeProfileEl]) {', '    // 两排 tab 共用一套处理')
-  assert.match(typing, /input\.oninput = \(\) => \{/, '两个名字输入都要接线')
-  assert.match(typing, /fillGuidedLaunchName\(\)/)
-  assert.match(typing, /paintLaunchHint\(\)/)
-  const homePaint = section('    function paintLaunchHomeCustom() {', '    launchHomeCustomEl.onchange = () => {')
-  assert.match(homePaint, /const auto = t\('自动新建（\{path\}）', \{ path: suggestIsolatedHome\(\) \|\| t\('数据目录'\) \}\)/, '第一项亮出自动会建的目录')
-  // homeOptions 是 Map：按 [路径, 名字] 解构，否则 String(一对) 会变成「路径,名字」
-  assert.match(homePaint, /for \(const \[home, name\] of homeOptions\(current\)\)/, '登记过的目录都能选')
-  assert.match(homePaint, /homeOptionLabel\(home, name\)/, '选项文字用登记名，不是整对值')
-  assert.match(homePaint, /options\.push\(`<option value="\$\{PLUGIN_HOME_MANAGE\}">/, '管理目录放最后')
-  assert.match(homePaint, /syncUiSelect\(launchHomeCustomEl\)/, '重铺后要同步 ui-select 触发器')
-  const manage = section('    launchHomeCustomEl.onchange = () => {', '    /**')
-  assert.match(manage, /openProfilePicker\('form'\)/, '选「管理目录…」打开三栏选择窗')
-  const open = section('    function openLaunchEditor(entry) {', '    async function closeLaunchEditor()')
-  assert.match(open, /launchProfileCustomEl\.value = ''/, '每次打开都清掉上次引导里填的值')
-  assert.match(open, /launchHomeCustomEl\.value = ''/)
-  assert.match(open, /launchHomeProfileEl\.value = ''/)
-  assert.match(open, /launchCopyNameAuto\.profile = ''/, '复制档代填过的名字也要忘掉')
-  assert.match(open, /launchSourceMode = 'name'/, '第二排 tab 回到「新建配置」')
-  assert.match(open, /paintLaunchSource\(\)/, '复位后连面板一起重画')
 })
 
 /** paintLaunchHomeCustom 的 vm 环境：真实铺选项逻辑 + 桩掉的页面函数。 */
@@ -540,7 +440,7 @@ test('选配置是三栏选择窗：目录 / 配置 / 插件，两档用途共�
   assert.match(paintHomes, /data-home-rename="\$\{escapeHtml\(row\.home\)\}"/, '行尾带重命名')
   assert.match(paintHomes, /data-home-remove="\$\{escapeHtml\(row\.home\)\}"/, '行尾带移除（全局目录那条不给）')
   const paintProfiles = section('    function paintPickerProfiles(loading = true) {', '    /** 点一行 Profile')
-  assert.match(paintProfiles, /aria-disabled="\$\{!row\.web\}" \$\{row\.web \? '' : 'disabled'\}/, '起不了网页的不可选')
+  assert.match(paintProfiles, /aria-disabled="\$\{!usable\}" \$\{usable \? '' : 'disabled'\}/, '起不了网页的不可选；继承已有实例还要求源配置已初始化')
   assert.match(paintProfiles, /data-profile-rename|data-profile-remove/, '行尾带重命名/删除')
   assert.ok(!page.includes('不复制'), '「不复制」这个选项整套删掉了')
 
@@ -700,63 +600,6 @@ test('两档 tab 的 vm：切档只翻来源面板，复制档把目标名填成
   assert.equal(calls.defaults, 1, '有来源之后不再取默认值')
   assert.equal(context.launchCopySource?.profile, 'ios-dev', '来源原样留着')
   assert.equal(context.launchProfileCustomEl.value, 'mine', '手填的名字不再被「来源-copy」覆盖')
-})
-
-test('保存与打开弹窗的接线：新建走引导时名字也代填，带 ensureProfile；编辑/自定义仍用原来的下拉值', () => {
-  const submit = section('    launchFormEl.onsubmit = async', '    launchDeleteEl.onclick = async')
-  assert.match(submit, /const guided = !editingLaunchId && launchIsolation !== 'custom'/)
-  assert.match(submit, /prepareGuidedLaunch\(\)/)
-  assert.match(submit, /name: guided \? target\.name : launchNameEl\.value/)
-  assert.match(submit, /\.\.\.\(guided \? \{ ensureProfile: true \} : \{\}\)/)
-  assert.match(submit, /guided \? target\.profile : launchProfile/)
-  assert.match(submit, /dshHome: guided \? target\.dshHome : launchDshHomeEl\.value\.trim()/)
-  assert.match(submit, /workdir: launchWslWorkdirEl\.value\.trim\(\)/, '远端启动项保存项目目录')
-  assert.match(submit, /\.\.\.\(guided && target\.copyFrom \? \{ copyFrom: target\.copyFrom \} : \{\}\)/, '复制来源只在引导档里传')
-  // 引导模式不再刷新下拉（新目录/新 Profile 由服务端处理），编辑和自定义才刷新
-  assert.match(submit, /if \(!guided && !await refreshLaunchHomeProfiles\(true\)\) return/)
-
-  const open = section('    function openLaunchEditor(entry) {', '    async function closeLaunchEditor()')
-  assert.match(open, /setLaunchIsolation\(entry \? 'custom' : launchIsolationSaved, !entry\)/, '新建用上次保存的档，编辑直接落自定义档')
-})
-
-test('记住上次选的档：打开「添加启动项」落在保存过的档，切档时顺手存回设置', () => {
-  const open = section('    function openLaunchEditor(entry) {', '    async function closeLaunchEditor()')
-  assert.match(open, /setLaunchIsolation\(entry \? 'custom' : launchIsolationSaved, !entry\)/, '新建从上次那一档开始')
-  assert.match(open, /t\(entry \? '编辑启动项' : '添加启动项'\)/, '弹窗标题应为「添加启动项 / 编辑启动项」而非「添加实例」')
-  assert.doesNotMatch(open, /launchNameEl\.focus\(/, '打开添加/编辑启动项弹窗都不应自动聚焦名称输入框')
-  assert.match(open, /launchFormEl\.focus\?\.\(\)/, '焦点放到弹窗容器以保留键盘导航')
-  const click = section('    const onLaunchIsolationClick = (event) => {', '    async function prepareGuidedLaunch(')
-  assert.match(click, /if \(editingLaunchId\) return/, '编辑老启动项时不写偏好')
-  assert.match(click, /launchIsolationSaved = launchIsolation/, '本地也立刻记住，不等写盘回来')
-  assert.match(click, /queueSetting\('launchIsolation', launchIsolation\)/, '切档后记住这一档')
-  // 写盘回来以服务端归一化后的值为准
-  const flush = section('    async function flushSettings() {', '    function queueSetting(key, value) {')
-  assert.match(flush, /if \(!\('launchIsolation' in data\)\) throw new Error/)
-  assert.match(flush, /launchIsolationSaved = data\.launchIsolation === 'home' \|\| data\.launchIsolation === 'custom' \? data\.launchIsolation : 'profile'/)
-  // 设置加载时回填：服务端只回三档，脏值当插件隔离
-  const fill = section('    function fillSettings(data) {', '    function loadSettings()')
-  assert.match(fill, /'launchIsolation' in data/)
-  assert.match(fill, /launchIsolationSaved = data\.launchIsolation === 'home' \|\| data\.launchIsolation === 'custom' \? data\.launchIsolation : 'profile'/)
-})
-
-test('动效接线：胶囊浮块滑动、字段淡入、说明行淡入，都尊重「减少动态」', () => {
-  assert.match(css, /\.launch-isolation-tabs::after \{[^}]*transition: transform (?:240ms|var\(--motion-[\w-]+\))/, '胶囊浮块滑动得有过渡')
-  assert.match(css, /\.launch-custom-fields:not\(\[hidden\]\) \{ animation: launch-custom-in/, '切到自定义时字段淡入')
-  assert.match(css, /#launchIsolationHint\.isolation-hint-in \{ animation: launch-isolation-hint-in/, '换档时说明行淡入')
-  assert.match(css, /html\.reduce-motion #launchIsolationHint\.isolation-hint-in \{ animation: none; \}/, '减少动态时不做动画')
-  assert.match(css, /html\.reduce-motion \.launch-isolation-tabs::after,\nhtml\.reduce-motion \.launch-isolation-tab \{ transition: none; \}/, '浮块的过渡尊重减少动态')
-  assert.match(css, /html\.reduce-motion \.launch-source-panel:not\(\[hidden\]\)/, '切 tab 的面板淡入也尊重减少动态')
-  assert.match(css, /@media \(prefers-reduced-motion: reduce\)/, '系统级减少动态也要跟着关掉')
-  assert.match(css, /  \.launch-isolation-tabs::after,\n  \.launch-isolation-tab \{ transition: none; \}/, '系统级减少动态时浮块直接跳')
-  const paint = section('    function paintLaunchIsolation() {', '    // 名字边打边更新说明行')
-  assert.match(paint, /tab\.setAttribute\('aria-selected'/, '当前档靠 aria-selected，样式跟着它走')
-  assert.match(paint, /tabsEl\.dataset\.active = launchIsolation/, '浮块位置靠 data-active 平移')
-  const hint = section('    function paintLaunchHint() {', '    /** tab 选中态、说明行一起刷新')
-  assert.match(hint, /if \(launchIsolationHintEl\.textContent === hint\) return/, '文字相同就不重播动画')
-  assert.match(hint, /classList\.remove\('isolation-hint-in'\)\n\s+void launchIsolationHintEl\.offsetWidth\n\s+launchIsolationHintEl\.classList\.add\('isolation-hint-in'\)/, '重播动画前先复位，避免连点不触发')
-  // tab 点击 = 切档：只认带 data-isolation 的按钮，避免点到容器也触发
-  assert.match(page, /event\.target\.closest\?\.\('\.launch-isolation-tab\[data-isolation\]'\)/)
-  assert.match(page, /setLaunchIsolation\(tab\.dataset\.isolation\)/)
 })
 
 test('从已有 Profile 复制：目标名默认「来源-copy」，来源目录 + Profile 一起带进保存接口', async () => {
@@ -1171,7 +1014,7 @@ ${functionSource('paintLaunchEnvironmentPick')}`,
   assert.match(listEl.innerHTML, /<button class="project-device-option"[^>]*data-copy-index="1"[\s\S]*?<strong>work<\/strong><small>0\.2\.2 · C:\\global<\/small>/)
 })
 
-test('新建实例时隐藏「打开启动器时启动」，仅编辑已有启动项时展示；编辑窗不再放「桌面增强」开关', () => {
+test('「打开启动器时启动」归在高级 tab，新建和编辑都保留；编辑窗不再放「桌面增强」开关', () => {
   assert.match(css, /#launchForm:has\(#launchIsolationHead:not\(\[hidden\]\)\) \.launch-auto-launch \{ display: none; \}/)
   assert.doesNotMatch(page, /id="launchDesktopEnhance"/)
   const { context } = isolationHarness()
@@ -1180,7 +1023,7 @@ test('新建实例时隐藏「打开启动器时启动」，仅编辑已有启�
 
   for (const mode of ['profile', 'home', 'custom']) {
     context.setLaunchIsolation(mode, true)
-    assert.equal(context.launchAutoLaunchEl.parentElement.hidden, true, `${mode} 新建时隐藏自定义档自动启动`)
+    assert.equal(context.launchAutoLaunchEl.parentElement.hidden, false, `${mode} 新建时也保留自动启动，交给高级 tab 管显隐`)
     assert.equal(context.launchAutoLaunchGuidedEl.parentElement.hidden, true, `${mode} 新建时隐藏引导区自动启动`)
   }
 

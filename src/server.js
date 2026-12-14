@@ -2956,7 +2956,9 @@ async function saveLaunchPresetNow(body) {
       const fromHome = safeDshHome(copyFrom.home) || ''
       await launchScope.run({ home }, () => createProfile(profile, fromProfile, fromHome))
       await copyAppliedRecord(fromHome || defaultHome(), fromProfile, home, profile)
-    } else if ((body.ensureProfile === true || (chosenEnvironment && !TEMPLATE_PROFILES.includes(profile.toLowerCase()) && !CLI_BLOCKED_PROFILES.has(profile.toLowerCase()))) && missing()) {
+    // 模板名（web 等）由 dsh 首次启动时自动初始化，调 createProfile 反而会被它的保留名检查拒绝。
+    // ensureProfile 只补建自定义 profile；模板名缺着就留给 dsh 自己的模板初始化。
+    } else if ((body.ensureProfile === true || (chosenEnvironment && !TEMPLATE_PROFILES.includes(profile.toLowerCase()) && !CLI_BLOCKED_PROFILES.has(profile.toLowerCase()))) && missing() && !TEMPLATE_PROFILES.includes(profile.toLowerCase())) {
       await launchScope.run({ home }, () => createProfile(profile))
     }
     if (missing() && !TEMPLATE_PROFILES.includes(profile.toLowerCase())) throw new Error(`配置 ${profile} 不存在`)

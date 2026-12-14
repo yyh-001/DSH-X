@@ -2975,7 +2975,8 @@
     const targetProfile = entry?.profile || 'web'
     const exact = localEnvironments.find((env) => env.id === current)
     const byProfile = localEnvironments.find((env) => (env.targetProfile || env.name) === targetProfile)
-    const pickedEnv = exact || byProfile || (!entry ? localEnvironments[0] : null)
+    // 新建默认走「自动新建实例」，不替用户预选一个现成环境；只有编辑老启动项才按它的 profile 回填。
+    const pickedEnv = exact || (entry ? byProfile : null)
     launchSelect.value = pickedEnv?.id || ''
     launchSelect.dataset.saved = launchSelect.value
     syncUiSelect(launchSelect)

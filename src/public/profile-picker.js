@@ -75,6 +75,13 @@
     return trimmed.split(/[\\/]/).filter(Boolean).pop() || ''
   }
 
+  /** 选择窗里这一行能不能用：除了能起网页，「继承已有实例」还要求本机配置已经初始化（有 pack 可复制）。 */
+  function pickerProfileUsable(row) {
+    if (!row?.web) return false
+    if (pickerMode !== 'copy') return true
+    return Boolean(row.wsl || row.pack)
+  }
+
   /**
    * 切到复制那档的默认来源：全局目录里的 web（没有 web 就挑第一份能起网页的）。
    * 全局目录的 Profile 清单页面早就有了（state.profiles / webProfiles），不用再问服务端。
@@ -130,7 +137,10 @@
     const home = remote ? (launchRemoteHomeEl?.value.trim() || launchWslHomeEl.value.trim()) : launchDshHomeEl.value.trim()
     const real = remote ? (home || '~/.dsh') : (home || state.dshHome || '~/.dsh')
     const name = pluginHomeName(real, '') || folderBaseName(real) || t('本机')
-    const text = connection
+    const autoHome = !remote && launchHomeAutoNew
+    const text = autoHome
+      ? `${t('自动新建')} · ${home || (typeof suggestIsolatedHome === 'function' ? suggestIsolatedHome() : '') || t('数据目录')}`
+      : connection
       ? `${folderBaseName(real) || '.dsh'} · ${connectionTarget(connection)}`
       : remote
         ? t('远端 · {target}', { target: launchWslDistroEl.value || 'WSL' })
@@ -141,6 +151,7 @@
     launchEnvPickValueEl.textContent = text
     launchEnvPickEl.title = text
     launchEnvPickEl.setAttribute('aria-label', text)
+    if (typeof launchAutoHomeHintEl !== 'undefined' && launchAutoHomeHintEl) launchAutoHomeHintEl.hidden = !autoHome
     paintLaunchEnvironmentPick()
   }
 
@@ -165,6 +176,11 @@
     const home = env ? (env.targetHome || state.dshHome || '~/.dsh') : formHome
     const realPath = conn ? (connectionTarget(conn) || home || '~/.dsh') : (home || state.dshHome || '~/.dsh')
     let text = profile ? (realPath ? `${profile} · ${realPath}` : profile) : t('选择一个实例…')
+    // 选的是「自动新建 / 继承已有实例」时，别把建议名装成已经存在的现成实例：
+    // 触发器先把模式亮出来，目标名字放在后面，下面另有「实例名称」输入框可改。
+    const mode = typeof launchProfileMode !== 'undefined' ? launchProfileMode : 'existing'
+    if (!remote && mode === 'new') text = `${t('自动新建')} · ${profile}`
+    else if (!remote && mode === 'copy') text = `${t('继承已有实例')} · ${profile}`
     if (!remote && env?.dshVersion) {
       const channelKey = env.updateChannel || 'official'
       const channelName = (typeof UPDATE_CHANNEL_NAMES === 'object' && UPDATE_CHANNEL_NAMES?.[channelKey])
@@ -335,10 +351,11 @@
     const highlightProfile = pickerNewRow.startsWith('profile:') ? pickerNewRow.slice('profile:'.length) : ''
     profilePickProfilesEl.innerHTML = pickerRows.map((row) => {
       const selected = row.name === pickerProfile
-      const blocked = row.web ? '' : ' is-blocked'
+      const usable = pickerProfileUsable(row)
+      const blocked = usable ? '' : ' is-blocked'
       const count = row.pack ? (row.pack.pluginCount ?? (row.pack.plugins || []).length) : null
       const note = row.wsl ? t(row.ssh ? 'SSH 里的配置' : 'WSL 里的配置') : row.web
-        ? (count === null ? t('还没初始化') : t('{n} 个插件', { n: count }))
+        ? (count === null ? t(pickerMode === 'copy' ? '还没初始化，不能复制' : '还没初始化') : t('{n} 个插件', { n: count }))
         : t('不能起网页')
       // 没初始化的本地 Profile 没有 package.json，改名/删除都会被服务端拒；
       // WSL 的 Profile 只能删（文件在发行版里，改名入口没有对应接口）。
@@ -346,7 +363,7 @@
       const canRemove = !pickerBusy && (row.wsl || Boolean(row.pack) && row.pack?.removable !== false)
       const rename = row.wsl ? '' : `<button class="icon-btn profile-pick-action" type="button" data-profile-rename="${escapeHtml(row.name)}" title="${escapeHtml(t('重命名配置'))}" aria-label="${escapeHtml(t('重命名配置'))}" ${canRename ? '' : 'disabled'}>${pencil}</button>`
       const actions = `<span class="profile-pick-actions">${rename}<button class="icon-btn profile-pick-action danger" type="button" data-profile-remove="${escapeHtml(row.name)}" title="${escapeHtml(t('删除配置'))}" aria-label="${escapeHtml(t('删除配置'))}" ${canRemove ? '' : 'disabled'}>${trash}</button></span>`
-      return `<div class="profile-pick-row${selected ? ' is-selected' : ''}${blocked}${highlightProfile && row.name === highlightProfile ? ' is-new' : ''}" data-profile="${escapeHtml(row.name)}"><button class="profile-pick-hit" type="button" role="option" aria-selected="${selected}" aria-disabled="${!row.web}" ${row.web ? '' : 'disabled'}><span class="profile-pick-text"><span class="profile-pick-name">${escapeHtml(row.name)}</span><span class="profile-pick-sub">${escapeHtml(note)}</span></span></button>${actions}</div>`
+      return `<div class="profile-pick-row${selected ? ' is-selected' : ''}${blocked}${highlightProfile && row.name === highlightProfile ? ' is-new' : ''}" data-profile="${escapeHtml(row.name)}"><button class="profile-pick-hit" type="button" role="option" aria-selected="${selected}" aria-disabled="${!usable}" ${usable ? '' : 'disabled'}><span class="profile-pick-text"><span class="profile-pick-name">${escapeHtml(row.name)}</span><span class="profile-pick-sub">${escapeHtml(note)}</span></span></button>${actions}</div>`
     }).join('')
     pickerNewRow = ''
     for (const hit of profilePickProfilesEl.querySelectorAll('[data-profile] .profile-pick-hit')) {
@@ -361,7 +378,7 @@
     for (const button of profilePickProfilesEl.querySelectorAll('[data-profile-remove]')) {
       button.onclick = () => void removePickerProfile(button.dataset.profileRemove)
     }
-    profilePickConfirmEl.disabled = !pickerRows.some((row) => row.web && row.name === pickerProfile)
+    profilePickConfirmEl.disabled = !pickerRows.some((row) => pickerProfileUsable(row) && row.name === pickerProfile)
     replayListMotion(profilePickProfilesEl)
   }
 
@@ -374,7 +391,7 @@
       row.querySelector('.profile-pick-hit')?.setAttribute('aria-selected', String(selected))
     }
     const picked = pickerRows.find((row) => row.name === name)
-    profilePickConfirmEl.disabled = !picked?.web
+    profilePickConfirmEl.disabled = !pickerProfileUsable(picked)
     profilePickCopyEl.disabled = pickerBusy || !picked || Boolean(parseWslHomeKey(pickerHome))
     if (parseWslHomeKey(pickerHome)) {
       pickerWslProfileInfo = null
@@ -509,14 +526,16 @@
     if (revision !== pickerRevision) return
     pickerRows = data.profiles.map((name) => ({ name, web: data.web.has(name), pack: data.byName.get(name) || null }))
     // 换目录后原来的 Profile 不在就自动挑一份：优先 web（大家最常复制的那份），否则第一份能起网页的
-    if (!pickerRows.some((row) => row.web && row.name === pickerProfile)) {
-      const usable = pickerRows.filter((row) => row.web)
+    if (!pickerRows.some((row) => pickerProfileUsable(row) && row.name === pickerProfile)) {
+      const usable = pickerRows.filter((row) => pickerProfileUsable(row))
       pickerProfile = (usable.find((row) => row.name === 'web') || usable[0] || {}).name || ''
     }
     if (!profilePickHintEl.textContent) {
       profilePickHintEl.textContent = pickerRows.length && !pickerRows.some((row) => row.web)
         ? t('这个目录里的配置都不能起网页，换一个目录试试。')
-        : ''
+        : pickerMode === 'copy' && pickerRows.length && !pickerRows.some((row) => pickerProfileUsable(row))
+          ? t('还没初始化：先用它启动一次，dsh 会建好这个配置。')
+          : ''
     }
     paintPickerProfiles(false)
     paintPickerDetails()
@@ -536,7 +555,9 @@
     if (!profilePickDialogEl.hidden) return
     closeProjectDevicePanel()
     pickerMode = mode === 'form' ? 'form' : 'copy'
-    pickerLocalOnly = pickerMode === 'form' && launchIsolation === 'home' && launchIsGuided()
+    // 自定义表单里的「继承已有实例」复制的是本机目录之间的配置；远端目录的复制以后端 core 为准，
+    // 不让这里的本地保存接口去读一个只在本机侧存在的连接目录键。
+    pickerLocalOnly = pickerMode === 'copy' && !launchIsGuided()
     const homeCaption = pickerMode === 'form' ? '环境' : '用户目录'
     profilePickHomeCaptionEl.textContent = t(homeCaption)
     profilePickHomeCaptionEl.dataset.i18n = homeCaption
@@ -593,15 +614,20 @@
       return
     }
     launchCopySource = choice
-    paintLaunchCopy()
-    // 换了来源，目标名跟着换成「新来源-copy」（手改过的名字不动）
-    fillCopyProfileName()
-    fillGuidedLaunchName()
+    if (typeof applyInheritedLaunchSource === 'function') applyInheritedLaunchSource()
+    else {
+      paintLaunchCopy()
+      // 换了来源，目标名跟着换成「新来源-copy」（手改过的名字不动）
+      fillCopyProfileName()
+      fillGuidedLaunchName()
+    }
     paintLaunchIsolation()
   }
 
   /** 连接目录的写回：连接 + 远端目录 + Profile 写进隐藏真相源，再把表单切到对应后端。 */
   function applyRemotePickerToLaunchForm(connection, home, profile) {
+    launchHomeAutoNew = false
+    if (launchProfileMode !== 'existing') resetLaunchProfileAutoMode()
     setLaunchBackend(connection.kind, null, { connectionId: connection.id, remoteHome: home })
     // setLaunchBackend 会按空白 entry 重置字段，这里以选择窗的结果为准覆盖一次。
     if (launchConnectionIdEl) launchConnectionIdEl.value = connection.id
@@ -627,6 +653,8 @@
    */
   async function applyPickerToLaunchForm({ home, profile }) {
     if (launchBackendIsRemote()) setLaunchBackend('local')
+    // 选了已有目录就不再是「自动新建独立目录」；否则保存时会把已有目录当新目录再登记一次。
+    launchHomeAutoNew = false
     paintLaunchHomes(home)
     launchDshHomeEl.value = home
     if (launchIsGuided() && launchIsolation === 'home') {
@@ -634,6 +662,20 @@
       paintLaunchHomeCustom()
     }
     await refreshLaunchHomeProfiles()
+    // 正停在「自动新建配置 / 继承已有实例」：只换目标目录，建议名按新目录重算，不拿旧 profile 覆盖新建意图。
+    if (launchProfileMode !== 'existing') {
+      if (launchProfileMode === 'new') {
+        // 换了目录，自动新建的默认配置名也要跟着新目录重算并重新填进输入框。
+        if (launchProfileCustomEl) launchProfileCustomEl.value = ''
+        setLaunchProfileMode('new')
+      } else {
+        fillCopyProfileName()
+        syncCustomLaunchProfileName()
+      }
+      paintLaunchProfiles()
+      paintLaunchEnvTrigger()
+      return
+    }
     launchProfile = profile
     paintLaunchProfiles()
     launchProfileEl.value = profile

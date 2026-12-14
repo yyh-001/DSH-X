@@ -80,13 +80,7 @@ DSH-X decouples runtime environments from user data, following Docker's "Image Ã
 | **Volume** | **User Directory (`DSH_HOME`)** | Any folder (e.g. `~/.dsh`, `D:\dsh-work`): sessions, memory, attachments, credentials |
 | **Container** | **Launch Preset** | Each home entry = **pick an Instance + mount a User Directory** |
 
-Choose the isolation level when creating a launch preset (DSH-X blocks placing user or version directories inside the launcher install folder):
-
-| Isolation Mode | Storage Location | Scope |
-| --- | --- | --- |
-| **Plugin isolation (default)** | Dedicated profile inside global `DSH_HOME` | Shares sessions, memory & skills; plugins and config isolated |
-| **Session isolation** | Dedicated home under `homes/<name>` in data dir | Sessions, memory, skills & plugins fully isolated |
-| **Custom** | Custom directory, profile & port | Supports local folders, WSL / SSH remotes, or setting `DSH_HOME` |
+Creating a launch preset opens the full form directly. The user directory can reuse an existing one or choose **Create automatically** to make a separate home under `homes/<name>` in the data directory; the instance can reuse an existing profile, choose **Create automatically** for a new empty profile, or **Inherit from an existing instance** to copy its plugins and configuration without copying sessions. Name, port, proxy and the other fields stay in the same form.
 
 ## Features
 

@@ -87,7 +87,7 @@ test('远端启动项不接环境：切到 WSL / SSH 藏起环境下拉，远端
   const body = page.slice(backend, page.indexOf('\n    }\n', backend))
   assert.match(body, /document\.getElementById\('launchEnvironmentField'\)\.hidden = remote/, '切到远端藏起环境下拉，切回本机再露出来')
   const submit = at('launchFormEl.onsubmit = async')
-  const remoteBranch = page.slice(page.indexOf('if (remote) {', submit), page.indexOf('\n      const guided = !editingLaunchId', submit))
+  const remoteBranch = page.slice(page.indexOf('if (remote) {', submit), page.indexOf('\n      // 自定义表单里的「自动新建目录', submit))
   assert.match(remoteBranch, /backend: launchBackendKind\(\)/, '这一段是远端的保存路径')
   assert.doesNotMatch(remoteBranch, /environment/, '远端保存不带环境')
 })
@@ -163,7 +163,7 @@ test('引导里的用户目录列表：本机 + 连接，WSL / SSH 都能直接�
   assert.match(page, /getJson\('\/api\/state', \{ home: key, launchId: '' \}\)/)
   assert.match(page, /post\('\/api\/profiles\/create', \{ profile: name \}, \{ home: key, launchId: '' \}\)/)
   assert.match(page, /post\('\/api\/profiles\/copy', \{ profile: name, source: copy\.profile, sourceHome \}, \{ home: key, launchId: '' \}\)/)
-  assert.match(page, /launchIsolationFieldEl\.hidden = !creating/, '隔离方式不再因为远端整块藏掉')
+  assert.match(page, /launchIsolationFieldEl\.hidden = true/, '隔离引导已并入自定义表单，远端也直接露完整表单')
   assert.match(page, /launchBackendIsRemote\(\)[\s\S]{0,300}?launchGuideBackend !== 'local'/, '引导里的设备参与后端判定')
 })
 

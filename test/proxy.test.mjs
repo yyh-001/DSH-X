@@ -550,6 +550,26 @@ test('settings.js：默认值、保存、脏值都有交代', () => {
   assert.match(src, /if \('proxyUrl' in patch\) merged\.proxyUrl = safeProxyUrl\(patch\.proxyUrl\)/)
 })
 
+test('本机启动项卡片编辑（env-launch-config）：代理字段齐全，能回填并随自动保存提交', () => {
+  const html = read('src/public/index.html')
+  const js = read('src/public/env-launch-config.js')
+  const dialog = html.slice(html.indexOf('id="envLaunchConfigDialog"'), html.indexOf('id="notice"'))
+  assert.match(dialog, /id="envLaunchProxyField"[\s\S]*?id="envLaunchProxyMode"[\s\S]*?id="envLaunchProxyUrl"/, '卡片「编辑」走的弹窗也要有代理这一栏')
+  assert.match(dialog, /value="inherit"[\s\S]*?value="system"[\s\S]*?value="manual"[\s\S]*?value="off"/, '四档和主启动项弹窗一致')
+  assert.match(html, /#launchProxyMode, #envLaunchProxyMode/, '新的模式下拉也走自绘 select')
+  assert.match(js, /const proxyModeEl = document\.getElementById\('envLaunchProxyMode'\)/)
+  assert.match(js, /const storedProxyMode = launchProxyModeOf\(entry\)[\s\S]*?nextProxyMode === storedProxyMode/, '代理没改时自动保存不该白发请求')
+  assert.match(js, /proxyMode: nextProxyMode,\s*\n\s*\.\.\.\(nextProxyMode === 'manual' \? \{ proxyUrl: nextProxyUrl \} : \{\}\),/, '保存本机启动项时把代理字段一起交给服务端')
+  assert.match(js, /proxyModeEl\.onchange = \(\) => \{[\s\S]*?void flushEnvLaunchSave\(\)/, '切模式即保存')
+  assert.match(js, /proxyModeEl\.value = launchProxyModeOf\(entry\)[\s\S]*?proxyUrlEl\.value = launchProxyModeOf\(entry\) === 'manual'/, '打开时按启动项回填')
+  assert.match(js, /proxyFieldEl\.hidden = remote/, '远端启动项不露本机代理栏')
+  assert.match(dialog, /class="env-launch-grid-top"[\s\S]*?id="envLaunchPort"[\s\S]*?class="env-launch-grid-mid"/, '端口留在名称右侧的原位')
+  assert.match(dialog, /class="env-launch-panel is-inactive" id="envLaunchAdvancedPanel"[\s\S]*?id="envLaunchProxyField"[\s\S]*?id="envLaunchAutoLaunch"[\s\S]*?id="envLaunchDshHomeEnv"/, '代理与开关放在默认隐藏的「高级」tab')
+  assert.match(dialog, /class="env-launch-save-left"[\s\S]*?id="envLaunchRecover"/, '修复配置在底部左下角')
+  assert.match(dialog, /id="envLaunchSave" type="button" data-i18n="保存"/, '弹窗要有明确的保存按钮')
+  assert.match(js, /saveEl\.onclick = async \(\) => \{[\s\S]*?if \(ok === true\) await closeEnvLaunchConfig\(\{ skipFlush: true \}\)/, '保存成功后收起弹窗，失败时留在原地显示错误')
+})
+
 test('打包名单里有 proxy.js（漏了就是装完启动器起不来）', () => {
   const pack = read('scripts/pack-common.mjs')
   assert.match(pack, /'proxy\.js',/, 'APP_FILES 要带上新模块')

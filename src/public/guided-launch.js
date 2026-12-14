@@ -27,9 +27,9 @@
     return path
   }
 
-  /**插件隔离的默认名字：挑一个没被占用的，重名往后顺延。 */
-  function suggestIsolatedProfile(seed = '') {
-    const source = guideTargetIsRemote() ? launchWslProfiles : state.profiles
+  /** 新配置的默认名字：挑一个当前目录里没被占用的，重名往后顺延。 */
+  function suggestIsolatedProfile(seed = '', profiles = null) {
+    const source = profiles !== null ? profiles : (guideTargetIsRemote() ? launchWslProfiles : state.profiles)
     const taken = new Set((Array.isArray(source) ? source : []).map((name) => String(name).toLowerCase()))
     const base = String(seed || '').trim().toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^[-.]+|[-.]+$/g, '')
     for (const name of [base, 'work', 'home']) if (name && !taken.has(name)) return name
@@ -68,6 +68,148 @@
     return ''
   }
 
+  /** 自定义表单当前数据目录里已经知道的配置。自动新建 / 继承都按这个列表挑不撞车的名字。 */
+  function launchTargetProfiles() {
+    if (guideTargetIsRemote()) return launchWslProfiles
+    const home = String(launchDshHomeEl?.value || '').trim()
+    if (!home) return state.profiles || []
+    const key = Object.keys(state.profilesByHome || {}).find((item) => sameHomePath(item, home))
+    return key ? (state.profilesByHome[key] || []) : []
+  }
+
+  /** 「自动新建 / 继承已有实例」留空时的建议配置名。空目录优先用模板 web，和旧会话隔离一致。 */
+  function suggestCustomProfile() {
+    if (launchProfileMode === 'copy') {
+      const copy = selectedCopy()
+      return copy ? suggestCopyProfile(copy.profile, launchTargetProfiles()) : ''
+    }
+    if (launchProfileMode === 'new') {
+      // 自动新建的独立目录按约定是空的，模板 web 可以直接用；listProfiles 会把当前全局
+      // profile 也报进来，不能拿那份列表把新目录的建议名顶成 work。
+      if (launchHomeAutoNew) return 'web'
+      const profiles = launchTargetProfiles()
+      return profiles.length ? suggestIsolatedProfile('', profiles) : 'web'
+    }
+    return ''
+  }
+
+  /** 名字输入 / 模式切换后，把真正提交的 launchProfile 与界面上的说明同步好。 */
+  function syncCustomLaunchProfileName() {
+    if (launchProfileMode === 'existing') return
+    const typed = String(launchProfileCustomEl?.value || '').trim()
+    const suggested = suggestCustomProfile()
+    const next = typed || suggested
+    if (next) launchProfile = next
+    if (launchProfileCustomEl) launchProfileCustomEl.placeholder = suggested || t('留空自动取名')
+    let hint = ''
+    if (launchProfileMode === 'copy') {
+      const copy = selectedCopy()
+      if (copy) {
+        hint = t('把「{profile}」复制成新的实例「{name}」：插件、配置与技能跟过来，会话不跟。', {
+          profile: copy.profile, name: next || suggested || t('（待定）'),
+        })
+      }
+    }
+    if (launchAutoProfileHintEl) {
+      launchAutoProfileHintEl.hidden = !hint
+      launchAutoProfileHintEl.textContent = hint
+    }
+    // 启动项名还在自动代填状态时才跟着配置名走；用户手改过的名字不动。
+    const autoName = String(next || '').slice(0, 32)
+    if (autoName && (!launchNameEl.value.trim() || launchNameEl.value === launchNameAuto)) {
+      launchNameEl.value = autoName
+      launchNameAuto = autoName
+    }
+    if (typeof paintLaunchEnvironmentPick === 'function') paintLaunchEnvironmentPick()
+  }
+
+  /** 自定义表单的实例下拉切到：用现成的 / 自动新建配置 / 继承（复制）已有实例。 */
+  function setLaunchProfileMode(mode) {
+    launchProfileMode = mode === 'new' || mode === 'copy' ? mode : 'existing'
+    if (launchAutoProfileFieldEl) launchAutoProfileFieldEl.hidden = launchProfileMode === 'existing'
+    if (launchProfileMode === 'existing') {
+      launchSourceMode = 'name'
+      launchCopySource = null
+      launchCopyNameAuto.custom = ''
+      if (launchProfileCustomEl) launchProfileCustomEl.value = ''
+      if (typeof paintLaunchEnvironmentPick === 'function') paintLaunchEnvironmentPick()
+      return
+    }
+    launchSourceMode = launchProfileMode === 'copy' ? 'copy' : 'name'
+    if (launchProfileMode === 'copy' && !launchCopySource) launchCopySource = defaultCopySource()
+    if (launchProfileMode === 'new') {
+      launchCopySource = null
+      // 新建默认把建议配置名直接填进输入框：用户不用先点开下拉或敲名字，直接保存就行。
+      // 早先只把建议名当占位符，看起来像必填没填；现在「空着就用建议名」仍成立，只是默认值先替用户填好。
+      const newSuggestion = suggestCustomProfile() || ''
+      if (launchProfileCustomEl) launchProfileCustomEl.value = newSuggestion
+      // 记下这份是系统代填的，之后切到「继承」时才会被「来源-copy」替换；手填的名字仍保留。
+      if (typeof launchCopyNameAuto !== 'undefined') launchCopyNameAuto.custom = newSuggestion
+    }
+    // 新建配置没有选现成实例，版本那一组重新露出来由用户挑；不清版本值，默认沿用当前档。
+    const envSelect = document.getElementById('launchEnvironment')
+    if (envSelect) {
+      envSelect.value = ''
+      envSelect.dataset.saved = ''
+      syncUiSelect(envSelect)
+    }
+    const envHint = document.getElementById('launchEnvironmentHint')
+    if (envHint) envHint.hidden = true
+    if (typeof paintLaunchVersionGroup === 'function') paintLaunchVersionGroup()
+    if (launchProfileMode === 'copy') fillCopyProfileName()
+    syncCustomLaunchProfileName()
+    if (typeof paintLaunchProfiles === 'function') paintLaunchProfiles()
+    if (typeof paintLaunchCopy === 'function') paintLaunchCopy()
+  }
+
+  /** 从「自动新建 / 继承」切回选一个现成实例：收起名字输入并清掉复制来源。 */
+  function resetLaunchProfileAutoMode() {
+    if (launchProfileMode === 'existing') return
+    setLaunchProfileMode('existing')
+  }
+
+  /** 数据目录下拉选「自动新建」：先算出建议路径放进隐藏字段，保存时再登记目录并建配置。 */
+  function selectCustomAutoLaunchHome() {
+    if (typeof launchBackendIsRemote === 'function' && launchBackendIsRemote()) setLaunchBackend('local')
+    launchHomeAutoNew = true
+    const path = suggestIsolatedHome()
+    if (launchDshHomeEl) launchDshHomeEl.value = path
+    launchHomePicked = path
+    // 先把路径铺成 select 的一个合法选项，否则 `.value = path` 会落空，
+    // 下面 setLaunchProfileMode 读到的 launchDshHomeEl.value 还是空串，会把新配置建议成全局目录的名字。
+    paintLaunchHomes(path)
+    // 独立新目录里没有任何配置，直接把实例切到「自动新建」；若正在继承，则保留继承并把目标换到新目录。
+    if (launchProfileMode === 'existing') setLaunchProfileMode('new')
+    void refreshLaunchHomeProfiles(false).then(() => {
+      if (!launchHomeAutoNew) return
+      if (launchProfileMode === 'copy') fillCopyProfileName()
+      syncCustomLaunchProfileName()
+      paintLaunchEnvTrigger()
+    })
+    paintGuideTarget()
+    paintLaunchEnvTrigger()
+    paintLaunchIsolation()
+  }
+
+  /** 三栏选择窗确认了一个「继承来源」：进入复制模式并预填新配置名。 */
+  function applyInheritedLaunchSource() {
+    setLaunchProfileMode('copy')
+    if (typeof paintLaunchIsolation === 'function') paintLaunchIsolation()
+  }
+
+  /** 打开新建 / 编辑时归零：自动新建和继承都是每次新建的临时选择，不带到下一次。 */
+  function resetLaunchCustomDraft() {
+    launchHomeAutoNew = false
+    launchProfileMode = 'existing'
+    launchNameAuto = ''
+    launchCopyNameAuto.custom = ''
+    launchSourceMode = 'name'
+    launchCopySource = null
+    if (launchAutoProfileFieldEl) launchAutoProfileFieldEl.hidden = true
+    if (launchAutoProfileHintEl) launchAutoProfileHintEl.hidden = true
+    if (launchProfileCustomEl) launchProfileCustomEl.value = ''
+  }
+
   /**
    * 第二档 tab：新建的 Profile 从哪来——自己起个名字（name），还是照抄一份现成的（copy）。
    * 名字输入两档共用（复制档预填「来源-copy」），切 tab 只换「怎么拿到那份配置」，
@@ -104,9 +246,12 @@
    */
   function copyTargetExisting() {
     if (guideTargetIsRemote()) return launchWslProfiles
-    if (launchIsolation !== 'home') return state.profiles
-    const picked = String(launchHomeCustomEl?.value || '').trim()
-    if (!picked) return []
+    if (launchIsolation !== 'home' && launchIsolation !== 'custom') return state.profiles
+    const picked = launchIsolation === 'home'
+      ? String(launchHomeCustomEl?.value || '').trim()
+      : String(launchDshHomeEl?.value || '').trim()
+    if (!picked) return launchIsolation === 'home' ? [] : state.profiles
+    if (launchIsolation === 'custom' && sameHomePath(picked, state.dshHome || '')) return state.profiles
     const known = Object.keys(state.profilesByHome || {}).find((home) => sameHomePath(home, picked))
     return known ? state.profilesByHome[known] : null
   }
@@ -274,10 +419,15 @@
         rows.push(`<button class="project-device-option${selected ? ' is-selected' : ''}" type="button" role="option" aria-selected="${selected}" data-guide-home="${escapeHtml(home)}"><span class="project-device-option-icon">${folderIcon}</span><span class="project-device-option-text"><strong>${escapeHtml(title)}</strong><small>${escapeHtml(home)}</small></span><span class="project-device-option-state">${selected ? `<span class="project-device-check">${check}</span>` : ''}</span></button>`)
       }
     } else {
+      // 自定义表单的数据下拉：第一项「自动新建独立目录」会按数据目录的 homes/<名字> 生成路径。
+      const autoSelected = !connection && launchHomeAutoNew
+      if (!copyMode || !launchIsGuided()) {
+        rows.push(`<button class="project-device-option${autoSelected ? ' is-selected' : ''}" type="button" role="option" aria-selected="${autoSelected}" data-guide-new-home="1"><span class="project-device-option-icon">${folderIcon}</span><span class="project-device-option-text"><strong>${escapeHtml(t('自动新建'))}</strong><small>${escapeHtml(suggestIsolatedHome() || t('数据目录'))}</small></span><span class="project-device-option-state">${autoSelected ? `<span class="project-device-check">${check}</span>` : ''}</span></button>`)
+      }
       const localHomes = ['']
       for (const [home] of homeOptions(localHome)) if (!localHomes.includes(home)) localHomes.push(home)
       for (const home of localHomes) {
-        const selected = !connection && (home || '') === localHome
+        const selected = !connection && !autoSelected && (home || '') === localHome
         const real = home || state.dshHome || '~/.dsh'
         const name = pluginHomeName(real, '') || folderBaseName(real) || t('本机')
         rows.push(`<button class="project-device-option${selected ? ' is-selected' : ''}" type="button" role="option" aria-selected="${selected}" data-guide-home="${escapeHtml(home)}"><span class="project-device-option-icon">${folderIcon}</span><span class="project-device-option-text"><strong>${escapeHtml(name)}</strong><small>${escapeHtml(real)}</small></span><span class="project-device-option-state">${selected ? `<span class="project-device-check">${check}</span>` : ''}</span></button>`)
@@ -307,6 +457,8 @@
         const title = pluginHomeName(customHome, '') || folderBaseName(customHome) || t('本机')
         label = title && title !== customHome ? `${title} · ${customHome}` : customHome
       }
+    } else if (launchIsolation === 'custom' && launchHomeAutoNew) {
+      label = `${t('自动新建')} · ${localHome || suggestIsolatedHome() || t('数据目录')}`
     } else {
       const real = localHome || state.dshHome || '~/.dsh'
       label = (pluginHomeName(real, '') || folderBaseName(real) || t('本机')) + (real && real !== (pluginHomeName(real, '') || folderBaseName(real)) ? ` · ${real}` : '')
@@ -340,6 +492,8 @@
 
   let launchGuideDirAnchorEl = null
   let launchCopyCandidates = []
+  // 点在「继承已有实例」后，同一张实例下拉暂时改列可继承的来源；不另弹三栏选择窗。
+  let launchInheritPickMode = false
   let launchCopyResize = null
 
   /** 浮动下拉面板通用定位：首帧绘制前同步量取高度并决定向下或向上展开，避免先弹出再翻转闪动。 */
@@ -482,8 +636,11 @@
         ? (activeConn ? connectionHomeKey(activeConn, launchRemoteHomeEl?.value.trim() || launchWslHomeEl?.value.trim() || '~/.dsh') : '')
         : (launchDshHomeEl?.value.trim() || defaultHome)
     const activeProfile = forCustomEnv ? (typeof launchProfile !== 'undefined' ? launchProfile : 'web') : ''
-    const rowsHtml = items.map((item, index) => {
-      const selected = forCustomEnv
+    const inheritSourceMode = Boolean(forCustomEnv && typeof launchInheritPickMode !== 'undefined' && launchInheritPickMode)
+    const indexedItems = items.map((item, index) => ({ item, index }))
+    const visibleItems = inheritSourceMode ? indexedItems.filter(({ item }) => !item.remote) : indexedItems
+    const rowsHtml = visibleItems.map(({ item, index }) => {
+      const selected = (forCustomEnv && !inheritSourceMode)
         ? (activeProfile === item.profile
           && (item.remote ? activeHome === item.home : sameHomePath(activeHome || defaultHome, item.home || defaultHome)))
         : (Boolean(launchCopySource)
@@ -493,7 +650,26 @@
       return `<button class="project-device-option${selected ? ' is-selected' : ''}" type="button" role="option" aria-selected="${selected}" data-copy-index="${index}"><span class="project-device-option-icon">${item.remote ? serverIcon : packageIcon}</span><span class="project-device-option-text"><strong>${escapeHtml(item.label || item.profile)}</strong><small>${escapeHtml(subtext)}</small></span><span class="project-device-option-state">${selected ? `<span class="project-device-check">${check}</span>` : ''}</span></button>`
     }).join('')
     const manageHtml = `<button class="project-device-option is-add" type="button" role="option" data-env-manage="1"><span class="project-device-option-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-sliders-horizontal"/></svg></span><span class="project-device-option-text"><strong>${escapeHtml(t('管理实例'))}</strong></span></button>`
-    launchCopyListEl.innerHTML = rowsHtml + manageHtml
+    // 自定义表单里，实例下拉不只是挑现成的：还能新建一个空配置，或继承（复制）已有实例。
+    // 编辑已有启动项时只允许换现成实例；远端由连接 / 远端 core 管，不在这里自动建本地配置。
+    const canAuto = forCustomEnv && !activeRemote && !(typeof editingLaunchId !== 'undefined' && editingLaunchId)
+    const plusIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-plus"/></svg>'
+    const copyIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-copy"/></svg>'
+    const mode = typeof launchProfileMode !== 'undefined' ? launchProfileMode : 'existing'
+    const newSelected = canAuto && mode === 'new'
+    const inheritSelected = canAuto && mode === 'copy'
+    const autoHtml = canAuto
+      ? `<button class="project-device-option is-add${newSelected ? ' is-selected' : ''}" type="button" role="option" aria-selected="${newSelected}" data-env-new="1"><span class="project-device-option-icon">${plusIcon}</span><span class="project-device-option-text"><strong>${escapeHtml(t('自动新建'))}</strong><small>${escapeHtml(t('新建一份空配置'))}</small></span><span class="project-device-option-state">${newSelected ? `<span class="project-device-check">${check}</span>` : ''}</span></button>` +
+        `<button class="project-device-option is-add${inheritSelected ? ' is-selected' : ''}" type="button" role="option" aria-selected="${inheritSelected}" data-env-inherit="1"><span class="project-device-option-icon">${copyIcon}</span><span class="project-device-option-text"><strong>${escapeHtml(t('继承已有实例'))}</strong><small>${escapeHtml(t('复制插件与配置，会话不跟过来'))}</small></span><span class="project-device-option-state">${inheritSelected ? `<span class="project-device-check">${check}</span>` : ''}</span></button>`
+      : ''
+    if (inheritSourceMode) {
+      const backIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-arrow-left"/></svg>'
+      const titleHtml = `<button class="project-device-option is-add" type="button" role="option" data-env-inherit-back="1"><span class="project-device-option-icon">${backIcon}</span><span class="project-device-option-text"><strong>${escapeHtml(t('选择要继承的实例'))}</strong><small>${escapeHtml(t('返回'))}</small></span></button>`
+      const emptyHtml = visibleItems.length ? '' : `<p class="hint project-device-empty">${escapeHtml(t('还没有可继承的实例'))}</p>`
+      launchCopyListEl.innerHTML = titleHtml + emptyHtml + rowsHtml + manageHtml
+      return missingHomes
+    }
+    launchCopyListEl.innerHTML = autoHtml + rowsHtml + manageHtml
     return missingHomes
   }
 
@@ -502,6 +678,7 @@
     if (!launchCopyPanelEl || !launchCopyPanelEl.hidden || !anchor) return
     closeLaunchGuideDirPanel()
     launchCopyAnchorEl = anchor
+    launchInheritPickMode = false
     const missingHomes = paintLaunchCopyList()
     launchCopyPanelEl.hidden = false
     anchor.setAttribute('aria-expanded', 'true')
@@ -533,11 +710,34 @@
     launchCopyPickEl?.setAttribute('aria-expanded', 'false')
     launchEnvironmentPickEl?.setAttribute('aria-expanded', 'false')
     launchCopyAnchorEl = null
+    launchInheritPickMode = false
     launchCopyResize?.disconnect()
     launchCopyResize = null
   }
 
   launchCopyListEl?.addEventListener('click', (event) => {
+    const createProfile = event.target.closest?.('[data-env-new]')
+    if (createProfile) {
+      closeLaunchCopyPanel()
+      setLaunchProfileMode('new')
+      return
+    }
+    const inheritBack = event.target.closest?.('[data-env-inherit-back]')
+    if (inheritBack) {
+      event.stopPropagation()
+      launchInheritPickMode = false
+      paintLaunchCopyList()
+      alignLaunchCopyPanel()
+      return
+    }
+    const inherit = event.target.closest?.('[data-env-inherit]')
+    if (inherit) {
+      event.stopPropagation()
+      launchInheritPickMode = true
+      paintLaunchCopyList()
+      alignLaunchCopyPanel()
+      return
+    }
     const manage = event.target.closest?.('[data-env-manage]')
     if (manage) {
       closeLaunchCopyPanel()
@@ -553,8 +753,18 @@
     const item = launchCopyCandidates[Number(option.dataset.copyIndex)]
     if (!item) return
     const forCustomEnv = launchCopyAnchorEl === launchEnvironmentPickEl
+    const sourcePick = forCustomEnv && launchInheritPickMode
     closeLaunchCopyPanel()
+    if (sourcePick) {
+      launchCopySource = { home: item.remote ? item.home : (item.home || state.dshHome || ''), profile: item.profile }
+      applyInheritedLaunchSource()
+      paintLaunchEnvironmentPick()
+      paintLaunchEnvTrigger()
+      return
+    }
     if (forCustomEnv) {
+      launchHomeAutoNew = false
+      resetLaunchProfileAutoMode()
       const envSelect = document.getElementById('launchEnvironment')
       if (item.remote) {
         const conn = connectionForHomeKey(item.home)
@@ -619,6 +829,8 @@
     else closeLaunchGuideDirPanel()
   })
   launchGuideDirListEl?.addEventListener('click', (event) => {
+    const autoHome = event.target.closest?.('[data-guide-new-home]')
+    if (autoHome) { closeLaunchGuideDirPanel(); selectCustomAutoLaunchHome(); return }
     const create = event.target.closest?.('[data-guide-create]')
     if (create) { closeLaunchGuideDirPanel(); openProjectDialog(); return }
     const manage = event.target.closest?.('[data-guide-manage]')
@@ -633,6 +845,8 @@
     const remote = event.target.closest?.('[data-guide-conn]')
     if (!remote) return
     const connection = connectionById(remote.dataset.guideConn)
+    launchHomeAutoNew = false
+    if (!launchIsGuided()) resetLaunchProfileAutoMode()
     if (launchIsGuided()) {
       setLaunchGuideDevice(`conn:${remote.dataset.guideConn}`)
     } else if (connection) {
@@ -725,40 +939,23 @@
   }
 
   /**
-   * 切隔离方式只改字段可见性，不动用户已经填好的值：来回切不会把名字/目录清掉。
-   * 前两档整块藏起「自定义」的字段（名称代填），下面露引导块（目标目录 + 两档 tab 指定名字 / 来源）；
-   * 第三档把完整表单原样露出来，引导块整块收起。
+   * 隔离方式三档已收进自定义表单：不论传什么都直接露完整表单。
+   * 旧的切档容器还留在 DOM 里（别的脚本还引用这些节点），但整块永久 hidden，
+   * 数据目录与实例的新建 / 继承都在自定义表单的下拉里完成。
    */
-  function setLaunchIsolation(mode, creating = true) {
+  function setLaunchIsolation(_mode, creating = true) {
     if (typeof closeLaunchGuideDirPanel === 'function') closeLaunchGuideDirPanel()
     if (typeof closeLaunchCopyPanel === 'function') closeLaunchCopyPanel()
-    launchIsolation = mode === 'home' || mode === 'custom' ? mode : 'profile'
-    // 会话隔离就是新建一个本机目录，用户目录下拉在这档没有作用；从远端切过来时落回本机。
-    if (creating && launchIsolation === 'home' && launchGuideBackend !== 'local') setLaunchGuideDevice('local')
-    const guided = creating && launchIsolation !== 'custom'
-    launchIsolationFieldEl.hidden = !creating
-    launchIsolationHeadEl.hidden = !creating
-    launchCustomFieldsEl.hidden = guided
-    // 引导块跟档走：前两档露出来，里面按档藏名字输入（值留着，切走再切回来不用重填）
-    if (launchGuideFieldEl) launchGuideFieldEl.hidden = !guided
-    // 目标目录只有会话隔离那档有：插件隔离沿用全局目录，没得挑。远端的目标目录由
-    // 「用户目录」输入代替，本机目录下拉跟着藏。
-    if (launchGuideDirFieldEl) launchGuideDirFieldEl.hidden = guideTargetIsRemote() || launchIsolation !== 'home'
-    if (launchGuideWslHomeFieldEl) launchGuideWslHomeFieldEl.hidden = !guideTargetIsRemote() || launchIsolation !== 'home'
-    if (launchProfileCustomEl) launchProfileCustomEl.hidden = launchIsolation !== 'profile'
-    if (launchHomeProfileEl) launchHomeProfileEl.hidden = launchIsolation !== 'home'
-    if (guided) {
-      paintGuideTarget()
-      // 换档等于换了一个名字输入：复制档要把新档的输入也填上「来源-copy」
-      fillCopyProfileName()
-      fillGuidedLaunchName()
-    }
-    // 引导模式不显示名称输入，也就不能让它挡着提交；自定义和编辑仍按老规矩必填。
-    launchNameEl.required = !guided
-    // 新建前两档没什么可修的：环境是刚自动建的，修复入口只会让人误点；编辑和自定义里还留着。
-    launchRecoverEl.hidden = guided
-    // 新建（添加实例）隐藏「打开启动器时启动」，仅在编辑已有启动项时保留。
-    if (typeof launchAutoLaunchEl !== 'undefined' && launchAutoLaunchEl?.parentElement) launchAutoLaunchEl.parentElement.hidden = creating
+    launchIsolation = 'custom'
+    launchIsolationFieldEl.hidden = true
+    launchIsolationHeadEl.hidden = true
+    launchCustomFieldsEl.hidden = false
+    if (launchGuideFieldEl) launchGuideFieldEl.hidden = true
+    if (launchProfileCustomEl) launchProfileCustomEl.hidden = false
+    launchNameEl.required = true
+    launchRecoverEl.hidden = false
+    // 「打开启动器时启动」归在高级 tab，新建和编辑都保留，用户点开高级才看得到。
+    if (typeof launchAutoLaunchEl !== 'undefined' && launchAutoLaunchEl?.parentElement) launchAutoLaunchEl.parentElement.hidden = false
     if (typeof launchAutoLaunchGuidedEl !== 'undefined' && launchAutoLaunchGuidedEl?.parentElement) launchAutoLaunchGuidedEl.parentElement.hidden = true
     if (typeof syncLaunchRemoteEnvironment === 'function') syncLaunchRemoteEnvironment()
     paintLaunchIsolation()
@@ -820,21 +1017,31 @@
     paintLaunchHomeCustom()
     // 运行位置（本机 / WSL）以及 WSL 的发行版 / 用户 / 用户目录
     if (launchIsolation !== 'custom' && !editingLaunchId) paintGuideTarget()
-    // 名字输入框留空时用占位符把「自动会取什么」亮出来
-    if (launchProfileCustomEl) launchProfileCustomEl.placeholder = suggestIsolatedProfile()
+    // 名字输入框留空时用占位符把「自动会取什么」亮出来（自动新建 / 继承按当前目录重算）
+    if (launchProfileCustomEl) {
+      if (launchProfileMode !== 'existing') syncCustomLaunchProfileName()
+      else launchProfileCustomEl.placeholder = t('留空自动取名')
+    }
     if (launchHomeProfileEl) launchHomeProfileEl.placeholder = t('实例名称，留空用 web')
     // 复制来源按钮的文案也跟着刷新（切语言、换了来源都要重画）
     paintLaunchCopy()
     paintLaunchHint()
   }
 
-  // 名字边打边更新说明行；换名字也会改启动项名（用户改过的启动项名不覆盖，见 fillGuidedLaunchName）
+  // 自定义表单的配置名输入要同步新建方式对应的建议名 / 提示与启动项名；
+  // 隐藏的旧引导输入仍按旧逻辑维护，免得其他脚本读到旧值。
   for (const input of [launchProfileCustomEl, launchHomeProfileEl]) {
     if (!input) continue
-    input.oninput = () => {
-      fillGuidedLaunchName()
-      paintLaunchHint()
-    }
+    input.oninput = input === launchProfileCustomEl
+      ? () => {
+        if (launchProfileMode === 'existing') return
+        syncCustomLaunchProfileName()
+        paintLaunchHint()
+      }
+      : () => {
+        fillGuidedLaunchName()
+        paintLaunchHint()
+      }
   }
 
   // 两排 tab 共用一套处理：先看是不是第二排（data-source），否则按隔离方式那排处理。
@@ -848,11 +1055,7 @@
     const tab = event.target.closest?.('.launch-isolation-tab[data-isolation]')
     if (!tab) return
     setLaunchIsolation(tab.dataset.isolation)
-    // 记住这一档：下次打开「添加启动项」直接停在这里。编辑老启动项时引导区藏着，点不到。
-    if (editingLaunchId) return
-    // 本地先记住、再写盘：同一页面里紧接着点「＋」时也要直接落在这一档，不能等刷新
-    launchIsolationSaved = launchIsolation
-    queueSetting('launchIsolation', launchIsolation)
+    // 三档已经合并，这个隐藏容器里的点击不再需要记档位。
   }
   launchIsolationFieldEl.onclick = onLaunchIsolationClick
   launchIsolationHeadEl.onclick = onLaunchIsolationClick
@@ -1133,6 +1336,73 @@
   }
   installLaunchRemoteEnvSubmitHook()
 
+  /**
+   * 自定义表单在保存前要落定的「自动新建 / 继承已有实例」目标。
+   * 用现成配置（或编辑）时返回 null，保存仍走原来的 /api/launch-presets 请求；
+   * 自动新建目录先登记、自动新建配置 / 继承由保存请求的 ensureProfile / copyFrom 一步完成。
+   */
+  async function prepareCustomLaunchTarget() {
+    if (guideTargetIsRemote()) return null
+    if (!launchHomeAutoNew && launchProfileMode === 'existing') return null
+    let home = String(launchDshHomeEl?.value || '').trim()
+    if (launchHomeAutoNew) {
+      if (!home) home = suggestIsolatedHome()
+      if (!home) throw new Error(t('数据目录还没就绪，稍后再试'))
+    }
+    const queryHome = home || state.dshHome || ''
+    const data = await getJson(`/api/launch-home/profiles?home=${encodeURIComponent(queryHome)}`)
+    const realHome = data.home || queryHome
+    const profiles = Array.isArray(data.profiles) ? data.profiles : []
+    const web = Array.isArray(data.webProfiles) ? data.webProfiles : profiles
+    // 新建的独立目录还没初始化：listProfiles 会把当前全局 profile（通常是 web）也算进去，
+    // 但那不代表目标目录已有同名配置。按新目录处理，模板 web 才不会被误判成「已存在」。
+    const existingProfiles = launchHomeAutoNew ? [] : profiles
+    if (launchHomeAutoNew) {
+      home = realHome
+      const known = [...(Array.isArray(state.dshHomes) ? state.dshHomes : []), state.dshHome || '']
+        .some((item) => item && sameHomePath(item, realHome))
+      if (!known) {
+        const added = await post('/api/dsh-homes/add', { home: realHome })
+        if (Array.isArray(added?.dshHomes)) state.dshHomes = added.dshHomes
+      }
+      launchDshHomeEl.value = realHome
+      launchHomePicked = realHome
+      paintLaunchHomes(realHome)
+    }
+    state.profilesByHome = { ...(state.profilesByHome || {}), [realHome]: profiles }
+    state.webProfilesByHome = { ...(state.webProfilesByHome || {}), [realHome]: web }
+    const copy = launchProfileMode === 'copy' ? selectedCopy() : null
+    if (launchProfileMode === 'copy' && !copy) throw new Error(t('先选一份要复制的配置'))
+    const typed = String(launchProfileCustomEl?.value || '').trim()
+    const suggested = copy
+      ? suggestCopyProfile(copy.profile, existingProfiles)
+      : (launchHomeAutoNew ? 'web' : (existingProfiles.length ? suggestIsolatedProfile('', existingProfiles) : 'web'))
+    const name = typed || suggested
+    if (!name) throw new Error(t('先填一个实例名称'))
+    const lower = name.toLowerCase()
+    const exists = existingProfiles.includes(name)
+    const creates = Boolean(copy) || !exists
+    if (lower === 'node_modules' || (typed && creates && RESERVED_PROFILE_NAMES.has(lower))) {
+      throw new Error(t('「{name}」是系统保留名称，换个实例名称（例如 {name}-copy）。', { name }))
+    }
+    if (exists && !web.includes(name)) throw new Error(t('这个配置不能启动网页，换一个名称'))
+    if (copy) {
+      if (sameHomePath(copy.home || state.dshHome || '', home || state.dshHome || '') && copy.profile === name) {
+        throw new Error(t('目标名字不能和来源「{profile}」一样，换一个实例名称。', { profile: copy.profile }))
+      }
+      if (exists) throw new Error(t('这个目录里已经有「{profile}」，换个名字再复制。', { profile: name }))
+    } else if (launchProfileMode === 'new' && exists) {
+      throw new Error(t('这个目录里已经有「{name}」，换个名字再新建。', { name }))
+    }
+    launchProfile = name
+    return {
+      name: (typed || suggested || name).slice(0, 32),
+      profile: name,
+      dshHome: home || '',
+      ...(copy ? { copyFrom: { profile: copy.profile, home: copy.home || state.dshHome || '' } } : {}),
+    }
+  }
+
   Object.assign(globalThis, {
     suggestIsolatedHome,
     suggestIsolatedProfile,
@@ -1158,6 +1428,13 @@
     openLaunchCopyPanel,
     closeLaunchCopyPanel,
     setLaunchIsolation,
+    setLaunchProfileMode,
+    resetLaunchProfileAutoMode,
+    selectCustomAutoLaunchHome,
+    applyInheritedLaunchSource,
+    resetLaunchCustomDraft,
+    syncCustomLaunchProfileName,
+    prepareCustomLaunchTarget,
     paintLaunchHint,
     paintLaunchIsolation,
     paintLaunchHomeCustom,

@@ -26,6 +26,14 @@
   const envListEl = document.getElementById('envLaunchEnvList')
   const autoLaunchEl = document.getElementById('envLaunchAutoLaunch')
   const dshHomeEnvEl = document.getElementById('envLaunchDshHomeEnv')
+  const proxyFieldEl = document.getElementById('envLaunchProxyField')
+  const proxyModeEl = document.getElementById('envLaunchProxyMode')
+  const proxyUrlEl = document.getElementById('envLaunchProxyUrl')
+  const saveEl = document.getElementById('envLaunchSave')
+  const launchTabsEl = document.getElementById('envLaunchTabs')
+  const launchTabButtons = launchTabsEl?.querySelectorAll?.('[data-env-launch-tab]') || []
+  const launchBasicPanelEl = document.getElementById('envLaunchBasicPanel')
+  const launchAdvancedPanelEl = document.getElementById('envLaunchAdvancedPanel')
   const recoverEl = document.getElementById('envLaunchRecover')
   const deleteEl = document.getElementById('envLaunchDelete')
   const recoveryHintEl = document.getElementById('envLaunchRecoveryHint')
@@ -47,6 +55,36 @@
   const autoSave = { timer: null, inFlight: null, queued: false, override: null }
 
   const isRemoteEntry = (entry) => Boolean(entry && (entry.backend === 'wsl' || entry.backend === 'ssh'))
+
+  // 启动项级代理：和主启动项弹窗同一套四档；没设或坏值都当 inherit（和 settings.js 的校验保持一致）。
+  const LAUNCH_PROXY_MODES = ['system', 'manual', 'off']
+  const launchProxyModeOf = (entry) => (LAUNCH_PROXY_MODES.includes(entry?.proxyMode) ? entry.proxyMode : 'inherit')
+  function paintEnvLaunchProxyUrl() {
+    if (proxyUrlEl) proxyUrlEl.hidden = !proxyModeEl || proxyModeEl.value !== 'manual'
+  }
+
+  // 「常规 / 高级」用两档 tab 切换：和添加启动项的胶囊同款，不再把高级字段收进折叠区。
+  let envLaunchTab = 'basic'
+  function paintEnvLaunchTab() {
+    if (!launchTabsEl) return
+    if (launchTabsEl.dataset) launchTabsEl.dataset.active = envLaunchTab
+    for (const tab of launchTabButtons) tab.setAttribute('aria-selected', String(tab.dataset.envLaunchTab === envLaunchTab))
+    // 两块面板叠在同一格：非当前 tab 用 visibility 隐藏，但仍占位，窗口切 tab 时高度不跳。
+    if (launchBasicPanelEl) {
+      launchBasicPanelEl.classList.toggle('is-inactive', envLaunchTab !== 'basic')
+      launchBasicPanelEl.setAttribute('aria-hidden', String(envLaunchTab !== 'basic'))
+    }
+    if (launchAdvancedPanelEl) {
+      launchAdvancedPanelEl.classList.toggle('is-inactive', envLaunchTab !== 'advanced')
+      launchAdvancedPanelEl.setAttribute('aria-hidden', String(envLaunchTab !== 'advanced'))
+    }
+  }
+  for (const tab of launchTabButtons) {
+    tab.onclick = () => {
+      envLaunchTab = tab.dataset.envLaunchTab === 'advanced' ? 'advanced' : 'basic'
+      paintEnvLaunchTab()
+    }
+  }
 
   const effectiveLaunchHome = (entry = liveLaunchEntry()) => {
     const selected = homeEl ? homeEl.value : (entry?.dshHome || '')
@@ -716,11 +754,11 @@
       return autoSave.inFlight
     }
     const entry = liveLaunchEntry()
-    if (!canManageLaunchEntry(entry)) return
+    if (!canManageLaunchEntry(entry)) return false
     const nextName = String(nameEl?.value ?? '').trim()
     if (!nextName || nextName.length > 32) {
       paintSaveStatus('error', t('启动项名称请填 1-32 个字符'))
-      return
+      return false
     }
     const portRaw = String(portEl?.value ?? '').trim()
     let nextPort = 0
@@ -728,13 +766,17 @@
       const portNum = Number(portRaw)
       if (!/^\d+$/.test(portRaw) || !Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
         paintSaveStatus('error', t('端口请填 1-65535，或留空自动分配'))
-        return
+        return false
       }
       nextPort = portNum
     }
     const prevIcon = entry.icon || 'terminal'
     const nextIcon = override.icon !== undefined ? override.icon : iconDraft
     const nextAutoLaunch = Boolean(autoLaunchEl?.checked)
+    const nextProxyMode = LAUNCH_PROXY_MODES.includes(proxyModeEl?.value) ? proxyModeEl.value : 'inherit'
+    const nextProxyUrl = nextProxyMode === 'manual' ? String(proxyUrlEl?.value ?? '').trim() : ''
+    const storedProxyMode = launchProxyModeOf(entry)
+    const storedProxyUrl = storedProxyMode === 'manual' ? String(entry.proxyUrl || '') : ''
     if (isRemoteEntry(entry)) {
       const nextRemoteEnvId = String(override.environmentId !== undefined ? override.environmentId : (envSelectEl?.value ?? entry.environmentId ?? ''))
       const unchangedRemote = override.icon === undefined
@@ -746,7 +788,7 @@
         && nextAutoLaunch === (entry.autoLaunch === true)
       if (unchangedRemote) {
         paintSaveStatus('idle')
-        return
+        return true
       }
       paintSaveStatus('saving')
       const runRemoteSave = (async () => {
@@ -784,9 +826,11 @@
             render()
           }
           paintSaveStatus('saved')
+          return true
         } catch (error) {
           paintEnvironments(entry.environmentId || '', currentEnvObj)
           paintSaveStatus('error', t('保存失败：{error}', { error: error.message }))
+          return false
         } finally {
           autoSave.inFlight = null
           if (autoSave.queued) {
@@ -815,9 +859,11 @@
       && nextPort === (Number(entry.port) || 0)
       && nextEnvId === (entry.environment || '')
       && nextAutoLaunch === (entry.autoLaunch === true)
+      && nextProxyMode === storedProxyMode
+      && nextProxyUrl === storedProxyUrl
     if (unchanged) {
       paintSaveStatus('idle')
-      return
+      return true
     }
 
     const linkedEnv = switchingEnvironment
@@ -842,6 +888,8 @@
           dshHome: nextHome,
           autoLaunch: nextAutoLaunch,
           updateChannel: nextChannel,
+          proxyMode: nextProxyMode,
+          ...(nextProxyMode === 'manual' ? { proxyUrl: nextProxyUrl } : {}),
         })
         const saved = data.entry
         if (saved) {
@@ -874,10 +922,12 @@
           }
         }
         paintSaveStatus('saved')
+        return true
       } catch (error) {
         paintHomes(entry.dshHome || '')
         paintEnvironments(entry.environment || '', currentEnvObj)
         paintSaveStatus('error', t('保存失败：{error}', { error: error.message }))
+        return false
       } finally {
         autoSave.inFlight = null
         if (autoSave.queued) {
@@ -1051,6 +1101,31 @@
   if (autoLaunchEl) {
     autoLaunchEl.onchange = () => { void flushEnvLaunchSave() }
   }
+  if (proxyModeEl) {
+    proxyModeEl.onchange = () => {
+      paintEnvLaunchProxyUrl()
+      void flushEnvLaunchSave()
+    }
+  }
+  if (proxyUrlEl) {
+    proxyUrlEl.onchange = () => { void flushEnvLaunchSave() }
+  }
+  if (saveEl) {
+    saveEl.onclick = async () => {
+      if (saveEl.disabled) return
+      saveEl.disabled = true
+      const label = saveEl.textContent
+      saveEl.textContent = t('保存中…')
+      try {
+        // 保存成功才收弹窗；校验/保存失败时错误留在弹窗里让人改，别让它跟着弹窗消失。
+        const ok = await flushEnvLaunchSave()
+        if (ok === true) await closeEnvLaunchConfig({ skipFlush: true })
+      } finally {
+        saveEl.disabled = false
+        saveEl.textContent = label
+      }
+    }
+  }
   if (dshHomeEnvEl) {
     dshHomeEnvEl.onchange = async () => {
       if (envHomeBusy) { paintDshHomeEnv(); return }
@@ -1107,6 +1182,16 @@
     paintHomes(entry.dshHome || '')
     paintEnvironments(remote ? (entry.environmentId || '') : (entry.environment || env?.id || ''), env)
     if (autoLaunchEl) autoLaunchEl.checked = entry.autoLaunch === true
+    // 本机启动项才有本机代理这一栏；回填只在换条目/首次打开时做，别把正在输入的地址顶掉。
+    if (proxyFieldEl) proxyFieldEl.hidden = remote
+    if (!remote && isFresh) {
+      if (proxyModeEl) {
+        proxyModeEl.value = launchProxyModeOf(entry)
+        if (typeof syncUiSelect === 'function') syncUiSelect(proxyModeEl)
+      }
+      if (proxyUrlEl) proxyUrlEl.value = launchProxyModeOf(entry) === 'manual' ? String(entry.proxyUrl || '') : ''
+      paintEnvLaunchProxyUrl()
+    }
     if (recoverEl) recoverEl.hidden = remote
     if (deleteEl) deleteEl.hidden = entry.id === DEFAULT_LAUNCH_ID
     if (iconHintEl) iconHintEl.textContent = ''
@@ -1119,10 +1204,10 @@
     }
   }
 
-  async function closeEnvLaunchConfig({ afterDelete = false } = {}) {
+  async function closeEnvLaunchConfig({ afterDelete = false, skipFlush = false } = {}) {
     if (!dialogEl || dialogEl.hidden || dialogEl.dataset?.dialogClosing) return
     if (!afterDelete && (packBusy || envHomeBusy)) return
-    if (!afterDelete) {
+    if (!afterDelete && !skipFlush) {
       await flushEnvLaunchSave()
       if (dialogEl.hidden || dialogEl.dataset?.dialogClosing) return
     }
@@ -1142,6 +1227,8 @@
 
   globalThis.openEnvLaunchConfig = async (entry) => {
     if (!entry) return
+    envLaunchTab = 'basic'
+    paintEnvLaunchTab()
     activeLaunchEntry = entry
     syncedEntryKey = ''
     if (isRemoteEntry(entry)) {

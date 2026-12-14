@@ -20,7 +20,7 @@ const homes = section('    function paintLaunchHomePath()', '    // ---- 连接�
 // 目录下拉的候选列表和「环境」页共用一份实现，一起装进沙箱。
 const homeList = section('    function homeOptions(current)', '    function paintPluginHomes()')
 // 显示名会跳过「名字就是路径」的脏数据，判定要跟页面用同一份路径归一化。
-const pathHelpers = section('    const normalizeHomePath =', '    const sameHomePath =')
+const pathHelpers = section('    const normalizeHomePath =', '    let launchSourceMode =')
 const recovery = section('    function recoveryOptions()', '    function renderRecovery()')
 const save = section('    launchFormEl.onsubmit = async', '    launchDeleteEl.onclick = async')
 
@@ -33,6 +33,8 @@ function editor(getJson = async () => ({ home: 'D:/isolated', profiles: ['web'],
     editingLaunchId: 'work', launchPluginScope: '', editorRecovery: null, recoveryHintEl: {},
     state: { dshHome: 'C:/global', profile: 'web', profiles: ['web'], webProfiles: ['web'], dshHomes: [], dshHomeNames: {},
       launchPresets: [{ id: 'work', profile: 'web', dshHome: 'D:/isolated' }] },
+    launchHomeAutoNew: false,
+    launchProfileMode: 'existing',
     t: (text, values = {}) => text.replace(/\{(\w+)\}/g, (_, key) => values[key] ?? ''),
     escapeHtml: (text) => text.replaceAll('&', '&amp;').replaceAll('"', '&quot;'),
     document: { getElementById: (id) => elements[id] },
