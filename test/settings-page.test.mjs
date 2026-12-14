@@ -207,8 +207,12 @@ test('设置页已撤除旧「AI 自检」卡片，改在实例「技能 → 技
   assert.doesNotMatch(html, /data-i18n="AI 自检"/, '旧 AI 自检分组已从设置页移除')
   assert.doesNotMatch(html, /让 AI 给 DSH-X 做体检/, '旧体检文案已移除')
   const skillsPage = readFileSync(new URL('../src/public/mcp-skills-page.js', import.meta.url), 'utf8')
-  assert.match(server, /listBuiltinSkillMarketItems\(ROOT, q\)/, '技能市场将内置技能（dshx-cli）置顶')
-  assert.match(server, /source === BUILTIN_SKILL_SOURCE[\s\S]{0,120}?prepareBuiltinSkillImport\(skillId, ROOT\)/, '内置技能离线直接装进当前选定实例')
+  // 技能市场的路由已从 server.js 拆到 routes/mcp-skills.js（server.js 只剩 import 与挂载），
+  // 置顶与离线安装的断言跟着代码走，别再盯着 server.js 找它已经搬走的实现。
+  const skillRoutes = readFileSync(new URL('../src/routes/mcp-skills.js', import.meta.url), 'utf8')
+  assert.match(server, /import \{ createMcpSkillsRouter \} from '\.\/routes\/mcp-skills\.js'/, 'server.js 挂载拆出的技能市场路由')
+  assert.match(skillRoutes, /listBuiltinSkillMarketItems\(rootDir, q\)/, '技能市场将内置技能（dshx-cli）置顶')
+  assert.match(skillRoutes, /source === builtinSkillSource[\s\S]{0,120}?prepareBuiltinSkillImport\(skillId, rootDir\)/, '内置技能离线直接装进当前选定实例')
   assert.match(skillsPage, /dsh-x\/builtin/, '技能市场卡片识别 DSH-X 官方内置技能')
   const dict = readEnDict()
   assert.equal(dict['DSH-X 官方内置'], 'Built into DSH-X')
