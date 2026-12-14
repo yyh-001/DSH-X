@@ -446,7 +446,14 @@ const DEFAULT_NPM_FETCH_ENV = Object.freeze({
   npm_config_fetch_retry_mintimeout: '2000',
   npm_config_fetch_retry_maxtimeout: '10000',
 })
-const DEFAULT_MIRROR_IDLE_TIMEOUT_MS = 45_000
+/**
+ * 镜像源主尝试的「多久没输出算卡死」阈值。
+ * 原来是 45 秒，实测会误杀：npm 解析完元数据后进入 ideal tree（日志里的 placeDep）阶段是纯 CPU
+ * 计算，既不联网也不往 stderr 写一行，1024 核以内的小机器上跑一千多个包超过 45 秒很正常。
+ * 被杀掉后代码会当「镜像卡顿」回退官方源，国内直连 npmjs 反而要多花十几分钟（见 SSH 首装那次
+ * 14 分 37 秒）。真正的镜像挂死照样能被 3 分钟的上限兜住，代价只是晚两分多钟才回退。
+ */
+const DEFAULT_MIRROR_IDLE_TIMEOUT_MS = 180_000
 const DEFAULT_OFFICIAL_IDLE_TIMEOUT_MS = 120_000
 const MIRROR_RESET_ABORT_THRESHOLD = 4
 const KILL_GRACE_MS = 1200

@@ -25,6 +25,22 @@ import { VERSION_RE } from './settings.js'
 const DEFAULT_INSTALL_ROOT = '~/.dsh-x/ssh-core'
 const DEFAULT_CONFIG_ROOT = '~/.dsh-x/core-config'
 const REMOTE_NODE_VERSION = '24.22.3'
+/**
+ * 远端 core 自己把「这次监听的端口 + launch token」写到这个文件（600 权限，和 core 自己的
+ * manager-token.json 同级别）。管理器断线重连 / 重启后靠它接回原来那份 core，而不是另起一份。
+ */
+const ENDPOINT_FILE = 'endpoint.json'
+
+/**
+ * 这些错误说明「本地这条路走不通」：隧道随 SSH 断开被关掉后，本地端口就没人监听了。
+ * 连接都没建立起来，请求肯定没到过远端 core，所以重建隧道后重试一次是安全的。
+ */
+const CONNECTION_LOST_CODES = new Set(['ECONNREFUSED', 'ECONNRESET', 'EPIPE', 'EHOSTUNREACH', 'ENETUNREACH', 'ETIMEDOUT'])
+function isConnectionLostError(error) {
+  if (!error) return false
+  if (CONNECTION_LOST_CODES.has(String(error.code || ''))) return true
+  return /Not connected|socket hang up|连接在建立隧道期间已断开/.test(String(error.message || ''))
+}
 
 function resolveRemoteHomePath(value, home) {
   const text = String(value || '').trim() || '~/.dsh'
@@ -156,10 +172,12 @@ export class SshRemoteCore {
     this.cacheDir = options.cacheDir || tmpdir()
     this.child = null
     this.tunnel = null
+    this.attached = false
     this.port = 0
     this.token = ''
     this.baseUrl = ''
     this.cookie = ''
+    this.lastOkAt = 0
     this.output = ''
     this.starting = null
     this._installed = false
@@ -174,7 +192,9 @@ export class SshRemoteCore {
   }
 
   get running() {
-    return Boolean(this.child && this.baseUrl)
+    // attached：这份 core 是上个进程 / 断线前的自己起的，本进程没有它的运行通道，
+    // 但仍然能用隧道正常说话——判断「在跑」不能只看 child。
+    return Boolean(this.baseUrl && (this.child || this.attached))
   }
 
   async inspectInstall() {
@@ -222,10 +242,130 @@ export class SshRemoteCore {
     this._installed = true
   }
 
+  endpointPath() {
+    return this.root ? posix.join(this.root, ENDPOINT_FILE) : ''
+  }
+
+  /** 把本次的端口和 token 留在远端，供断线重连 / 下一个进程接回这份 core。 */
+  async writeEndpoint() {
+    const file = this.endpointPath()
+    if (!file || !this.port || !this.token) return
+    const payload = JSON.stringify({ port: this.port, token: this.token, at: Date.now() })
+    try {
+      await this.backend.exec(`umask 077; printf '%s' ${shellQuote(payload)} > ${shellQuote(file)}`, { timeoutMs: 10000 })
+    } catch { /* 只是重连用的路标，写不了不影响启动 */ }
+  }
+
+  async readEndpoint() {
+    const file = this.endpointPath()
+    if (!file) return null
+    try {
+      const probe = await this.backend.exec(`cat ${shellQuote(file)} 2>/dev/null || true`, { timeoutMs: 10000 })
+      const text = String(probe.stdout || '').trim()
+      if (!text) return null
+      const parsed = JSON.parse(text)
+      const port = Number(parsed?.port)
+      const token = String(parsed?.token || '')
+      return port > 0 && token ? { port, token } : null
+    } catch {
+      return null
+    }
+  }
+
+  async clearEndpoint() {
+    const file = this.endpointPath()
+    if (!file) return
+    try { await this.backend.exec(`rm -f ${shellQuote(file)}`, { timeoutMs: 8000 }) } catch { /* 无所谓 */ }
+  }
+
+  /** 隧道死了但远端 core 还活着时用它：重建本地隧道（会拿到新的本地端口）。 */
+  async reconnect({ timeoutMs = 15000 } = {}) {
+    if (!this.port) return false
+    try { this.tunnel?.close() } catch { /* 已关闭 */ }
+    this.tunnel = null
+    this.baseUrl = ''
+    this.cookie = ''
+    let timer = null
+    try {
+      const pending = this.backend.openTunnel(this.port)
+      // 整个网络都不通时 dial 要等 readyTimeout（30 秒），界面不能陪着干等：
+      // 超过 15 秒就当这次重连失败，隧道真建好后关掉，别留一条没人用的监听。
+      const tunnel = await Promise.race([
+        pending,
+        new Promise((resolve) => { timer = setTimeout(() => resolve(null), timeoutMs) }),
+      ])
+      if (!tunnel) {
+        pending.then((late) => { try { late?.close() } catch { /* 已关闭 */ } }).catch(() => {})
+        return false
+      }
+      this.tunnel = tunnel
+      this.baseUrl = `http://127.0.0.1:${tunnel.port}`
+      return true
+    } catch {
+      this.tunnel = null
+      return false
+    } finally {
+      if (timer) clearTimeout(timer)
+    }
+  }
+
+  /** 重连后仍然够不着：当成远端 core 已经不在了，下一次 start() 会重新拉起一份。 */
+  markDead() {
+    try { this.tunnel?.close() } catch { /* 已关闭 */ }
+    this.tunnel = null
+    this.baseUrl = ''
+    this.cookie = ''
+    this.attached = false
+    this.lastOkAt = 0
+  }
+
+  async healthCheck() {
+    try {
+      return (await this.request('/api/state', { timeoutMs: 8000 })).ok
+    } catch {
+      return false
+    }
+  }
+
+  /**
+   * 接回远端已经在跑的那份 core：读 endpoint.json → 按它记的端口开隧道 → 用 token 换 cookie。
+   * 断线重连、管理器重启都走这条路，避免「重连一次就多一份 core、旧的成孤儿」。
+   */
+  async attachSaved() {
+    const identity = await this.backend.resolveIdentity().catch(() => null)
+    if (!identity) return false
+    const root = this.root || resolveRemoteHomePath(this.installRoot, identity.home)
+    this.root = root
+    const saved = await this.readEndpoint()
+    if (!saved) return false
+    this.port = saved.port
+    this.token = saved.token
+    this.cookie = ''
+    this.attached = true
+    if (!(await this.reconnect())) {
+      this.markDead()
+      return false
+    }
+    if (!(await this.healthCheck())) {
+      this.markDead()
+      return false
+    }
+    if (this.logListeners.size > 0) this.followCoreLogs()
+    return true
+  }
+
   async start(options = {}) {
-    if (this.running) return this
     if (this.starting) return this.starting
+    if (this.running) {
+      // 我们亲手拉起的 core，channel 活着就说明连接和隧道都活着；attach 来的不是，
+      // 得先确认它还活着（断线后第一次进来就走这里，重建隧道而不是再起一份 core）。
+      // 最近 5 秒内刚有过成功响应就不再探活：attach 之后每个代理请求都多打一次 /api/state
+      // 会白白翻倍管理页的轮询量。
+      if (!this.attached || Date.now() - this.lastOkAt < 5000 || await this.healthCheck()) return this
+      this.markDead()
+    }
     this.starting = (async () => {
+      if (await this.attachSaved()) return this
       await this.ensureInstalled()
       const identity = await this.backend.resolveIdentity()
       const root = this.root || resolveRemoteHomePath(this.installRoot, identity.home)
@@ -279,7 +419,9 @@ export class SshRemoteCore {
         await ready
         this.tunnel = await this.backend.openTunnel(this.port)
         this.baseUrl = `http://127.0.0.1:${this.tunnel.port}`
+        this.attached = false
         await this.request('/api/state', { timeoutMs: 10000 })
+        await this.writeEndpoint()
         // 启动前就已登记日志订阅者的情况：就绪后立刻拉起 SSE 订阅循环
         if (this.logListeners.size > 0) this.followCoreLogs()
       } catch (error) {
@@ -363,14 +505,31 @@ export class SshRemoteCore {
   }
 
   async request(path, options = {}) {
-    await this.ensureCookie()
-    const send = () => this.rawRequest(path, options)
-    let response = await send()
+    const send = async () => {
+      await this.ensureCookie()
+      return this.rawRequest(path, options)
+    }
+    let response
+    try {
+      response = await send()
+    } catch (error) {
+      // 断线后本地隧道端口已经关了：按当前远端端口重建隧道再试一次。管理接口（停止/启动/
+      // 读状态/改设置）都是重复执行也无害的，所以被半路掐断的请求重试一次也安全。
+      // 这一步让「睡醒后点停止」对用户完全无感，而不是报一句 ECONNREFUSED。
+      if (!isConnectionLostError(error) || !(await this.reconnect())) throw error
+      try {
+        response = await send()
+      } catch (retryError) {
+        // 隧道重建成功但仍够不着：远端 core 已经没了，交给下一次 start() 重新拉起
+        this.markDead()
+        throw retryError
+      }
+    }
     if (response.status === 401) {
       this.cookie = ''
-      await this.ensureCookie()
       response = await send()
     }
+    this.lastOkAt = Date.now()
     return response
   }
 
@@ -520,17 +679,22 @@ export class SshRemoteCore {
         res.on('end', () => done(null))
         res.on('error', done)
       })
-      req.on('error', done)
+      req.on('error', (error) => {
+        // 隧道随连接断开被关掉时，这条流只会一直失败；重建隧道，让退避后的下一轮连上新端口。
+        if (isConnectionLostError(error)) void this.reconnect()
+        done(error)
+      })
       this.logRequest = req
       req.end()
     })
   }
 
   async stop() {
+    const wasRunning = this.running
     this.stopLogFollow()
     this.logListeners.clear()
     try {
-      if (this.running) {
+      if (wasRunning) {
         await this.request('/api/quit', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}', timeoutMs: 5000 })
       }
     } catch { /* core 可能已经退出 */ }
@@ -541,6 +705,8 @@ export class SshRemoteCore {
     this.baseUrl = ''
     this.token = ''
     this.cookie = ''
+    this.attached = false
+    if (wasRunning) await this.clearEndpoint()
     await this.backend.disposeAndWait?.()
   }
 }

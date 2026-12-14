@@ -301,7 +301,11 @@ export function createSshBackend(connection, { password = '', passphrase = '' } 
       let drop = null
       const tunnel = {
         port,
+        // 连接断开时 drop 会调 close()；调用方（SshRemoteCore / 实例卡片）靠这个标记判断
+        // 手里的本地端口是不是已经死了，避免对着一条已关闭的隧道发请求。
+        closed: false,
         close: () => {
+          tunnel.closed = true
           if (drop) {
             client.off('close', drop)
             client.off('end', drop)

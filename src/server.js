@@ -5547,6 +5547,34 @@ async function remoteCoreForTarget({ distro, user = '', home = '' }) {
   return { core, home: targetHome, identity }
 }
 
+/**
+ * SSH 断线时，实例卡片上那条隧道（proc.tunnel）也随连接一起被关掉了，本机地址成了死端口，
+ * 「打开」点了没反应。这里按当初记下的远端端口重开一条，并把本机地址换成新端口。
+ * 只有隧道真的被关过（ssh.js 里的 closed 标记）才动手，所以每次远端请求都调用也没有开销。
+ */
+async function restoreRemoteInstanceTunnels(connectionId) {
+  let changed = false
+  for (const proc of instances.values()) {
+    if (proc.backend !== 'ssh' || proc.connectionId !== connectionId) continue
+    if (!proc.tunnel?.closed || proc.tunnelRestoring) continue
+    const remote = proc.remoteUrl ? new URL(proc.remoteUrl) : null
+    if (!remote || !proc.remoteCore?.backend?.openTunnel) continue
+    proc.tunnelRestoring = true
+    try {
+      const tunnel = await proc.remoteCore.backend.openTunnel(Number(remote.port))
+      proc.tunnel = tunnel
+      const local = new URL(proc.remoteUrl)
+      local.port = String(tunnel.port)
+      proc.url = local.toString()
+      changed = true
+      pushLog(`重连后已重建 ${proc.version}/${proc.profile} 的实例隧道`)
+    } catch { /* 下一次请求再试 */ } finally {
+      proc.tunnelRestoring = false
+    }
+  }
+  if (changed) void emitState().catch(() => {})
+}
+
 /** SSH 版：一个连接只保留一个远端 core，首次连接会记录主机指纹。 */
 async function remoteCoreForSsh(connection, home = '') {
   const { getSshRemoteCore } = await loadSshModules()
@@ -5559,6 +5587,7 @@ async function remoteCoreForSsh(connection, home = '') {
     cacheDir: DATA,
   })
   await core.start()
+  await restoreRemoteInstanceTunnels(connection.id)
   await rememberSshHostKey(connection, core.backend.hostKeyFingerprint)
   const identity = await core.backend.resolveIdentity()
   const targetHome = resolveRemoteHome(home || '~/.dsh', identity.home)
@@ -5645,6 +5674,45 @@ export function resolveWslAutoVersion({ requested, profile = '', channel = DEFAU
   return { version: version === 'auto' ? '' : version, channel: activeChannel }
 }
 
+/**
+ * 远端 core 装 dsh 时，进度只存在它自己的 /api/state.progress 里：/api/install 的响应要等装完才回，
+ * 启动项日志在整段安装期间只有开头一行，界面看起来就是「一直在安装」（SSH 首装那次空了 14 分钟）。
+ * 这里在等安装的同时轮询远端 state，把和本地安装同样的两句话（已解析 N 个依赖 / 已安装 x/y 个包）
+ * 抄进日志。远端版本老到没有 progress 字段、或查询失败时静默跳过，绝不影响安装本身。
+ */
+function relayRemoteInstallProgress(core, version, { intervalMs = 3000 } = {}) {
+  let stopped = false
+  let timer = null
+  let last = ''
+  const tick = async () => {
+    if (stopped) return
+    try {
+      const state = await core.json('/api/state', { timeoutMs: 10000 })
+      const progress = state?.progress
+      if (progress) {
+        const done = Number(progress.done) || 0
+        const total = Number(progress.total) || 0
+        const text = progress.phase === 'download' && total > 1
+          ? `远端 core 正在安装 dsh ${version}：已安装 ${done}/${total} 个包`
+          : done > 0
+            ? `远端 core 正在安装 dsh ${version}：已解析 ${done} 个依赖…`
+            : `远端 core 正在安装 dsh ${version}：正在解析依赖…`
+        // 只在文案变化时写：远端每 2.5 秒推一次同样的 progress，原样转发会把启动项日志刷满
+        if (text !== last) {
+          last = text
+          pushLog(text)
+        }
+      }
+    } catch { /* 进度是锦上添花，查询失败不影响安装 */ }
+    if (!stopped) timer = setTimeout(tick, intervalMs)
+  }
+  timer = setTimeout(tick, intervalMs)
+  return () => {
+    stopped = true
+    if (timer) clearTimeout(timer)
+  }
+}
+
 async function startRemoteViaCore({ requested, profile, channel = DEFAULT_UPDATE_CHANNEL, onStarted }) {
   const kind = launchKind()
   const connection = launchConnection()
@@ -5686,15 +5754,23 @@ async function startRemoteViaCore({ requested, profile, channel = DEFAULT_UPDATE
   assertStartupActive()
   if (!remoteInstalled.includes(effective)) {
     pushLog(`远端 core 里没有 dsh ${effective}，开始自动安装…`)
-    await core.json('/api/install', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ version: effective }),
-      timeoutMs: 15 * 60 * 1000,
-    })
+    const stopRelay = relayRemoteInstallProgress(core, effective)
+    try {
+      // 超时给 30 分钟：镜像卡顿回退官方源时，从国内直连 npmjs 装完 dsh 本身就花了 12 分 55 秒，
+      // 原来的 15 分钟只差一分钟就会被本地判超时（远端还在装，本地已经报失败）。
+      await core.json('/api/install', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ version: effective }),
+        timeoutMs: 30 * 60 * 1000,
+      })
+    } finally {
+      stopRelay()
+    }
     const refreshed = await core.json('/api/state')
     remoteInstalled = Array.isArray(refreshed.installed) ? refreshed.installed.filter(Boolean) : []
     if (!remoteInstalled.includes(effective)) throw new Error(`远端 core 安装 dsh ${effective} 后仍没有读到这个版本`)
+    pushLog(`远端 core 已完成 dsh ${effective} 安装`)
   }
   // dsh 的输出只在远端 core 的日志里：在发启动请求前就连上它的日志流，
   // 按版本/profile 把启动阶段的输出抄回这个启动项（首批历史行由订阅端跳过）。
