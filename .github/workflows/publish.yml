@@ -299,22 +299,9 @@ jobs:
       - name: 安装打包依赖
         run: npm ci
 
-      - name: 跑测试
-        # x64 的 Intel runner 上假 dsh 启动持续超时（每次挂的用例都不同，整套重试 3 次也过不去）；
-        # x64 与 arm64 跑同一份 JS，测试交给 arm64 + Windows + Linux，这台只负责出 dmg。
-        if: matrix.arch == 'arm64'
-        # 清空单架构打包变量：test/linux-arm64-release.test.mjs 校验未设 DSH_MAC_ARCH 时的默认双架构配置
-        env:
-          DSH_MAC_ARCH: ''
-        # arm64 runner 只有 3 核：并发 1 仍会偶发假 dsh 启动超时；整套最多重试 3 次，
-        # 确定性失败会连挂 3 次。
-        run: |
-          for attempt in 1 2 3; do
-            npm test -- --test-concurrency=1 && exit 0
-            if [ "$attempt" -eq 3 ]; then exit 1; fi
-            echo "第 $attempt 次测试失败，5 秒后重试整套"
-            sleep 5
-          done
+      # 不在 macOS 上重复整套测试：tag 里 Windows、Linux x64 与 Linux arm64 的打包 job 都会先跑全套测试，
+      # 常规 CI 也在同一个 commit 上跑过 Ubuntu / Windows。arm64 runner 只有 3 核，串行一套要 4–6 分钟，
+      # 假 dsh 启动偶发超时还会让三次整轮重试各挂不同用例；这台只负责出 dmg。
 
       - name: 导入固定 macOS 签名证书
         shell: bash

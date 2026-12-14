@@ -194,10 +194,8 @@ test('publish.yml 的 macos 矩阵两架构独立构建并各自上传自己的 
   const testStep = steps.find((s) => /\bnpm\s+test\b/.test(stripComments(s)))
   const artifactStep = steps.find((s) => /uses:\s*actions\/upload-artifact/.test(stripComments(s)))
   const releaseStep = steps.find((s) => /gh\s+release\s+upload/.test(stripComments(s)))
-  assert.ok(testStep && artifactStep && releaseStep, 'macos job 必须包含测试、upload-artifact 与 gh release upload 步骤')
-
-  // macOS arm64 跑全套单测时需清空 DSH_MAC_ARCH，避免影响 linux-arm64-release.test.mjs 对默认双架构的校验
-  assert.match(stripComments(testStep), /^\s*DSH_MAC_ARCH:\s*''\s*$/m, 'macos 跑测试步骤应清空 DSH_MAC_ARCH')
+  assert.ok(artifactStep && releaseStep, 'macos job 必须包含 upload-artifact 与 gh release upload 步骤')
+  assert.equal(testStep, undefined, 'macOS 发布包任务不再重复整套测试，由 Windows / Linux 发布任务和常规 CI 覆盖，避免串行重试拖住发版')
 
   // workflow artifact 名称与路径必须按 matrix.arch 隔离
   const artifactName = stripComments(artifactStep).match(/^\s*name:\s*(.+)$/m)?.[1]?.trim() ?? ''
