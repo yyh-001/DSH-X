@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
+import { removePathSync } from '../src/fs-utils.js'
 
 import {
   BUILTIN_SKILL_SOURCE,
@@ -378,5 +379,63 @@ test('内置官方技能（dshx-cli）：可按关键词发现、离线装进指
     assert.equal(webSkills.length, 0, '只安装到目标实例 work，不污染其他实例 web')
   } finally {
     rmSync(home, { recursive: true, force: true })
+  }
+})
+
+// 回归测试：git 的 objects/pack/*.{idx,pack,rev} 为只读属性。Electron 内置 Node 的
+// fs.rmSync 不会在 EPERM 后清除只读位重试，删除镜像再重建的步骤整体失败，异常抛到
+// startWithRepair，导致实例无法启动。
+const READ_ONLY_SKILL = {
+  '.git/objects/pack/pack-deadbeef.idx': 'idx',
+  '.git/objects/pack/pack-deadbeef.pack': 'pack',
+  '.git/objects/pack/pack-deadbeef.rev': 'rev',
+  'SKILL.md': GOOD,
+}
+
+function writeReadOnlySkill(dir) {
+  for (const [rel, body] of Object.entries(READ_ONLY_SKILL)) {
+    const file = join(dir, ...rel.split('/'))
+    mkdirSync(dirname(file), { recursive: true })
+    writeFileSync(file, body)
+    chmodSync(file, 0o444)
+  }
+}
+
+test('只读文件不挡删除：removePathSync 清掉只读位后整棵删干净', () => {
+  const home = mkdtempSync(join(tmpdir(), 'dsh-ro-remove-'))
+  try {
+    const dir = join(home, 'motion-web')
+    writeReadOnlySkill(dir)
+    const pack = join(dir, '.git', 'objects', 'pack', 'pack-deadbeef.pack')
+    assert.equal(!!(statSync(pack).mode & 0o200), false, '前提：这个文件确实没有写权限')
+
+    removePathSync(dir)
+    assert.equal(existsSync(dir), false, '只读文件必须被一起删掉，不能留下半棵目录')
+  } finally {
+    // 目录中仍有只读文件，清理同样使用 removePathSync；Electron 内置 Node 的 rmSync 会抛 EPERM
+    removePathSync(home)
+  }
+})
+
+test('同步技能时镜像里带只读文件也照常铺好，不留残缺副本', () => {
+  const home = mkdtempSync(join(tmpdir(), 'dsh-ro-sync-'))
+  try {
+    const sourceDir = ensureProfileSkillsDir(home, 'web')
+    const sourceSkill = join(sourceDir, 'motion-web')
+    writeReadOnlySkill(sourceSkill)
+
+    syncProfileSkills(home, 'web')
+    const mirrored = join(home, 'skills', 'motion-web')
+    assert.equal(existsSync(join(mirrored, 'SKILL.md')), true)
+    assert.equal(readFileSync(join(mirrored, '.git', 'objects', 'pack', 'pack-deadbeef.pack'), 'utf8'), 'pack')
+
+    // 第二次同步需先删除上一份（含只读文件）再写入，否则每次都会中断。
+    // 源目录的 SKILL.md 同为只读属性，改写前需先恢复写权限，cpSync 会把属性一并复制。
+    chmodSync(join(sourceSkill, 'SKILL.md'), 0o666)
+    writeFileSync(join(sourceSkill, 'SKILL.md'), GOOD.replace('干点什么', '改过的'))
+    syncProfileSkills(home, 'web')
+    assert.match(readFileSync(join(mirrored, 'SKILL.md'), 'utf8'), /改过的/)
+  } finally {
+    removePathSync(home)
   }
 })

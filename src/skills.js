@@ -25,7 +25,7 @@
 import { chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve, sep } from 'node:path'
-import { backupOnce } from './fs-utils.js'
+import { backupOnce, removePathSync } from './fs-utils.js'
 import { crc32, readZipEntry, readZipIndex } from './zipfile.js'
 import { netFetch } from './proxy.js'
 import { patchPathOf, readPatchState, forceRowId } from './plugins.js'
@@ -83,7 +83,8 @@ export function syncProfileSkills(dshHome, profile) {
     if (entry.name === '.system') continue
     const dest = join(target, entry.name)
     if (entry.isSymbolicLink()) unlinkSync(dest)
-    else rmSync(dest, { recursive: true, force: true })
+    // 技能目录可能含只读文件（git 的 objects/pack/*），普通 rmSync 会抛 EPERM
+    else removePathSync(dest)
   }
   for (const entry of readdirSync(source, { withFileTypes: true })) {
     if (entry.name === '.system') continue
@@ -380,7 +381,8 @@ export function removeSkill(rootDir, relPath) {
   const target = join(rootDir, String(relPath).split('/')[0])
   const linked = lstatSync(target).isSymbolicLink()
   if (linked) unlinkSync(target)
-  else rmSync(target, { recursive: lstatSync(target).isDirectory() })
+  else if (lstatSync(target).isDirectory()) removePathSync(target)
+  else rmSync(target)
   return { linked }
 }
 
@@ -600,7 +602,7 @@ export async function prepareSkillImport(body, fetcher = netFetch) {
       total += data.length; files.push({ path, data })
     }
     return previewSkillFiles(files)
-  } finally { rmSync(temp, { recursive: true, force: true }) }
+  } finally { removePathSync(temp) }
 }
 
 /** 先验证整批目标，再落盘；拒绝覆盖已有技能，失败时撤回本批新建目录。 */
@@ -624,7 +626,10 @@ export function installSkillPackages(rootDir, packages, selected) {
       }
     }
   } catch (error) {
-    for (const dir of created) rmSync(dir, { recursive: true, force: true })
+    for (const dir of created) {
+      // 新装的技能可能含只读文件（技能包带 .git 时），撤回失败不应覆盖原始报错
+      try { removePathSync(dir) } catch { /* 保留残留目录供用户检查 */ }
+    }
     throw error
   }
   return { installed: chosen.map((item) => item.name) }

@@ -469,3 +469,21 @@ test('server: startServer 复位 shuttingDown、keep-alive、dshHome 写入前�
   assert.ok(!bootWslBody.includes('这次落在 ${result.url}'), 'bootWslOnce 日志不得原样打印带 token 的 result.url')
   assert.ok(bootWslBody.includes("replace(/([?&]token=)[^\\s&]+/g, '$1***')"))
 })
+
+test('启动前的技能同步失败只记一行警告，不把整次启动顶掉', () => {
+  // 回归测试：技能镜像中的只读 git pack 文件使 syncProfileSkills 抛出 EPERM。bootOnce 中
+  // 该调用原先没有捕获，异常传播到 startWithRepair 的 catch，启动在 spawn dsh 之前失败。
+  const serverSource = readFileSync(new URL('../src/server.js', import.meta.url), 'utf8')
+  const bootOnceIdx = serverSource.indexOf('async function bootOnce(')
+  const bootOnceBody = serverSource.slice(bootOnceIdx, serverSource.indexOf('async function reapWslLeftovers(', bootOnceIdx))
+  assert.match(
+    bootOnceBody,
+    /try \{\s*syncProfileSkills\(homeDir\(\), prof\)[\s\S]{0,300}?\} catch \(error\) \{[\s\S]{0,300}?pushLog\([`'][^`']*技能同步失败[^`']*[`']\)/,
+    'bootOnce 里的 syncProfileSkills 必须在 try/catch 里，失败只记日志',
+  )
+
+  // 切换开关或删除技能后的重建同样不应因镜像无法删除而使整个操作报错
+  const activeIdx = serverSource.indexOf('function syncActiveProfileSkills(')
+  const activeBody = serverSource.slice(activeIdx, serverSource.indexOf('function skillsPayload(', activeIdx))
+  assert.match(activeBody, /try \{\s*syncProfileSkills\(homeDir\(\), profile\)[\s\S]{0,300}?\} catch \(error\)/)
+})
