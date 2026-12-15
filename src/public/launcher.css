@@ -7262,3 +7262,110 @@ html[data-color-scheme="dark"] .field input:focus {
   .remote-host-chip { padding: 0 8px; font-size: 11px; }
   .remote-shell-section-actions { width: 100%; justify-content: flex-start; }
 }
+
+/* 多端互通：复用远程访问的卡片与设备行样式，只补输入框和二维码居中 */
+#fedQrFrame { margin: 0 auto; }
+#remoteFederationPanel .ra-copy-box input[type="text"] {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 12.5px;
+  outline: none;
+}
+/* 输入框旁边的「加入 / 添加」按钮不要被 flex 撑满整行 */
+#remoteFederationPanel .ra-copy-box > .ra-btn-sm {
+  flex: 0 0 auto;
+  width: auto;
+}
+/* 远端启动项预览：挂在设备行下面，读完 core /api/state 才出现 */
+.ra-device-launches {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed color-mix(in srgb, var(--line) 72%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ra-device-launch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.ra-device-launch-main {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+.ra-device-launch-name {
+  font-size: 12.5px;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ra-device-launch-meta {
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+/* 首页的远端启动项：设备标签用虚线区分本机条目；本机最后一项与远端块之间留一条分隔 */
+.launch-tag-fed {
+  background: transparent;
+  border: 1px dashed color-mix(in srgb, var(--accent) 55%, transparent);
+}
+.launch-preset-fed .launch-app-icon { cursor: default; }
+.launch-preset[data-launch-last] + .launch-preset-fed {
+  border-top: 1px dashed color-mix(in srgb, var(--line) 80%, transparent);
+  margin-top: 4px;
+  padding-top: 18px;
+}
+
+/* 远端日志：只读对话框，跟实例日志弹窗一样轻量 */
+.fed-log-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(10, 20, 40, .35);
+}
+.fed-log-card {
+  width: min(860px, 100%);
+  max-height: 76vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  box-shadow: 0 24px 60px #0003;
+}
+.fed-log-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+  font-weight: 600;
+}
+.fed-log-body {
+  margin: 0;
+  padding: 14px 16px;
+  overflow: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--text);
+}

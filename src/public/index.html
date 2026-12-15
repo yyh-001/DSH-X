@@ -505,6 +505,7 @@
               <div class="launch-isolation-tabs remote-tabs" id="remoteTabs" role="tablist" aria-label="远程视图" data-i18n-aria-label="远程视图" data-active="devices">
                 <button type="button" class="launch-isolation-tab" role="tab" data-remote-tab="devices" aria-selected="true" aria-controls="remoteDevicesPanel" data-i18n="远程设备">远程设备</button>
                 <button type="button" class="launch-isolation-tab" role="tab" data-remote-tab="mobile" aria-selected="false" aria-controls="remoteMobilePanel" data-i18n="远程访问">远程访问</button>
+                <button type="button" class="launch-isolation-tab" role="tab" data-remote-tab="federation" aria-selected="false" aria-controls="remoteFederationPanel" data-i18n="多端互通">多端互通</button>
               </div>
             </div>
             <div class="remote-tab-panel" id="remoteDevicesPanel" role="tabpanel">
@@ -734,6 +735,70 @@
                   </div>
                 </div>
               </details>
+            </div>
+            <div class="remote-tab-panel ra-panel" id="remoteFederationPanel" role="tabpanel" hidden>
+              <!-- 多端互通：同一用户下的设备互信。用户码只线下传递，不经过网络。 -->
+              <div class="set-group ra-card">
+                <label class="toggle set-row ra-master-row">
+                  <span class="set-text">
+                    <span class="ra-title-line">
+                      <span class="set-name" data-i18n="多端互通">多端互通</span>
+                      <span class="ra-pill is-stopped" id="fedPill"><span class="ra-dot" aria-hidden="true"></span><span id="fedPillText" data-i18n="未开启">未开启</span></span>
+                    </span>
+                    <span class="set-desc" data-i18n="同一用户的几台电脑互相信任：本机直接看到、启停另一台的启动项，不需要 SSH。">同一用户的几台电脑互相信任：本机直接看到、启停另一台的启动项，不需要 SSH。</span>
+                  </span>
+                  <input id="fedEnabled" type="checkbox" />
+                </label>
+                <div class="ra-banner is-error" id="fedError" role="alert" hidden>
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-triangle-alert"/></svg>
+                  <span id="fedErrorText"></span>
+                </div>
+                <div class="ra-active-area" id="fedBody" hidden>
+                  <p class="hint ra-card-hint" data-i18n="还需要在「远程访问」里开启网关（局域网直连或公网隧道），对端才连得进来。">还需要在「远程访问」里开启网关（局域网直连或公网隧道），对端才连得进来。</p>
+                  <div id="fedIdentityBlock" hidden>
+                  <div class="set-row stacked">
+                    <div class="ra-copy-field">
+                      <span class="ra-copy-label" data-i18n="本机用户码">本机用户码</span>
+                      <div class="ra-copy-box">
+                        <code class="ra-code-value" id="fedUserCode"></code>
+                        <button class="ghost icon-btn ra-icon-sm" id="fedCopyCode" type="button" title="复制用户码" aria-label="复制用户码" data-i18n-title="复制用户码" data-i18n-aria-label="复制用户码"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-copy"/></svg></button>
+                        <button class="ghost icon-btn ra-icon-sm" id="fedRotate" type="button" title="轮换用户码" aria-label="轮换用户码" data-i18n-title="轮换用户码" data-i18n-aria-label="轮换用户码"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-refresh-cw"/></svg></button>
+                      </div>
+                    </div>
+                    <p class="hint" data-i18n="把用户码复制到另一台电脑的同一入口粘贴一次即可互认。用户码等于全部权限，不要发到网上。">把用户码复制到另一台电脑的同一入口粘贴一次即可互认。用户码等于全部权限，不要发到网上。</p>
+                    <div class="ra-qr-frame" id="fedQrFrame" aria-label="用户码二维码" data-i18n-aria-label="用户码二维码"></div>
+                  </div>
+                  </div>
+                  <div class="set-row stacked">
+                    <label class="set-name" for="fedJoinCode" data-i18n="粘贴其他设备的用户码">粘贴其他设备的用户码</label>
+                    <div class="ra-copy-box">
+                      <input id="fedJoinCode" type="text" spellcheck="false" autocomplete="off" placeholder="dshx-fx-..." />
+                      <button class="primary ra-btn-sm" id="fedJoin" type="button" data-i18n="加入">加入</button>
+                    </div>
+                    <p class="hint" data-i18n="加入后本机改用对方的用户码；本机原有身份会被替换。">加入后本机改用对方的用户码；本机原有身份会被替换。</p>
+                  </div>
+                  <div class="set-row stacked">
+                    <label class="set-name" for="fedPeerUrl" data-i18n="手动添加设备地址">手动添加设备地址</label>
+                    <div class="ra-copy-box">
+                      <input id="fedPeerUrl" type="text" spellcheck="false" autocomplete="off" placeholder="https://xxx.trycloudflare.com" />
+                      <button class="ghost ra-btn-sm" id="fedAddPeer" type="button" data-i18n="添加">添加</button>
+                    </div>
+                    <p class="hint" data-i18n="不在同一局域网时，粘贴对方的公网隧道或自定义地址。">不在同一局域网时，粘贴对方的公网隧道或自定义地址。</p>
+                  </div>
+                  <div class="set-row ra-devices-header">
+                    <div class="ra-section-title-group">
+                      <span class="set-name" data-i18n="已加入设备">已加入设备</span>
+                      <span class="ra-count-badge" id="fedDeviceCount">0</span>
+                    </div>
+                    <div class="set-control">
+                      <button class="ghost ra-btn-sm" id="fedRefresh" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-refresh-cw"/></svg><span data-i18n="刷新">刷新</span></button>
+                      <button class="ghost danger ra-btn-sm" id="fedLeave" type="button" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-x"/></svg><span data-i18n="退出互通">退出</span></button>
+                    </div>
+                  </div>
+                  <div class="ra-device-list" id="fedDeviceList"></div>
+                  <p class="hint ra-card-hint" id="fedHint" role="status" aria-live="polite" hidden></p>
+                </div>
+              </div>
             </div>
           </div>
         </section>
@@ -3655,6 +3720,7 @@
       mcpSkills: '/mcp-skills-page.js?v=__APP_ASSET_VERSION__',
       environments: '/environments-page.js?v=__APP_ASSET_VERSION__',
       remoteAccess: '/remote-access.js?v=__APP_ASSET_VERSION__',
+      federation: '/federation.js?v=__APP_ASSET_VERSION__',
       sessions: '/sessions-page.js?v=__APP_ASSET_VERSION__',
     }
     const lazyScriptPromises = new Map()
@@ -3824,25 +3890,33 @@
     const remoteTabsEl = document.getElementById('remoteTabs')
     const remoteDevicesPanelEl = document.getElementById('remoteDevicesPanel')
     const remoteMobilePanelEl = document.getElementById('remoteMobilePanel')
+    const remoteFederationPanelEl = document.getElementById('remoteFederationPanel')
     const remoteDeviceAddEl = document.getElementById('remoteDeviceAdd')
     let currentRemoteTab = 'devices'
     function syncRemoteAccessView(paneName = currentPane, remoteTab = currentRemoteTab) {
-      if (globalThis.remoteAccessUi?.onViewChange) {
-        globalThis.remoteAccessUi.onViewChange(paneName, remoteTab)
-        return
-      }
-      if (paneName === 'remote' && remoteTab === 'mobile') {
+      if (paneName === 'remote' && remoteTab === 'mobile' && !globalThis.remoteAccessUi?.onViewChange) {
         void ensureSubpageScript('remoteAccess').then(() => {
           globalThis.flushPendingRemoteAccessStatus?.()
           globalThis.remoteAccessUi?.onViewChange?.(currentPane, currentRemoteTab)
         }).catch((error) => {
           console.error('[lazy] failed to load remote-access.js:', error)
         })
+        return
       }
+      if (paneName === 'remote' && remoteTab === 'federation' && !globalThis.federationUi?.onViewChange) {
+        void ensureSubpageScript('federation').then(() => {
+          globalThis.federationUi?.onViewChange?.(currentPane, currentRemoteTab)
+        }).catch((error) => {
+          console.error('[lazy] failed to load federation.js:', error)
+        })
+        return
+      }
+      globalThis.remoteAccessUi?.onViewChange?.(paneName, remoteTab)
+      globalThis.federationUi?.onViewChange?.(paneName, remoteTab)
     }
     globalThis.syncRemoteAccessView = syncRemoteAccessView
     function setRemoteTab(tab) {
-      const next = tab === 'mobile' ? 'mobile' : 'devices'
+      const next = tab === 'mobile' ? 'mobile' : (tab === 'federation' ? 'federation' : 'devices')
       currentRemoteTab = next
       if (remoteTabsEl) {
         remoteTabsEl.dataset.active = next
@@ -3853,6 +3927,7 @@
       }
       if (remoteDevicesPanelEl) remoteDevicesPanelEl.hidden = next !== 'devices'
       if (remoteMobilePanelEl) remoteMobilePanelEl.hidden = next !== 'mobile'
+      if (remoteFederationPanelEl) remoteFederationPanelEl.hidden = next !== 'federation'
       if (remoteDeviceAddEl) remoteDeviceAddEl.hidden = next !== 'devices'
       syncRemoteAccessView(currentPane, currentRemoteTab)
     }
@@ -5374,7 +5449,7 @@
               : '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.5a1 1 0 0 1 1.5-.86l10 6.5a1 1 0 0 1 0 1.72l-10 6.5A1 1 0 0 1 8 18.5Z"/></svg>'}</button>
           ${safeLiveUrl ? `<span class="launch-link-popover" role="group" aria-label="${escapeHtml(t('访问链接'))}"><span class="launch-link-head"><span>${escapeHtml(t('访问链接'))}</span><button class="launch-link-copy" type="button" data-copy-launch-link title="${escapeHtml(t('复制链接'))}" aria-label="${escapeHtml(t('复制链接'))}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-copy"/></svg></button></span>${inRemoteDesktop ? `<a class="launch-link-value" href="${escapeHtml(safeLiveUrl)}" data-copy-url="${escapeHtml(safeLiveUrl)}" target="_blank" rel="noopener">${escapeHtml(safeLiveUrl)}</a>` : `<a class="launch-link-value" href="${escapeHtml(live.url)}" data-copy-url="${escapeHtml(live.lanUrl || live.url)}" target="_blank" rel="noopener">${escapeHtml(live.lanUrl || live.url)}</a>${live.lanError ? `<span class="launch-link-note">${escapeHtml(lanErrorText(live.lanError))}</span>` : ''}`}</span>` : ''}</span></span>
         </div>`
-      }).join('') + orphanInstanceRows(claimed)
+      }).join('') + orphanInstanceRows(claimed) + (typeof globalThis.federationLaunchMarkup === 'function' ? globalThis.federationLaunchMarkup() : '')
       // 状态推送很频繁；内容没变就保留节点并跳过重绑事件，避免悬停动效、焦点和主线程被反复折腾。
       if (markup !== launchHomeMarkup) {
         const addFocused = document.activeElement === launchAddEl
@@ -5619,6 +5694,9 @@
      * 没有启动项指向、却还在跑的本机实例：删掉入口或改了入口的版本都会留下它们，以前首页
      * 不显示，停止按钮也够不着，只能等它占着端口让下一次启动撞墙。这里给它们一行，只能停止或打开。
      */
+    // 多端互通的启动项由 federation-launch.js 拼进列表；它拿到新快照后调这里重绘。
+    globalThis.refreshLaunchHome = paintLaunchHome
+
     function orphanInstanceRows(claimed) {
       const live = (state.instances || []).filter((item) => item && !claimed.has(item)
         && ['running', 'starting', 'stopping'].includes(item.status))
@@ -5647,7 +5725,7 @@
 
     async function saveLaunchOrder(ids) {
       // 孤儿实例那几行不是启动项，排序时跳过
-      ids = ids.filter((id) => !String(id).startsWith('orphan:'))
+      ids = ids.filter((id) => !String(id).startsWith('orphan:') && !String(id).startsWith('fed:'))
       launchPresetsEl.dataset.sorting = 'saving'
       try {
         const data = await post('/api/launch-presets/reorder', { ids })
@@ -10026,7 +10104,8 @@
   <script src="/diagnostics-repair.js?v=__APP_ASSET_VERSION__" defer></script>
   <script src="/version-manager.js?v=__APP_ASSET_VERSION__" defer></script>
   <script src="/launch-log-modal.js?v=__APP_ASSET_VERSION__" defer></script>
-  <script src="/connections-remote.js?v=__APP_ASSET_VERSION__" defer></script>
+<script src="/connections-remote.js?v=__APP_ASSET_VERSION__" defer></script>
+<script src="/federation-launch.js?v=__APP_ASSET_VERSION__" defer></script>
   <script src="/guided-launch.js?v=__APP_ASSET_VERSION__" defer></script>
   <script src="/profile-picker.js?v=__APP_ASSET_VERSION__" defer></script>
   <script src="/env-launch-config.js?v=__APP_ASSET_VERSION__" defer></script>

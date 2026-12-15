@@ -265,6 +265,8 @@ import { readJson as readHttpJson, send as sendHttpResponse } from './routes/htt
 import { createSessionsRouter, executeSessionBatch, parseSshHomeKey, partitionSessionItemsByTarget, sshHomeKey } from './routes/sessions.js'
 import { createMcpSkillsRouter } from './routes/mcp-skills.js'
 import { createPluginsRouter } from './routes/plugins.js'
+import { createFederationRouter } from './routes/federation.js'
+import { createFederationController } from './services/federation.js'
 import {
   createRuntimeEnvService,
   findSystemNode,
@@ -675,6 +677,147 @@ function remoteSyncView() {
   }
 }
 
+/* ------------------------------------------------ 远端控制面：远程访问与多端互通共用 */
+
+/** 实例行：只给结构化字段。token / 本机地址只留在启动器内部，绝不进控制面。 */
+function remoteInstanceRows() {
+  return instanceList().map((proc) => {
+    const port = proc.url ? (urlPortOf(proc.url) || 0) : 0
+    return {
+      key: remoteInstanceKey(proc),
+      version: proc.version,
+      profile: proc.profile,
+      name: launchNameOf(proc),
+      status: proc.status,
+      ready: proc.status === 'running' && port > 0,
+      port,
+      url: proc.url || '',
+      startedAt: proc.startedAt,
+      target: remoteTargetForProc(proc),
+    }
+  })
+}
+
+function remoteLaunchRows() {
+  return trayLaunches()
+    .filter((row) => Boolean(row.preset))
+    .map((row) => ({
+      id: row.id,
+      name: row.name,
+      version: row.version,
+      profile: row.profile,
+      autoLaunch: Boolean(row.preset?.autoLaunch),
+      target: remoteTargetForPreset(row.preset),
+      runningKey: row.proc ? remoteInstanceKey(row.proc) : '',
+    }))
+}
+
+async function remoteStartLaunch({ launchId, version, profile }) {
+  if (launchId) {
+    await trayAction({ id: launchId, action: 'start' })
+    return { started: true }
+  }
+  if (!version) throw new Error('请指定启动项或版本')
+  await start(version, profile || PROFILE_NAME)
+  return { started: true }
+}
+
+async function remoteStopInstance({ key, version, profile }) {
+  const target = key
+    ? instanceList().find((proc) => remoteInstanceKey(proc) === key)
+    : instanceList().find((proc) => proc.version === version && (!profile || proc.profile === profile))
+  if (!target) throw new Error('未找到对应的运行中实例')
+  await stop(target.version, target.profile, target.home)
+}
+
+async function remoteRestartInstance({ key, launchId, version, profile }) {
+  if (launchId) {
+    const row = trayLaunches().find((item) => item.id === launchId)
+    await trayAction({
+      id: launchId,
+      action: 'restart',
+      ...(row?.target?.id ? { targetId: row.target.id } : {}),
+      ...(row?.key ? { instanceId: row.key } : {}),
+    })
+    const restarted = instanceList().find((proc) => proc.launchId === launchId) || row?.proc || null
+    return {
+      restarted: true,
+      ...(restarted ? { key: remoteInstanceKey(restarted), version: restarted.version, profile: restarted.profile } : {}),
+    }
+  }
+  const target = key
+    ? instanceList().find((proc) => remoteInstanceKey(proc) === key)
+    : instanceList().find((proc) => proc.version === version && (!profile || proc.profile === profile))
+  if (!target) throw new Error('未找到对应的运行中实例')
+  const matchingRow = trayLaunches().find((item) => item.proc === target)
+  if (matchingRow && matchingRow.preset) {
+    await trayAction({
+      id: matchingRow.id,
+      action: 'restart',
+      ...(matchingRow.target?.id ? { targetId: matchingRow.target.id } : {}),
+      ...(matchingRow.key ? { instanceId: matchingRow.key } : {}),
+    })
+    const restarted = instanceList().find((proc) => proc.launchId === matchingRow.id) || target
+    return { restarted: true, key: remoteInstanceKey(restarted), version: restarted.version, profile: restarted.profile }
+  }
+  const procHome = target.home
+  const procVersion = target.version
+  const procProfile = target.profile
+  await stop(procVersion, procProfile, procHome)
+  if (procHome && procHome !== defaultHome()) {
+    await launchScope.run({ home: procHome }, () => start(procVersion, procProfile))
+  } else {
+    await start(procVersion, procProfile)
+  }
+  const restarted = instanceList().find((proc) => proc.version === procVersion && proc.profile === procProfile && proc.home === procHome) || target
+  return { restarted: true, key: remoteInstanceKey(restarted), version: procVersion, profile: procProfile }
+}
+
+function remoteGetLogs({ key, limit }) {
+  if (!key || key === '__launcher__') return logs.slice(-limit)
+  const target = instanceList().find((proc) => remoteInstanceKey(proc) === key)
+  if (target && Array.isArray(target.tail)) return target.tail.slice(-limit)
+  return logs.slice(-limit)
+}
+
+/* ------------------------------------------------ 多端互通 */
+
+let federation = null
+let federationRouter = null
+
+/**
+ * 多端互通控制器：身份、发现、对端请求。创建时不联网、不监听；只有身份存在且开启时
+ * start() 才会起 UDP 发现与轮询（默认关闭，对现有用户零行为变化）。
+ */
+function ensureFederation() {
+  if (federation) return federation
+  federation = createFederationController({
+    appDir: APP_DIR,
+    getHostInfo: () => ({ hostName: hostname(), version: APP_VERSION }),
+    getInstances: remoteInstanceRows,
+    getLaunches: remoteLaunchRows,
+    startLaunch: remoteStartLaunch,
+    stopInstance: remoteStopInstance,
+    restartInstance: remoteRestartInstance,
+    getLogs: remoteGetLogs,
+    // fed 代理转发到本机 core 用：端口每次启动可能变，token 每次启动重新生成，取实时值
+    getCoreTarget: () => ({ port: PORT, token: managerAuth?.launchToken || '' }),
+    onLog: (msg) => pushLog(`[多端互通] ${msg}`),
+    onChange: () => { void emitState() },
+  })
+  return federation
+}
+
+function ensureFederationRouter() {
+  if (federationRouter) return federationRouter
+  federationRouter = createFederationRouter({
+    getController: ensureFederation,
+    send,
+    readJson: readHttpJson,
+  })
+  return federationRouter
+}
+
 async function ensureRemoteAccess() {
   if (remoteAccess) return remoteAccess
   if (!remoteAccessPromise) {
@@ -706,90 +849,11 @@ async function ensureRemoteAccess() {
               },
             }
           },
-          getInstances: () => instanceList().map((proc) => {
-            const port = proc.url ? (urlPortOf(proc.url) || 0) : 0
-            return {
-              key: remoteInstanceKey(proc),
-              version: proc.version,
-              profile: proc.profile,
-              name: launchNameOf(proc),
-              status: proc.status,
-              ready: proc.status === 'running' && port > 0,
-              port,
-              url: proc.url || '',
-              startedAt: proc.startedAt,
-              target: remoteTargetForProc(proc),
-            }
-          }),
-          getLaunches: () => trayLaunches()
-            .filter((row) => Boolean(row.preset))
-            .map((row) => ({
-              id: row.id,
-              name: row.name,
-              version: row.version,
-              profile: row.profile,
-              autoLaunch: Boolean(row.preset?.autoLaunch),
-              target: remoteTargetForPreset(row.preset),
-              runningKey: row.proc ? remoteInstanceKey(row.proc) : '',
-            })),
-          startLaunch: async ({ launchId, version, profile }) => {
-            if (launchId) {
-              await trayAction({ id: launchId, action: 'start' })
-              return { started: true }
-            }
-            if (!version) throw new Error('请指定启动项或版本')
-            await start(version, profile || PROFILE_NAME)
-            return { started: true }
-          },
-          stopInstance: async ({ key, version, profile }) => {
-            const target = key
-              ? instanceList().find((proc) => remoteInstanceKey(proc) === key)
-              : instanceList().find((proc) => proc.version === version && (!profile || proc.profile === profile))
-            if (!target) throw new Error('未找到对应的运行中实例')
-            await stop(target.version, target.profile, target.home)
-          },
-          restartInstance: async ({ key, launchId, version, profile }) => {
-            if (launchId) {
-              const row = trayLaunches().find((item) => item.id === launchId)
-              await trayAction({
-                id: launchId,
-                action: 'restart',
-                ...(row?.target?.id ? { targetId: row.target.id } : {}),
-                ...(row?.key ? { instanceId: row.key } : {}),
-              })
-              const restarted = instanceList().find((proc) => proc.launchId === launchId) || row?.proc || null
-              return {
-                restarted: true,
-                ...(restarted ? { key: remoteInstanceKey(restarted), version: restarted.version, profile: restarted.profile } : {}),
-              }
-            }
-            const target = key
-              ? instanceList().find((proc) => remoteInstanceKey(proc) === key)
-              : instanceList().find((proc) => proc.version === version && (!profile || proc.profile === profile))
-            if (!target) throw new Error('未找到对应的运行中实例')
-            const matchingRow = trayLaunches().find((item) => item.proc === target)
-            if (matchingRow && matchingRow.preset) {
-              await trayAction({
-                id: matchingRow.id,
-                action: 'restart',
-                ...(matchingRow.target?.id ? { targetId: matchingRow.target.id } : {}),
-                ...(matchingRow.key ? { instanceId: matchingRow.key } : {}),
-              })
-              const restarted = instanceList().find((proc) => proc.launchId === matchingRow.id) || target
-              return { restarted: true, key: remoteInstanceKey(restarted), version: restarted.version, profile: restarted.profile }
-            }
-            const procHome = target.home
-            const procVersion = target.version
-            const procProfile = target.profile
-            await stop(procVersion, procProfile, procHome)
-            if (procHome && procHome !== defaultHome()) {
-              await launchScope.run({ home: procHome }, () => start(procVersion, procProfile))
-            } else {
-              await start(procVersion, procProfile)
-            }
-            const restarted = instanceList().find((proc) => proc.version === procVersion && proc.profile === procProfile && proc.home === procHome) || target
-            return { restarted: true, key: remoteInstanceKey(restarted), version: procVersion, profile: procProfile }
-          },
+          getInstances: remoteInstanceRows,
+          getLaunches: remoteLaunchRows,
+          startLaunch: remoteStartLaunch,
+          stopInstance: remoteStopInstance,
+          restartInstance: remoteRestartInstance,
           saveLaunch: async ({ id, name, version, profile, autoLaunch }) => {
             const payload = {
               ...(id ? { id } : {}),
@@ -968,14 +1032,11 @@ async function ensureRemoteAccess() {
             pushLog('[同步] 收到停止请求，做完手上这个就收手')
             return { stopped: true, ...remoteSyncView() }
           },
-          getLogs: ({ key, limit }) => {
-            if (!key || key === '__launcher__') return logs.slice(-limit)
-            const target = instanceList().find((proc) => remoteInstanceKey(proc) === key)
-            if (target && Array.isArray(target.tail)) return target.tail.slice(-limit)
-            return logs.slice(-limit)
-          },
+          getLogs: remoteGetLogs,
           getMirrorPrefix: () => UPDATE_SOURCES[safeUpdateSource(UPDATE_SOURCE)] || [],
           getManagerTarget: () => ({ port: PORT, token: managerAuth?.launchToken || '' }),
+          // 多端互通的 fed 接口与 UDP 同用户应答都挂在网关上：没开远程访问时这套能力自然不可达
+          federation: ensureFederation(),
           onLog: (msg) => pushLog(`[远程访问] ${msg}`),
           onChange: () => { void emitState() },
         })
@@ -7182,6 +7243,13 @@ async function handleApi(req, res, url) {
       return
     }
   }
+  // 多端互通：身份、加入/撤销、设备列表与对端代理（本机页面用，走管理页鉴权）
+  if (url.pathname === '/api/federation' || url.pathname.startsWith('/api/federation/')) {
+    const router = ensureFederationRouter()
+    if (await router.handle({ req, res, url })) {
+      return
+    }
+  }
   if (url.pathname === '/api/remote-access' || url.pathname.startsWith('/api/remote-access/')) {
     await handleRemoteAccessApi(req, res, url)
     return
@@ -9046,6 +9114,12 @@ export async function startServer() {
         .then((ctrl) => ctrl.start())
         .catch((error) => pushLog(`[远程访问] 启动失败：${error instanceof Error ? error.message : error}`))
     }
+    // 多端互通：身份开启时恢复发现与对端在线态；没加入过就什么也不做（默认零监听）
+    try {
+      ensureFederation().start()
+    } catch (error) {
+      pushLog(`[多端互通] 启动失败：${error instanceof Error ? error.message : error}`)
+    }
     return `http://127.0.0.1:${PORT}`
   }
   throw lastError ?? new Error('没有可用端口')
@@ -9082,6 +9156,10 @@ export async function stopAll() {
     const controller = await pendingRemoteAccess.catch(() => null)
     if (typeof remoteAccess !== 'undefined' && remoteAccess === controller) remoteAccess = null
     await controller?.stop?.().catch(() => {})
+  }
+  // 多端互通的发现 socket 与轮询计时器；不退会拖住进程
+  if (typeof federation !== 'undefined' && federation) {
+    try { federation.stop() } catch { /* 已停止 */ }
   }
   if (typeof indexTemplateCache !== 'undefined' && indexTemplateCache) indexTemplateCache.clear()
   logWriter.flush()

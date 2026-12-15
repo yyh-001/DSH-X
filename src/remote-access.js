@@ -628,6 +628,8 @@ function sanitizePublicSync(data) {
  * @param {object} [options.tunnelOptions] 透传给 CloudflareTunnelManager（测试注入用）
  * @param {number | false} [options.discoveryPort] 局域网 UDP 发现端口（默认 41982；传 0 使用系统空闲端口；传 false 或负数禁用）
  * @param {() => number} [options.now]
+ * @param {object} [options.federation] 多端互通控制器（src/services/federation.js）：网关的 `/_dshx/fed/*`
+ *   与 UDP 发现的同用户应答都回调给它，本模块不关心密钥与签名细节
  */
 export function createRemoteAccessController({
   appDir,
@@ -668,6 +670,7 @@ export function createRemoteAccessController({
   tunnelOptions = {},
   discoveryPort = LAN_DISCOVERY_PORT,
   now = () => Date.now(),
+  federation = null,
 } = {}) {
   if (!appDir) throw new Error('createRemoteAccessController 需要 appDir')
   if (!publicDir) throw new Error('createRemoteAccessController 需要 publicDir')
@@ -2077,6 +2080,69 @@ export function createRemoteAccessController({
     const { pathname, url, auth, clientIP, isSecure, activeInstanceKey } = ctx
     const replyJson = (status, payload, extraHeaders = {}) => sendJson(res, status, payload, extraHeaders, req)
 
+    // 0. 多端互通控制面：签名鉴权由联邦控制器完成，这里不看设备 Cookie。
+    //    网关外侧已把 `/_dshx/fed/*` 作为公开分支放行（限流在控制器里做），
+    //    没开多端互通时控制器返回 404，和「网关没开」时的 401 区分开。
+    if (pathname.startsWith('/_dshx/fed/')) {
+      if (!federation || typeof federation.handleGatewayRequest !== 'function') {
+        replyJson(404, { ok: false, error: 'federation_not_enabled' })
+        return true
+      }
+      // 一次性打开票据兑换：浏览器顶层导航带不了 HMAC，票据本身就是凭据（60 秒、一次）。
+      // 兑换时给这个标签页签一张受限设备 Cookie，再 303 到实例页；实例页仍走原来的设备鉴权。
+      if (pathname === '/_dshx/fed/open') {
+        if (typeof federation.consumeOpenTicket !== 'function') {
+          replyJson(404, { ok: false, error: 'federation_not_enabled' })
+          return true
+        }
+        const replyText = (status, text) => {
+          res.writeHead(status, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' })
+          res.end(text)
+        }
+        const ticket = String(url?.searchParams?.get('t') || '')
+        const record = federation.consumeOpenTicket(ticket)
+        if (!record?.instanceKey) {
+          replyText(403, '链接已失效，请在本机重新打开。')
+          return true
+        }
+        // 联动标签页的设备记录按「对端设备 + 实例」固定：反复打开不会在设备列表里越堆越多；
+        // 一天前的记录顺手清掉，撤销列表里也能单独踢掉。
+        try {
+          const stale = deviceStore.listDevices()
+            .filter((item) => item.platform === 'federation' && now() - Number(item.createdAt || 0) > 86_400_000)
+          for (const item of stale) deviceStore.removeDevice(item.deviceId)
+        } catch { /* 清理失败不影响这次打开 */ }
+        let issued
+        try {
+          issued = deviceStore.addDevice({
+            deviceName: '多端互通 · 联动标签页',
+            platform: 'federation',
+            deviceKey: `federation:${record.deviceId}:${record.instanceKey}`,
+            remoteIP: clientIP,
+          })
+        } catch (error) {
+          replyText(500, `授权失败：${error instanceof Error ? error.message : error}`)
+          return true
+        }
+        res.writeHead(303, {
+          location: `/_dshx/open/${encodeURIComponent(record.instanceKey)}`,
+          'set-cookie': buildDeviceCookie(issued.deviceToken, { secure: isSecure }),
+          'cache-control': 'no-store',
+        })
+        res.end()
+        emitChange()
+        onLog(`多端互通联动标签页已授权（${record.instanceKey}）`)
+        return true
+      }
+      return federation.handleGatewayRequest(req, res, {
+        pathname,
+        url,
+        clientIP,
+        isSecure,
+        publicOrigin: ctx.publicOrigin,
+      })
+    }
+
     // 1. 手机 PWA 静态资产与旧入口重定向（公开：manifest.json / sw.js / pill.js / icon*.png 等）
     if (pathname === '/_dshx/m' || pathname.startsWith(MOBILE_ROOT_PATH)) {
       return serveMobileStatic(req, res, ctx)
@@ -3093,6 +3159,26 @@ export function createRemoteAccessController({
     }
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return
     if (parsed.magic !== LAN_DISCOVERY_MAGIC) return
+
+    // 多端互通：同用户设备发现。应答用共享密钥对 deviceId+nonce 签名，凭据一点不出网。
+    // hostId / nonce 截断规则与普通发现一致；不同用户的设备也能收到应答，但验不过证明。
+    if (parsed.type === 'fed-query') {
+      if (!federation || typeof federation.discoveryReply !== 'function' || !federation.isEnabled?.()) return
+      if (!allowDiscoveryReply()) return
+      const fedReply = federation.discoveryReply({
+        nonce: typeof parsed.nonce === 'string' ? parsed.nonce.slice(0, LAN_DISCOVERY_MAX_NONCE_LEN) : '',
+        port: gatewayState.port,
+        lanUrl: gatewayState.lanUrl,
+      })
+      if (!fedReply) return
+      try {
+        socket.send(Buffer.from(JSON.stringify(fedReply), 'utf8'), rinfo.port, rinfo.address, () => {})
+      } catch {
+        /* 忽略关闭竞态 */
+      }
+      return
+    }
+
     if (parsed.type === 'reply') return
     if (parsed.hostId !== undefined && parsed.hostId !== null && typeof parsed.hostId !== 'string') return
 

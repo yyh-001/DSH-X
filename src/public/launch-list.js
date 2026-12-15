@@ -39,7 +39,8 @@
 
   function sortable(container, options) {
     let gesture = null
-    const rows = () => [...container.children].filter((row) => row.dataset.launchKey && !row.dataset.launchRemoving)
+    // 多端互通的远端行带 data-launch-fed：它们不参与本机排序，也不能把远端 key 混进 reorder 请求。
+    const rows = () => [...container.children].filter((row) => row.dataset.launchKey && !row.dataset.launchRemoving && !row.dataset.launchFed)
     const order = () => rows().map((row) => row.dataset.launchKey)
     const ready = () => !gesture && rows().length > 1 && options.canStart()
     const markLast = () => {

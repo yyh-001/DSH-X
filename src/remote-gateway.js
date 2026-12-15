@@ -1531,6 +1531,27 @@ export function startRemoteGateway(options = {}) {
       }
 
       // 1b. 移动壳 PWA 静态资源：公开（未配对设备需要打开扫码/配对页）
+      // 1a-fed. 多端互通控制面（`/_dshx/fed/*`）：鉴权是设备之间的 HMAC 签名，不认 Cookie，
+      //    因此必须在设备鉴权之前放行；限流由联邦控制器按 IP 自己做（轮询频率高于配对接口）。
+      if (pathname.startsWith('/_dshx/fed/')) {
+        const ctx = {
+          url,
+          pathname,
+          auth: null,
+          clientIP,
+          isLoopbackPeer,
+          isSecure,
+          publicOrigin: publicInfo.origin,
+          activeInstanceKey,
+        }
+        if (handleControlRequest) {
+          const handled = await handleControlRequest(req, res, ctx)
+          if (handled !== false || res.writableEnded || res.headersSent) return
+        }
+        sendJson(res, HTTP_NOT_FOUND, { ok: false, error: 'not_found' })
+        return
+      }
+
       if (isPublicMobileAsset(pathname)) {
         const ctx = {
           url,
