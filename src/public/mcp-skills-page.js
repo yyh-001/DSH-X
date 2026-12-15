@@ -453,7 +453,9 @@ function mcpRow(server) {
   const remove = document.createElement('button')
   remove.type = 'button'
   remove.className = 'ghost icon-btn card-danger-btn'
-  remove.title = remove.ariaLabel = t('删除')
+  const removable = server.removable !== false
+  remove.title = remove.ariaLabel = removable ? t('删除') : t('这条 MCP 由上层配置提供，不能在这里删除；可以停用')
+  remove.disabled = !removable
   remove.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-trash-2"/></svg>'
   remove.onclick = async (event) => {
     event.stopPropagation()
@@ -480,6 +482,9 @@ function mcpRow(server) {
   }
   if (server.source === 'profile') {
     pushBadge(t('配置文件'), '', t('来自 profile 的 cordis.patch.yml（手写或别的工具写的），不是 DSH-X 添加的'))
+  }
+  if (server.source === 'manager') {
+    pushBadge(t('MCP 管理器'), '', t('来自 DSH 0.3.0 的 MCP 管理器配置（mcp-manager 的 servers 或 mcp-manager/server 行）'))
   }
   if (server.source === 'profile' && server.inserted === false) {
     pushBadge(t('未生效（顶层）'), 'is-warn', t('顶层条目只覆盖已有 id；新增 MCP 服务器要写在 insert 里，点编辑可一键转为生效托管条目'))
@@ -828,7 +833,7 @@ function renderMcp() {
   if (!filtered.length) {
     const empty = document.createElement('div')
     empty.className = 'plugin-empty'
-    empty.textContent = mcpServers.length ? t('没有匹配的 MCP 服务器。') : t('profile 的 cordis.patch.yml 里还没有 MCP 服务器。点右上角「添加」写一台。')
+    empty.textContent = mcpServers.length ? t('没有匹配的 MCP 服务器。') : t('profile 的 cordis.patch.yml 和 MCP 管理器配置里还没有 MCP 服务器。点右上角「添加」写一台。')
     mcpListEl.append(empty)
     return
   }
@@ -1496,6 +1501,7 @@ async function openMcpDetailModal({ server = null, marketItem = null } = {}) {
       badges.push({ label: curatedBadge, tone: bTone })
     }
     if (activeServer?.source === 'profile') badges.push({ label: t('配置文件') })
+    if (activeServer?.source === 'manager') badges.push({ label: t('MCP 管理器') })
     if (activeServer?.source === 'profile' && activeServer.inserted === false) badges.push({ label: t('未生效（顶层）'), tone: 'is-warn' })
     if (activeServer?.broken) badges.push({ label: t('条目损坏'), tone: 'is-warn' })
     else if (activeServer?.opaque || activeServer?.editable === false) badges.push({ label: t('无法表单编辑'), tone: 'is-warn' })
@@ -1646,6 +1652,9 @@ async function openMcpDetailModal({ server = null, marketItem = null } = {}) {
         removeBtn.type = 'button'
         removeBtn.className = 'ghost danger'
         removeBtn.textContent = t('删除')
+        const removable = activeServer.removable !== false
+        removeBtn.disabled = !removable
+        removeBtn.title = removable ? '' : t('这条 MCP 由上层配置提供，不能在这里删除；可以停用')
         removeBtn.onclick = async () => {
           removeBtn.disabled = true
           try {

@@ -1,5 +1,5 @@
 /**
- * MCP 服务器管理：读写 profile 补丁层 cordis.patch.yml 里的 dsh-mcp-client 条目。
+ * MCP 服务器管理：读写 profile 补丁层 cordis.patch.yml 和 mcp-manager 配置里的服务器条目。
  *
  * 官方的 MCP 接入形态（dsh-mcp-client README）：每个外部 MCP 服务器就是组合树里的
  * 一条插件条目——`name: '@deepseek-ai/dsh-mcp-client'`，config 带 serverName/transport/...；
@@ -10,10 +10,16 @@
  * 补丁层里的 MCP 行不一定都是本启动器写的：用户手写、dsh-skill-mcp-panel 之类的工具
  * 也会往同一个文件里写 `@deepseek-ai/dsh-mcp-client` 行。页面必须把它们都列出来，
  * 否则 profile 里明明配着服务器，MCP 页却显示 0 台（issue #125）。
- * 所以这里有两套定位：
+ *
+ * DSH 0.3.0 又多了两种官方形态：官方「连接器」页新增的服务器是
+ * `@deepseek-ai/dsh-mcp-manager/server` 行；Settings 里的 MCP 管理器则把服务器写在
+ * `mcp-manager` 行的 `config.servers` 字典里。两种都要和旧 client 行一起列出来，
+ * 否则用户用 DSH 官方界面加完服务器，DSH-X 的 MCP 页还是空的。
+ * 所以这里按几种形态分别定位：
  * - 本启动器自己的条目：一对 begin/end 标记 + 单行 flow JSON，整块重写；
  * - 外来条目：按 YAML 的常见块写法扫出行/insert 成员的字节跨度，启停只动 `disabled`
  *   那一行、删除只切那一段、编辑只重写那一条，文件其他字节不动。
+ * - 管理器 servers 成员：按 `servers` 字典的缩进范围定位，启停只动 `enabled`。
  *
  * 为什么自己的条目用「标记区块 + 单行 JSON」：
  * - 补丁层允许 `!!js` 表达式（用户的其他条目可能在用），零依赖手写 YAML 解析器接不住；
@@ -37,6 +43,22 @@ import { netFetch } from './proxy.js'
 import { findCuratedMcpMeta } from './tool-markets.js'
 
 export const MCP_CLIENT_PKG = '@deepseek-ai/dsh-mcp-client'
+/** DSH 0.3.0 的 MCP 管理器：一组服务器可以写在它自己的 config.servers 里。 */
+export const MCP_MANAGER_PKG = '@deepseek-ai/dsh-mcp-manager'
+/** DSH 0.3.0 起官方「连接器」页新增服务器用这个行插件，而不是直接写 dsh-mcp-client。 */
+export const MCP_MANAGER_SERVER_PKG = '@deepseek-ai/dsh-mcp-manager/server'
+
+/**
+ * 管理器服务器行 / servers 条目接受的配置键（官方 ServerEntrySchema）。
+ * 编辑管理器条目时只写这些键：旧 dsh-mcp-client 的 maxInstructionBytes /
+ * failOnStartupError 不在管理器的 schema 里，带过去会让整行启动失败。
+ */
+const MANAGER_ENTRY_CONFIG_KEYS = new Set([
+  'serverName', 'transport', 'command', 'args', 'env', 'cwd', 'url', 'headers',
+  'enabled', 'toolCallTimeoutMs', 'startupTimeoutMs', 'closeTimeoutMs', 'reconnect', 'toolLoading', 'oauth',
+])
+/** 服务器行的 config 不接受 enabled：开关在 Loader 行的 disabled 上。 */
+const MANAGER_ROW_CONFIG_KEYS = new Set([...MANAGER_ENTRY_CONFIG_KEYS].filter((key) => key !== 'enabled'))
 
 /** serverName 是工具名前缀的一部分，官方约束：1-32 位 [A-Za-z0-9_-]，同一注册范围内唯一。 */
 const SERVER_NAME_RE = /^[A-Za-z0-9_-]{1,32}$/
@@ -929,7 +951,10 @@ function parseNodeAfter(lines, start, parentIndent) {
  */
 function parseMapping(lines, start, keyIndent, firstPair) {
   const value = {}
-  const meta = { keyLines: new Map(), children: new Map(), disabledSpan: null, disabledLine: -1, keyIndent }
+  const meta = {
+    keyLines: new Map(), children: new Map(), valueSpans: new Map(),
+    disabledSpan: null, disabledLine: -1, keyIndent,
+  }
   const selfOpaque = []
   const nested = []
   let pending = firstPair
@@ -1000,10 +1025,14 @@ function parseMapping(lines, start, keyIndent, firstPair) {
       if (scalar.opaque) nested.push(`字段 ${key}：${scalar.opaque}`)
       itemEnd = scalar.endLine
       index = scalar.index
-      if (key === 'disabled' && itemEnd === line.index) {
+      if (itemEnd === line.index) {
         const token = /^[^\s#]+/.exec(rest)
         const restOffset = textOffset + text.length - rest.length
-        meta.disabledSpan = token ? { lineIndex: line.index, start: restOffset, end: restOffset + token[0].length } : null
+        if (token) {
+          const span = { lineIndex: line.index, start: restOffset, end: restOffset + token[0].length }
+          meta.valueSpans.set(key, span)
+          if (key === 'disabled') meta.disabledSpan = span
+        }
       }
     }
     value[key] = itemValue
@@ -1090,11 +1119,13 @@ function parseSequence(lines, start, indent) {
   return { value: items.map((item) => item.value), index, endLine, opaque: [...selfOpaque, ...nested], selfOpaque, items, meta: null }
 }
 
-/** 扫描一条外来行；只有 name 是官方 MCP 客户端的行才算。 */
+/** 扫描一条外来行；官方 MCP 客户端行与 DSH 0.3.0 的 MCP 管理器服务器行都算。 */
 function foreignRowFromItem(item, range, insertParent) {
   const fields = item.value
   if (!fields || typeof fields !== 'object' || Array.isArray(fields)) return null
-  if (String(fields.name ?? '') !== MCP_CLIENT_PKG) return null
+  const pkgName = String(fields.name ?? '')
+  if (pkgName !== MCP_CLIENT_PKG && pkgName !== MCP_MANAGER_SERVER_PKG) return null
+  const managerRow = pkgName === MCP_MANAGER_SERVER_PKG
   const config = fields.config && typeof fields.config === 'object' && !Array.isArray(fields.config) ? fields.config : null
   const serverName = config && typeof config.serverName === 'string' ? config.serverName : ''
   const id = typeof fields.id === 'string' ? fields.id : ''
@@ -1103,6 +1134,8 @@ function foreignRowFromItem(item, range, insertParent) {
   const disabledProblem = fields.disabled !== undefined && fields.disabled !== null && typeof fields.disabled !== 'boolean'
   return {
     kind: 'row',
+    rowKind: managerRow ? 'manager-server' : 'client',
+    pkgName,
     serverName: serverName || id || '(未命名 MCP 行)',
     id,
     disabled: fields.disabled === true,
@@ -1123,11 +1156,81 @@ function foreignRowFromItem(item, range, insertParent) {
     opaque: opaque[0] || (disabledProblem ? 'disabled 不是 true/false' : ''),
     opaqueAll: opaque,
     editable: !broken && !opaque.length && !disabledProblem,
+    // 管理器服务器行如果只是顶层 override，删掉它只会恢复下层配置，不是真删除；
+    // 只有 profile patch 自己 insert 出来的行才允许在这里删。
+    removable: managerRow ? Boolean(insertParent) : true,
     // flow 写法（`- {…}`）没法在条目末尾补行，启停只能手工改原文。
     toggleable: Boolean(item.meta) && !(item.selfOpaque || []).length && !disabledProblem,
     broken,
     error: broken ? '缺少 config.serverName（这一行读不出服务器名）' : '',
   }
+}
+
+/**
+ * DSH 0.3.0 也可以把服务器写在 mcp-manager 行的 config.servers 字典里
+ * （Settings 走这个形态；官方 Connectors 页走 mcp-manager/server 行）。
+ * 这里把每个 servers 成员翻成一条可列表、可开关、可删除的 ref。
+ */
+function managerEntryId(managerId, serverName) {
+  return `mcp-manager:${managerId || '(未命名行)'}:${serverName}`
+}
+
+function managerEntryRefsFromItem(item, lines, length) {
+  const fields = item.value
+  if (!fields || typeof fields !== 'object' || Array.isArray(fields)) return []
+  if (String(fields.name ?? '') !== MCP_MANAGER_PKG) return []
+  const config = fields.config && typeof fields.config === 'object' && !Array.isArray(fields.config) ? fields.config : null
+  const servers = config && config.servers
+  if (!servers || typeof servers !== 'object' || Array.isArray(servers)) return []
+  const managerId = typeof fields.id === 'string' ? fields.id : ''
+  const itemStart = lines[item.startLine].start
+  const itemEnd = rangeEndOf(lines, item.endLine, length)
+  const configChild = item.meta?.children?.get('config') || null
+  const serversChild = configChild?.meta?.children?.get('servers') || null
+  const serversKeyLine = configChild?.meta?.keyLines?.get('servers')
+  const serversValueEnd = serversChild ? rangeEndOf(lines, serversChild.endLine, length) : itemEnd
+  const memberCount = Object.keys(servers).length
+  return Object.entries(servers).map(([serverName, entry]) => {
+    const keyLineIndex = serversChild?.meta?.keyLines?.get(serverName)
+    const entryChild = serversChild?.meta?.children?.get(serverName) || null
+    const located = keyLineIndex !== undefined && entryChild !== null
+    const start = located ? lines[keyLineIndex].start : itemStart
+    const end = located ? rangeEndOf(lines, entryChild.endLine, length) : itemEnd
+    const opaque = located ? [...(entryChild.opaque || [])] : []
+    const broken = !entry || typeof entry !== 'object' || Array.isArray(entry)
+    const disabled = !broken && entry.enabled === false
+    const entryMeta = located ? entryChild?.meta || null : null
+    const enabledSpan = entryMeta?.valueSpans?.get('enabled') || null
+    return {
+      kind: 'manager-entry',
+      serverName,
+      id: managerEntryId(managerId, serverName),
+      managerId,
+      disabled,
+      config: broken ? null : entry,
+      start,
+      end,
+      startLine: located ? keyLineIndex : item.startLine,
+      endLine: located ? entryChild.endLine : item.endLine,
+      keyIndent: located ? lines[keyLineIndex].indent : 0,
+      entryMeta,
+      enabledSpan,
+      enabledLine: entryMeta?.keyLines?.get('enabled') ?? -1,
+      // 删掉 servers 的最后一个成员时，必须把 `servers:` 补成 `servers: {}`，
+      // 不能留下一个空值让 DSH 解析成 null。
+      serversKeyLineIndex: serversKeyLine ?? -1,
+      serversValueEnd,
+      serversMemberCount: memberCount,
+      inserted: true,
+      editable: located && !opaque.length && !broken,
+      toggleable: Boolean(entryMeta),
+      removable: located,
+      opaque: opaque[0] || '',
+      opaqueAll: opaque,
+      broken,
+      error: broken ? 'servers 里的这一项不是对象' : '',
+    }
+  })
 }
 
 /** 补丁层里所有 MCP 行（本启动器的标记区块 + 外来行），按文件位置排序。 */
@@ -1184,12 +1287,14 @@ function collectMcpRefs(text) {
           },
         )
         if (row) rows.push(row)
+        rows.push(...managerEntryRefsFromItem(member, lines, length))
       }
       continue
     }
     // 标记区块里手写的顶层条目也照样列出来（标记只圈住我们的 insert，不圈别人的行）。
     const row = foreignRowFromItem(item, { start: itemStart, end: itemEnd }, null)
     if (row) rows.push(row)
+    rows.push(...managerEntryRefsFromItem(item, lines, length))
   }
   return [...blockRefs, ...rows].sort((a, b) => a.start - b.start)
 }
@@ -1279,6 +1384,7 @@ function serverFromRef(ref) {
       },
     })
   }
+  const managerSource = ref.kind === 'manager-entry' || ref.rowKind === 'manager-server'
   return serverFromConfig(ref.config, {
     serverName: ref.serverName,
     id: ref.id,
@@ -1286,9 +1392,10 @@ function serverFromRef(ref) {
     extra: {
       error: ref.error,
       broken: ref.broken,
-      source: 'profile',
+      source: managerSource ? 'manager' : 'profile',
       editable: ref.editable,
       toggleable: ref.toggleable,
+      removable: ref.removable !== false,
       opaque: ref.opaque,
       opaqueAll: Array.isArray(ref.opaqueAll) ? [...ref.opaqueAll] : [],
       inserted: ref.inserted,
@@ -1380,16 +1487,24 @@ export function saveMcpServer(patchPath, spec) {
     throw new Error(`补丁层里有 ${hits.length} 条名为 ${serverName} 的 MCP 条目（id 或 serverName 重复），先手工清掉多余的再保存`)
   }
   const target = hits[0] ?? null
-  if (target?.kind === 'row' && !target.editable && !forceReplace) {
+  if (target?.kind === 'manager-entry' && !target.removable) {
+    throw new Error('这条 MCP 服务器写在 mcp-manager 的行内 flow 配置里，没法按行安全改写；请到 DSH 的 MCP 设置里修改，或先把 config.servers 改成块写法')
+  }
+  if ((target?.kind === 'row' || target?.kind === 'manager-entry') && !target.editable && !forceReplace) {
     const reason = target.opaque || target.error || '写法不在表单能安全重写的范围内'
     throw new Error(`这条 MCP 服务器是补丁层里的手写条目，没法用表单改写（${reason}）；可以先开关、检测或删除，或到原文里改`)
   }
   const previousConfig = target?.kind === 'block'
     ? (target.entry?.config ?? null)
-    : (target?.editable ? (target.config ?? null) : null)
+    : (target?.config ?? null)
   const { config, warnings } = buildConfig(spec, previousConfig)
-  if (target?.kind === 'row' && target.editable) carryExtraConfig(config, previousConfig)
-  const entry = { id: target?.id || `dshx-mcp-${serverName}`, name: MCP_CLIENT_PKG }
+  if ((target?.kind === 'row' || target?.kind === 'manager-entry') && target.editable) carryExtraConfig(config, previousConfig)
+  if (target?.kind === 'manager-entry') filterManagerConfig(config, { row: false })
+  if (target?.kind === 'row' && target.rowKind === 'manager-server') filterManagerConfig(config, { row: true })
+  const entry = {
+    id: target?.id || `dshx-mcp-${serverName}`,
+    name: target?.kind === 'row' ? target.pkgName : MCP_CLIENT_PKG,
+  }
   const disabled = typeof spec.disabled === 'boolean' ? spec.disabled : target?.disabled === true
   if (disabled) entry.disabled = true
   entry.config = config
@@ -1403,6 +1518,8 @@ export function saveMcpServer(patchPath, spec) {
   } else if (target.kind === 'block') {
     repaired = !target.entry
     next = text.slice(0, target.start) + renderBlock(serverName, entry) + text.slice(target.end)
+  } else if (target.kind === 'manager-entry') {
+    next = text.slice(0, target.start) + renderManagerEntry(target, serverName, config, eol) + text.slice(target.end)
   } else if (adoptToInsert) {
     migratedToInsert = true
     const blockText = renderBlock(serverName, entry).replace(/\n/g, eol)
@@ -1427,7 +1544,7 @@ export function saveMcpServer(patchPath, spec) {
     repaired,
     adopted: target?.kind === 'row',
     migratedToInsert,
-    id: entry.id,
+    id: target?.kind === 'manager-entry' ? managerEntryId(target.managerId, serverName) : entry.id,
     serverName,
   }
 }
@@ -1453,6 +1570,35 @@ export function saveMcpRawYaml(patchPath, { id = '', serverName = '', rawYaml = 
   if (!contentLines.length) throw new Error('原始 YAML 至少需要包含一条有效配置条目')
   if (contentLines.some((line) => line.tabbed)) {
     throw new Error('原始 YAML 缩进不能包含制表符（Tab），请改用空格缩进')
+  }
+
+  if (target.kind === 'manager-entry') {
+    if (!target.removable) {
+      throw new Error('这条 MCP 服务器写在 mcp-manager 的行内 flow 配置里，没法按行写回；请到 DSH 的 MCP 设置里修改')
+    }
+    const expectedIndent = Math.max(0, target.keyIndent)
+    const minIndent = Math.min(...contentLines.map((line) => line.indent))
+    const shift = expectedIndent - minIndent
+    const normalizedSnippet = snippetLines
+      .map((line) => (line.blank ? '' : `${' '.repeat(Math.max(0, line.indent + shift))}${line.body}`))
+      .join('\n')
+    const dedented = normalizedSnippet
+      .split('\n')
+      .map((line) => (line === '' ? '' : line.slice(Math.min(expectedIndent, line.length))))
+      .join('\n')
+    const mapping = parseMapping(indexLines(dedented), 0, 0, null)
+    const keys = Object.keys(mapping.value || {})
+    const value = keys.length === 1 ? mapping.value[keys[0]] : null
+    if (mapping.selfOpaque.length || keys.length !== 1 || !value || typeof value !== 'object' || Array.isArray(value)) {
+      throw new Error('原始 YAML 要写成 `服务器名:` 加一项块状配置；不能包含多条或多层无效缩进')
+    }
+    const normalized = normalizedSnippet.replace(/\n/g, eol)
+    const next = text.slice(0, target.start) + normalized + text.slice(target.end)
+    assertWritable(patchPath, next)
+    backupOnce(patchPath)
+    writeFileSync(patchPath, next)
+    const nextName = keys[0]
+    return { ok: true, patchPath, id: managerEntryId(target.managerId, nextName), serverName: nextName }
   }
 
   if (target.kind === 'row' && target.insertParent) {
@@ -1514,6 +1660,35 @@ function carryExtraConfig(config, previous) {
     if (KNOWN_CONFIG_KEYS.has(key) || has(config, key)) continue
     config[key] = value
   }
+}
+
+/**
+ * 管理器条目和旧 dsh-mcp-client 行共用大部分字段，但管理器的 schema 更窄。
+ * 编辑时只保留 ServerEntrySchema 认得的键，避免把旧字段带进 0.3.0 的管理器行。
+ */
+function filterManagerConfig(config, { row = false } = {}) {
+  const allowed = row ? MANAGER_ROW_CONFIG_KEYS : MANAGER_ENTRY_CONFIG_KEYS
+  for (const key of Object.keys(config)) {
+    if (!allowed.has(key)) delete config[key]
+  }
+}
+
+/**
+ * 把 servers 字典里的一个成员重写成块状映射。顶层必须是块写法：
+ * 写成一行 flow JSON 的话，后面的开关/删除就没有可定位的子行，也没法往里补 enabled。
+ * 嵌套的数组/字典继续用 JSON 流式写法（它们是合法的 YAML 子集，解析器也认）。
+ */
+function renderManagerEntry(ref, serverName, config, eol) {
+  const indent = ' '.repeat(Math.max(0, ref.keyIndent))
+  const lines = [`${indent}${JSON.stringify(serverName)}:`]
+  const keyIndent = `${indent}  `
+  for (const [key, value] of Object.entries(config)) {
+    if (value === undefined) continue
+    // 环境变量/请求头键可能带点、冒号等 YAML 特殊字符；只给简单的键保留裸写法。
+    const safeKey = /^[A-Za-z_][A-Za-z0-9_.-]*$/.test(key) ? key : JSON.stringify(key)
+    lines.push(`${keyIndent}${safeKey}: ${JSON.stringify(value)}`)
+  }
+  return `${lines.join(eol)}${eol}`
 }
 
 /** 把一条外来行重写成规范块写法（JSON 是 YAML 子集，值不会被误解）。 */
@@ -1583,6 +1758,33 @@ function toggleForeignRow(text, ref, disabled) {
   return text.slice(0, at) + (needsEol ? eol : '') + `${indent}disabled: true${eol}` + text.slice(at)
 }
 
+/** mcp-manager 的 config.servers 成员用 `enabled: false` 关闭，不是 Loader 行的 disabled。 */
+function toggleManagerEntry(text, ref, enabled) {
+  const wantEnabled = enabled !== false
+  const eol = text.includes('\r\n') ? '\r\n' : '\n'
+  if (ref.enabledSpan) {
+    const lines = indexLines(text)
+    const span = ref.enabledSpan
+    const line = lines[span.lineIndex]
+    if (wantEnabled && line && /^enabled[ \t]*:[ \t]*false[ \t]*$/.test(line.body.trim())) {
+      return text.slice(0, line.start) + text.slice(Math.min(text.length, line.next))
+    }
+    return text.slice(0, span.start) + (wantEnabled ? 'true' : 'false') + text.slice(span.end)
+  }
+  if (ref.enabledLine >= 0) {
+    const lines = indexLines(text)
+    const line = lines[ref.enabledLine]
+    const colon = line.body.indexOf(':')
+    const at = line.start + line.indent + colon + 1
+    return text.slice(0, at) + (wantEnabled ? ' true' : ' false') + text.slice(at)
+  }
+  if (wantEnabled) return text
+  const at = ref.range.end
+  const indent = ' '.repeat(Math.max(0, ref.entryMeta?.keyIndent ?? ref.keyIndent + 2))
+  const needsEol = at > 0 && text[at - 1] !== '\n'
+  return text.slice(0, at) + (needsEol ? eol : '') + `${indent}enabled: false${eol}` + text.slice(at)
+}
+
 /** 启用/禁用一个 MCP 服务器（本启动器的重写区块，外来的只改 disabled 那行）。 */
 export function setMcpEnabled(patchPath, locatorInput, enabled) {
   const locator = locatorOf(locatorInput)
@@ -1598,6 +1800,11 @@ export function setMcpEnabled(patchPath, locatorInput, enabled) {
     if (want) entry.disabled = true
     else delete entry.disabled
     next = text.slice(0, target.start) + renderBlock(target.serverName, entry) + text.slice(target.end)
+  } else if (target.kind === 'manager-entry') {
+    if (!target.removable) {
+      throw new Error('这条 MCP 服务器写在 mcp-manager 的行内 flow 配置里，没法自动开关；请到 DSH 的 MCP 设置里修改')
+    }
+    next = toggleManagerEntry(text, target, enabled)
   } else {
     if (!target.toggleable) {
       throw new Error(`MCP 服务器 ${target.serverName} 的 disabled 写法表单接不住，没法自动开关；请手工改原文`)
@@ -1610,12 +1817,32 @@ export function setMcpEnabled(patchPath, locatorInput, enabled) {
   return { ok: true, changed: true }
 }
 
+/** 删除 mcp-manager config.servers 的一个成员；删到最后一个时留下 `servers: {}`。 */
+function removeManagerEntry(text, ref) {
+  if (!ref.removable) {
+    throw new Error('这条 MCP 服务器写在 mcp-manager 的行内 flow 配置里，没法按行删除；请到 DSH 的 MCP 设置里修改')
+  }
+  if (ref.serversMemberCount > 1) {
+    return text.slice(0, ref.start) + text.slice(ref.end)
+  }
+  const lines = indexLines(text)
+  const keyLine = lines[ref.serversKeyLineIndex]
+  if (!keyLine) throw new Error('找不到 mcp-manager 的 servers 配置，无法安全删除')
+  const colon = keyLine.body.indexOf(':')
+  const eol = text.includes('\r\n') ? '\r\n' : '\n'
+  const keyText = keyLine.content.slice(0, keyLine.indent + colon)
+  return text.slice(0, keyLine.start) + `${keyText}: {}${eol}` + text.slice(ref.serversValueEnd)
+}
+
 /** 删除一个 MCP 服务器（本启动器的区块 / 外来行；损坏的孤儿块也能删）。 */
 export function removeMcpServer(patchPath, locatorInput) {
   const locator = locatorOf(locatorInput)
   const text = readFileSync0(patchPath, '补丁层文件不存在，没有可删除的 MCP 服务器')
   const target = matchRefs(collectMcpRefs(text), locator)
-  const next = removeForeignRowText(text, target)
+  if (target.kind === 'row' && target.removable === false) {
+    throw new Error(`MCP 服务器 ${target.serverName} 来自上层配置，不能在这里删除；可以停用`)
+  }
+  const next = target.kind === 'manager-entry' ? removeManagerEntry(text, target) : removeForeignRowText(text, target)
   assertWritable(patchPath, next)
   backupOnce(patchPath)
   writeFileSync(patchPath, ensurePlaceholder(next))

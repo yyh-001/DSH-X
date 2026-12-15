@@ -649,3 +649,135 @@ test('probeMcpServer 透传 id 与 probedAt', async () => {
   assert.equal(typeof result.probedAt, 'number')
   assert.ok(result.probedAt > 0)
 })
+
+test('DSH 0.3.0 管理器服务器行：能读出、开关、改写，且仍保留 mcp-manager/server 形态', () => {
+  const box = sandbox()
+  try {
+    const initial = [
+      '- id: keep-me',
+      '  name: keep-plugin',
+      '- insert:',
+      '    - id: mcp-server-github',
+      "      name: '@deepseek-ai/dsh-mcp-manager/server'",
+      '      config:',
+      '        serverName: github',
+      '        transport: stdio',
+      '        command: npx',
+      '        args:',
+      '          - -y',
+      '          - "@modelcontextprotocol/server-github"',
+      '        env:',
+      '          GITHUB_TOKEN: "${credential:github_token}"',
+      '',
+    ].join('\n')
+    writeFileSync(box.patch, initial)
+
+    let { servers } = listMcpServers(box.patch)
+    assert.equal(servers.length, 1)
+    assert.equal(servers[0].serverName, 'github')
+    assert.equal(servers[0].source, 'manager')
+    assert.equal(servers[0].inserted, true)
+    assert.equal(servers[0].transport, 'stdio')
+    assert.equal(servers[0].command, 'npx')
+    assert.equal(servers[0].env.GITHUB_TOKEN, '${credential:github_token}')
+
+    setMcpEnabled(box.patch, { serverName: 'github', id: 'mcp-server-github' }, false)
+    ;({ servers } = listMcpServers(box.patch))
+    assert.equal(servers[0].disabled, true)
+    assert.match(readFileSync(box.patch, 'utf8'), /disabled: true/)
+
+    setMcpEnabled(box.patch, { serverName: 'github', id: 'mcp-server-github' }, true)
+    ;({ servers } = listMcpServers(box.patch))
+    assert.equal(servers[0].disabled, false)
+
+    saveMcpServer(box.patch, {
+      id: 'mcp-server-github',
+      serverName: 'github',
+      transport: 'streamable-http',
+      url: 'https://mcp.example.com/mcp',
+      headers: { Authorization: 'Bearer test' },
+    })
+    ;({ servers } = listMcpServers(box.patch))
+    assert.equal(servers[0].transport, 'streamable-http')
+    assert.equal(servers[0].url, 'https://mcp.example.com/mcp')
+    assert.equal(servers[0].command, '')
+    assert.equal(servers[0].env, null)
+    const edited = readFileSync(box.patch, 'utf8')
+    assert.match(edited, /@deepseek-ai\/dsh-mcp-manager\/server/)
+    assert.match(edited, /serverName: github|"serverName":"github"/)
+    assert.doesNotMatch(edited, /\benabled:/)
+
+    removeMcpServer(box.patch, { serverName: 'github', id: 'mcp-server-github' })
+    ;({ servers } = listMcpServers(box.patch))
+    assert.equal(servers.length, 0)
+    assert.match(readFileSync(box.patch, 'utf8'), /keep-me/)
+  } finally { box.done() }
+})
+
+test('DSH 0.3.0 mcp-manager 的 config.servers：逐条列出，支持 enabled 开关、编辑与删除', () => {
+  const box = sandbox()
+  try {
+    const initial = [
+      '- id: mcp-manager',
+      "  name: '@deepseek-ai/dsh-mcp-manager'",
+      '  config:',
+      '    servers:',
+      '      docs:',
+      '        transport: streamable-http',
+      '        url: https://mcp.example.com/mcp',
+      '        enabled: false',
+      '      github:',
+      '        transport: stdio',
+      '        command: npx',
+      '        args:',
+      '          - -y',
+      '          - "@modelcontextprotocol/server-github"',
+      '',
+    ].join('\n')
+    writeFileSync(box.patch, initial)
+
+    let { servers } = listMcpServers(box.patch)
+    assert.equal(servers.length, 2)
+    const docs = servers.find((item) => item.serverName === 'docs')
+    const github = servers.find((item) => item.serverName === 'github')
+    assert.equal(docs.source, 'manager')
+    assert.equal(docs.disabled, true)
+    assert.equal(docs.transport, 'streamable-http')
+    assert.equal(github.disabled, false)
+    assert.equal(github.command, 'npx')
+
+    setMcpEnabled(box.patch, { serverName: 'docs', id: docs.id }, true)
+    ;({ servers } = listMcpServers(box.patch))
+    assert.equal(servers.find((item) => item.serverName === 'docs').disabled, false)
+    assert.doesNotMatch(readFileSync(box.patch, 'utf8'), /enabled: false/)
+
+    saveMcpServer(box.patch, {
+      id: github.id,
+      serverName: 'github',
+      transport: 'streamable-http',
+      url: 'https://mcp.example.com/github',
+    })
+    ;({ servers } = listMcpServers(box.patch))
+    const editedGithub = servers.find((item) => item.serverName === 'github')
+    assert.equal(editedGithub.transport, 'streamable-http')
+    assert.equal(editedGithub.command, '')
+    assert.equal(servers.some((item) => item.serverName === 'docs'), true, '编辑一条不应弄丢其他 servers 成员')
+
+    const detail = readMcpServerDetail(box.patch, { serverName: 'github', id: editedGithub.id })
+    assert.match(detail.rawYaml, /(?:"github"|github):/)
+    const rawUpdated = detail.rawYaml.replace('https://mcp.example.com/github', 'https://mcp.example.com/github-v2')
+    saveMcpRawYaml(box.patch, { id: editedGithub.id, serverName: 'github', rawYaml: rawUpdated })
+    ;({ servers } = listMcpServers(box.patch))
+    assert.equal(servers.find((item) => item.serverName === 'github').url, 'https://mcp.example.com/github-v2')
+
+    removeMcpServer(box.patch, { serverName: 'docs', id: docs.id })
+    ;({ servers } = listMcpServers(box.patch))
+    assert.deepEqual(servers.map((item) => item.serverName), ['github'])
+
+    removeMcpServer(box.patch, { serverName: 'github', id: github.id })
+    assert.deepEqual(listMcpServers(box.patch).servers, [])
+    const remaining = readFileSync(box.patch, 'utf8')
+    assert.match(remaining, /servers: \{\}/, '删掉最后一个成员后 servers 不能留空值')
+    assert.equal(looksLikeEntryList(remaining), true)
+  } finally { box.done() }
+})

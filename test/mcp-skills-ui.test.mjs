@@ -376,6 +376,45 @@ test('MCP 卡片布局与右下角状态点：次要标签下沉独立折行行�
   assert.equal(h.document.getElementById('mcpRawPane').hidden, false, 'opaque 条目默认切到原始 YAML 编辑模式防误丢配置')
 })
 
+test('DSH 0.3.0 MCP 管理器来源：卡片标注管理器，上层配置不可删除的条目禁用删除', async () => {
+  const managerServer = {
+    id: 'mcp-manager:mcp-manager:github',
+    serverName: 'github',
+    transport: 'stdio',
+    command: 'npx',
+    args: ['-y', '@modelcontextprotocol/server-github'],
+    source: 'manager',
+    inserted: true,
+    editable: true,
+    toggleable: true,
+    removable: false,
+  }
+  const managerRow = {
+    id: 'mcp-server-docs',
+    serverName: 'docs',
+    transport: 'streamable-http',
+    url: 'https://mcp.example.com/mcp',
+    source: 'manager',
+    inserted: true,
+    editable: true,
+    toggleable: true,
+    removable: true,
+  }
+  const h = createMcpSkillsHarness({
+    getHandler: async (url) => {
+      if (url === '/api/mcp' || url.startsWith('/api/mcp?')) return { servers: [managerServer, managerRow] }
+      return {}
+    },
+  })
+  await h.paneLoaders.mcp()
+  const [lockedCard, removableCard] = h.document.getElementById('mcpList').children
+  assert.match(lockedCard.textContent, /MCP 管理器/)
+  const lockedRemove = lockedCard.querySelector('.card-danger-btn')
+  assert.equal(lockedRemove.disabled, true, '上层配置的 MCP 不能从 DSH-X 删除')
+  assert.match(lockedRemove.title, /上层配置/)
+  assert.equal(removableCard.querySelector('.card-danger-btn').disabled, false, 'DSH 自己可定位的条目仍可删除')
+})
+
 test('MCP 编辑弹窗双模式：原始 YAML 保存走 /api/mcp/save-raw，表单保存走 /api/mcp/save 并带 forceReplace + adoptToInsert', async () => {
   const opaqueTopServer = {
     id: 'firecrawl-top',
@@ -930,5 +969,3 @@ test('详情弹窗加载动画与安全 README/Markdown 实时预览：纯 DOM �
     }
   }
 })
-
-
