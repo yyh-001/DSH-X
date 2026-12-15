@@ -814,6 +814,70 @@ test('实例页设备作用域栏：切换远端设备透传 x-dsh-connection、
   assert.equal(h.fetchLog[0].headers['x-dsh-connection'], undefined, '离开实例页后不再注入 x-dsh-connection')
 })
 
+test('启动项弹窗直接管理远端启动项：按启动项绑定的连接透传 x-dsh-connection，不依赖实例页当前设备', async () => {
+  const localEnvs = [makeEnv('local-1', '本机默认')]
+  const wslEnvs = [makeEnv('wsl-1', 'WSL 实例', { dshVersion: '0.2.3' })]
+  const sshEnvs = [makeEnv('ssh-1', 'SSH 实例', { dshVersion: '0.2.4' })]
+  const h = createHarness({
+    connections: [CONN_WSL, CONN_SSH],
+    runtime: { [CONN_WSL.id]: { status: 'online' }, [CONN_SSH.id]: { status: 'online' } },
+    fetchHandler: ({ url, headers }) => {
+      const conn = headers['x-dsh-connection'] || ''
+      if (url === '/api/environments') {
+        const environments = conn === CONN_SSH.id ? sshEnvs : conn === CONN_WSL.id ? wslEnvs : localEnvs
+        return { json: { environments, builtin: [], limits: { nameMax: 24 }, defaults: {} } }
+      }
+      if (url === '/api/state') return { json: { installed: ['0.2.4'] } }
+      return { json: { ok: true } }
+    },
+  })
+  vm.runInContext(envPageCode, h.context, { filename: 'environments-page.js' })
+  await h.context.environmentsUi.setConnection(CONN_WSL.id)
+  await settle()
+
+  // 模拟从首页 SSH 启动项打开「管理实例」：实例面板挂进启动项弹窗，作用域应由启动项自己的连接决定
+  const dialog = h.doc.getElementById('launchPluginsDialog')
+  const host = h.doc.getElementById('launchPluginsHost')
+  const panel = h.doc.getElementById('environmentPanel')
+  h.context.pluginLaunchEntry = { id: 'ssh-entry', name: '生产入口', backend: 'ssh', connectionId: CONN_SSH.id, profile: 'web' }
+  dialog.hidden = false
+  host.appendChild(panel)
+
+  assert.equal(h.context.environmentsUi.getConnection(), CONN_WSL.id, '弹窗不能改写实例页选中的设备')
+  assert.equal(h.context.environmentState.getActiveConnectionId(), CONN_SSH.id, '弹窗内作用域应取启动项绑定的 SSH 连接')
+
+  h.fetchLog.length = 0
+  await h.context.environmentState.reload()
+  await settle()
+  const envCall = h.fetchLog.find((c) => c.url === '/api/environments')
+  assert.equal(envCall.headers['x-dsh-connection'], CONN_SSH.id, '弹窗内拉取实例列表必须带启动项连接')
+  assert.equal(h.doc.getElementById('environmentGrid').querySelector('[data-environment="ssh-1"]') !== null, true)
+
+  h.fetchLog.length = 0
+  await h.context.post('/api/environments/create', { name: '弹窗直管' })
+  await h.context.fetch('/api/mcp?profile=web')
+  await h.context.fetch('/api/skills')
+  assert.equal(h.fetchLog.find((c) => c.url === '/api/environments/create').headers['x-dsh-connection'], CONN_SSH.id)
+  assert.equal(h.fetchLog.find((c) => c.url === '/api/mcp?profile=web').headers['x-dsh-connection'], CONN_SSH.id)
+  assert.equal(h.fetchLog.find((c) => c.url === '/api/skills').headers['x-dsh-connection'], CONN_SSH.id)
+  assert.equal(h.doc.getElementById('environmentDeviceBar').hidden, true, '启动项弹窗内不显示设备切换栏')
+
+  // 本机启动项的弹窗仍强制本机作用域，不被实例页选中的 WSL 设备带偏
+  h.context.pluginLaunchEntry = { id: 'local-entry', name: '本机入口', backend: 'local', profile: 'web' }
+  assert.equal(h.context.environmentState.getActiveConnectionId(), '')
+  h.fetchLog.length = 0
+  await h.context.post('/api/environments/create', { name: '本机新建' })
+  assert.equal(h.fetchLog.find((c) => c.url === '/api/environments/create').headers['x-dsh-connection'], undefined)
+
+  // 关闭弹窗后回到实例页自己的设备作用域
+  dialog.hidden = true
+  h.context.pluginLaunchEntry = null
+  assert.equal(h.context.environmentState.getActiveConnectionId(), CONN_WSL.id)
+  h.fetchLog.length = 0
+  await h.context.fetch('/api/mcp?profile=web')
+  assert.equal(h.fetchLog[0].headers['x-dsh-connection'], undefined, '弹窗关闭后拦截器恢复原作用域')
+})
+
 test('实例页未就绪远端设备：渲染内联「连接并初始化远端环境」引导卡，并在 prepare ready 后自动刷新', async () => {
   let prepared = false
   const h = createHarness({

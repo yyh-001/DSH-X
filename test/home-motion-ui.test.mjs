@@ -217,6 +217,8 @@ test('主页卡片：5 种图标状态点、短目录名+完整路径 tooltip、
     { id: 'stop', name: '停止中项', version: '0.2.0', profile: 'stop' },
     { id: 'err', name: '失败项', version: 'auto', profile: 'broken', dshHome: 'E:\\custom-dsh' },
     { id: 'wsl', name: 'WSL 项', backend: 'wsl', wslDistro: 'Ubuntu', version: 'auto', profile: 'web' },
+    { id: 'wsl-conn', name: 'WSL 连接项', backend: 'wsl', wslDistro: 'Ubuntu', connectionId: 'aaaaaaaaaaaaaaaa', version: 'auto', profile: 'web' },
+    { id: 'ssh', name: 'SSH 项', backend: 'ssh', connectionId: 'bbbbbbbbbbbbbbbb', host: '10.0.0.8', version: 'auto', profile: 'web' },
   ]
   const h = homeHarness({
     entries,
@@ -263,7 +265,9 @@ test('主页卡片：5 种图标状态点、短目录名+完整路径 tooltip、
   assert.match(chunks.idle, /data-log-id="idle"/)
   assert.match(chunks.idle, /data-edit-id="idle"/)
   assert.doesNotMatch(chunks.idle, /data-restart-id=|data-stop-id=/, '未运行时不展示重启与停止按钮')
-  assert.match(chunks.wsl, /class="launch-edit launch-plugins" hidden[^>]*data-plugins-id="wsl"/, 'WSL 隐藏管理实例')
+  assert.match(chunks.wsl, /class="launch-edit launch-plugins" hidden[^>]*data-plugins-id="wsl"/, '未绑定连接的 WSL 隐藏管理实例')
+  assert.doesNotMatch(chunks['wsl-conn'], /data-plugins-id="wsl-conn"[^>]*\shidden/, '绑定了连接的 WSL 可直接管理实例')
+  assert.doesNotMatch(chunks.ssh, /data-plugins-id="ssh"[^>]*\shidden/, 'SSH 启动项可直接管理实例')
   assert.match(chunks.wsl, /data-edit-id="wsl"/, '远程(WSL/SSH)卡片仍保留编辑按钮')
 
   assert.match(chunks.run, /class="launch-edit launch-log has-issue"[^>]*data-log-id="run"/)

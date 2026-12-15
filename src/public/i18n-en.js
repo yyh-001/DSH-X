@@ -1,6 +1,7 @@
 // 界面英文词典：按中文原文做 key，没翻到的原样显示中文（静态资源可被浏览器条件缓存）
 const EN = {
   "连接": "Connections",
+  "这个启动项还没有绑定远端连接，请先编辑启动项选择连接": "This launch entry is not bound to a remote connection. Edit it and choose a connection first.",
   "新建连接": "New connection",
   "连接管理": "Connection management",
   "远程": "Remote",

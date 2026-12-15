@@ -168,24 +168,49 @@
     return { cls: '', text: t('未连接') }
   }
 
-  /** 首页本地卡片借用 #environmentPanel 弹窗时保持本机作用域，避免误用实例页选中的远端设备。 */
-  function isHostedInLocalLaunchDialog() {
+  /** 启动项弹窗里挂着 #environmentPanel 时返回对应启动项；没有挂载返回 undefined。 */
+  function hostedLaunchDialogEntry() {
     const host = byId('launchPluginsHost')
     const panel = byId('environmentPanel')
     const dlg = byId('launchPluginsDialog')
-    if (!host || !panel || !dlg || dlg.hidden) return false
-    if (panel.parentElement !== host) return false
-    const entry = typeof pluginLaunchEntry !== 'undefined' ? pluginLaunchEntry : null
-    return !entry || (entry.backend !== 'wsl' && entry.backend !== 'ssh')
+    if (!host || !panel || !dlg || dlg.hidden) return undefined
+    if (panel.parentElement !== host) return undefined
+    return typeof pluginLaunchEntry !== 'undefined' ? (pluginLaunchEntry || null) : null
+  }
+
+  function launchDialogConnectionId() {
+    const entry = hostedLaunchDialogEntry()
+    if (!entry || (entry.backend !== 'wsl' && entry.backend !== 'ssh')) return ''
+    const connection = entry.connectionId ? safeConnectionById(entry.connectionId) : null
+    return connection && connection.kind === entry.backend ? connection.id : ''
+  }
+
+  /** 启动项弹窗借用 #environmentPanel 时由弹窗自己决定作用域，避免误用实例页选中的远端设备。 */
+  function isHostedInLaunchDialog() {
+    return hostedLaunchDialogEntry() !== undefined
+  }
+
+  function isHostedInLocalLaunchDialog() {
+    const entry = hostedLaunchDialogEntry()
+    if (entry === undefined) return false
+    if (!entry) return true
+    return entry.backend !== 'wsl' && entry.backend !== 'ssh'
+  }
+
+  /** 远端启动项的弹窗里，实例页直接按该启动项绑定的连接管理远端 core。 */
+  function isHostedInRemoteLaunchDialog() {
+    return Boolean(launchDialogConnectionId())
   }
 
   function effectiveConnectionId() {
-    return isHostedInLocalLaunchDialog() ? '' : activeConnectionId
+    if (isHostedInLaunchDialog()) return launchDialogConnectionId()
+    return activeConnectionId
   }
 
   function isEnvironmentsPaneRemoteActive() {
     const connId = effectiveConnectionId()
     if (!connId) return false
+    if (isHostedInRemoteLaunchDialog()) return true
     const pane = byId('pane-environments')
     if (pane?.classList?.contains?.('active')) return true
     if (typeof currentPane !== 'undefined' && currentPane === 'environments') return true
@@ -326,9 +351,9 @@
 
   function paintDeviceBar() {
     if (!el.deviceBar) return
-    const inLocalPopup = isHostedInLocalLaunchDialog()
-    el.deviceBar.hidden = inLocalPopup
-    if (inLocalPopup) return
+    const inPopup = isHostedInLaunchDialog()
+    el.deviceBar.hidden = inPopup
+    if (inPopup) return
     el.deviceBar.setAttribute('aria-label', t('按设备筛选'))
     const connId = effectiveConnectionId()
     const conns = safeConnectionsList()
@@ -408,7 +433,7 @@
   function paintRemoteBanner() {
     const connId = effectiveConnectionId()
     const conn = connId ? safeConnectionById(connId) : null
-    const showOverviewBanner = Boolean(connId && !isHostedInLocalLaunchDialog())
+    const showOverviewBanner = Boolean(connId && !isHostedInLaunchDialog())
     if (el.remoteBanner) {
       el.remoteBanner.hidden = !showOverviewBanner
       if (showOverviewBanner) {
@@ -418,7 +443,7 @@
         el.remoteBanner.innerHTML = ''
       }
     }
-    const showDetailBanner = Boolean(connId && opened() && !isHostedInLocalLaunchDialog())
+    const showDetailBanner = Boolean(connId && opened() && !isHostedInLaunchDialog())
     if (el.viewRemoteBanner) {
       el.viewRemoteBanner.hidden = !showDetailBanner
       if (showDetailBanner) {
