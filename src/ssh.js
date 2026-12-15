@@ -267,6 +267,10 @@ export function createSshBackend(connection, { password = '', passphrase = '' } 
   /**
    * 在 127.0.0.1 上开一个本地端口，每次连接用 ssh2 的 direct-tcpip channel 转到远端回环端口。
    * 远端 core 的 cookie/HTTP 客户端因此完全不用改。
+   *
+   * 这条本地监听绑定的是「远端端口」而不是某一次 SSH 连接：SSH 断开（电脑睡眠、网络切换）时
+   * 不关监听，新进来的连接会在 connect() 里等 SSH 重新连上再 forwardOut。这样本地隧道端口
+   * 始终不变，已经打开的 dsh 页面靠它自己的断线重连就能原地恢复，标签页地址也不用换。
    */
   const tunnelPending = new Map()
   async function openTunnel(remotePort) {
@@ -274,60 +278,55 @@ export function createSshBackend(connection, { password = '', passphrase = '' } 
     if (state.tunnels.has(target)) return state.tunnels.get(target)
     if (tunnelPending.has(target)) return tunnelPending.get(target)
     const opening = (async () => {
-      const client = await connect()
+      // 首次开隧道仍先建立一次连接，SSH 不通时让调用方如实拿到错误。
+      await connect()
       const sockets = new Set()
+      let tunnel = null
       const server = createServer((socket) => {
         sockets.add(socket)
         socket.once('close', () => sockets.delete(socket))
-        // ssh2 在连接已经断掉时 forwardOut 是**同步抛出** `Not connected`，不走错误回调；
-        // 这里是隧道服务的连接回调，赶不上 try/catch 就变成主进程未捕获异常 —— Electron
-        // 会弹「A JavaScript error occurred in the main process」然后退出。
-        try {
-          client.forwardOut('127.0.0.1', 0, '127.0.0.1', target, (error, stream) => {
-            if (error) { socket.destroy(); return }
-            socket.pipe(stream).pipe(socket)
-            stream.once('close', () => socket.destroy())
-            stream.once('error', () => socket.destroy())
-            socket.once('error', () => stream.destroy())
-          })
-        } catch {
-          socket.destroy()
-        }
+        // 浏览器中止或断线时 socket 自己会 close/error；监听上必须始终挂一个 error
+        // 处理器，否则等 SSH 重连期间的对端重置会把主进程顶成未捕获异常。
+        socket.on('error', () => { try { socket.destroy() } catch { /* 已关闭 */ } })
+        // 等 SSH 重新连上期间先暂停：页面已经发来的请求字节留在 socket 缓冲里，
+        // 连上后由下面的 pipe 接着转发，不会因为隧道短暂不可用就把请求丢掉。
+        socket.pause()
+        connect().then((client) => {
+          if (!tunnel || tunnel.closed || socket.destroyed) return
+          // ssh2 在连接已经断掉时 forwardOut 是**同步抛出** `Not connected`，不走错误回调；
+          // 这里是隧道服务的连接回调，赶不上 try/catch 就变成主进程未捕获异常 —— Electron
+          // 会弹「A JavaScript error occurred in the main process」然后退出。
+          try {
+            client.forwardOut('127.0.0.1', 0, '127.0.0.1', target, (error, stream) => {
+              if (error || socket.destroyed) { socket.destroy(); return }
+              socket.pipe(stream).pipe(socket)
+              socket.resume()
+              stream.once('close', () => socket.destroy())
+              stream.once('error', () => socket.destroy())
+              socket.once('close', () => { try { stream.destroy() } catch { /* 已关闭 */ } })
+            })
+          } catch {
+            socket.destroy()
+          }
+        }, () => socket.destroy())
       })
       const port = await new Promise((resolve, reject) => {
         server.once('error', reject)
         server.listen(0, '127.0.0.1', () => resolve(server.address().port))
       })
-      let drop = null
-      const tunnel = {
+      tunnel = {
         port,
-        // 连接断开时 drop 会调 close()；调用方（SshRemoteCore / 实例卡片）靠这个标记判断
-        // 手里的本地端口是不是已经死了，避免对着一条已关闭的隧道发请求。
+        // 只有显式关闭（停止实例、dispose）才会置位；SSH 短暂断开不再关闭隧道，
+        // 调用方手里的本地端口因此一直是有效的。
         closed: false,
         close: () => {
           tunnel.closed = true
-          if (drop) {
-            client.off('close', drop)
-            client.off('end', drop)
-            drop = null
-          }
           for (const socket of sockets) { try { socket.destroy() } catch { /* 已关闭 */ } }
           try { server.close() } catch { /* 已关闭 */ }
           if (state.tunnels.get(target) === tunnel) state.tunnels.delete(target)
         },
       }
-      // 建隧道期间如果连接已经断了，close/end 不会再触发：立刻清理并报错，避免挂起一条死隧道。
-      if (state.client !== client) {
-        tunnel.close()
-        throw remoteError(REMOTE_REASON.sshFailed, 'SSH 连接在建立隧道期间已断开')
-      }
       state.tunnels.set(target, tunnel)
-      // 连接断了隧道要跟着关：否则本地端口继续 accept，每一次连接都在死掉的 client 上
-      // forwardOut（上面虽然接住了，但页面会一直拿到失败）。关掉之后 state.tunnels 里没有
-      // 这一项，下一次 openTunnel 会重新 connect()、重建隧道。
-      drop = () => tunnel.close()
-      client.once('close', drop)
-      client.once('end', drop)
       return tunnel
     })()
     tunnelPending.set(target, opening)

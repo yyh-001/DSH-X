@@ -5576,9 +5576,9 @@ async function remoteCoreForTarget({ distro, user = '', home = '' }) {
 }
 
 /**
- * SSH 断线时，实例卡片上那条隧道（proc.tunnel）也随连接一起被关掉了，本机地址成了死端口，
+ * 兜底：实例卡片上那条隧道如果被显式关闭了（proc.tunnel.closed），本机地址就成了死端口，
  * 「打开」点了没反应。这里按当初记下的远端端口重开一条，并把本机地址换成新端口。
- * 只有隧道真的被关过（ssh.js 里的 closed 标记）才动手，所以每次远端请求都调用也没有开销。
+ * SSH 短暂断开时 ssh.js 会保留隧道监听，不再走到这里；每次远端请求调用它也没有开销。
  */
 async function restoreRemoteInstanceTunnels(connectionId) {
   let changed = false
