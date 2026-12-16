@@ -192,6 +192,8 @@ Requires **Node.js 22.18+**, with no build step and minimal runtime dependencies
 | `npm run electron` | Run Electron desktop shell from source |
 | `npm run dist` | Build desktop installer for the current platform |
 
+**Plugin developers:** to get a plugin listed under **Curated**, submit the [curated plugin submission issue template](https://github.com/yyh-001/DSH-X/issues/new?template=curated_plugin.yml). Categories and field definitions are in [`docs/curated-plugins.json`](docs/curated-plugins.json).
+
 **Documentation**
 
 - Contributing guide, commit conventions & repo layout: [`CONTRIBUTING.en.md`](CONTRIBUTING.en.md) (built-in [Recommended](src/packs/dsh-x-recommended/manifest.json) and [Desktop Workbench](src/packs/dsh-x-workbench/README.md) `.dspack` recipes can be packaged via `node scripts/make-pack.mjs`)
