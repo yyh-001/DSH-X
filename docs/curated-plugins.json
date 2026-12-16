@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updatedAt": "2026-12-12",
+  "updatedAt": "2026-12-16",
   "categories": [
     {
       "id": "manage",
@@ -462,6 +462,15 @@
       "installSpec": "dsh-bili-whale@github:Alterssss/dsh-bili-whale",
       "sourceTag": "GitHub",
       "icon": "lucide-star"
+    },
+    {
+      "name": "@beacon-ai-labs/dsh-explore",
+      "title": "DSH Explore",
+      "description": "在对话中搜索互动作品，在侧边栏试玩小游戏、探索 3D 场景。支持「制作同款」的作品可生成带原作者署名和链接的提示词草稿。",
+      "descriptionEn": "Search for interactive projects in chat and try games or 3D scenes in the sidebar. On supported projects, Remix drafts a prompt with a link and creator credit.",
+      "category": "ext",
+      "installSpec": "@beacon-ai-labs/dsh-explore",
+      "icon": "lucide-sparkles"
     },
     {
       "name": "dsh-whale-widget",
