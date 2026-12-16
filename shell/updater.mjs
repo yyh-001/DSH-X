@@ -54,7 +54,9 @@ export function createUpdater({ onBeforeInstall, version } = {}) {
   }
   if (enabled) {
     autoUpdater.autoDownload = false
-    autoUpdater.autoInstallOnAppQuit = true
+    // 官方桌面端也是 false：设置页的「自动更新」只负责下载，装不装由用户点首页「更新」
+    // 决定；设成 true 会让 electron-updater 在正常退出时静默安装，和这条约定冲突。
+    autoUpdater.autoInstallOnAppQuit = false
     // 当前外壳自己就是预发布版时必须继续收预发布，否则等于把自己的通道降级了
     // （和 electron-updater 对 currentVersion 的默认判断一致）
     const currentIsPrerelease = String(version || app.getVersion()).includes('-')

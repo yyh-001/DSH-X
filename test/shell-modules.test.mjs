@@ -698,7 +698,7 @@ test('shell/updater.mjs：不支持的平台与未打包态禁用更新，受支
   const rcUpdater = appImage.createUpdater({ version: '1.2.0-rc.1' })
   assert.equal(rcUpdater.state().status, 'idle')
   assert.equal(appImage.autoUpdater.autoDownload, false)
-  assert.equal(appImage.autoUpdater.autoInstallOnAppQuit, true)
+  assert.equal(appImage.autoUpdater.autoInstallOnAppQuit, false, '自动更新只下载，退出时不静默安装')
   assert.equal(appImage.autoUpdater.allowPrerelease, true)
 
   // DSH_UPDATE_FEED 允许在任意平台演练并配置 generic feed
