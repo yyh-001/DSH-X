@@ -4,9 +4,73 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>DSH-X — DeepSeek Harness 多实例启动器</title>
-  <meta name="description" content="更自由的 DeepSeek Harness 桌面启动器：容器 = 实例 + 数据 解耦架构、多实例并行多开、WSL/SSH 互联互通、数据归档中心、6 套整页主题 × 4 套字体 × 5 款互动看板娘。" />
+  <meta name="description" content="更自由的 DeepSeek Harness 桌面启动器：容器 = 实例 + 数据 解耦架构、多实例并行多开、WSL/SSH 与跨设备加密互通、插件与数据归档中心，支持 Windows / macOS / Linux / Android。" />
+  <meta name="keywords" content="DSH-X, DeepSeek Harness, DSH, DeepSeek 启动器, 多实例, AI Agent, MCP, 插件市场, WSL, SSH, 跨设备互通, 开源" />
+  <meta name="author" content="yyh-001" />
+  <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1" />
+  <link rel="canonical" href="https://dsh-x.cn/" />
+  <link rel="alternate" type="text/plain" title="LLMs.txt" href="https://dsh-x.cn/llms.txt" />
+
+  <!-- QQ / 微信 / 社交分享卡片元数据 -->
+  <meta itemprop="name" content="DSH-X — DeepSeek Harness 多实例启动器" />
+  <meta itemprop="description" content="容器 = 实例 + 数据解耦架构，多实例并行多开、插件/MCP 生态、跨端互通与手机遥控，支持全平台。" />
+  <meta itemprop="image" content="https://dsh-x.cn/icon-app.png" />
+
+  <!-- Open Graph / Twitter Card -->
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="DSH-X" />
+  <meta property="og:locale" content="zh_CN" />
+  <meta property="og:locale:alternate" content="en_US" />
+  <meta property="og:url" content="https://dsh-x.cn/" />
+  <meta property="og:title" content="DSH-X — DeepSeek Harness 多实例启动器" />
+  <meta property="og:description" content="更自由的 DeepSeek Harness 桌面启动器：容器 = 实例 + 数据 解耦架构、多实例并行多开、跨设备加密互通与插件/MCP 生态。" />
+  <meta property="og:image" content="https://dsh-x.cn/icon-app.png" />
+  <meta property="og:image:type" content="image/png" />
+  <meta property="og:image:width" content="512" />
+  <meta property="og:image:height" content="512" />
+  <meta property="og:image:alt" content="DSH-X 应用图标" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="DSH-X — DeepSeek Harness 多实例启动器" />
+  <meta name="twitter:description" content="容器 = 实例 + 数据解耦架构，多实例并行多开、跨设备加密互通与插件/MCP 生态。" />
+  <meta name="twitter:image" content="https://dsh-x.cn/hero-zh-light.png" />
+
   <link rel="icon" href="./favicon.ico" sizes="any" />
   <link rel="icon" type="image/png" href="./favicon.png" />
+  <link rel="apple-touch-icon" href="./icon-app.png" />
+
+  <!-- 结构化数据：方便搜索引擎与 AI 检索准确识别项目信息 -->
+  <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@type": "SoftwareApplication",
+      "name": "DSH-X",
+      "alternateName": ["DeepSeek Harness Launcher", "DSH-X 多实例启动器"],
+      "description": "开源、本地优先的 DeepSeek Harness (DSH) 跨平台启动器与管理台：容器 = 实例 + 数据解耦架构、多版本与多实例并行隔离、插件/MCP/技能市场与 .dspack 整合包、跨设备端到端加密互通、WSL/SSH 远端管理与手机遥控。",
+      "url": "https://dsh-x.cn/",
+      "downloadUrl": "https://github.com/yyh-001/DSH-X/releases/latest",
+      "softwareHelp": "https://dsh-x.cn/llms.txt",
+      "image": "https://dsh-x.cn/icon-app.png",
+      "screenshot": "https://dsh-x.cn/hero-zh-light.png",
+      "applicationCategory": "DeveloperApplication",
+      "operatingSystem": "Windows, macOS, Linux, Android",
+      "license": "https://opensource.org/licenses/MIT",
+      "isAccessibleForFree": true,
+      "offers": {
+        "@type": "Offer",
+        "price": "0",
+        "priceCurrency": "USD"
+      },
+      "author": {
+        "@type": "Person",
+        "name": "yyh-001",
+        "url": "https://github.com/yyh-001"
+      },
+      "sameAs": [
+        "https://github.com/yyh-001/DSH-X",
+        "https://www.npmjs.com/package/dsh-x-core"
+      ]
+    }
+  </script>
   <script>
     (() => {
       const r = document.documentElement
@@ -21,8 +85,22 @@
       r.dataset.mascotStyle = pick('dsh-x-mascot-style', ['classic', 'whale', 'sakura-cat', 'kitsune', 'cyber-fish'], 'classic')
       if (localStorage.getItem('dsh-x-reduce-motion') === '1') r.classList.add('reduce-motion')
     })()
+    // 移动端部分内置 WebView 对 WebP 兼容性或弱网截断敏感：任意 .webp 立绘加载失败时自动回退同目录 preview-*.png
+    document.addEventListener('error', (event) => {
+      const img = event.target
+      if (!img || img.tagName !== 'IMG' || img.dataset.pngFallback) return
+      const src = img.getAttribute('src') || ''
+      if (!/\.webp(?:$|\?)/i.test(src)) return
+      img.dataset.pngFallback = '1'
+      img.src = src.replace(/\/thumb-([a-z0-9-]+)\.webp(?=$|\?)/i, '/preview-$1.png').replace(/\.webp(?=$|\?)/i, '.png')
+    }, true)
   </script>
   <link rel="stylesheet" href="./landing.css" />
+  <link rel="preload" as="image" href="./mascot/preview-classic.webp" fetchpriority="high" />
+  <link rel="preload" as="image" href="./mascot/thumb-whale.webp" />
+  <link rel="preload" as="image" href="./mascot/thumb-sakura-cat.webp" />
+  <link rel="preload" as="image" href="./mascot/thumb-kitsune.webp" />
+  <link rel="preload" as="image" href="./mascot/thumb-cyber-fish.webp" />
 </head>
 <body>
   <div class="scroll-progress" id="scrollProgress" aria-hidden="true"></div>
@@ -30,7 +108,7 @@
   <header class="site-nav" id="siteNav">
     <div class="container nav-inner">
       <a class="brand" href="#top" aria-label="DSH-X">
-        <img src="./mascot/preview-classic.webp" alt="" />
+        <img src="./mascot/thumb-classic.webp" alt="" width="32" height="32" decoding="async" fetchpriority="high" />
         <span class="brand-name">DSH-X</span>
       </a>
       <div class="nav-right">
@@ -73,19 +151,19 @@
         <div class="mascot-orbit" aria-label="DSH-X 看板娘家族，点击切换预览看板娘">
           <div class="orbit-ring" aria-hidden="true"></div>
           <button class="orbit-center" type="button" data-pick-mascot="classic" title="点击切换为经典大肥鱼" aria-label="经典大肥鱼">
-            <img src="./mascot/preview-classic.webp" alt="DSH-X 经典大肥鱼" width="134" height="134" />
+            <img src="./mascot/preview-classic.webp" alt="DSH-X 经典大肥鱼" width="134" height="134" decoding="async" fetchpriority="high" />
           </button>
           <button class="orbit-node n-tl" type="button" data-pick-mascot="whale" title="点击切换为深海星鲸" aria-label="深海星鲸">
-            <img src="./mascot/preview-whale.webp" alt="" width="56" height="56" />
+            <img src="./mascot/thumb-whale.webp" alt="" width="56" height="56" decoding="async" fetchpriority="high" />
           </button>
           <button class="orbit-node n-tr" type="button" data-pick-mascot="sakura-cat" title="点击切换为樱花白猫" aria-label="樱花白猫">
-            <img src="./mascot/preview-sakura-cat.webp" alt="" width="56" height="56" />
+            <img src="./mascot/thumb-sakura-cat.webp" alt="" width="56" height="56" decoding="async" fetchpriority="high" />
           </button>
           <button class="orbit-node n-bl" type="button" data-pick-mascot="kitsune" title="点击切换为翠林茶狐" aria-label="翠林茶狐">
-            <img src="./mascot/preview-kitsune.webp" alt="" width="56" height="56" />
+            <img src="./mascot/thumb-kitsune.webp" alt="" width="56" height="56" decoding="async" fetchpriority="high" />
           </button>
           <button class="orbit-node n-br" type="button" data-pick-mascot="cyber-fish" title="点击切换为星夜机娘鱼" aria-label="星夜机娘鱼">
-            <img src="./mascot/preview-cyber-fish.webp" alt="" width="56" height="56" />
+            <img src="./mascot/thumb-cyber-fish.webp" alt="" width="56" height="56" decoding="async" fetchpriority="high" />
           </button>
         </div>
 
@@ -143,7 +221,7 @@
                 <div class="app-panel is-active" data-panel="home">
                   <div class="mock-home">
                     <div class="mock-water-rings" aria-hidden="true"></div>
-                    <img class="mock-home-mascot" id="mockHomeMascot" src="./mascot/preview-classic.webp" alt="" width="180" height="180" />
+                    <img class="mock-home-mascot" id="mockHomeMascot" src="./mascot/preview-classic.webp" alt="" width="180" height="180" loading="lazy" decoding="async" />
                     <div class="mock-home-card" id="mockLaunchList">
                       <div class="mock-launch-row is-running" data-mock-container="work">
                         <div class="mock-launch-left">
@@ -341,7 +419,7 @@
                           <div class="mock-bubble" style="font-family:var(--font-mono);font-size:10.5px">WSL · Ubuntu · :3810 · 4ms</div>
                         </div>
                         <div class="mock-float-ball" title="系统悬浮球">
-                          <img id="mockMobileMascot" src="./mascot/preview-classic.webp" alt="" />
+                          <img id="mockMobileMascot" src="./mascot/thumb-classic.webp" alt="" width="28" height="28" loading="lazy" decoding="async" />
                         </div>
                       </div>
                     </div>
@@ -387,11 +465,11 @@
                         <div class="mock-appear-row">
                           <span class="mock-appear-label" data-zh="5 款互动看板娘" data-en="5 Interactive Mascots">5 款互动看板娘</span>
                           <div class="mock-mascot-row">
-                            <button class="mock-mini-pill" type="button" data-pick-mascot="classic"><img src="./mascot/preview-classic.webp" alt="" /><span data-zh="经典大肥鱼" data-en="Classic">经典大肥鱼</span></button>
-                            <button class="mock-mini-pill" type="button" data-pick-mascot="whale"><img src="./mascot/preview-whale.webp" alt="" /><span data-zh="深海星鲸" data-en="Whale">深海星鲸</span></button>
-                            <button class="mock-mini-pill" type="button" data-pick-mascot="sakura-cat"><img src="./mascot/preview-sakura-cat.webp" alt="" /><span data-zh="樱花白猫" data-en="Sakura Cat">樱花白猫</span></button>
-                            <button class="mock-mini-pill" type="button" data-pick-mascot="kitsune"><img src="./mascot/preview-kitsune.webp" alt="" /><span data-zh="翠林茶狐" data-en="Kitsune">翠林茶狐</span></button>
-                            <button class="mock-mini-pill" type="button" data-pick-mascot="cyber-fish"><img src="./mascot/preview-cyber-fish.webp" alt="" /><span data-zh="星夜机娘鱼" data-en="Cyber Fish">星夜机娘鱼</span></button>
+                            <button class="mock-mini-pill" type="button" data-pick-mascot="classic"><img src="./mascot/thumb-classic.webp" alt="" width="22" height="22" loading="lazy" decoding="async" /><span data-zh="经典大肥鱼" data-en="Classic">经典大肥鱼</span></button>
+                            <button class="mock-mini-pill" type="button" data-pick-mascot="whale"><img src="./mascot/thumb-whale.webp" alt="" width="22" height="22" loading="lazy" decoding="async" /><span data-zh="深海星鲸" data-en="Whale">深海星鲸</span></button>
+                            <button class="mock-mini-pill" type="button" data-pick-mascot="sakura-cat"><img src="./mascot/thumb-sakura-cat.webp" alt="" width="22" height="22" loading="lazy" decoding="async" /><span data-zh="樱花白猫" data-en="Sakura Cat">樱花白猫</span></button>
+                            <button class="mock-mini-pill" type="button" data-pick-mascot="kitsune"><img src="./mascot/thumb-kitsune.webp" alt="" width="22" height="22" loading="lazy" decoding="async" /><span data-zh="翠林茶狐" data-en="Kitsune">翠林茶狐</span></button>
+                            <button class="mock-mini-pill" type="button" data-pick-mascot="cyber-fish"><img src="./mascot/thumb-cyber-fish.webp" alt="" width="22" height="22" loading="lazy" decoding="async" /><span data-zh="星夜机娘鱼" data-en="Cyber Fish">星夜机娘鱼</span></button>
                           </div>
                         </div>
                       </div>
@@ -744,11 +822,11 @@
                 <span data-zh="同步更新预览窗与收尾形象" data-en="Syncs UI previews live">同步更新预览窗与收尾形象</span>
               </div>
               <div class="mascot-picker" role="tablist" aria-label="看板娘样式选择">
-                <button class="mascot-choice" type="button" data-pick-mascot="classic"><img src="./mascot/preview-classic.webp" alt="" /><span data-zh="经典大肥鱼" data-en="Classic Fish">经典大肥鱼</span></button>
-                <button class="mascot-choice" type="button" data-pick-mascot="whale"><img src="./mascot/preview-whale.webp" alt="" /><span data-zh="深海星鲸" data-en="Deep-Sea Whale">深海星鲸</span></button>
-                <button class="mascot-choice" type="button" data-pick-mascot="sakura-cat"><img src="./mascot/preview-sakura-cat.webp" alt="" /><span data-zh="樱花白猫" data-en="Sakura Cat">樱花白猫</span></button>
-                <button class="mascot-choice" type="button" data-pick-mascot="kitsune"><img src="./mascot/preview-kitsune.webp" alt="" /><span data-zh="翠林茶狐" data-en="Forest Kitsune">翠林茶狐</span></button>
-                <button class="mascot-choice" type="button" data-pick-mascot="cyber-fish"><img src="./mascot/preview-cyber-fish.webp" alt="" /><span data-zh="星夜机娘鱼" data-en="Cyber Fish">星夜机娘鱼</span></button>
+                <button class="mascot-choice" type="button" data-pick-mascot="classic"><img src="./mascot/thumb-classic.webp" alt="" width="28" height="28" loading="lazy" decoding="async" /><span data-zh="经典大肥鱼" data-en="Classic Fish">经典大肥鱼</span></button>
+                <button class="mascot-choice" type="button" data-pick-mascot="whale"><img src="./mascot/thumb-whale.webp" alt="" width="28" height="28" loading="lazy" decoding="async" /><span data-zh="深海星鲸" data-en="Deep-Sea Whale">深海星鲸</span></button>
+                <button class="mascot-choice" type="button" data-pick-mascot="sakura-cat"><img src="./mascot/thumb-sakura-cat.webp" alt="" width="28" height="28" loading="lazy" decoding="async" /><span data-zh="樱花白猫" data-en="Sakura Cat">樱花白猫</span></button>
+                <button class="mascot-choice" type="button" data-pick-mascot="kitsune"><img src="./mascot/thumb-kitsune.webp" alt="" width="28" height="28" loading="lazy" decoding="async" /><span data-zh="翠林茶狐" data-en="Forest Kitsune">翠林茶狐</span></button>
+                <button class="mascot-choice" type="button" data-pick-mascot="cyber-fish"><img src="./mascot/thumb-cyber-fish.webp" alt="" width="28" height="28" loading="lazy" decoding="async" /><span data-zh="星夜机娘鱼" data-en="Cyber Fish">星夜机娘鱼</span></button>
               </div>
             </div>
           </div>
@@ -994,7 +1072,7 @@
     <section class="section">
       <div class="container">
         <div class="closing-card reveal">
-          <img class="closing-mascot" id="closingMascotImg" src="./mascot/preview-classic.webp" alt="DSH-X" width="108" height="108" />
+          <img class="closing-mascot" id="closingMascotImg" src="./mascot/preview-classic.webp" alt="DSH-X" width="108" height="108" loading="lazy" decoding="async" />
           <h2 data-zh="让每次启动都更顺手" data-en="Launch DSH, your way">让每次启动都更顺手</h2>
           <p data-zh="容器 = 实例 + 数据，装完即用；多实例并行、远端互联与手机访问全部开源免费。" data-en="Container = Instance + Data. Bundled core, parallel multi-run, unified remotes, and mobile access — all open source.">容器 = 实例 + 数据，装完即用；多实例并行、远端互联与手机访问全部开源免费。</p>
           <div class="closing-actions">
@@ -1016,7 +1094,7 @@
       <div class="footer-grid">
         <div class="footer-brand">
           <a class="brand" href="#top" aria-label="DSH-X">
-            <img src="./mascot/preview-classic.webp" alt="" />
+            <img src="./mascot/thumb-classic.webp" alt="" width="32" height="32" loading="lazy" decoding="async" />
             <span class="brand-name">DSH-X</span>
           </a>
           <p data-zh="DSH-X 是社区开源项目，并非 DeepSeek 官方产品，与 DeepSeek 无隶属或背书关系。" data-en="DSH-X is an independent community open-source project, not an official DeepSeek product and not affiliated with or endorsed by DeepSeek.">DSH-X 是社区开源项目，并非 DeepSeek 官方产品，与 DeepSeek 无隶属或背书关系。</p>
@@ -1185,10 +1263,14 @@
         el.classList.toggle('is-active', el.dataset.pickMascot === mascot)
       }
 
-      const mascotSrc = `./mascot/preview-${mascot}.webp`
-      for (const id of ['mockHomeMascot', 'mockMobileMascot', 'closingMascotImg']) {
+      const mascotPreview = `./mascot/preview-${mascot}.webp`
+      const mascotThumb = `./mascot/thumb-${mascot}.webp`
+      for (const [id, nextSrc] of [['mockHomeMascot', mascotPreview], ['mockMobileMascot', mascotThumb], ['closingMascotImg', mascotPreview]]) {
         const img = document.getElementById(id)
-        if (img) img.src = mascotSrc
+        if (img) {
+          delete img.dataset.pngFallback
+          img.src = nextSrc
+        }
       }
 
       const navThemeBtn = document.getElementById('theme')
