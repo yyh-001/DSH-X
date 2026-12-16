@@ -190,6 +190,12 @@ export function installPermissionHandlers({
  */
 export function installDownloadHandler({ session, app, getState, getMainWindow }) {
   session.defaultSession.on('will-download', (_event, item) => {
+    // fileActions 发起的下载自己接管（直接存 Downloads 或「另存为」并把路径回给页面），
+    // 通用下载处理不能再给它弹一次保存框、发一条管理页提示。
+    const source = item.getURLChain?.()[0] || item.getURL?.() || ''
+    try {
+      if (new URL(source).hash.startsWith('#dsh-x-download=')) return
+    } catch { /* 没有 URL 的下载仍按原逻辑走 */ }
     const en = getState().lang === 'en'
     const filename = item.getFilename() || 'dsh-x-download'
     try {

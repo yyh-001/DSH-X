@@ -268,6 +268,8 @@ import { createMcpSkillsRouter } from './routes/mcp-skills.js'
 import { createPluginsRouter } from './routes/plugins.js'
 import { createFederationRouter } from './routes/federation.js'
 import { createFederationController } from './services/federation.js'
+import { createAccountLoginWatcher } from './services/account-login.js'
+import { createDshTaskInspector } from './services/dsh-task-inspection.js'
 import {
   compileCacheDir,
   createRuntimeEnvService,
@@ -1434,6 +1436,82 @@ const startingProfiles = new Set()
 const maintainingProfiles = new Set()
 let trayInstalledCache = null
 const trayActions = new Map()
+
+/**
+ * 官方账号 UI 因页面里的 dshDesktop 走了桌面分支，只会等原生壳外开授权页。
+ * 这里跟着运行中的实例看 account/getState；拿不到外壳外部打开时什么都不做，
+ * 纯浏览器模式仍然走 dsh 自己的 Web 登录。
+ */
+const accountLoginWatcher = createAccountLoginWatcher({
+  openExternal: (url) => {
+    if (typeof host.desktop?.open !== 'function') throw new Error('当前外壳没有外部打开能力')
+    return host.desktop.open({ url })
+  },
+  isActive: (proc) => !shuttingDown
+    && instances.get(proc.key) === proc
+    && proc.status === 'running'
+    && Boolean(host.desktop),
+  log: (line) => pushLog(line),
+})
+
+/**
+ * 退出 / 更新 / 重启前看一眼实例里有没有正在跑的任务或已武装的定时提醒。
+ * 官方桌面端在 desktop-host 进程内查；DSH-X 的实例是独立子进程，只能走 dsh 的
+ * loopback Remote API。旧版本/断连/超时都返回 risky，由调用方弹「确认中断」而不是
+ * 假装空闲直接杀进程。
+ */
+const dshTaskInspector = createDshTaskInspector({ timeoutMs: 2000 })
+
+export async function inspectActiveTasks() {
+  const running = instanceList().filter((proc) => proc.status === 'running' && proc.url)
+  if (!running.length) {
+    return { risky: false, activeTasks: false, scheduledTasks: false, unknown: false, instances: 0, activeAgents: 0, activeJobs: 0, armedSchedules: 0, issues: [] }
+  }
+  const reports = await Promise.all(running.map(async (proc) => {
+    try {
+      return await dshTaskInspector.inspect(proc)
+    } catch (error) {
+      return { activeTasks: false, scheduledTasks: false, unknown: true, reason: 'internal', detail: error instanceof Error ? error.message : String(error) }
+    }
+  }))
+  const activeTasks = reports.some((report) => report?.activeTasks === true)
+  const scheduledTasks = reports.some((report) => report?.scheduledTasks === true)
+  const unknown = reports.some((report) => report?.unknown === true)
+  const sum = (key) => reports.reduce((total, report) => total + (Number.isFinite(report?.[key]) ? report[key] : 0), 0)
+  return {
+    risky: activeTasks || scheduledTasks || unknown,
+    activeTasks,
+    scheduledTasks,
+    unknown,
+    instances: running.length,
+    activeAgents: sum('activeAgents'),
+    activeJobs: sum('activeJobs'),
+    armedSchedules: sum('armedSchedules'),
+    issues: reports.filter((report) => report?.unknown).map((report) => ({
+      reason: typeof report.reason === 'string' ? report.reason : 'unknown',
+      detail: typeof report.detail === 'string' ? report.detail.slice(0, 200) : '',
+    })).slice(0, 4),
+  }
+}
+
+/** 有风险时让外壳弹原生「继续 / 取消」；纯浏览器模式没有这条回调，保持原流程。 */
+async function allowInterruptTasks(kind) {
+  // 纯浏览器 / 单测宿主没有原生确认框，检查出来也没处问；保持原来的直接流程。
+  if (typeof host.confirmTaskRisk !== 'function') return true
+  let report
+  try {
+    report = await inspectActiveTasks()
+  } catch (error) {
+    report = { risky: true, activeTasks: false, scheduledTasks: false, unknown: true, instances: 0, activeAgents: 0, activeJobs: 0, armedSchedules: 0, issues: [{ reason: 'internal', detail: error instanceof Error ? error.message.slice(0, 200) : '' }] }
+  }
+  if (!report.risky) return true
+  try {
+    return await host.confirmTaskRisk({ kind, ...report }) === true
+  } catch (error) {
+    pushLog(`任务风险确认失败：${error instanceof Error ? error.message : error}`)
+    return false
+  }
+}
 
 /**
  * 一个实例一个键：`版本@profile`。两边的字符集（VERSION_RE / safeProfile）都不含 @，
@@ -4089,11 +4167,13 @@ function profileBootsWebIn(home, name) {
  * 走 `--patch` 叠加层，不改用户的 profile 文件，也不要求 profile 改名叫 desktop。
  */
 const SIDEBAR_BROWSER_PATCH_HEADER = '# 由 DSH-X 外壳生成：右侧栏浏览器（原生 webview 载体见 shell/browser-guests.mjs）。'
-
 function sidebarBrowserPatchText() {
-  // 只做一件事：把官方右侧栏 Browser 那一行放开（web profile 默认是关的）。
-  // 右键菜单 / 侧栏浏览器控制两个插件装不装、开不开，归 dsh 插件页管。
-  return `${SIDEBAR_BROWSER_PATCH_HEADER}\n- id: ui-sidebar-browser\n  disabled: false\n`
+  // 1) 把官方右侧栏 Browser 那一行放开（web profile 默认是关的）。右键菜单 /
+  //    侧栏浏览器控制两个插件装不装、开不开，归 dsh 插件页管。
+  // 2) 让 deepseek-account 在 DSH-X 外壳里按桌面端上报平台身份，和官方 desktop
+  //    profile 对齐；!!js 在 dsh 加载补丁时求值，纯浏览器模式没有 DSH_X_DESKTOP，
+  //    仍然是 web 身份。
+  return `${SIDEBAR_BROWSER_PATCH_HEADER}\n- id: ui-sidebar-browser\n  disabled: false\n- id: deepseek-account\n  config:\n    desktopPlatform: !!js "process.env.DSH_X_DESKTOP === '1' && ['darwin', 'win32', 'linux'].includes(process.platform) ? process.platform : null"\n`
 }
 
 function sidebarBrowserPatchArgs(profile) {
@@ -5037,6 +5117,8 @@ function attachProcess(version, profile, child, diagnosticContext, instanceLink,
       // 只有失败 / 意外退出（下面那条）才值得打断。
       emitState()
       void openLanProxy(proc, tag)
+      // 一些单测只抽 attachProcess 这一段在 vm 里跑，顶层的 watcher 不在上下文里。
+      if (typeof accountLoginWatcher !== 'undefined') accountLoginWatcher.watch(proc)
       if (typeof remoteAccess !== 'undefined' && remoteAccess && typeof remoteInstanceKey === 'function') {
         remoteAccess.clearInstanceCookies(remoteInstanceKey(proc))
       }
@@ -5982,6 +6064,7 @@ async function startRemoteViaCore({ requested, profile, channel = DEFAULT_UPDATE
     diagnosis: { report: () => ({}) },
   }
   instances.set(key, proc)
+  if (typeof accountLoginWatcher !== 'undefined') accountLoginWatcher.watch(proc)
   pushLog(kind === 'ssh'
     ? `远端 core 已启动 dsh ${version}/${profile}（SSH ${connection?.name || connection?.host || ''}）`
     : `远端 core 已启动 dsh ${version}/${profile}（WSL ${launchDistro()}${launchWslUser() ? ` · 用户 ${launchWslUser()}` : ''}）`)
@@ -7337,6 +7420,10 @@ async function handleApi(req, res, url) {
   }
   if (req.method === 'POST' && url.pathname === '/api/shell-update/install') {
     // 先响应，再停 dsh、退出，交给 electron-updater 静默安装
+    if (!(await allowInterruptTasks('shell-update'))) {
+      send(res, 409, { error: '还有任务在运行或任务状态无法确认，已取消更新' })
+      return
+    }
     send(res, 200, { ok: true })
     void host.shellUpdate?.install().catch((error) => pushLog(`外壳更新安装失败：${error?.message || error}`))
     return
@@ -8040,6 +8127,10 @@ async function handleApi(req, res, url) {
   }
   if (req.method === 'POST' && url.pathname === '/api/self/install') {
     // 第二步：安装引擎就绪后先响应页面，再收尾退出，避免把用户留在没有启动器的状态。
+    if (!(await allowInterruptTasks('self-install'))) {
+      send(res, 409, { error: '还有任务在运行或任务状态无法确认，已取消更新' })
+      return
+    }
     try {
       send(res, 200, await installSelfUpdate())
     } catch (error) {
@@ -8062,6 +8153,10 @@ async function handleApi(req, res, url) {
   }
   if (req.method === 'POST' && url.pathname === '/api/self/app-apply') {
     // 核心增量：并发防重入由 applyAppUpdateOnce 兜底
+    if (!(await allowInterruptTasks('core-update'))) {
+      send(res, 409, { error: '还有任务在运行或任务状态无法确认，已取消更新' })
+      return
+    }
     try {
       send(res, 200, await applyAppUpdateOnce())
     } catch (error) {
@@ -8072,6 +8167,10 @@ async function handleApi(req, res, url) {
     return
   }
   if (req.method === 'POST' && url.pathname === '/api/restart') {
+    if (!(await allowInterruptTasks('restart'))) {
+      send(res, 409, { error: '还有任务在运行或任务状态无法确认，已取消重启' })
+      return
+    }
     send(res, 200, await restartInstalled())
     return
   }
@@ -9184,6 +9283,7 @@ export async function startServer() {
 
 export async function stopAll() {
   shuttingDown = true
+  if (typeof accountLoginWatcher !== 'undefined') accountLoginWatcher.stopAll()
   // 退出可能发生在端口探测或设置落盘期间；禁止尚未 spawn 的后台启动在收尾后复活。
   startupGeneration++
   // 退出前也要确认子进程真没了：原来杀完就 clear，taskkill 没生效时 dsh 就成了没有父进程的

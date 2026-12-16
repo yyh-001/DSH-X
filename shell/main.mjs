@@ -26,10 +26,13 @@ import {
   installPermissionHandlers as bindPermissionHandlers,
 } from './permissions.mjs'
 import { TRAY_REQUEST_TIMEOUT_MS, createTrayController } from './tray.mjs'
+import { installFileActions } from './file-actions.mjs'
+import { installFileDrag } from './file-drag.mjs'
 import { createGuestShortcutController, createWindowIpc, shortcutAction } from './window-ipc.mjs'
 import {
   internalMode,
   isExternalWebUrl,
+  isLoopbackUrl,
   isWebUrl,
   liveInstances,
   parseTrayState,
@@ -133,8 +136,12 @@ let state = parseTrayState('')
 let quitting = false
 /** 正在等管理页回答「还有实例在运行，要退出吗」：{ promise, settle }；没有就是 null。 */
 let quitConfirm = null
+/** 正在做退出前的任务检查 / 原生确认；连点托盘退出时不要叠第二个框。 */
+let quitPreparing = false
 /** 外壳创建在 start 里，设置再生效也要能改它的通道（见 applyPrefs）。 */
 let updater = null
+/** 聊天文件拖出的临时导出句柄；退出时要先释放。 */
+let fileDrag = null
 /**
  * 右侧栏浏览器的 guest：一个进程一份，partition 按 workspace 活到进程退出（官方桌面端语义）。
  * owner 是每个 dsh 标签页的 WebContents；所有实例的 origin 都算「DSH 自己」，guest 不能访问。
@@ -372,6 +379,29 @@ async function start() {
   else Menu.setApplicationMenu(null)
   bindPermissionHandlers({ session, BrowserWindow, dialog, getPrefs: () => prefs, getState: () => state, getMainWindow: () => mainWindow })
   bindDownloadHandler({ session, app, getState: () => state, getMainWindow: () => mainWindow })
+  installFileActions({
+    ipcMain,
+    session,
+    app,
+    assertOwner: (event) => {
+      if (!isDshTabSender(event)) throw new Error('dsh desktop: rejected file action from an unowned renderer')
+      return event.sender
+    },
+  })
+  fileDrag = installFileDrag({
+    ipcMain,
+    app,
+    nativeImage,
+    assertOwner: (event) => {
+      const owner = event?.sender
+      if (!isDshTabSender(event) || !owner || owner.isDestroyed?.()
+        || !event.senderFrame || event.senderFrame !== owner.mainFrame
+        || !isLoopbackUrl(event.senderFrame.url)) {
+        throw new Error('dsh desktop: rejected file drag from an unowned renderer')
+      }
+      return owner
+    },
+  })
   bindBrowserGuestIpc({ ipcMain, browserGuests, browserGuestOwners, browserIpc: BROWSER_IPC })
   guestShortcuts.installIpc({ ipcMain, browserGuestOwners })
   // 系统深浅色在运行中变了（控制中心切换）：停止页跟着重画（#58）
@@ -465,6 +495,8 @@ async function start() {
     onShellUpdateState: (listener) => updater.subscribe(listener),
     // 实例启动完成 / 失败 / 意外退出：核心把事实交给外壳，通知文案和提示音由这里决定
     notify: (event) => desktopBridge.notifyInstance(event),
+    // 退出 / 更新 / 重启前的任务风险确认：核心查出活动任务后交由外壳弹原生框
+    confirmTaskRisk: (request) => confirmTaskRisk(request),
     // 插件桌面 API（/api/desktop/*）：插件跑在 dsh 子进程里，通过核心转到外壳来执行。
     // 这里只做 Electron 动作；请求清洗在核心的 desktop.js，开关 / 节流在 shell/desktop.mjs。
     desktop: {
@@ -590,6 +622,17 @@ function managerPageUrl() {
 function tabHosts() {
   return [...new Set([tabs, tabDrag?.host, ...[...(instanceViews?.views.values() || [])].map((record) => record.host)])]
     .filter((host) => host && !host.window.isDestroyed())
+}
+
+/** fileActions 只接受由本外壳托管、且在主 frame 上的 dsh 标签页。 */
+function isDshTabSender(event) {
+  if (!event?.sender || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) return false
+  for (const host of tabHosts()) {
+    for (const tab of host.tabs ?? []) {
+      if (tab.view?.webContents === event.sender) return true
+    }
+  }
+  return false
 }
 
 function createTabDetacher(host) {
@@ -1187,7 +1230,53 @@ function clearBrowserData(scope) {
   return clearBrowserPartitionData(scope, { session, browserGuests, app })
 }
 
-/** 托盘「退出」/ ⌘Q：还有 dsh 在跑时先问一句，确认后交给管理服务收尾，它收完调 host.exit（见 exitApp）。 */
+/**
+ * 有活动 Agent 任务/后台 job/已武装的定时提醒时，退出、更新或重启前用原生框再确认一次。
+ * 默认按钮放在「取消」，回车不能误中断任务。
+ */
+async function confirmTaskRisk({ kind, activeTasks = false, scheduledTasks = false, unknown = false, activeAgents = 0, activeJobs = 0, armedSchedules = 0 }) {
+  const en = state.lang === 'en'
+  const lines = []
+  if (activeTasks) {
+    const count = Math.max(0, Number(activeAgents) || 0) + Math.max(0, Number(activeJobs) || 0)
+    lines.push(en ? `Running agent work or background jobs: ${count}` : `正在运行的 Agent 任务/后台任务：${count} 个`)
+  }
+  if (scheduledTasks) {
+    lines.push(en ? `Armed scheduled reminders: ${Math.max(0, Number(armedSchedules) || 0)}` : `已启用的定时提醒：${Math.max(0, Number(armedSchedules) || 0)} 个`)
+  }
+  if (unknown) lines.push(en ? 'Some instances could not be inspected; they may still be working.' : '部分实例无法确认状态，可能仍有任务在运行。')
+  const update = kind === 'shell-update' || kind === 'self-install' || kind === 'core-update'
+  const confirmLabel = kind === 'quit'
+    ? (en ? 'Quit anyway' : '仍然退出')
+    : kind === 'restart'
+      ? (en ? 'Restart anyway' : '仍然重启')
+      : update ? (en ? 'Update anyway' : '继续更新') : (en ? 'Continue' : '继续')
+  const message = kind === 'quit'
+    ? (en ? 'DSH-X has tasks that may be interrupted. Quit anyway?' : '还有任务可能被中断，仍要退出吗？')
+    : kind === 'restart'
+      ? (en ? 'DSH-X has tasks that may be interrupted. Restart anyway?' : '还有任务可能被中断，仍要重启吗？')
+      : (en ? 'DSH-X has tasks that may be interrupted. Update anyway?' : '还有任务可能被中断，仍要继续更新吗？')
+  const options = {
+    type: 'warning',
+    title: 'DSH-X',
+    message,
+    detail: lines.join('\n'),
+    buttons: [confirmLabel, en ? 'Cancel' : '取消'],
+    defaultId: 1,
+    cancelId: 1,
+    noLink: true,
+  }
+  try {
+    const owner = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null
+    const result = owner ? await dialog.showMessageBox(owner, options) : await dialog.showMessageBox(options)
+    return result.response === 0
+  } catch (error) {
+    console.error('confirmTaskRisk failed', error)
+    return false
+  }
+}
+
+/** 托盘「退出」/ ⌘Q：先查活动任务（有风险弹原生确认），否则保持原来的「还有实例在跑」确认。 */
 async function quit() {
   if (quitting) return
   if (!server) {
@@ -1195,8 +1284,24 @@ async function quit() {
     return
   }
   // 已经在等回答就不再叠一个确认框；用户答完由第一次调用接着走
-  if (quitConfirm) return
-  if (!(await confirmQuitWithInstances())) return
+  if (quitConfirm || quitPreparing) return
+  quitPreparing = true
+  let allowed = false
+  try {
+    let risk = null
+    try {
+      risk = typeof server.inspectActiveTasks === 'function' ? await server.inspectActiveTasks() : null
+    } catch (error) {
+      console.error('task inspection before quit failed', error)
+      risk = { risky: true, unknown: true }
+    }
+    allowed = risk?.risky
+      ? await confirmTaskRisk({ kind: 'quit', ...risk })
+      : await confirmQuitWithInstances()
+  } finally {
+    quitPreparing = false
+  }
+  if (!allowed) return
   quitting = true
   await fetch(`${managerUrl()}api/quit`, { method: 'POST', body: '{}', signal: AbortSignal.timeout(TRAY_REQUEST_TIMEOUT_MS) })
     .then((res) => { if (!res.ok) throw new Error(`HTTP ${res.status}`) })
@@ -1275,6 +1380,10 @@ async function exitApp(code = 0) {
   cleanupShellResources()
   stopTabDrag()
   instanceViews?.dispose()
+  // 退出清理的单测只抽这段 vm 执行，fileDrag 的模块级声明不在它的上下文里。
+  if (typeof fileDrag !== 'undefined') {
+    try { await fileDrag?.dispose?.() } catch (error) { console.error('fileDrag cleanup failed', error) }
+  }
   app.exit(code)
 }
 
@@ -1298,5 +1407,5 @@ app.on('will-quit', () => {
   cleanupShellResources()
   stopTabDrag()
   instanceViews?.dispose()
+  if (typeof fileDrag !== 'undefined') void fileDrag?.dispose?.().catch(() => {})
 })
-

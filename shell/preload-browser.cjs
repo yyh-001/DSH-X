@@ -19,7 +19,17 @@ const IPC = {
   shortcutsUnregister: 'dsh-x:browser-shortcuts-unregister',
   shortcutsSet: 'dsh-x:browser-shortcuts-set',
   shortcutsList: 'dsh-x:browser-shortcuts-list',
+  fileSave: 'dsh-x:file-save',
+  clipboardImageRead: 'dsh-x:clipboard-image-read',
+  fileDragPrepare: 'dsh-x:file-drag-prepare',
+  fileDragCancel: 'dsh-x:file-drag-cancel',
+  fileDragStart: 'dsh-x:file-drag-start',
+  fileDragRelease: 'dsh-x:file-drag-release',
 }
+
+// 本机地址的主机名，和 model.mjs 的 LOOPBACK_HOSTS、browser-guests.mjs 的 isApplicationHost
+// 是同一组：只有回环上的 dsh 页面能拿完整产品桥和真实路径。
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]'])
 
 // 迁移视图使用同一份预加载。只有本地占位页获得两个短命令，主进程还会核对
 // WebContents、顶层 frame 和完整占位页 URL；远端 dsh 文档没有这个桥。
@@ -150,21 +160,119 @@ function createDesktopKeyboardBridge() {
   }
 }
 
+/** 原生「另存为 / 下载 / 复制原图」；真正的文件和图片读取在 shell/file-actions.mjs。 */
+function createDesktopFileActionsBridge() {
+  return {
+    save: (request) => ipcRenderer.invoke(IPC.fileSave, request),
+    readClipboardImage: (url) => ipcRenderer.invoke(IPC.clipboardImageRead, url),
+  }
+}
+
+/** 原生拖出：临时文件与 startDrag 都在 shell/file-drag.mjs；这里只转发。 */
+function createDesktopFileDragBridge() {
+  return {
+    prepare: (source, requestId) => ipcRenderer.invoke(IPC.fileDragPrepare, source, requestId),
+    cancel: (requestId) => {
+      ipcRenderer.invoke(IPC.fileDragCancel, requestId).catch(() => {})
+    },
+    start: (handle) => ipcRenderer.invoke(IPC.fileDragStart, handle),
+    release: (handle) => {
+      ipcRenderer.invoke(IPC.fileDragRelease, handle).catch(() => {})
+    },
+  }
+}
+
 // 官方 sidebar-browser 客户端只认 protocolVersion === 1 且带 browser 的载体；
 // 没有这个对象它会静默回退到 iframe。keyboard 挂在同一对象上供宿主订阅或动态登记快捷键。
-contextBridge.exposeInMainWorld('dshDesktop', {
-  protocolVersion: 1,
-  browser: createDesktopBrowserBridge(),
-  keyboard: createDesktopKeyboardBridge(),
-})
-
-// 本机地址的主机名，和 model.mjs 的 LOOPBACK_HOSTS、browser-guests.mjs 的 isApplicationHost
-// 是同一组：只有回环上的 dsh 页面能拿真实路径，外部网页（理论上进不了标签页，见 main.mjs 的
-// will-navigate）和外壳自己的 data: 停止页都过不了。
-const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]'])
+// 只有本机 dsh 页面拿完整产品桥；外部页面和 data: 停止页只留协议版本，避免它们执行
+// 官方桌面端分支。guest webview 在 browser-guests.mjs 里会清掉预加载，也拿不到这些。
+contextBridge.exposeInMainWorld('dshDesktop', isLoopbackDshPage()
+  ? {
+      protocolVersion: 1,
+      browser: createDesktopBrowserBridge(),
+      keyboard: createDesktopKeyboardBridge(),
+      fileActions: createDesktopFileActionsBridge(),
+      fileDrag: createDesktopFileDragBridge(),
+    }
+  : { protocolVersion: 1 })
 
 function isLoopbackDshPage() {
   return (location.protocol === 'http:' || location.protocol === 'https:') && LOOPBACK_HOSTS.has(location.hostname)
+}
+
+/**
+ * 官方账号 UI 的首次引导桥。官方桌面端由主进程通过 IPC 查 credential 元数据；
+ * DSH-X 没有 desktop-host，直接在本机 dsh 页面里走同源的 settings/llm/credentials
+ * RPC（和官方 welcome-backend 读的是同一组数据），查不到时按「没有可自动完成的
+ * API key」处理，让用户仍可手动进设置配置，不能把引导页卡死。
+ */
+function createDesktopOnboardingBridge() {
+  async function rpc(namespace, method, args = {}) {
+    const fetchImpl = globalThis.fetch
+    if (typeof fetchImpl !== 'function') throw new Error('fetch unavailable')
+    const random = globalThis.crypto && typeof globalThis.crypto.randomUUID === 'function'
+      ? globalThis.crypto.randomUUID()
+      : `rpc-${Date.now()}-${Math.random()}`
+    const methodName = `${namespace}/${method}`
+    const response = await fetchImpl(`/api/${methodName}`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ type: 'client-request', rpcId: random, method: methodName, payload: { args } }),
+    })
+    if (!response.ok) throw new Error(`dsh RPC ${methodName} HTTP ${response.status}`)
+    const envelope = await response.json()
+    if (!envelope || envelope.type !== 'server-response' || envelope.rpcId !== random || envelope.result?.ok !== true) {
+      throw new Error(`dsh RPC ${methodName} failed`)
+    }
+    return envelope.result.value
+  }
+
+  function apiKeyRef(value) {
+    return value && typeof value === 'object' && typeof value.apiKeyEnv === 'string' ? value.apiKeyEnv : ''
+  }
+
+  async function hasApiKey() {
+    try {
+      const settings = await rpc('settings', 'describe', {})
+      const namespaces = Array.isArray(settings?.namespaces) ? settings.namespaces : []
+      const refs = new Set()
+      const official = namespaces.find((item) => item && item.ns === 'llm-deepseek')
+      const officialRef = apiKeyRef(official?.value)
+      if (officialRef) refs.add(officialRef)
+
+      let providers = []
+      try { providers = await rpc('llm', 'listConfigurableProviders', {}) } catch { /* 非必需，失败时只看官方 key */ }
+      for (const provider of Array.isArray(providers) ? providers : []) {
+        if (!provider || typeof provider.settingsNs !== 'string') continue
+        let value = namespaces.find((item) => item && item.ns === provider.settingsNs)?.value
+        for (const key of Array.isArray(provider.settingsPath) ? provider.settingsPath : []) {
+          if (typeof key !== 'string' || value === null || value === undefined) {
+            value = undefined
+            break
+          }
+          value = value[key]
+        }
+        const ref = apiKeyRef(value)
+        if (ref) refs.add(ref)
+      }
+
+      const all = [...refs]
+      for (let offset = 0; offset < all.length; offset += 64) {
+        const states = await rpc('credentials', 'describe', { refs: all.slice(offset, offset + 64) })
+        if (states && Object.values(states).some((state) => state && state.configured === true)) return true
+      }
+      return false
+    } catch {
+      return false
+    }
+  }
+
+  return {
+    hasApiKey,
+    // 官方用这个 IPC 把引导态的最小窗口放大；DSH-X 的窗口尺寸不跟引导态绑定，保持无操作即可。
+    setActive() {},
+  }
 }
 
 // 官方 web profile 的输入框用这个桥判断：拖入/粘贴的文件有真实路径时变成 `@路径` 引用，
@@ -209,4 +317,5 @@ if (isLoopbackDshPage()) {
       return wslDistro === null || !path ? path : toWslPath(path, wslDistro)
     },
   })
+  contextBridge.exposeInMainWorld('dshOnboarding', createDesktopOnboardingBridge())
 }

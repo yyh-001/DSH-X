@@ -24,12 +24,14 @@ test('退出前只把 running / starting 的实例算作「在跑」', () => {
   assert.deepEqual(liveInstances(null), [])
 })
 
-test('还有实例在跑时，退出先让管理页确认，不再直接把它们杀掉', () => {
+test('退出先查活动任务；没有任务风险时，运行中的实例仍让管理页确认', () => {
   const main = read('shell/main.mjs')
   const windowIpc = read('shell/window-ipc.mjs')
   // 1.5s 轮询到的状态可能慢一拍，能同步问核心时取最新的
   assert.match(main, /liveInstances\(parseTrayState\(server\.trayStateText\(\)\)\.instances\)/, '实例数取核心的最新状态')
-  assert.match(main, /async function quit\(\)[\s\S]{0,400}?await confirmQuitWithInstances\(\)/, 'quit 先问再收尾')
+  assert.match(main, /async function quit\(\)[\s\S]{0,1200}?server\.inspectActiveTasks\(\)/, '退出前先查有没有活动任务')
+  assert.match(main, /risk\?\.risky[\s\S]{0,180}?confirmTaskRisk\(\{ kind: 'quit'/, '有活动任务或状态无法确认时走原生确认')
+  assert.match(main, /await confirmQuitWithInstances\(\)/, '没有任务风险时，运行中的实例仍由管理页确认')
   assert.match(main, /action: 'confirm-quit'/, '发到管理页的询问带着实例数')
   assert.match(windowIpc, /value\?\.action === 'quit-confirm'/, '管理页的回答走同一条 IPC 通道')
   assert.match(main, /showManager\(\)/, '窗口藏着或停在标签页上时先叫回管理页，确认框才看得见')
