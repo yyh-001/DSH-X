@@ -246,6 +246,37 @@ test('publish.yml 用草稿 Release + publish-release 门禁，监测外壳依�
   assert.match(workflow, /--draft=false/, 'publish-release 必须取消草稿状态')
   assert.doesNotMatch(workflow, /scripts\/pack-mac\.mjs/, 'publish.yml 不应保留废弃的 pack-mac.mjs 存在性探测')
   assert.doesNotMatch(workflow, /@electron\/packager/, 'publish.yml 不应保留过时的 @electron/packager 注释')
+  assert.doesNotMatch(workflow, /DSH-Setup\.exe|legacy-updater-bridge/, 'publish.yml 已退役旧版 DSH-Setup.exe 兼容桥')
+})
+
+test('安装包体积优化契约：最高压缩、macOS ULFO、内置核心按平台裁剪跨平台辅助二进制', async () => {
+  const config = (await import(pathToFileURL(join(ROOT, 'electron-builder.config.mjs')).href)).default
+  const { pruneBundledCoreForPlatform } = await import(pathToFileURL(join(ROOT, 'scripts/electron-prune.mjs')).href)
+
+  assert.equal(config.compression, 'maximum', 'electron-builder 应启用 maximum 压缩（NSIS LZMA Ultra + Linux AppImage xz/zstd）')
+  assert.equal(config.dmg?.format, 'ULFO', 'macOS DMG 应使用 Apple 原生 LZFSE（ULFO）')
+
+  const tmp = mkdtempSync(join(tmpdir(), 'dsh-x-core-prune-'))
+  try {
+    const reflink = join(tmp, 'node', 'node_modules', 'pnpm', 'dist', 'node_modules', '@reflink')
+    const vendor = join(tmp, 'node', 'node_modules', 'pnpm', 'dist', 'vendor')
+    for (const d of ['reflink-win32-x64-msvc', 'reflink-darwin-arm64', 'reflink-darwin-x64']) {
+      mkdirSync(join(reflink, d), { recursive: true })
+      writeFileSync(join(reflink, d, 'bin.node'), Buffer.alloc(1024, 1))
+    }
+    mkdirSync(vendor, { recursive: true })
+    writeFileSync(join(vendor, 'fastlist-0.3.0-x64.exe'), Buffer.alloc(2048, 2))
+    writeFileSync(join(vendor, 'fastlist-0.3.0-x86.exe'), Buffer.alloc(1024, 3))
+
+    const removed = pruneBundledCoreForPlatform(tmp, { platform: 'win32', arch: 1 })
+    assert.equal(removed, 1024 * 2 + 1024)
+    assert.equal(existsSync(join(reflink, 'reflink-win32-x64-msvc')), true)
+    assert.equal(existsSync(join(reflink, 'reflink-darwin-arm64')), false)
+    assert.equal(existsSync(join(vendor, 'fastlist-0.3.0-x64.exe')), true)
+    assert.equal(existsSync(join(vendor, 'fastlist-0.3.0-x86.exe')), false)
+  } finally {
+    rmSync(tmp, { recursive: true, force: true })
+  }
 })
 
 test('pages.yml 排除 docs/mascot-design 原始设计稿（既不触发部署，也不打进 Pages 产物）', () => {

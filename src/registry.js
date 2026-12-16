@@ -359,12 +359,20 @@ async function extractTarball(url, dest) {
   }
 }
 
+function bundledNodeDirs(root = APP_ROOT, resourcesPath = process.resourcesPath) {
+  return [...new Set([
+    resourcesPath ? join(resourcesPath, 'node') : '',
+    resourcesPath ? join(resourcesPath, 'core', 'node') : '',
+    join(root, 'node'),
+  ].filter(Boolean))]
+}
+
 function npmCli(home) {
   return join(home, 'node_modules', 'npm', 'bin', 'npm-cli.js')
 }
 
 function npmHomes() {
-  return [...new Set([LOCAL_NODE, dirname(RUNTIME_NODE)])]
+  return [...new Set([...bundledNodeDirs(), dirname(RUNTIME_NODE)])]
 }
 
 function foundNpm() {
@@ -411,7 +419,7 @@ export function describeNpmFailure(text) {
  */
 export function withRuntimeNode(pathValue, options = {}) {
   const {
-    dir = LOCAL_NODE,
+    dir = '',
     runtime = RUNTIME_NODE,
     inElectron = IN_ELECTRON,
     isWindows = IS_WINDOWS,
@@ -426,15 +434,17 @@ export function withRuntimeNode(pathValue, options = {}) {
       }
     },
   } = options
-  // Electron 本体所在目录里没有 node.exe，只有 node/ 那个包装目录能当兜底。
+  // Electron 本体所在目录里没有 node.exe，只有桌面安装包里的 resources/node（或旧版 resources/core/node、core/current/node）包装目录能当兜底。
   // node.exe 只可能是 ≤0.1.19 安装包留下的：它只作为 PATH 兜底目录存在，不再被选成
   // 跑 dsh 的运行时（那条优先判断已在 platform.js 去掉，见 #89）。
   // POSIX 的 node/ 里是给外壳用的 shell 包装，tar 解出来可能没有执行位；这种不能算
   // 可用兜底，否则 postinstall 里的裸 `node` 会解析到它、报 Permission denied。
-  const bundled = isWindows
-    ? exists(join(dir, 'node.cmd')) || exists(join(dir, 'node.exe'))
-    : exists(join(dir, 'node')) && executable(join(dir, 'node'))
-  const fallback = bundled ? dir : inElectron ? '' : dirname(runtime)
+  const hasNodeShim = (candidate) => (isWindows
+    ? exists(join(candidate, 'node.cmd')) || exists(join(candidate, 'node.exe'))
+    : exists(join(candidate, 'node')) && executable(join(candidate, 'node')))
+  const candidates = dir ? [dir] : bundledNodeDirs()
+  const matched = candidates.find(hasNodeShim) || ''
+  const fallback = matched || (inElectron ? '' : dirname(runtime))
   const parts = String(pathValue || '').split(sep).filter(Boolean)
   if (!fallback || parts.includes(fallback)) return pathValue
   return [...parts, fallback].join(sep)
@@ -733,11 +743,16 @@ async function latestCompatibleNpm() {
 }
 
 async function ensureNpmOnce(onLog) {
-  const found = foundNpm()
-  const current = found ? await npmVersion(found.cli) : ''
-  if (found && npmCompatible(current)) {
-    onLog(`使用 npm ${current} · ${currentRegistry()}`)
-    return found
+  // 依次检查打包内置目录与当前 RUNTIME_NODE 旁的 npm，取第一个与当前 Node 版本兼容的；
+  // 例如用户切到系统 Node 22.18 而内置 npm 面向 Node 24 时，自动回落到系统 Node 自带 npm，不盲目联网重下。
+  for (const home of npmHomes()) {
+    const cli = npmCli(home)
+    if (!existsSync(cli)) continue
+    const current = await npmVersion(cli)
+    if (npmCompatible(current)) {
+      onLog(`使用 npm ${current} · ${currentRegistry()}`)
+      return { home, cli }
+    }
   }
   const want = await latestCompatibleNpm()
   if (!found) onLog(`未找到 npm，正在下载 ${want}`, { phase: 'resolve' })

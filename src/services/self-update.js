@@ -31,9 +31,11 @@ import { basename, dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 import {
   checkCoreUpdate as defaultCheckCoreUpdate,
+  discoverSiblingNodeModules,
   downloadCoreTarball as defaultDownloadCoreTarball,
   extractCoreTarball as defaultExtractCoreTarball,
   fallbackCoreTarballUrl,
+  hydrateCoreNodeModules,
   stagingExists as defaultStagingExists,
   stagingStats as defaultStagingStats,
 } from '../core-npm.js'
@@ -756,6 +758,10 @@ export function createSelfUpdateService(deps = {}) {
     try {
       const pkgMeta = extractCoreTarball(tarball, staging)
       if (String(pkgMeta.version) !== String(data.version)) throw new Error(`核心包版本不一致：${pkgMeta.version} != ${data.version}`)
+      // 瘦身版核心包不自带 node/node_modules/{npm,pnpm}：从当前核心或安装包内置核心本地继承，避免重复下载 33 MB
+      hydrateCoreNodeModules(staging, {
+        sources: [join(root, 'node', 'node_modules'), ...discoverSiblingNodeModules(root)],
+      })
     } finally {
       rmSync(tarball, { force: true })
     }

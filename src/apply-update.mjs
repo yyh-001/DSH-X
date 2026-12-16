@@ -100,6 +100,16 @@ async function swapIn() {
     try { await renameWithRetry(backupDir, appDir, 5) } catch { /* 尽力而为 */ }
     throw error
   }
+  // 瘦身版核心包不自带 node/node_modules/{npm,pnpm}：若暂存目录尚未补齐，顺手从刚备份的旧核心继承过来
+  const destNm = join(appDir, 'node', 'node_modules')
+  const backupNm = join(backupDir, 'node', 'node_modules')
+  if (existsSync(join(appDir, 'node')) && existsSync(backupNm)) {
+    for (const tool of ['pnpm', 'npm']) {
+      if (!existsSync(join(destNm, tool, 'package.json')) && existsSync(join(backupNm, tool, 'package.json'))) {
+        try { cpSync(join(backupNm, tool), join(destNm, tool), { recursive: true, force: true }) } catch { /* 启动后 server.js 还会再兜底 */ }
+      }
+    }
+  }
 }
 
 async function rollback() {

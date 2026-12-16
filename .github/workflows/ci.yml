@@ -29,8 +29,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: |
+            package-lock.json
+            mobile/package-lock.json
 
-      - name: 安装依赖（跳过 Electron 二进制下载）
+      - name: 安装依赖（跳过原生编译脚本）
         run: npm ci --ignore-scripts
 
       # 按仓库约定直接跑 npm test，不把输出接管道，避免缓冲吞掉失败详情
@@ -40,7 +44,7 @@ jobs:
       # 手机端离线单测不依赖 Android SDK / 真机；单独装 mobile 依赖并直接跑 npm test（不接管道）
       - name: 安装手机端依赖
         working-directory: mobile
-        run: npm ci
+        run: npm ci --ignore-scripts
 
       - name: 跑手机端离线测试
         working-directory: mobile

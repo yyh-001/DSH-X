@@ -14,6 +14,7 @@ import { promisify } from 'node:util'
 import { cmpVer, currentRegistry, describeNpmFailure, installSpec, listPackage, optimizeDependencies, packDirectory, parsePnpmProgress, parseVer } from './registry.js'
 import { VERSION_CHANNEL, VERSION_CHANNELS, effectiveChannel, isExactVersion, leastStableChannel, satisfiesRange, versionChannel, versionInChannel } from './version.js'
 import { CORE_VERSION } from './app-version.js'
+import { discoverSiblingNodeModules, hydrateCoreNodeModules } from './core-npm.js'
 import { createLogWriter } from './log-writer.js'
 import { createStartupDiagnosis } from './startup-diagnosis.js'
 import { createInstanceLink } from './instance-link.js'
@@ -515,13 +516,12 @@ const APP_REPO = 'yyh-001/DSH-X'
 const RELEASES_URL = `https://github.com/${APP_REPO}/releases`
 /**
  * 发布页上的安装包直链（管理页「到发布页下载」用）。
- * Windows 有给 0.1.18 旧更新器保留的稳定兼容桥 DSH-Setup.exe，永远指向最新一次外壳发版；
- * mac 的 dmg 叫 DSH-X-<版本>-mac-<架构>.dmg，必须知道最新版本号才能拼直链，版本号还没拿到时
- * 只能退回发布页让用户自己挑。纯核心发版会被标成 --latest=false，不会把 latest 抢走。
+ * Windows（DSH-X-<版本>-win-x64.exe）与 mac（DSH-X-<版本>-mac-<架构>.dmg）资产名都带版本号，
+ * 版本号还没拿到时退回发布页让用户自己挑。纯核心发版会被标成 --latest=false，不会把 latest 抢走。
  */
 export function installerUrl({ latest = null, mac = IS_MAC, arch = process.arch } = {}) {
-  if (!mac) return `${RELEASES_URL}/latest/download/DSH-Setup.exe`
   if (!latest) return `${RELEASES_URL}/latest`
+  if (!mac) return `${RELEASES_URL}/download/v${latest}/DSH-X-${latest}-win-x64.exe`
   return `${RELEASES_URL}/download/v${latest}/DSH-X-${latest}-mac-${arch}.dmg`
 }
 // 管理页端口：环境变量 PORT（开发和测试用）优先，其余看设置；启动时 startServer() 再定最终值
@@ -9140,6 +9140,11 @@ export async function startServer() {
     const managerUrl = managerUrlWithToken()
     managerAuth?.writeSession(APP_DIR, { port: PORT, url: managerUrl })
     if (!IN_ELECTRON) console.log(`DSH 管理器 ${managerUrl}`)
+    // 若由旧版更新助手换入了瘦身核心包（不含 node/node_modules/{npm,pnpm}），在写出 update-ok 删备份前先补齐运行时
+    try {
+      const hydrated = hydrateCoreNodeModules(ROOT, { sources: discoverSiblingNodeModules(ROOT) })
+      if (hydrated.hydrated) pushLog(`已从本地复用核心工具链：${hydrated.copied.join('、')}`)
+    } catch { /* 补齐失败不影响管理页启动，registry/runtime-env 仍有回退路径 */ }
     // 给应用层增量更新的替换助手留一个「新版本启动成功」的标记
     try { writeFileSync(join(APP_DIR, 'update-ok'), String(Date.now())) } catch { /* 标记写不了不影响启动 */ }
     // 版本更新后刷新快捷方式图标（图标文件名带版本号，快捷方式还指着旧文件）。

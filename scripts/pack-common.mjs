@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process'
 import { createWriteStream, existsSync, readFileSync } from 'node:fs'
-import { copyFile, cp, mkdir, rename, rm, writeFile } from 'node:fs/promises'
+import { copyFile, cp, mkdir, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { fileURLToPath } from 'node:url'
@@ -15,7 +15,7 @@ export const NODE_VERSION = process.env.DSH_NODE_VERSION || '24.22.3'
 // 便携目录兜底的那份 pnpm：要读得动现代 profile —— lockfile 9.0、pnpm-workspace.yaml
 // 里的设置（后者 pnpm 10.6 起才认）。store 主版本也跟着 pnpm 主版本走（8→v3、10→v10、
 // 11/12→v11），8.x 那份拿到 v11 store 的 profile 上会以 ERR_PNPM_UNEXPECTED_STORE 拒绝一切安装。
-const PNPM_VERSION = process.env.DSH_PNPM_VERSION || '11.28.5'
+export const PNPM_VERSION = process.env.DSH_PNPM_VERSION || '11.28.5'
 export const VENDOR = join(ROOT, 'vendor')
 export const NODE_MIRRORS = [
   'https://npmmirror.com/mirrors/node',
@@ -192,6 +192,32 @@ export async function copyAppFiles(out) {
   }
 }
 
+const BLOAT_DIRS = new Set(['docs', 'man', 'test', 'tests', '__tests__', '.github'])
+const BLOAT_FILE_RE = /\.(?:md|markdown|map|d\.ts|d\.cts|d\.mts|tsbuildinfo)$/i
+
+/**
+ * 清理随包依赖（npm / pnpm / ssh2 / electron-updater）里的文档、手册、类型声明与 sourcemap：
+ * 保留 LICENSE*、package.json 和所有运行时代码，既缩小安装包，也减少上千个零碎文件拷贝。
+ */
+export async function prunePackageBloat(dir) {
+  if (!existsSync(dir)) return
+  const entries = await readdir(dir, { withFileTypes: true }).catch(() => [])
+  for (const entry of entries) {
+    const full = join(dir, entry.name)
+    if (entry.isDirectory()) {
+      if (BLOAT_DIRS.has(entry.name.toLowerCase())) {
+        await rm(full, { recursive: true, force: true })
+      } else {
+        await prunePackageBloat(full)
+      }
+    } else if (entry.isFile()) {
+      if (BLOAT_FILE_RE.test(entry.name) && !/^license/i.test(entry.name)) {
+        await rm(full, { force: true })
+      }
+    }
+  }
+}
+
 /**
  * 把 npm 从解压好的 node 发行包拷进 nodeDir/node_modules。
  *
@@ -200,7 +226,9 @@ export async function copyAppFiles(out) {
  */
 export async function copyNpmModules(modulesSrc, nodeDir) {
   await mkdir(join(nodeDir, 'node_modules'), { recursive: true })
-  await cp(join(modulesSrc, 'npm'), join(nodeDir, 'node_modules', 'npm'), { recursive: true })
+  const dest = join(nodeDir, 'node_modules', 'npm')
+  await cp(join(modulesSrc, 'npm'), dest, { recursive: true })
+  await prunePackageBloat(dest)
 }
 
 /**
@@ -246,6 +274,7 @@ export async function copyPnpm(nodeDir, npmCli) {
   // 整目录替换：合并拷贝会把上一个版本的残留文件（pnpm 11 起 dist 是分块的）留在里面
   await rm(target, { recursive: true, force: true })
   await cp(staged, target, { recursive: true })
+  await prunePackageBloat(target)
 }
 
 /**

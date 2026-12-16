@@ -59,10 +59,11 @@ const extraArgs = process.argv.slice(2)
 const hasExplicitFiles = extraArgs.some((arg) => !arg.startsWith('-'))
 const hasConcurrency = extraArgs.some((arg) => arg.startsWith('--test-concurrency'))
 const cores = availableParallelism()
-// Windows 上同时起太多 taskkill / node / npm 子进程会剧烈争抢进程创建锁，把并发收在 8 以内总耗时更短。
+// Windows 上同时起太多 taskkill / node / npm 子进程会剧烈争抢进程创建锁，把并发收在 8 以内总耗时更短；
+// Linux CI（常见 4 核 runner）测试偏 I/O 等待，跑满逻辑核心比留 1 核更快。
 const defaultConcurrency = process.platform === 'win32'
   ? Math.min(8, Math.max(4, cores - 2))
-  : Math.max(2, cores - 1)
+  : (process.env.CI ? Math.max(2, cores) : Math.max(2, cores - 1))
 
 const nodeArgs = [
   '--test',

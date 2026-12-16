@@ -98,3 +98,53 @@ export function pruneWinElectron(appRoot, { keepSwiftshader = process.env.DSH_WI
   removed += remove(join(appRoot, 'resources', 'default_app.asar'))
   return removed
 }
+
+const ARCH_ENUM_NAMES = { 0: 'ia32', 1: 'x64', 2: 'armv7l', 3: 'arm64', 4: 'universal' }
+
+function normalizeArch(arch) {
+  if (typeof arch === 'number') return ARCH_ENUM_NAMES[arch] || ''
+  return String(arch || '').trim().toLowerCase()
+}
+
+/**
+ * 裁剪桌面安装包内置工具链（resources/node 或旧版 resources/core/node）里与目标平台/架构无关的 pnpm 原生辅助二进制：
+ * - @reflink/reflink-<platform>-<arch>（每份约 350–400 KB，其他平台永远用不到）
+ * - dist/vendor/fastlist-*.exe（仅 Windows 需要，macOS/Linux 全删，Windows x64/arm64 删掉 x86 版）
+ * 不动仓库里的 release/node-stage，只在 afterPack 产物目录里做平台定向瘦身。
+ */
+export function pruneBundledCoreForPlatform(targetDir, { platform = process.platform, arch = process.arch } = {}) {
+  if (!targetDir || !existsSync(targetDir)) return 0
+  // 同时兼容传入 resources/node 与旧版 resources/core 目录
+  const nodeDir = existsSync(join(targetDir, 'node_modules', 'pnpm'))
+    ? targetDir
+    : join(targetDir, 'node')
+  if (!existsSync(nodeDir)) return 0
+  const targetArch = normalizeArch(arch)
+  let removed = 0
+
+  const reflinkRoot = join(nodeDir, 'node_modules', 'pnpm', 'dist', 'node_modules', '@reflink')
+  if (existsSync(reflinkRoot)) {
+    const keepPrefix = targetArch && targetArch !== 'universal' ? `reflink-${platform}-${targetArch}` : `reflink-${platform}-`
+    for (const entry of readdirSync(reflinkRoot)) {
+      if (!entry.startsWith('reflink-')) continue
+      if (entry.startsWith(keepPrefix)) continue
+      removed += remove(join(reflinkRoot, entry))
+    }
+  }
+
+  const vendorDir = join(nodeDir, 'node_modules', 'pnpm', 'dist', 'vendor')
+  if (existsSync(vendorDir)) {
+    for (const entry of readdirSync(vendorDir)) {
+      if (!entry.toLowerCase().endsWith('.exe')) continue
+      if (platform !== 'win32') {
+        removed += remove(join(vendorDir, entry))
+      } else if (targetArch === 'x64' && /x86\.exe$/i.test(entry)) {
+        removed += remove(join(vendorDir, entry))
+      } else if (targetArch === 'arm64' && /x86\.exe$/i.test(entry)) {
+        removed += remove(join(vendorDir, entry))
+      }
+    }
+  }
+
+  return removed
+}

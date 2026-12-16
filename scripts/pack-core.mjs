@@ -9,8 +9,8 @@
 
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, readFileSync, statSync } from 'node:fs'
-import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { existsSync, readFileSync } from 'node:fs'
+import { cp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { versionChannel } from '../src/version.js'
@@ -36,16 +36,9 @@ export function corePackageName() {
   return process.env.DSH_CORE_PACKAGE || 'dsh-x-core'
 }
 
-/** 生成核心 tarball；返回路径与完整性信息（演示和 CI 共用）。 */
+/** 生成核心 tarball（仅含启动器代码、前端与 ssh2，不含 npm/pnpm）；返回路径与完整性信息（演示和 CI 共用）。 */
 export async function buildCorePackage({ appDir = DEFAULT_APP, version, outDir = join(ROOT, 'release'), electronVersion, shellVersion, name } = {}) {
   if (!existsSync(join(appDir, 'server.js'))) throw new Error(`缺少核心层：${appDir}（先跑 npm run stage:core）`)
-  // 跨平台核心包要在 mac 上也能直接跑：POSIX 包装脚本必须带可执行位（npm pack 会保留）
-  if (process.platform !== 'win32') {
-    for (const name of ['node', 'npm', 'npx', 'pnpm', 'pnpx']) {
-      const shim = join(appDir, 'node', name)
-      if (!existsSync(shim) || (statSync(shim).mode & 0o111) === 0) throw new Error(`核心层的 POSIX 包装不可执行：${shim}`)
-    }
-  }
   const rootPkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'))
   const pkgVersion = String(version || rootPkg.version)
   const electron = String(electronVersion || JSON.parse(readFileSync(join(ROOT, 'node_modules', 'electron', 'package.json'), 'utf8')).version)
@@ -57,9 +50,14 @@ export async function buildCorePackage({ appDir = DEFAULT_APP, version, outDir =
   }
   const packageName = String(name || corePackageName())
   const staging = join(outDir, `.core-pack-${process.pid}`)
+  const excludedNode = join(appDir, 'node')
   await rm(staging, { recursive: true, force: true })
   await mkdir(staging, { recursive: true })
-  await cp(appDir, staging, { recursive: true })
+  // dsh-x-core 只带启动器自己的代码、前端、整合包配方与 ssh2；npm/pnpm 留在桌面安装包的 resources/node 里给干净电脑兜底
+  await cp(appDir, staging, {
+    recursive: true,
+    filter: (src) => src !== excludedNode,
+  })
   await writeFile(join(staging, 'package.json'), `${JSON.stringify({
     name: packageName,
     productName: 'DSH',

@@ -126,7 +126,7 @@ test('外壳与核心同时有更新时只提示外壳安装包，不再同时�
   assert.match(selfUpdateService, /SHELL_ACTIVE_STATUSES = new Set\(\['available', 'downloading', 'ready', 'manual'\]\)/, '识别外壳激活状态')
   assert.match(selfUpdateService, /if \(shellHasUpdate\) \{[\s\S]{0,180}?reason: 'shell'/, '外壳有更新时不再同时报核心更新')
   assert.match(selfUpdateService, /if \(release\.shell && isNewer\(release\.shell, shellVersion\)\)/, '核心元数据 dshX.shell 高于当前外壳时禁止核心通道抢跑')
-  assert.match(packCore, /dshX: \{ electron, \.\.\.\(shell \? \{ shell \} : \{\}\) \}/, '核心 npm 包写入配套外壳版本 dshX.shell')
+  assert.match(packCore, /dshX:\s*\{[\s\S]{0,120}?electron[\s\S]{0,80}?\.\.\.\(shell \? \{ shell \} : \{\}\)/, '核心 npm 包写入配套外壳版本 dshX.shell')
   assert.match(pack, /dshX: \{ electron: ELECTRON_VERSION, shell: SHELL_PKG\.version \}/, '内置核心阶段写入配套外壳版本 dshX.shell')
   assert.match(html, /const shell = await post\('\/api\/shell-update\/check'\)[\s\S]{0,120}?const data = await getJson\('\/api\/self\?refresh=1'\)/, '关于页检查更新先查外壳、再查 /api/self')
   assert.match(html, /if \(update\.self && !shell\)/, '弹窗里只要存在外壳更新行就不再叠核心更新行')

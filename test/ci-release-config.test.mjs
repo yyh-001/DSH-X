@@ -260,3 +260,22 @@ test('publish.yml 保持纯核心发版跳过桌面安装包，有外壳改动�
   assert.ok(publishCoreSteps.some((s) => /uses:\s*actions\/download-artifact/.test(s)), 'publish-core 应复用 core-package 产物')
   assert.ok(publishCoreSteps.some((s) => /\bnpm publish\b/.test(s)), 'publish-core 负责在 Release 公开后执行 npm publish')
 })
+
+test('publish.yml 与 ci.yml 启用 npm/Electron/vendor 缓存并跳过无用原生编译，缩短发版耗时', () => {
+  const workflow = read('.github/workflows/publish.yml')
+  const ci = read('.github/workflows/ci.yml')
+  const pack = read('scripts/pack.mjs')
+
+  assert.match(stripComments(ci), /cache:\s*['"]?npm['"]?/, 'ci.yml 应启用 setup-node 的 npm 缓存')
+  for (const jobName of ['windows', 'macos', 'linux', 'core-package']) {
+    const block = stripComments(jobBlock(workflow, jobName))
+    assert.match(block, /cache:\s*['"]?npm['"]?/, `${jobName} job 应启用 setup-node 的 npm 缓存`)
+    assert.match(block, /npm ci --ignore-scripts/, `${jobName} job 应跳过无用原生编译脚本`)
+    assert.doesNotMatch(block, /\bnpm ci\s*$/m, `${jobName} job 不应回退到不带 --ignore-scripts 的 npm ci`)
+    if (jobName !== 'core-package') {
+      assert.match(block, /uses:\s*actions\/cache@v4/, `${jobName} job 应缓存构建下载产物`)
+    }
+    assert.match(block, /compression-level:\s*0/, `${jobName} job 上传已压缩安装包/tarball 应关闭重复压缩`)
+  }
+  assert.match(pack, /process\.env\.DSH_MAC_ARCH/, 'scripts/pack.mjs 应遵守 DSH_MAC_ARCH 以支持在 Apple Silicon runner 上交叉打 x64 dmg')
+})

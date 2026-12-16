@@ -331,9 +331,16 @@ export function createRuntimeEnvService(deps = {}) {
     return parts.find((item) => hasCommand(item, 'pnpm')) || ''
   }
 
-  /** 桌面外壳可能继承旧 PATH；补查已安装工具的固定位置，用户 PATH 的工具仍优先。 */
+  /** 桌面外壳可能继承旧 PATH；补查安装包内置工具链（resources/node / 旧版 resources/core/node）及已安装工具固定位置，用户 PATH 仍优先。 */
   function pnpmCandidates(pathValue, env = process.env, baseRoot = root) {
-    const candidates = [...String(pathValue || '').split(delimiter).filter(Boolean), join(baseRoot, 'node')]
+    const installerNode = process.resourcesPath ? join(process.resourcesPath, 'node') : ''
+    const legacyBundledCoreNode = process.resourcesPath ? join(process.resourcesPath, 'core', 'node') : ''
+    const candidates = [
+      ...String(pathValue || '').split(delimiter).filter(Boolean),
+      ...(installerNode ? [installerNode] : []),
+      ...(legacyBundledCoreNode ? [legacyBundledCoreNode] : []),
+      join(baseRoot, 'node'),
+    ]
     if (env.PNPM_HOME) candidates.push(env.PNPM_HOME)
     if (env.APPDATA) candidates.push(join(env.APPDATA, 'npm'))
     if (env.LOCALAPPDATA) candidates.push(join(env.LOCALAPPDATA, 'pnpm'), join(env.LOCALAPPDATA, 'Programs', 'DSH', 'node'))
@@ -577,10 +584,20 @@ export function createRuntimeEnvService(deps = {}) {
   }
 
   function withBundledRuntime(pathValue, preferredPnpm = '') {
-    const bundled = join(root, 'node')
-    // 自带运行时目录（现在只剩 npm/pnpm 和它们的命令行包装；node 本体用 Electron 自带的）。
-    // 源码运行没有这个目录，就把 Electron 本体所在目录当兜底条目，和以前一样。
-    const dir = existsSync(bundled) ? bundled : dirname(runtimeNode)
+    const installerNode = process.resourcesPath ? join(process.resourcesPath, 'node') : ''
+    const legacyBundledCoreNode = process.resourcesPath ? join(process.resourcesPath, 'core', 'node') : ''
+    const localNode = join(root, 'node')
+    // 桌面安装包内置的 npm/pnpm 兜底工具链留在安装包原地（resources/node，兼容旧版 resources/core/node），
+    // 不随 dsh-x-core 下载、也不重复拷贝到用户目录；源码运行则回退到 runtimeNode 所在目录。
+    const hasTools = (dir) => Boolean(dir) && existsSync(join(dir, 'node_modules', 'pnpm', 'package.json'))
+    const hasShim = (dir) => Boolean(dir) && hasCommand(dir, 'node')
+    const dir = hasTools(installerNode)
+      ? installerNode
+      : hasTools(legacyBundledCoreNode)
+        ? legacyBundledCoreNode
+        : hasTools(localNode)
+          ? localNode
+          : (hasShim(installerNode) ? installerNode : hasShim(localNode) ? localNode : dirname(runtimeNode))
     // 原 PATH 已经完整保留，只补固定位置；再筛整条 PATH 会重复探测每个目录的 pnpm 后缀。
     const parts = [...String(pathValue).split(delimiter).filter(Boolean), ...pnpmCandidates('')]
     return orderRuntimePaths(parts, dir, preferredPnpm, hasCommand).join(delimiter)

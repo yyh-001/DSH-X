@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import { CORE_PACKAGE, coreDistTag, coreMetadataUrl, extractCoreTarball, resolveCoreRelease, stagingStats, tarCommand } from '../src/core-npm.js'
+import { CORE_PACKAGE, coreDistTag, coreMetadataUrl, discoverSiblingNodeModules, extractCoreTarball, hydrateCoreNodeModules, resolveCoreRelease, stagingStats, tarCommand } from '../src/core-npm.js'
 import { VERSION_CHANNEL } from '../src/version.js'
 import { pickCoreRelease } from '../shell/core-fetch.mjs'
 
@@ -96,6 +96,44 @@ test('解压 npm tarball：剥掉 package/ 前缀，校验 server.js 和 package
     const pkg = extractCoreTarball(tarball, dest)
     assert.equal(pkg.version, '9.9.9')
     assert.equal(stagingStats(dest).files, 2)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('瘦身核心包运行时补齐：优先从同级备份或内置核心复用 node/node_modules/{npm,pnpm}', () => {
+  const root = tempRoot()
+  try {
+    const coreDir = join(root, 'core')
+    const current = join(coreDir, 'current')
+    const backup = join(coreDir, 'current.bak-0.3.1-rc.1')
+    mkdirSync(join(current, 'node'), { recursive: true })
+    mkdirSync(join(backup, 'node', 'node_modules', 'pnpm', 'bin'), { recursive: true })
+    mkdirSync(join(backup, 'node', 'node_modules', 'npm', 'bin'), { recursive: true })
+    writeFileSync(join(backup, 'node', 'node_modules', 'pnpm', 'package.json'), JSON.stringify({ name: 'pnpm', version: '11.28.5' }))
+    writeFileSync(join(backup, 'node', 'node_modules', 'pnpm', 'bin', 'pnpm.cjs'), 'console.log("pnpm")\n')
+    writeFileSync(join(backup, 'node', 'node_modules', 'npm', 'package.json'), JSON.stringify({ name: 'npm', version: '11.0.0' }))
+    writeFileSync(join(backup, 'node', 'node_modules', 'npm', 'bin', 'npm-cli.js'), 'console.log("npm")\n')
+
+    const sources = discoverSiblingNodeModules(current, { resourcesPath: '' })
+    assert.ok(sources.includes(join(backup, 'node', 'node_modules')))
+    const res = hydrateCoreNodeModules(current, { sources, resourcesPath: '' })
+    assert.equal(res.hydrated, true)
+    assert.deepEqual(res.copied.sort(), ['npm', 'pnpm'])
+    assert.equal(stagingStats(join(current, 'node', 'node_modules')).files, 4)
+
+    // 幂等：补齐后再次调用不重复拷贝
+    const second = hydrateCoreNodeModules(current, { sources, resourcesPath: '' })
+    assert.equal(second.hydrated, false)
+
+    // 若桌面安装包已在 resources/node 原地自带工具链，则绝不重复拷贝 33 MB 到用户目录
+    const fresh = join(coreDir, 'fresh')
+    const fakeRes = join(root, 'resources')
+    mkdirSync(join(fresh, 'node'), { recursive: true })
+    mkdirSync(join(fakeRes, 'node', 'node_modules', 'pnpm'), { recursive: true })
+    writeFileSync(join(fakeRes, 'node', 'node_modules', 'pnpm', 'package.json'), JSON.stringify({ name: 'pnpm', version: '11.28.5' }))
+    const skipped = hydrateCoreNodeModules(fresh, { sources, resourcesPath: fakeRes })
+    assert.equal(skipped.hydrated, false)
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

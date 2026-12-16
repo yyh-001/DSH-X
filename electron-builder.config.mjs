@@ -43,30 +43,46 @@ export default {
   },
   asar: false,
   npmRebuild: false,
+  // 最高压缩：NSIS 启用 LZMA Ultra Solid、Linux AppImage 从默认 gzip 切到 xz/zstd（直砍 ~35–42 MB）
+  compression: 'maximum',
   files: ['**/*'],
   extraResources: [
-    // 内置当前版本核心（release/core-stage → resources/core，macOS 为 Contents/Resources/core）：
-    // 新装或离线环境装完即用，不卡首次启动联网下载；老用户已有更新的 core/current 时绝不覆盖。
+    // 内置当前版本核心（release/core-stage → resources/core，不含 npm/pnpm，仅 ~8 MB）：
+    // 新装或离线环境直接秒级播种到用户目录 core/current；老用户已有更新的 core/current 时绝不覆盖。
     { from: 'release/core-stage', to: 'core' },
     // electron-builder 的 createFilter 会硬编码跳过 matcher 根目录的 node_modules，
     // 必须单独把 core-stage/node_modules（ssh2 及其纯 JS 传递依赖）映射进去，否则 SSH 远端后端缺包。
     { from: 'release/core-stage/node_modules', to: 'core/node_modules' },
+    // 桌面安装包内置的 npm / pnpm 兜底工具链（留在安装包原地 resources/node，不进 dsh-x-core，也不拷贝进用户目录）
+    { from: 'release/node-stage', to: 'node' },
+    { from: 'release/node-stage/node_modules', to: 'node/node_modules' },
   ],
-  // 打包后、签名前裁剪 Electron 自带的多语言与软件渲染库（详见 scripts/electron-prune.mjs）。
+  // 打包后、签名前裁剪 Electron 自带的多语言、软件渲染库以及内置工具链里非本平台的辅助二进制（详见 scripts/electron-prune.mjs）。
   // 用动态 import 保持配置顶层只依赖 node:path（见 test/linux-arm64-release.test.mjs）。
   async afterPack(context) {
-    const { pruneLocales, pruneMacElectron, pruneWinElectron } = await import('./scripts/electron-prune.mjs')
+    const { pruneBundledCoreForPlatform, pruneLocales, pruneMacElectron, pruneWinElectron } = await import('./scripts/electron-prune.mjs')
     let pruned = 0
+    let nodeDir = ''
     if (context.electronPlatformName === 'darwin') {
       const appName = context.packager?.appInfo?.productFilename || 'DSH-X'
-      pruned = pruneMacElectron(join(context.appOutDir, `${appName}.app`))
+      const appRoot = join(context.appOutDir, `${appName}.app`)
+      pruned += pruneMacElectron(appRoot)
+      nodeDir = join(appRoot, 'Contents', 'Resources', 'node')
     } else if (context.electronPlatformName === 'win32') {
-      pruned = pruneWinElectron(context.appOutDir)
+      pruned += pruneWinElectron(context.appOutDir)
+      nodeDir = join(context.appOutDir, 'resources', 'node')
     } else if (context.electronPlatformName === 'linux') {
       // Linux 与 Windows 同为扁平 locales/*.pak；保留软件渲染（部分 Linux 虚拟机/无 GPU 环境会用到）
-      pruned = pruneLocales(join(context.appOutDir, 'locales'), '.pak')
+      pruned += pruneLocales(join(context.appOutDir, 'locales'), '.pak')
+      nodeDir = join(context.appOutDir, 'resources', 'node')
     }
-    if (pruned > 0) console.log(`已裁剪 Electron 运行时：省下 ${(pruned / 1048576).toFixed(1)} MB`)
+    if (nodeDir) {
+      pruned += pruneBundledCoreForPlatform(nodeDir, {
+        platform: context.electronPlatformName,
+        arch: context.arch,
+      })
+    }
+    if (pruned > 0) console.log(`已裁剪安装包运行时：省下 ${(pruned / 1048576).toFixed(1)} MB`)
   },
   publish: [
     {
@@ -112,6 +128,8 @@ export default {
   },
   dmg: {
     title: 'DSH-X',
+    // ULFO（Apple LZFSE，macOS 10.11+ 原生支持，我们最低要求 13.0）：体积小于 UDZO 且打包与挂载速度远快于 UDBZ
+    format: 'ULFO',
     artifactName: 'DSH-X-${version}-mac-${arch}.${ext}',
   },
   linux: {

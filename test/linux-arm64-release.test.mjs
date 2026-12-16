@@ -355,18 +355,20 @@ test('抄清单只在「预发布 tag 且 shell_changed == 0」时做，且在 p
   assert.match(stripComments(SHELL_FEED), /^\s{4}needs:\s*\[?\s*prepare/m, 'prepare 建好 Release 之后才往上抄')
 })
 
-test('核心打包与测试不等 Linux 矩阵（arm64 runner 抽风不该卡住核心构建），发布前先过测试且等 Release 公开', () => {
+test('核心打包与各平台测试并行（不等 windows / linux 矩阵），由 publish-release 汇总门禁后再发 npm', () => {
   const core = jobBlock('core-package')
   const needs = stripComments(core).match(/^\s{4}needs:\s*(.+)$/m)?.[1] ?? ''
   assert.doesNotMatch(needs, /\blinux\b/, `core-package 不能 needs linux，实际：${needs}`)
-  assert.match(needs, /\bwindows\b/, 'Windows 那套测试仍要先过')
-  const steps = stepsOf(core)
-  const testAt = steps.findIndex((step) => /npm test/.test(step))
-  const packAt = steps.findIndex((step) => /scripts\/pack-core\.mjs/.test(step))
-  assert.ok(testAt >= 0 && testAt < packAt, '打包核心前要在本 job 里跑测试')
+  assert.doesNotMatch(needs, /\bwindows\b/, `core-package 不应串行等待 windows，实际：${needs}`)
+  assert.match(needs, /\bprepare\b/, 'core-package 只需依赖 prepare 即可并行启动')
+  const publishRelease = jobBlock('publish-release')
+  const releaseNeeds = stripComments(publishRelease).match(/^\s{4}needs:\s*(.+)$/m)?.[1] ?? ''
+  assert.match(releaseNeeds, /\bwindows\b/, 'publish-release 必须等 windows 测试/打包通过')
+  assert.match(releaseNeeds, /\blinux\b/, 'publish-release 必须等 linux 测试/打包通过')
+  assert.match(releaseNeeds, /\bcore-package\b/, 'publish-release 必须等 core-package 产物就绪')
   const publishCore = jobBlock('publish-core')
   const publishNeeds = stripComments(publishCore).match(/^\s{4}needs:\s*(.+)$/m)?.[1] ?? ''
-  assert.match(publishNeeds, /\bcore-package\b/, 'publish-core 必须依赖已通过测试的 core-package')
+  assert.match(publishNeeds, /\bcore-package\b/, 'publish-core 必须依赖 core-package')
   assert.match(publishNeeds, /\bpublish-release\b/, 'publish-core 必须等 GitHub Release 公开后再发 npm')
   assert.ok(stepsOf(publishCore).some((step) => /npm publish/.test(step)), 'publish-core 负责发布核心 npm 包')
 })
@@ -502,10 +504,10 @@ test('落地页 Linux 按钮不会被 mac 的 arm64 dmg 或更新清单误配（
 
 test('状态：API 还没回来（或限流）时，兜底链接不会把用户送回旧版本', () => {
   // GitHub API 未认证 60 次/小时，用完时页面就靠 HTML 里写死的 href。
-  // Windows 有稳定的 DSH-Setup.exe 兼容桥；mac / Linux 的资产名带版本，只能回发布页，
+  // 全平台资产名都带版本号，已退役旧版 DSH-Setup.exe 兼容桥，统一退回发布页 latest，
   // 不能再写死某个旧版本（之前停在 v0.1.22，限流时用户会悄悄拿到四版之前的包）。
   const win = PAGE.match(/id="download"[^>]*href="([^"]+)"/)?.[1]
-  assert.equal(win, 'https://github.com/yyh-001/DSH-X/releases/latest/download/DSH-Setup.exe')
+  assert.equal(win, 'https://github.com/yyh-001/DSH-X/releases/latest')
   for (const id of ['macSplit', 'linuxSplit']) {
     const menu = PAGE.match(new RegExp(`id="${id}"[\\s\\S]*?class="split-menu"[\\s\\S]*?<\\/div>`))?.[0]
     assert.ok(menu, `找不到 #${id}`)

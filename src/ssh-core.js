@@ -225,6 +225,12 @@ export class SshRemoteCore {
       'tar -xzf core.tgz --strip-components=1',
       'test -f start.js',
       'rm -f core.tgz',
+      // 瘦身版 dsh-x-core 不再每次重复上传 33 MB 的 npm/pnpm：若同级旧版本目录已有，直接复用
+      'if [ -d node ] && [ ! -f node/node_modules/pnpm/package.json ]; then',
+      '  for prev in ../../*/node/node_modules ../*/node/node_modules; do',
+      '    if [ -f "$prev/pnpm/package.json" ]; then mkdir -p node/node_modules && cp -a "$prev/." node/node_modules/ && break; fi',
+      '  done',
+      'fi',
       "printf '__DSHX_CORE_INSTALLED__\\n'",
     ].join('\n')
     const result = await this.backend.exec(script, { timeoutMs: 10 * 60 * 1000 })

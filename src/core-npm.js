@@ -8,8 +8,8 @@
 
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { chmodSync, createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
-import { join } from 'node:path'
+import { chmodSync, cpSync, createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { basename, dirname, join } from 'node:path'
 
 import { netFetch } from './proxy.js'
 import { cmpVer, parseVer, VERSION_CHANNEL } from './version.js'
@@ -310,4 +310,77 @@ export function stagingStats(dir) {
   }
   walk(dir)
   return { files, bytes }
+}
+
+function hasToolPkg(nodeModulesDir, tool) {
+  return Boolean(nodeModulesDir) && existsSync(join(nodeModulesDir, tool, 'package.json'))
+}
+
+/**
+ * 收集可用于补齐瘦身核心包 `node/node_modules/{npm,pnpm}` 的本地候选目录：
+ * 1. 安装包内置核心（resources/core/node/node_modules，桌面安装版始终存在）；
+ * 2. 同级备份/历史核心目录（current.bak-*、previous 或 SSH 远端旧版本目录，兼容旧版更新助手换入瘦身包）。
+ */
+export function discoverSiblingNodeModules(targetDir, { resourcesPath = process.resourcesPath } = {}) {
+  const candidates = []
+  if (resourcesPath) candidates.push(join(resourcesPath, 'core', 'node', 'node_modules'))
+  if (targetDir) {
+    const parent = dirname(targetDir)
+    const selfName = basename(targetDir)
+    if (parent && existsSync(parent)) {
+      try {
+        const siblings = readdirSync(parent, { withFileTypes: true })
+          .filter((entry) => entry.isDirectory() && entry.name !== selfName)
+          .map((entry) => {
+            const nm = join(parent, entry.name, 'node', 'node_modules')
+            let mtime = 0
+            try { mtime = statSync(nm).mtimeMs } catch { return null }
+            return { nm, mtime, priority: entry.name.startsWith('current.bak-') || entry.name === 'previous' ? 1 : 0 }
+          })
+          .filter(Boolean)
+          .sort((a, b) => (b.priority - a.priority) || (b.mtime - a.mtime))
+        for (const item of siblings) candidates.push(item.nm)
+      } catch { /* 目录不可读时忽略 */ }
+    }
+  }
+  return [...new Set(candidates)]
+}
+
+/** 检测桌面安装包是否已经在原地自带了 npm/pnpm 工具链（resources/node 或旧版 resources/core/node）。 */
+export function hasInstallerBundledTools(resourcesPath = process.resourcesPath) {
+  if (!resourcesPath) return false
+  return hasToolPkg(join(resourcesPath, 'node', 'node_modules'), 'pnpm')
+    || hasToolPkg(join(resourcesPath, 'core', 'node', 'node_modules'), 'pnpm')
+}
+
+/**
+ * 瘦身版 `dsh-x-core` 不再携带 33 MB 的 `node/node_modules/{npm,pnpm}`：
+ * - 桌面安装包已在 `resources/node`（或旧版 `resources/core/node`）原地自带工具链，无需重复拷贝进用户目录；
+ * - 仅在没有安装包内置工具链（如极早期旧壳）且目标包含 `node/` 目录时，才从同级旧目录补齐。
+ */
+export function hydrateCoreNodeModules(targetDir, { sources = [], platform = process.platform, resourcesPath = process.resourcesPath } = {}) {
+  if (!targetDir || hasInstallerBundledTools(resourcesPath) || !existsSync(join(targetDir, 'node'))) {
+    return { hydrated: false, copied: [], source: '' }
+  }
+  const destRoot = join(targetDir, 'node', 'node_modules')
+  const needed = ['pnpm', 'npm'].filter((tool) => !hasToolPkg(destRoot, tool))
+  if (needed.length === 0) return { hydrated: false, copied: [], source: '' }
+
+  const copied = []
+  let firstSource = ''
+  for (const rawSource of sources) {
+    if (!rawSource || rawSource === destRoot || !existsSync(rawSource)) continue
+    for (const tool of [...needed]) {
+      if (copied.includes(tool) || !hasToolPkg(rawSource, tool)) continue
+      try {
+        mkdirSync(destRoot, { recursive: true })
+        cpSync(join(rawSource, tool), join(destRoot, tool), { recursive: true, force: true })
+        copied.push(tool)
+        if (!firstSource) firstSource = rawSource
+      } catch { /* 单源拷贝失败继续尝试下一个候选 */ }
+    }
+    if (copied.length === needed.length) break
+  }
+  if (copied.length > 0 && platform !== 'win32') ensurePosixShims(targetDir)
+  return { hydrated: copied.length > 0, copied, source: firstSource }
 }
