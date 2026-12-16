@@ -251,9 +251,6 @@ jobs:
     needs: prepare
     runs-on: windows-latest
     timeout-minutes: 40
-    env:
-      ELECTRON_CACHE: ${{ runner.temp }}/electron-cache
-      ELECTRON_BUILDER_CACHE: ${{ runner.temp }}/electron-builder-cache
     steps:
       - uses: actions/checkout@v4
 
@@ -303,6 +300,9 @@ jobs:
 
       - name: 打包（electron-builder：NSIS + latest.yml/blockmap）
         if: needs.prepare.outputs.shell_changed == '1'
+        env:
+          ELECTRON_CACHE: ${{ runner.temp }}/electron-cache
+          ELECTRON_BUILDER_CACHE: ${{ runner.temp }}/electron-builder-cache
         run: npm run dist
 
       - uses: actions/upload-artifact@v4
@@ -350,8 +350,6 @@ jobs:
     timeout-minutes: 40
     env:
       DSH_MAC_ARCH: ${{ matrix.arch }}
-      ELECTRON_CACHE: ${{ runner.temp }}/electron-cache
-      ELECTRON_BUILDER_CACHE: ${{ runner.temp }}/electron-builder-cache
       # tag 构建只有在配置了固定证书时才强制签名；没配就退回 ad-hoc，
       # 否则没有证书的仓库打 tag 时 mac 两个 job 必红、dmg 出不来。
       DSH_MAC_REQUIRE_SIGNED: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.DSH_MAC_CERT_P12_BASE64 != '' && '1' || '0' }}
@@ -399,6 +397,9 @@ jobs:
         run: bash scripts/setup-mac-signing.sh
 
       - name: 打包（electron-builder：dmg）
+        env:
+          ELECTRON_CACHE: ${{ runner.temp }}/electron-cache
+          ELECTRON_BUILDER_CACHE: ${{ runner.temp }}/electron-builder-cache
         run: npm run dist
 
       - uses: actions/upload-artifact@v4
@@ -447,9 +448,6 @@ jobs:
             arch: arm64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
-    env:
-      ELECTRON_CACHE: ${{ runner.temp }}/electron-cache
-      ELECTRON_BUILDER_CACHE: ${{ runner.temp }}/electron-builder-cache
     steps:
       - uses: actions/checkout@v4
 
@@ -494,6 +492,9 @@ jobs:
       # 下面统一用 latest-linux*.yml 收；每台机器只出自己那份，两个 job 传的文件不重名。
       - name: 打包（electron-builder：AppImage + deb + latest-linux*.yml）
         if: needs.prepare.outputs.shell_changed == '1'
+        env:
+          ELECTRON_CACHE: ${{ runner.temp }}/electron-cache
+          ELECTRON_BUILDER_CACHE: ${{ runner.temp }}/electron-builder-cache
         run: npm run dist
 
       - uses: actions/upload-artifact@v4
