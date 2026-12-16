@@ -16,6 +16,11 @@ const HANDSHAKE_TIMEOUT_MS = 8000
 const DEFAULT_RPC_TIMEOUT_MS = 15_000
 const TS_WINDOW_MS = 120_000
 const DEVICE_ID_RE = /^fdev_[0-9a-f]{12}$/i
+const STREAM_CHUNK_BYTES = 64 * 1024
+const FRAG_THRESHOLD_BYTES = 96 * 1024
+const FRAG_CHUNK_BYTES = 64 * 1024
+const MAX_FRAG_REASSEMBLE_BYTES = 8 * 1024 * 1024
+const MAX_PENDING_FRAGS = 32
 
 // 帧类型前缀字节：0x01 = 明文 hello 握手（仅握手阶段允许），0x02 = AES-256-GCM 密文业务帧
 const WIRE_HELLO = 0x01
@@ -100,16 +105,19 @@ export function createFedChannel({
   let ready = false
   let closed = false
   let peerInfo = null
+  let peerCaps = {}
   let txKey = null
   let rxKey = null
   let txSeq = 0
   let lastRxSeq = 0
   let nextRpcId = 1
   let nextStreamId = 1
+  let nextFragId = 1
   let lastSnapshot = null
 
   const rpcHandlers = new Map()
   const pendingRpcs = new Map()
+  const pendingFrags = new Map()
   const streams = new Map()
   const snapshotListeners = new Set()
   const streamListeners = new Set()
@@ -156,6 +164,7 @@ export function createFedChannel({
       stream._abortLocal(new Error(`对端连接已断开（${reason}）`))
     }
     streams.clear()
+    pendingFrags.clear()
 
     for (const fn of [...closeListeners]) {
       try { fn(reason) } catch { /* 忽略清理回调错误 */ }
@@ -165,7 +174,7 @@ export function createFedChannel({
     streamListeners.clear()
   }
 
-  function sendEncrypted(header, binary = null) {
+  function sendEncryptedFrame(header, binary = null) {
     if (!ready || closed || !txKey) return false
     txSeq += 1
     const seq = txSeq
@@ -173,19 +182,48 @@ export function createFedChannel({
     txIvPrefix.copy(iv, 0)
     iv.writeBigUInt64BE(BigInt(seq), 4)
 
-    const plain = packEnvelope(header, binary)
+    const headBuf = Buffer.from(JSON.stringify(header), 'utf8')
+    const lenPrefix = Buffer.allocUnsafe(4)
+    lenPrefix.writeUInt32BE(headBuf.length, 0)
+    const payload = binary && binary.length ? (Buffer.isBuffer(binary) ? binary : Buffer.from(binary)) : null
+
+    // 分段送入 AES-256-GCM，避免先 packEnvelope 拼整块再 Buffer.concat([update, final]) 的多重全量拷贝
     const cipher = createCipheriv('aes-256-gcm', txKey, iv)
     cipher.setAAD(Buffer.from(`${HELLO_VERSION}|${selfInfo.deviceId}|${peerInfo.deviceId}|${seq}`, 'utf8'))
-    const encrypted = Buffer.concat([cipher.update(plain), cipher.final()])
+    const cLen = cipher.update(lenPrefix)
+    const cHead = cipher.update(headBuf)
+    const cBody = payload ? cipher.update(payload) : null
+    cipher.final()
     const tag = cipher.getAuthTag()
 
-    const wire = Buffer.allocUnsafe(1 + 4 + 12 + 16 + encrypted.length)
+    const encLen = cLen.length + cHead.length + (cBody ? cBody.length : 0)
+    const wire = Buffer.allocUnsafe(1 + 4 + 12 + 16 + encLen)
     wire[0] = WIRE_CIPHER
     wire.writeUInt32BE(seq, 1)
     iv.copy(wire, 5)
     tag.copy(wire, 17)
-    encrypted.copy(wire, 33)
+    cLen.copy(wire, 33)
+    cHead.copy(wire, 33 + cLen.length)
+    if (cBody) cBody.copy(wire, 33 + cLen.length + cHead.length)
     return sendRaw(wire)
+  }
+
+  function sendEncrypted(header, binary = null) {
+    if (!ready || closed || !txKey) return false
+    const payload = binary && binary.length ? (Buffer.isBuffer(binary) ? binary : Buffer.from(binary)) : null
+    // 大包（如 .dspack / 长会话）在双方支持 frag 能力时按 64KB 分片，避免撞穿 Cloudflare Worker 1MiB 单帧限制与队头阻塞
+    if (peerCaps.frag === 1 && payload && payload.length > FRAG_THRESHOLD_BYTES) {
+      const full = packEnvelope(header, payload)
+      const fid = nextFragId++
+      const total = Math.ceil(full.length / FRAG_CHUNK_BYTES)
+      for (let i = 0; i < total; i += 1) {
+        const start = i * FRAG_CHUNK_BYTES
+        const slice = full.subarray(start, Math.min(full.length, start + FRAG_CHUNK_BYTES))
+        if (!sendEncryptedFrame({ t: 'frag', fid, i, n: total }, slice)) return false
+      }
+      return true
+    }
+    return sendEncryptedFrame(header, payload)
   }
 
   function decryptWire(buf) {
@@ -199,7 +237,8 @@ export function createFedChannel({
     const decipher = createDecipheriv('aes-256-gcm', rxKey, iv)
     decipher.setAAD(Buffer.from(`${HELLO_VERSION}|${peerInfo.deviceId}|${selfInfo.deviceId}|${seq}`, 'utf8'))
     decipher.setAuthTag(tag)
-    const plain = Buffer.concat([decipher.update(ciphertext), decipher.final()])
+    const plain = decipher.update(ciphertext)
+    decipher.final()
     lastRxSeq = seq
     return unpackEnvelope(plain)
   }
@@ -255,17 +294,49 @@ export function createFedChannel({
         if (streamClosed || closed) return false
         return sendEncrypted({ t: 's-meta', sid, meta })
       },
+      /** 把响应头、小体数据与结束标记合并进单帧发送（旧对端自动退回标准多帧）。 */
+      sendMetaAndEnd(meta, chunk = null) {
+        if (streamClosed || closed || localEnded) return false
+        const buf = chunk && chunk.length ? (Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)) : null
+        if (peerCaps.sEnd === 1 && (!buf || buf.length <= STREAM_CHUNK_BYTES)) {
+          localEnded = true
+          const ok = sendEncrypted({ t: 's-meta', sid, meta, end: true }, buf)
+          cleanupIfBothEnded()
+          return ok
+        }
+        if (!sendEncrypted({ t: 's-meta', sid, meta })) return false
+        stream.end(buf)
+        return true
+      },
       write(chunk) {
         if (streamClosed || closed) return false
         const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
         if (!buf.length) return true
-        return sendEncrypted({ t: 's-data', sid }, buf)
+        if (buf.length <= STREAM_CHUNK_BYTES) {
+          return sendEncrypted({ t: 's-data', sid }, buf)
+        }
+        for (let off = 0; off < buf.length; off += STREAM_CHUNK_BYTES) {
+          const slice = buf.subarray(off, Math.min(buf.length, off + STREAM_CHUNK_BYTES))
+          if (!sendEncrypted({ t: 's-data', sid }, slice)) return false
+        }
+        return true
       },
       end(chunk) {
         if (streamClosed || localEnded) return
-        if (chunk && chunk.length) stream.write(chunk)
+        const buf = chunk && chunk.length ? (Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)) : null
+        if (buf && buf.length > 0 && buf.length <= STREAM_CHUNK_BYTES && peerCaps.sEnd === 1) {
+          localEnded = true
+          sendEncrypted({ t: 's-data', sid, end: true }, buf)
+          cleanupIfBothEnded()
+          return
+        }
+        if (buf && buf.length) stream.write(buf)
         localEnded = true
         sendEncrypted({ t: 's-end', sid })
+        cleanupIfBothEnded()
+      },
+      _markLocalEnded() {
+        localEnded = true
         cleanupIfBothEnded()
       },
       destroy(error) {
@@ -375,11 +446,13 @@ export function createFedChannel({
     })
     txKey = keys.txKey
     rxKey = keys.rxKey
+    peerCaps = parsed.caps && typeof parsed.caps === 'object' ? parsed.caps : {}
     peerInfo = {
       deviceId: peerDeviceId,
       deviceName: String(parsed.deviceName || '').slice(0, 64),
       version: String(parsed.version || '').slice(0, 40),
       urls: parsed.urls && typeof parsed.urls === 'object' ? parsed.urls : {},
+      caps: peerCaps,
     }
     ready = true
     clearTimeout(handshakeTimer)
@@ -388,6 +461,51 @@ export function createFedChannel({
 
   async function handleEncryptedMessage(header, binary) {
     const type = header?.t
+    if (type === 'frag') {
+      const fid = Number(header.fid)
+      const idx = Number(header.i)
+      const total = Number(header.n)
+      if (!Number.isInteger(fid) || !Number.isInteger(idx) || !Number.isInteger(total) || total < 1 || total > 256 || idx < 0 || idx >= total) {
+        failAndClose(new Error('非法的分片帧'))
+        return
+      }
+      let bucket = pendingFrags.get(fid)
+      if (!bucket) {
+        if (pendingFrags.size >= MAX_PENDING_FRAGS) {
+          const oldest = pendingFrags.keys().next().value
+          if (oldest !== undefined) pendingFrags.delete(oldest)
+        }
+        bucket = { total, parts: new Array(total), count: 0, bytes: 0 }
+        pendingFrags.set(fid, bucket)
+      }
+      if (bucket.total !== total) {
+        pendingFrags.delete(fid)
+        failAndClose(new Error('分片总数不一致'))
+        return
+      }
+      if (!bucket.parts[idx]) {
+        bucket.parts[idx] = binary
+        bucket.count += 1
+        bucket.bytes += binary.length
+        if (bucket.bytes > MAX_FRAG_REASSEMBLE_BYTES) {
+          pendingFrags.delete(fid)
+          failAndClose(new Error('分片重组体积超限'))
+          return
+        }
+      }
+      if (bucket.count === bucket.total) {
+        pendingFrags.delete(fid)
+        let inner
+        try {
+          inner = unpackEnvelope(Buffer.concat(bucket.parts, bucket.bytes))
+        } catch (error) {
+          failAndClose(error)
+          return
+        }
+        await handleEncryptedMessage(inner.header, inner.binary)
+      }
+      return
+    }
     if (type === 'snapshot') {
       lastSnapshot = header.data
       for (const fn of [...snapshotListeners]) {
@@ -445,14 +563,22 @@ export function createFedChannel({
       for (const fn of [...streamListeners]) {
         try { fn(stream, header.meta || {}) } catch (error) { stream.destroy(error) }
       }
+      if (header.end) stream._onRemoteEnd()
       return
     }
     if (type === 's-meta') {
-      streams.get(String(header.sid || ''))?._onRemoteMeta(header.meta || {})
+      const stream = streams.get(String(header.sid || ''))
+      if (!stream) return
+      stream._onRemoteMeta(header.meta || {})
+      if (binary.length) stream._onRemoteData(binary)
+      if (header.end) stream._onRemoteEnd()
       return
     }
     if (type === 's-data') {
-      streams.get(String(header.sid || ''))?._onRemoteData(binary)
+      const stream = streams.get(String(header.sid || ''))
+      if (!stream) return
+      if (binary.length) stream._onRemoteData(binary)
+      if (header.end) stream._onRemoteEnd()
       return
     }
     if (type === 's-end') {
@@ -499,6 +625,7 @@ export function createFedChannel({
     nonce: selfNonce,
     ts,
     urls: selfInfo.urls || {},
+    caps: { frag: 1, sEnd: 1 },
     proof: computeHelloProof({ secret, deviceId: selfInfo.deviceId.toLowerCase(), nonce: selfNonce, ts }),
   }), 'utf8')
   const helloWire = Buffer.allocUnsafe(1 + helloPayload.length)
@@ -537,11 +664,17 @@ export function createFedChannel({
       rpcHandlers.set(method, fn)
       return () => rpcHandlers.delete(method)
     },
-    openStream(meta = {}) {
+    openStream(meta = {}, { end = false } = {}) {
       if (!ready || closed) throw new Error('对端未连接')
       const sid = `${selfInfo.deviceId}:${nextStreamId++}`
       const stream = createMuxStream(sid)
-      sendEncrypted({ t: 's-open', sid, meta })
+      if (end && peerCaps.sEnd === 1) {
+        stream._markLocalEnded()
+        sendEncrypted({ t: 's-open', sid, meta, end: true })
+      } else {
+        sendEncrypted({ t: 's-open', sid, meta })
+        if (end) stream.end()
+      }
       return stream
     },
     onSnapshot(fn) {

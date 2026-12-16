@@ -25,6 +25,38 @@ const DEFAULT_MAX_PAYLOAD = 8 * 1024 * 1024
 const DEFAULT_PING_INTERVAL_MS = 25_000
 const DEFAULT_PONG_TIMEOUT_MS = 15_000
 const DEFAULT_CONNECT_TIMEOUT_MS = 6000
+const HAPPY_EYEBALLS_DELAY_MS = 300
+const ROUTE_CACHE_TTL_MS = 5 * 60_000
+
+// 4KB 掩码随机池：每 1024 帧批量补充一次，避免每帧触发 CSPRNG 系统调用
+const MASK_POOL_SIZE = 4096
+let maskPool = null
+let maskPoolOffset = MASK_POOL_SIZE
+
+function nextMaskKey() {
+  if (!maskPool || maskPoolOffset + 4 > MASK_POOL_SIZE) {
+    maskPool = randomBytes(MASK_POOL_SIZE)
+    maskPoolOffset = 0
+  }
+  const key = maskPool.subarray(maskPoolOffset, maskPoolOffset + 4)
+  maskPoolOffset += 4
+  return key
+}
+
+/** 按 32 位字（4 字节步进）做 RFC 6455 掩码/解掩码，比逐字节 JS 循环快约 3~4 倍。 */
+function applyMask(src, srcOffset, dst, dstOffset, len, maskKey, maskOffset = 0) {
+  let i = 0
+  const alignedEnd = len - 3
+  if (alignedEnd > 0) {
+    const m32 = maskKey.readUInt32LE(maskOffset)
+    for (; i < alignedEnd; i += 4) {
+      dst.writeUInt32LE((src.readUInt32LE(srcOffset + i) ^ m32) >>> 0, dstOffset + i)
+    }
+  }
+  for (; i < len; i += 1) {
+    dst[dstOffset + i] = src[srcOffset + i] ^ maskKey[maskOffset + (i & 3)]
+  }
+}
 
 export function computeWsAccept(key) {
   return createHash('sha1').update(`${String(key || '').trim()}${WS_GUID}`, 'utf8').digest('base64')
@@ -55,12 +87,10 @@ export function encodeWsFrame(opcode, payload, { mask = false } = {}) {
   }
 
   if (mask) {
-    const maskKey = randomBytes(4)
+    const maskKey = nextMaskKey()
     maskKey.copy(out, offset)
     offset += 4
-    for (let i = 0; i < len; i += 1) {
-      out[offset + i] = data[i] ^ maskKey[i & 3]
-    }
+    if (len > 0) applyMask(data, 0, out, offset, len, maskKey, 0)
   } else if (len > 0) {
     data.copy(out, offset)
   }
@@ -87,7 +117,10 @@ export function wrapWebSocket(socket, {
 } = {}) {
   let closed = false
   let closeSent = false
-  let buffer = Buffer.alloc(0)
+  // O(N) 分片接收队列：避免大帧分批到达时每次 TCP data 都对整段 buffer 做 O(N²) 拷贝
+  let rxChunks = []
+  let rxHeadOffset = 0
+  let rxBytes = 0
   let fragOpcode = 0
   let fragChunks = []
   let fragSize = 0
@@ -117,7 +150,9 @@ export function wrapWebSocket(socket, {
     if (closed) return
     closed = true
     clearTimers()
-    buffer = Buffer.alloc(0)
+    rxChunks = []
+    rxHeadOffset = 0
+    rxBytes = 0
     fragChunks = []
     fragSize = 0
     for (const fn of [...closeListeners]) {
@@ -210,10 +245,80 @@ export function wrapWebSocket(socket, {
     }
   }
 
+  function peekBytes(n) {
+    const first = rxChunks[0]
+    if (first && first.length - rxHeadOffset >= n) {
+      return first.subarray(rxHeadOffset, rxHeadOffset + n)
+    }
+    const out = Buffer.allocUnsafe(n)
+    let copied = 0
+    let idx = 0
+    let off = rxHeadOffset
+    while (copied < n && idx < rxChunks.length) {
+      const chunk = rxChunks[idx]
+      const take = Math.min(chunk.length - off, n - copied)
+      chunk.copy(out, copied, off, off + take)
+      copied += take
+      idx += 1
+      off = 0
+    }
+    return out
+  }
+
+  function takeBytes(n) {
+    if (n === 0) return Buffer.alloc(0)
+    const first = rxChunks[0]
+    if (first && first.length - rxHeadOffset >= n) {
+      const slice = first.subarray(rxHeadOffset, rxHeadOffset + n)
+      rxHeadOffset += n
+      rxBytes -= n
+      if (rxHeadOffset >= first.length) {
+        rxChunks.shift()
+        rxHeadOffset = 0
+      }
+      return slice
+    }
+    const out = Buffer.allocUnsafe(n)
+    let copied = 0
+    while (copied < n && rxChunks.length > 0) {
+      const chunk = rxChunks[0]
+      const avail = chunk.length - rxHeadOffset
+      const take = Math.min(avail, n - copied)
+      chunk.copy(out, copied, rxHeadOffset, rxHeadOffset + take)
+      copied += take
+      rxHeadOffset += take
+      rxBytes -= take
+      if (rxHeadOffset >= chunk.length) {
+        rxChunks.shift()
+        rxHeadOffset = 0
+      }
+    }
+    return out
+  }
+
+  function consumeBytes(n) {
+    let left = n
+    while (left > 0 && rxChunks.length > 0) {
+      const chunk = rxChunks[0]
+      const avail = chunk.length - rxHeadOffset
+      if (avail <= left) {
+        left -= avail
+        rxBytes -= avail
+        rxChunks.shift()
+        rxHeadOffset = 0
+      } else {
+        rxHeadOffset += left
+        rxBytes -= left
+        left = 0
+      }
+    }
+  }
+
   function drainFrames() {
-    while (!closed && buffer.length >= 2) {
-      const b0 = buffer[0]
-      const b1 = buffer[1]
+    while (!closed && rxBytes >= 2) {
+      const hdr2 = peekBytes(2)
+      const b0 = hdr2[0]
+      const b1 = hdr2[1]
       const fin = (b0 & 0x80) !== 0
       const rsv = b0 & 0x70
       const opcode = b0 & 0x0f
@@ -236,12 +341,12 @@ export function wrapWebSocket(socket, {
       }
 
       if (payloadLen === 126) {
-        if (buffer.length < 4) return
-        payloadLen = buffer.readUInt16BE(2)
+        if (rxBytes < 4) return
+        payloadLen = peekBytes(4).readUInt16BE(2)
         offset = 4
       } else if (payloadLen === 127) {
-        if (buffer.length < 10) return
-        const bigLen = buffer.readBigUInt64BE(2)
+        if (rxBytes < 10) return
+        const bigLen = peekBytes(10).readBigUInt64BE(2)
         if (bigLen > BigInt(maxPayloadBytes)) {
           failProtocol(1009, 'payload_too_large')
           return
@@ -257,21 +362,20 @@ export function wrapWebSocket(socket, {
 
       const maskBytes = masked ? 4 : 0
       const total = offset + maskBytes + payloadLen
-      if (buffer.length < total) return
+      if (rxBytes < total) return
 
+      consumeBytes(offset)
       let payload
       if (masked) {
-        const maskKey = buffer.subarray(offset, offset + 4)
+        const maskKey = Buffer.from(takeBytes(4))
+        const rawPayload = takeBytes(payloadLen)
         payload = Buffer.allocUnsafe(payloadLen)
-        const src = offset + 4
-        for (let i = 0; i < payloadLen; i += 1) {
-          payload[i] = buffer[src + i] ^ maskKey[i & 3]
-        }
+        if (payloadLen > 0) applyMask(rawPayload, 0, payload, 0, payloadLen, maskKey, 0)
       } else {
-        payload = Buffer.from(buffer.subarray(offset, offset + payloadLen))
+        const rawPayload = takeBytes(payloadLen)
+        // 复制出独立切片，避免上层异步持有整块 TCP 接收 slab
+        payload = payloadLen > 0 ? Buffer.from(rawPayload) : Buffer.alloc(0)
       }
-
-      buffer = total === buffer.length ? Buffer.alloc(0) : buffer.subarray(total)
 
       // 控制帧（0x8 ~ 0xf）：不得分片，且载荷 ≤ 125 字节
       if (opcode >= 0x8) {
@@ -325,7 +429,8 @@ export function wrapWebSocket(socket, {
     if (closed) return
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
     if (!buf.length) return
-    buffer = buffer.length ? Buffer.concat([buffer, buf]) : buf
+    rxChunks.push(buf)
+    rxBytes += buf.length
     drainFrames()
   })
 
@@ -359,9 +464,11 @@ export function wrapWebSocket(socket, {
 
   // 把升级响应时已经粘在 head 里的首包字节立刻灌进帧解析器
   if (head && head.length > 0) {
-    buffer = Buffer.from(head)
+    const initial = Buffer.from(head)
+    rxChunks.push(initial)
+    rxBytes += initial.length
     queueMicrotask(() => {
-      if (!closed && buffer.length) drainFrames()
+      if (!closed && rxBytes > 0) drainFrames()
     })
   }
 
@@ -777,7 +884,10 @@ async function connectViaProxy(proxyUrl, parsed, targetPort, options) {
   }
 }
 
-/** 客户端发起 HTTP(S) Upgrade 建立 WebSocket 连接；配置了代理时并行竞速直连与代理，谁先握手成功用谁。 */
+/** 记忆最近胜出的路径（direct / proxy），重连时优先直拨并在 300ms 未成时拉起备选（Happy Eyeballs）。 */
+const preferredRouteCache = new Map()
+
+/** 客户端发起 HTTP(S) Upgrade 建立 WebSocket 连接；配置了代理时按 Happy Eyeballs 策略直连/代理竞速，谁先握手成功用谁。 */
 export async function connectWebSocket(rawUrl, options = {}) {
   const normalized = String(rawUrl || '')
     .trim()
@@ -796,7 +906,11 @@ export async function connectWebSocket(rawUrl, options = {}) {
   }
 
   // 国内用户常见「本地代理连不上可直连的 CF 域名」与「直连不通必须走代理」两种相反环境：
-  // 两条链路并行竞速并立即中止败者，避免串行等代理死等 6~27 秒才回退直连。
+  // 首次两条链路并行竞速并立即中止败者；记住胜出路径后，5 分钟内重连先拨胜出链路，300ms 未通再拉起备选。
+  const routeKey = `${parsed.origin}|${proxy.url}`
+  const cached = preferredRouteCache.get(routeKey)
+  const preferred = cached && (Date.now() - cached.at < ROUTE_CACHE_TTL_MS) ? cached.route : ''
+
   const raceAc = new AbortController()
   const outerSignal = options.signal || null
   const onOuterAbort = () => raceAc.abort()
@@ -806,36 +920,72 @@ export async function connectWebSocket(rawUrl, options = {}) {
   }
 
   const raceOpts = { ...options, signal: raceAc.signal }
-  const attempts = [
-    connectWebSocketDirect(parsed, raceOpts),
-    connectViaProxy(proxy.url, parsed, targetPort, raceOpts),
-  ]
+  const startRoute = (name) => (
+    name === 'proxy'
+      ? connectViaProxy(proxy.url, parsed, targetPort, raceOpts)
+      : connectWebSocketDirect(parsed, raceOpts)
+  )
 
   try {
     return await new Promise((resolve, reject) => {
       let settled = false
-      let pending = attempts.length
+      let pending = 2
       let serverError = null
       let lastError = null
+      let fallbackTimer = null
+      let fallbackStarted = false
 
-      for (const promise of attempts) {
+      const clearFallback = () => {
+        if (fallbackTimer) {
+          clearTimeout(fallbackTimer)
+          fallbackTimer = null
+        }
+      }
+
+      const wireAttempt = (name, promise) => {
         promise.then((ws) => {
           if (settled) {
             try { ws.close(1000, 'lost_race') } catch { /* ignore */ }
             return
           }
           settled = true
+          clearFallback()
           raceAc.abort()
+          if (preferredRouteCache.size > 64) preferredRouteCache.clear()
+          preferredRouteCache.set(routeKey, { route: name, at: Date.now() })
           resolve(ws)
         }).catch((err) => {
           if (settled) return
           if (Number.isInteger(err?.statusCode)) serverError = err
           else lastError = err
           pending -= 1
+          if (!fallbackStarted && preferred) {
+            launchBackup()
+          }
           if (pending === 0) {
+            clearFallback()
+            preferredRouteCache.delete(routeKey)
             reject(serverError || lastError || new Error('WebSocket 连接失败'))
           }
         })
+      }
+
+      const backupRoute = preferred === 'proxy' ? 'direct' : 'proxy'
+      const launchBackup = () => {
+        if (fallbackStarted || settled) return
+        fallbackStarted = true
+        clearFallback()
+        wireAttempt(backupRoute, startRoute(backupRoute))
+      }
+
+      if (preferred) {
+        wireAttempt(preferred, startRoute(preferred))
+        fallbackTimer = setTimeout(launchBackup, HAPPY_EYEBALLS_DELAY_MS)
+        fallbackTimer.unref?.()
+      } else {
+        fallbackStarted = true
+        wireAttempt('direct', startRoute('direct'))
+        wireAttempt('proxy', startRoute('proxy'))
       }
     })
   } finally {

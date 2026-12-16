@@ -24,7 +24,8 @@ import { existsSync, mkdirSync, readFileSync, unlinkSync } from 'node:fs'
 import http from 'node:http'
 import { hostname as osHostname, networkInterfaces } from 'node:os'
 import { join as joinPath } from 'node:path'
-import { gunzipSync, gzipSync } from 'node:zlib'
+import { promisify } from 'node:util'
+import { gunzip, gunzipSync, gzip, gzipSync } from 'node:zlib'
 import { writeJsonAtomicSync } from '../fs-utils.js'
 import { createSecretStore, isSecretEnvelope } from '../secret-store.js'
 import { createLocalBridgeManager, createUpstreamAuthCache, handleInstanceBridgeStream } from './fed-bridge.js'
@@ -60,7 +61,30 @@ const DEVICE_ID_RE = /^fdev_[0-9a-f]{12}$/i
 const REPLY_PROOF_PREFIX = 'dshx-fed-v2'
 const FED_HTTP_MAX_BODY_BYTES = 4 * 1024 * 1024
 const FED_HTTP_GZIP_THRESHOLD = 1024
+const FED_HTTP_ASYNC_GZIP_THRESHOLD = 16 * 1024
 const DIRECT_UPGRADE_COOLDOWN_MS = 10_000
+const RELAY_BIN_FWD = 0x01
+const gzipAsync = promisify(gzip)
+const gunzipAsync = promisify(gunzip)
+
+function encodeRelayBinForward(targetDeviceId, payloadBuf) {
+  const idBuf = Buffer.from(String(targetDeviceId || ''), 'ascii')
+  const payload = Buffer.isBuffer(payloadBuf) ? payloadBuf : Buffer.from(payloadBuf)
+  const out = Buffer.allocUnsafe(2 + idBuf.length + payload.length)
+  out[0] = RELAY_BIN_FWD
+  out[1] = idBuf.length
+  idBuf.copy(out, 2)
+  payload.copy(out, 2 + idBuf.length)
+  return out
+}
+
+function decodeRelayBinForward(raw) {
+  if (!Buffer.isBuffer(raw) || raw.length < 3 || raw[0] !== RELAY_BIN_FWD) return null
+  const idLen = raw[1]
+  if (idLen <= 0 || idLen > 64 || 2 + idLen > raw.length) return null
+  const from = raw.subarray(2, 2 + idLen).toString('ascii').toLowerCase()
+  return { from, payload: raw.subarray(2 + idLen) }
+}
 
 export function isFederationDeviceId(value) {
   return DEVICE_ID_RE.test(String(value || '').trim())
@@ -317,20 +341,42 @@ function isTailscaleIp(ip) {
   return second >= 64 && second <= 127
 }
 
-function detectVirtualLanUrls(port) {
+function isPrivateLanIpv4(ip) {
+  const text = String(ip || '')
+  if (/^192\.168\.\d{1,3}\.\d{1,3}$/.test(text)) return true
+  if (/^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(text)) return true
+  const m172 = /^172\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/.exec(text)
+  return Boolean(m172 && Number(m172[1]) >= 16 && Number(m172[1]) <= 31)
+}
+
+function detectVirtualLanUrls(port, primaryLanUrl = '') {
   if (!Number.isInteger(port) || port <= 0) return {}
   let ifaces = {}
   try { ifaces = networkInterfaces() || {} } catch { return {} }
+  const out = {}
+  const lanAlts = []
+  const seen = new Set(primaryLanUrl ? [primaryLanUrl] : [])
   for (const list of Object.values(ifaces)) {
     for (const item of list || []) {
       if (item?.family !== 'IPv4' && item?.family !== 4) continue
       if (item.internal) continue
-      if (isTailscaleIp(item.address)) {
-        return { tailscale: `http://${item.address}:${port}` }
+      const addr = String(item.address || '')
+      if (!addr) continue
+      if (isTailscaleIp(addr)) {
+        if (!out.tailscale) out.tailscale = `http://${addr}:${port}`
+        continue
+      }
+      if (isPrivateLanIpv4(addr)) {
+        const candidate = `http://${addr}:${port}`
+        if (!seen.has(candidate) && lanAlts.length < 4) {
+          seen.add(candidate)
+          lanAlts.push(candidate)
+        }
       }
     }
   }
-  return {}
+  if (lanAlts.length > 0) out.lanAlts = lanAlts
+  return out
 }
 
 function sanitizeInstance(inst) {
@@ -430,23 +476,47 @@ const FED_HTTP_FORWARD_HEADERS = new Set([
   'content-disposition',
 ])
 
-function maybeCompressPayload(buf) {
-  if (!buf || buf.length < FED_HTTP_GZIP_THRESHOLD) return { buf: buf || Buffer.alloc(0), enc: '' }
+function looksAlreadyCompressed(buf) {
+  if (!buf || buf.length < 4) return false
+  const b0 = buf[0]
+  const b1 = buf[1]
+  const b2 = buf[2]
+  const b3 = buf[3]
+  // ZIP (.dspack) / GZIP / PNG / JPEG / ZSTD / WOFF2 / WebP
+  if (b0 === 0x50 && b1 === 0x4b && (b2 === 0x03 || b2 === 0x05)) return true
+  if (b0 === 0x1f && b1 === 0x8b) return true
+  if (b0 === 0x89 && b1 === 0x50 && b2 === 0x4e && b3 === 0x47) return true
+  if (b0 === 0xff && b1 === 0xd8 && b2 === 0xff) return true
+  if (b0 === 0x28 && b1 === 0xb5 && b2 === 0x2f && b3 === 0xfd) return true
+  if (b0 === 0x77 && b1 === 0x4f && b2 === 0x46 && b3 === 0x32) return true
+  if (buf.length >= 12 && b0 === 0x52 && b1 === 0x49 && b2 === 0x46 && b3 === 0x46
+    && buf[8] === 0x57 && buf[9] === 0x45 && buf[10] === 0x42 && buf[11] === 0x50) return true
+  return false
+}
+
+async function maybeCompressPayload(buf) {
+  if (!buf || buf.length < FED_HTTP_GZIP_THRESHOLD || looksAlreadyCompressed(buf)) {
+    return { buf: buf || Buffer.alloc(0), enc: '' }
+  }
   try {
-    const gz = gzipSync(buf, { level: 6 })
+    // 大包走异步线程池，避免阻塞事件循环；小包直接同步省掉线程池调度开销
+    const gz = buf.length >= FED_HTTP_ASYNC_GZIP_THRESHOLD
+      ? await gzipAsync(buf, { level: 3 })
+      : gzipSync(buf, { level: 3 })
     if (gz.length < buf.length) return { buf: gz, enc: 'gzip' }
   } catch { /* 压缩失败回退原文 */ }
   return { buf, enc: '' }
 }
 
-function decodeRpcPayload(binary, base64Fallback = '', enc = '') {
+async function decodeRpcPayload(binary, base64Fallback = '', enc = '') {
   const raw = Buffer.isBuffer(binary) && binary.length > 0
     ? binary
     : (typeof base64Fallback === 'string' && base64Fallback ? Buffer.from(base64Fallback, 'base64') : Buffer.alloc(0))
   if (!raw.length) return raw
   if (enc === 'gzip') {
-    const out = gunzipSync(raw, { maxOutputLength: FED_HTTP_MAX_BODY_BYTES })
-    return out
+    return raw.length >= FED_HTTP_ASYNC_GZIP_THRESHOLD
+      ? gunzipAsync(raw, { maxOutputLength: FED_HTTP_MAX_BODY_BYTES })
+      : gunzipSync(raw, { maxOutputLength: FED_HTTP_MAX_BODY_BYTES })
   }
   return raw
 }
@@ -565,6 +635,7 @@ export function createFederationController({
 
   // Relay 长连接态
   let relayWs = null
+  let relaySupportsBinary = false
   let relayRetryTimer = null
   let relayAttempt = 0
   let relayGeneration = 0
@@ -609,7 +680,7 @@ export function createFederationController({
     }
     const port = Number(gw.port)
     if (Number.isInteger(port) && port > 0) {
-      Object.assign(out, detectVirtualLanUrls(port))
+      Object.assign(out, detectVirtualLanUrls(port, out.lan || ''))
     }
     return out
   }
@@ -624,6 +695,17 @@ export function createFederationController({
         const value = String(urls?.[key] || '').trim()
         if (value) cleanUrls[key] = normalizeBaseUrl(value)
       } catch { /* 坏地址丢弃 */ }
+    }
+    if (Array.isArray(urls?.lanAlts)) {
+      const alts = []
+      for (const item of urls.lanAlts) {
+        if (alts.length >= 4) break
+        try {
+          const norm = normalizeBaseUrl(item)
+          if (norm && norm !== cleanUrls.lan && !alts.includes(norm)) alts.push(norm)
+        } catch { /* 忽略坏地址 */ }
+      }
+      if (alts.length) cleanUrls.lanAlts = alts
     }
     const lastSeenAt = Number(raw?.lastSeenAt)
     return {
@@ -759,6 +841,18 @@ export function createFederationController({
         if (!raw) continue
         try { peer.urls[key] = normalizeBaseUrl(raw) } catch { /* 忽略坏地址 */ }
       }
+      if (Array.isArray(patch.urls.lanAlts)) {
+        const alts = []
+        for (const item of patch.urls.lanAlts) {
+          if (alts.length >= 4) break
+          try {
+            const norm = normalizeBaseUrl(item)
+            if (norm && norm !== peer.urls.lan && !alts.includes(norm)) alts.push(norm)
+          } catch { /* 忽略坏地址 */ }
+        }
+        if (alts.length) peer.urls.lanAlts = alts
+        else delete peer.urls.lanAlts
+      }
     }
     if (patch.lastSeenAt) peer.lastSeenAt = patch.lastSeenAt
     schedulePersist()
@@ -817,10 +911,12 @@ export function createFederationController({
     }
   }
 
-  async function broadcastSnapshot() {
+  async function broadcastSnapshot(precomputed = null) {
     if (!identity?.enabled || !isSecretUnlocked() || liveSessions.size === 0) return
-    let snap
-    try { snap = await buildLocalSnapshot() } catch { return }
+    let snap = precomputed
+    if (!snap) {
+      try { snap = await buildLocalSnapshot() } catch { return }
+    }
     for (const session of liveSessions.values()) {
       if (session.channel.isReady()) session.channel.sendSnapshot(snap)
     }
@@ -835,8 +931,9 @@ export function createFederationController({
         version: typeof params?.version === 'string' ? params.version : '',
         profile: typeof params?.profile === 'string' ? params.profile : '',
       })
-      void broadcastSnapshot()
-      return { ok: true, ...(result || {}) }
+      const snapshot = await buildLocalSnapshot().catch(() => null)
+      if (snapshot) void broadcastSnapshot(snapshot)
+      return { ok: true, ...(result || {}), ...(snapshot ? { snapshot } : {}) }
     })
 
     channel.handleRpc('instance.stop', async (params) => {
@@ -845,8 +942,9 @@ export function createFederationController({
         version: typeof params?.version === 'string' ? params.version : '',
         profile: typeof params?.profile === 'string' ? params.profile : '',
       })
-      void broadcastSnapshot()
-      return { ok: true }
+      const snapshot = await buildLocalSnapshot().catch(() => null)
+      if (snapshot) void broadcastSnapshot(snapshot)
+      return { ok: true, ...(snapshot ? { snapshot } : {}) }
     })
 
     channel.handleRpc('instance.restart', async (params) => {
@@ -856,8 +954,9 @@ export function createFederationController({
         version: typeof params?.version === 'string' ? params.version : '',
         profile: typeof params?.profile === 'string' ? params.profile : '',
       })
-      void broadcastSnapshot()
-      return { ok: true, ...(result || {}) }
+      const snapshot = await buildLocalSnapshot().catch(() => null)
+      if (snapshot) void broadcastSnapshot(snapshot)
+      return { ok: true, ...(result || {}), ...(snapshot ? { snapshot } : {}) }
     })
 
     channel.handleRpc('instance.logs', async (params) => {
@@ -905,14 +1004,14 @@ export function createFederationController({
         error.statusCode = 503
         throw error
       }
-      const bodyBuf = decodeRpcPayload(binary, params?.bodyBase64, params?.enc)
+      const bodyBuf = await decodeRpcPayload(binary, params?.bodyBase64, params?.enc)
       const res = await requestLocalCorePayload({ port, token: String(target?.token || ''), agent: loopbackAgent }, rawPath, {
         method,
         headers: params?.headers && typeof params.headers === 'object' ? params.headers : {},
         body: bodyBuf.length ? bodyBuf : null,
         timeoutMs: params?.timeoutMs,
       })
-      const compressed = maybeCompressPayload(res.body)
+      const compressed = await maybeCompressPayload(res.body)
       if (params?.bin) {
         return {
           meta: {
@@ -1037,11 +1136,18 @@ export function createFederationController({
   function peerCandidateBases(peer) {
     const seen = new Set()
     const out = []
-    for (const key of ['active', 'lan', 'tailscale', 'custom', 'tunnel', 'manual']) {
-      const base = key === 'active' ? peer.activeUrl : peer.urls?.[key]
-      if (!base || seen.has(base)) continue
+    const push = (base) => {
+      if (!base || seen.has(base)) return
       seen.add(base)
       out.push(base)
+    }
+    push(peer.activeUrl)
+    push(peer.urls?.lan)
+    if (Array.isArray(peer.urls?.lanAlts)) {
+      for (const alt of peer.urls.lanAlts) push(alt)
+    }
+    for (const key of ['tailscale', 'custom', 'tunnel', 'manual']) {
+      push(peer.urls?.[key])
     }
     return out
   }
@@ -1178,6 +1284,7 @@ export function createFederationController({
     if (relayWs) {
       const ws = relayWs
       relayWs = null
+      relaySupportsBinary = false
       try { ws.close(1000, 'stop') } catch { /* 已关 */ }
     }
     relayStatus = { connected: false, error: '', url: identity?.relayUrl || '' }
@@ -1198,6 +1305,9 @@ export function createFederationController({
     const channel = createFedChannel({
       sendRaw: (buf) => {
         if (!relayWs || !relayWs.isOpen()) return false
+        if (relaySupportsBinary) {
+          return relayWs.sendBinary(encodeRelayBinForward(id, buf))
+        }
         return relayWs.sendText(JSON.stringify({
           r: 'fwd',
           from: identity.deviceId,
@@ -1276,17 +1386,28 @@ export function createFederationController({
         return
       }
       relayWs = ws
+      relaySupportsBinary = false
       relayAttempt = 0
       relayStatus = { connected: true, error: '', url: identity.relayUrl || '' }
       onChange()
 
       ws.onMessage((raw) => {
-        if (Buffer.isBuffer(raw)) return
+        if (Buffer.isBuffer(raw)) {
+          const decoded = decodeRelayBinForward(raw)
+          if (!decoded) return
+          const link = ensureRelayVirtualChannel(decoded.from)
+          if (!link) return
+          for (const fn of [...link.onRaw]) {
+            try { fn(decoded.payload) } catch { /* 忽略 */ }
+          }
+          return
+        }
         let msg
         try { msg = JSON.parse(raw) } catch { return }
         if (!msg || typeof msg !== 'object') return
 
         if (msg.r === 'peers') {
+          if (msg.bin === 1) relaySupportsBinary = true
           const list = Array.isArray(msg.peers) ? msg.peers : []
           for (const pid of list) ensureRelayVirtualChannel(pid)
           return
@@ -1318,7 +1439,10 @@ export function createFederationController({
 
       ws.onClose(({ reason }) => {
         if (gen !== relayGeneration) return
-        if (relayWs === ws) relayWs = null
+        if (relayWs === ws) {
+          relayWs = null
+          relaySupportsBinary = false
+        }
         for (const [, link] of relayVirtualLinks) {
           link.channel?._notifyRawClosed(reason || 'relay_disconnected')
         }
@@ -1954,9 +2078,15 @@ export function createFederationController({
       ...(payload.version ? { version: String(payload.version) } : {}),
       ...(payload.profile ? { profile: String(payload.profile) } : {}),
     }, { timeoutMs: ACTION_RPC_TIMEOUT_MS })
-    try {
-      session.snapshot = await session.channel.call('state.get', {}, { timeoutMs: 4000 })
-    } catch { /* 等待推送 */ }
+    if (result && typeof result === 'object' && result.snapshot && typeof result.snapshot === 'object') {
+      // 新版对端已在动作返回里附带最新快照，省去额外一次 state.get 往返 RTT
+      session.snapshot = result.snapshot
+      delete result.snapshot
+    } else {
+      try {
+        session.snapshot = await session.channel.call('state.get', {}, { timeoutMs: 4000 })
+      } catch { /* 等待推送 */ }
+    }
     onChange()
     return result
   }
@@ -1985,7 +2115,7 @@ export function createFederationController({
       throw new Error('请求数据体积超过互通单次传输限制')
     }
     const callTimeout = Math.max(5000, Math.min(15 * 60_000, Number(timeoutMs) || 120_000))
-    const reqCompressed = maybeCompressPayload(bodyBuf)
+    const reqCompressed = await maybeCompressPayload(bodyBuf)
     const resp = await session.channel.call('core.http', {
       path: clean,
       method: String(method || 'GET').toUpperCase(),
@@ -1997,7 +2127,7 @@ export function createFederationController({
       timeoutMs: callTimeout,
       ...(reqCompressed.buf.length > 0 ? { binary: reqCompressed.buf } : {}),
     })
-    const respBody = decodeRpcPayload(resp?.__binary, resp?.bodyBase64, resp?.enc)
+    const respBody = await decodeRpcPayload(resp?.__binary, resp?.bodyBase64, resp?.enc)
     return {
       ok: Boolean(resp?.ok),
       status: Number(resp?.status || 502),

@@ -18,6 +18,7 @@ import { verifyRelayToken } from './issue-token.mjs'
 const ROOM_PATH_RE = /^\/room\/([0-9a-f]{16,64})$/i
 const DEVICE_ID_RE = /^fdev_[0-9a-f]{12}$/i
 const RATE_WINDOW_MS = 60_000
+const BIN_FWD = 0x01
 
 function parseRevoked(raw) {
   return new Set(
@@ -46,10 +47,10 @@ export function startRelayServer({
   revokedUids = new Set(),
   trustProxy = false,
   maxRoomPeers = 16,
-  maxFrameBytes = 256 * 1024,
+  maxFrameBytes = 1024 * 1024,
   maxConnectsPerMinPerIp = 30,
-  maxMsgsPerMinPerDevice = 600,
-  maxBytesPerMinPerDevice = 8 * 1024 * 1024,
+  maxMsgsPerMinPerDevice = 2400,
+  maxBytesPerMinPerDevice = 24 * 1024 * 1024,
 } = {}) {
   const revokedSet = revokedUids instanceof Set ? revokedUids : parseRevoked(revokedUids)
   /** @type {Map<string, Map<string, object>>} roomId -> (deviceId -> ws) */
@@ -154,7 +155,6 @@ export function startRelayServer({
     let winBytes = 0
 
     ws.onMessage((raw, isBinary) => {
-      if (isBinary) return
       const nowMs = Date.now()
       if (nowMs - winStart >= RATE_WINDOW_MS) {
         winStart = nowMs
@@ -162,9 +162,28 @@ export function startRelayServer({
         winBytes = 0
       }
       winMsgs += 1
-      winBytes += Buffer.byteLength(raw, 'utf8')
+      winBytes += isBinary ? raw.length : Buffer.byteLength(raw, 'utf8')
       if (winMsgs > maxMsgsPerMinPerDevice || winBytes > maxBytesPerMinPerDevice) {
         ws.close(1008, 'rate_limited')
+        return
+      }
+
+      if (isBinary) {
+        if (!joinedId || !Buffer.isBuffer(raw) || raw.length < 3 || raw[0] !== BIN_FWD) return
+        const idLen = raw[1]
+        if (idLen <= 0 || idLen > 64 || 2 + idLen > raw.length) return
+        const to = raw.subarray(2, 2 + idLen).toString('ascii').toLowerCase()
+        const room = rooms.get(roomId)
+        const target = room?.get(to)
+        if (!target || target === ws) return
+        const fromBuf = Buffer.from(joinedId, 'ascii')
+        const payload = raw.subarray(2 + idLen)
+        const out = Buffer.allocUnsafe(2 + fromBuf.length + payload.length)
+        out[0] = BIN_FWD
+        out[1] = fromBuf.length
+        fromBuf.copy(out, 2)
+        payload.copy(out, 2 + fromBuf.length)
+        target.sendBinary(out)
         return
       }
 
@@ -197,7 +216,7 @@ export function startRelayServer({
             const m = memberMeta.get(`${roomId}|${id}`) || { ready: true, name: '' }
             return { id, ready: m.ready, name: m.name }
           })
-        ws.sendText(JSON.stringify({ r: 'peers', peers: details.map((d) => d.id), details }))
+        ws.sendText(JSON.stringify({ r: 'peers', bin: 1, peers: details.map((d) => d.id), details }))
         const joinedMsg = JSON.stringify({ r: 'joined', from: devId, ready: readyFlag, name: nameText })
         for (const [id, peerWs] of room) {
           if (id !== devId) peerWs.sendText(joinedMsg)
@@ -258,9 +277,9 @@ if (isMain) {
   const masterSecret = String(process.env.RELAY_MASTER_SECRET || '').trim()
   const revokedUids = parseRevoked(process.env.REVOKED_UIDS || '')
   const trustProxy = process.env.TRUST_PROXY === '1'
-  const maxMsgsPerMinPerDevice = Number(process.env.MAX_MSGS_PER_MIN || 600)
-  const maxBytesPerMinPerDevice = Number(process.env.MAX_BYTES_PER_MIN || (8 * 1024 * 1024))
-  const maxFrameBytes = Number(process.env.MAX_FRAME_BYTES || (256 * 1024))
+  const maxMsgsPerMinPerDevice = Number(process.env.MAX_MSGS_PER_MIN || 2400)
+  const maxBytesPerMinPerDevice = Number(process.env.MAX_BYTES_PER_MIN || (24 * 1024 * 1024))
+  const maxFrameBytes = Number(process.env.MAX_FRAME_BYTES || (1024 * 1024))
   startRelayServer({
     host,
     port,

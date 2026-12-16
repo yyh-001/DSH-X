@@ -17,12 +17,15 @@
 const ROOM_PATH_RE = /^\/room\/([0-9a-f]{16,64})$/i
 const DEVICE_ID_RE = /^fdev_[0-9a-f]{12}$/i
 const DEFAULT_MAX_ROOM_PEERS = 8
-const MAX_FRAME_CHARS = 256 * 1024
+const MAX_FRAME_BYTES = 1024 * 1024
+const BIN_FWD = 0x01
 const RATE_WINDOW_MS = 60_000
-const DEFAULT_MAX_MSGS_PER_MIN = 400
-const DEFAULT_MAX_BYTES_PER_MIN = 4 * 1024 * 1024
+const DEFAULT_MAX_MSGS_PER_MIN = 2400
+const DEFAULT_MAX_BYTES_PER_MIN = 24 * 1024 * 1024
 const OAUTH_STATE_TTL_MS = 5 * 60_000
 const DEFAULT_TOKEN_DAYS = 90
+const TEXT_ENCODER = new TextEncoder()
+const TEXT_DECODER = new TextDecoder()
 
 function bytesToHex(buf) {
   return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('')
@@ -293,6 +296,46 @@ export class FedRoom {
   constructor(ctx, env) {
     this.ctx = ctx
     this.env = env
+    /** @type {WeakMap<WebSocket, { winStart: number, winMsgs: number, winBytes: number }>} 内存热路径限流表，避免每帧写 serializeAttachment */
+    this.rates = new WeakMap()
+    /** @type {WeakMap<WebSocket, { deviceId: string, ready: boolean, name: string, maxPeers: number }>} */
+    this.metaCache = new WeakMap()
+    /** @type {Map<string, WebSocket> | null} 休眠唤醒后按需重建的 O(1) 设备路由表 */
+    this.byDevice = null
+  }
+
+  getMeta(ws) {
+    let meta = this.metaCache.get(ws)
+    if (!meta) {
+      meta = ws.deserializeAttachment() || { deviceId: '', ready: false, name: '', maxPeers: DEFAULT_MAX_ROOM_PEERS }
+      this.metaCache.set(ws, meta)
+    }
+    return meta
+  }
+
+  ensureDeviceIndex() {
+    if (this.byDevice) return this.byDevice
+    const map = new Map()
+    for (const sock of this.ctx.getWebSockets()) {
+      const meta = this.getMeta(sock)
+      if (meta?.deviceId) map.set(meta.deviceId, sock)
+    }
+    this.byDevice = map
+    return map
+  }
+
+  checkRateLimit(ws, byteSize) {
+    const nowMs = Date.now()
+    let rate = this.rates.get(ws)
+    if (!rate || nowMs - rate.winStart >= RATE_WINDOW_MS) {
+      rate = { winStart: nowMs, winMsgs: 0, winBytes: 0 }
+      this.rates.set(ws, rate)
+    }
+    rate.winMsgs += 1
+    rate.winBytes += byteSize
+    const maxMsgs = Number(this.env.MAX_MSGS_PER_MIN || DEFAULT_MAX_MSGS_PER_MIN)
+    const maxBytes = Number(this.env.MAX_BYTES_PER_MIN || DEFAULT_MAX_BYTES_PER_MIN)
+    return rate.winMsgs <= maxMsgs && rate.winBytes <= maxBytes
   }
 
   async fetch(request) {
@@ -303,28 +346,46 @@ export class FedRoom {
     const pair = new WebSocketPair()
     const [client, server] = Object.values(pair)
     this.ctx.acceptWebSocket(server)
-    server.serializeAttachment({ deviceId: '', ready: false, name: '', maxPeers, winStart: Date.now(), winMsgs: 0, winBytes: 0 })
+    const meta = { deviceId: '', ready: false, name: '', maxPeers }
+    server.serializeAttachment(meta)
+    this.metaCache.set(server, meta)
     return new Response(null, { status: 101, webSocket: client })
   }
 
   async webSocketMessage(ws, message) {
-    if (typeof message !== 'string' || message.length > MAX_FRAME_CHARS) {
+    const isBinary = message instanceof ArrayBuffer || ArrayBuffer.isView(message)
+    const msgSize = isBinary ? message.byteLength : (typeof message === 'string' ? message.length : -1)
+    if (msgSize < 0 || msgSize > MAX_FRAME_BYTES) {
       ws.close(1009, 'frame_too_large')
       return
     }
-    const att = ws.deserializeAttachment() || { deviceId: '', ready: false, name: '', maxPeers: DEFAULT_MAX_ROOM_PEERS, winStart: Date.now(), winMsgs: 0, winBytes: 0 }
-    const nowMs = Date.now()
-    if (nowMs - Number(att.winStart || 0) >= RATE_WINDOW_MS) {
-      att.winStart = nowMs
-      att.winMsgs = 0
-      att.winBytes = 0
-    }
-    att.winMsgs = Number(att.winMsgs || 0) + 1
-    att.winBytes = Number(att.winBytes || 0) + message.length
-    const maxMsgs = Number(this.env.MAX_MSGS_PER_MIN || DEFAULT_MAX_MSGS_PER_MIN)
-    const maxBytes = Number(this.env.MAX_BYTES_PER_MIN || DEFAULT_MAX_BYTES_PER_MIN)
-    if (att.winMsgs > maxMsgs || att.winBytes > maxBytes) {
+    if (!this.checkRateLimit(ws, msgSize)) {
       ws.close(1008, 'rate_limited')
+      return
+    }
+
+    const att = this.getMeta(ws)
+
+    // 原生二进制直通转发帧：[0x01][1B toIdLen][toId ASCII][E2EE 密文]，零 JSON / 零 Base64
+    if (isBinary) {
+      if (!att.deviceId) return
+      const bytes = message instanceof ArrayBuffer
+        ? new Uint8Array(message)
+        : new Uint8Array(message.buffer, message.byteOffset, message.byteLength)
+      if (bytes.length < 3 || bytes[0] !== BIN_FWD) return
+      const idLen = bytes[1]
+      if (idLen <= 0 || idLen > 64 || 2 + idLen > bytes.length) return
+      const to = TEXT_DECODER.decode(bytes.subarray(2, 2 + idLen)).toLowerCase()
+      const target = this.ensureDeviceIndex().get(to)
+      if (!target || target === ws) return
+      const fromBytes = TEXT_ENCODER.encode(att.deviceId)
+      const payload = bytes.subarray(2 + idLen)
+      const out = new Uint8Array(2 + fromBytes.length + payload.length)
+      out[0] = BIN_FWD
+      out[1] = fromBytes.length
+      out.set(fromBytes, 2)
+      out.set(payload, 2 + fromBytes.length)
+      try { target.send(out) } catch { /* ignore */ }
       return
     }
 
@@ -340,10 +401,11 @@ export class FedRoom {
         ws.close(1008, 'bad_device_id')
         return
       }
+      const index = this.ensureDeviceIndex()
       const activePeers = []
       for (const sock of allSockets) {
         if (sock === ws) continue
-        const peerAtt = sock.deserializeAttachment()
+        const peerAtt = this.getMeta(sock)
         if (peerAtt?.deviceId === devId) {
           try { sock.close(1000, 'replaced') } catch { /* ignore */ }
         } else if (peerAtt?.deviceId) {
@@ -362,9 +424,12 @@ export class FedRoom {
       att.ready = msg.ready !== false
       att.name = String(msg.name || '').slice(0, 64)
       ws.serializeAttachment(att)
+      this.metaCache.set(ws, att)
+      index.set(devId, ws)
 
       ws.send(JSON.stringify({
         r: 'peers',
+        bin: 1,
         peers: activePeers.map((p) => p.id),
         details: activePeers,
       }))
@@ -376,7 +441,7 @@ export class FedRoom {
       })
       for (const sock of allSockets) {
         if (sock === ws) continue
-        const peerAtt = sock.deserializeAttachment()
+        const peerAtt = this.getMeta(sock)
         if (peerAtt?.deviceId) {
           try { sock.send(joined) } catch { /* ignore */ }
         }
@@ -384,37 +449,39 @@ export class FedRoom {
       return
     }
 
-    ws.serializeAttachment(att)
-
-    // 盲转发端到端密文帧（fwd）或新设备 X25519 审批信令（pair-req / pair-grant / pair-deny）
+    // 兼容旧版客户端 JSON 转发帧（fwd）及审批信令（pair-req / pair-grant / pair-deny）
     if (att.deviceId && (msg.r === 'fwd' || msg.r === 'pair-req' || msg.r === 'pair-grant' || msg.r === 'pair-deny')) {
       const to = typeof msg.to === 'string' ? msg.to.trim().toLowerCase() : ''
-      const outObj = { ...msg, from: att.deviceId }
-      const out = JSON.stringify(outObj)
-      for (const sock of allSockets) {
-        if (sock === ws) continue
-        const peerAtt = sock.deserializeAttachment()
-        if (!peerAtt?.deviceId) continue
-        if (to) {
-          if (peerAtt.deviceId === to) {
+      const out = JSON.stringify({ ...msg, from: att.deviceId })
+      if (to) {
+        const target = this.ensureDeviceIndex().get(to)
+        if (target && target !== ws) {
+          try { target.send(out) } catch { /* ignore */ }
+        }
+      } else if (msg.r === 'pair-req') {
+        for (const sock of allSockets) {
+          if (sock === ws) continue
+          const peerAtt = this.getMeta(sock)
+          if (peerAtt?.deviceId && peerAtt.ready) {
             try { sock.send(out) } catch { /* ignore */ }
-            break
           }
-        } else if (msg.r === 'pair-req' && peerAtt.ready) {
-          // pair-req 不指定 to 时广播给房间内所有已解锁的在线设备，供用户在任意一台上点「批准」
-          try { sock.send(out) } catch { /* ignore */ }
         }
       }
     }
   }
 
   async webSocketClose(ws) {
-    const att = ws.deserializeAttachment()
+    const att = this.getMeta(ws)
+    this.rates.delete(ws)
+    this.metaCache.delete(ws)
     if (!att?.deviceId) return
+    if (this.byDevice?.get(att.deviceId) === ws) {
+      this.byDevice.delete(att.deviceId)
+    }
     const left = JSON.stringify({ r: 'left', from: att.deviceId })
     for (const sock of this.ctx.getWebSockets()) {
       if (sock === ws) continue
-      const peerAtt = sock.deserializeAttachment()
+      const peerAtt = this.getMeta(sock)
       if (peerAtt?.deviceId) {
         try { sock.send(left) } catch { /* ignore */ }
       }

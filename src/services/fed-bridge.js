@@ -11,6 +11,7 @@
  */
 import http from 'node:http'
 import net from 'node:net'
+import { createGzip } from 'node:zlib'
 
 const HOP_BY_HOP_HTTP = new Set([
   'connection',
@@ -25,6 +26,36 @@ const HOP_BY_HOP_HTTP = new Set([
 const BRIDGE_AUTH_TIMEOUT_MS = 5000
 const UPSTREAM_REQUEST_TIMEOUT_MS = 60_000
 const HEADER_DELIM = Buffer.from('\r\n\r\n')
+const COALESCE_MAX_BYTES = 64 * 1024
+const GZIP_MIN_BYTES = 1024
+const COMPRESSIBLE_CT_RE = /^(?:text\/(?!event-stream\b)|application\/(?:javascript|x-javascript|json|xml|xhtml\+xml|wasm)\b|image\/svg\+xml\b)/i
+
+// 被控端到本机 dsh 实例复用 HTTP keep-alive 连接，避免加载 Web 界面时产生大量短连接握手与 TIME_WAIT
+const upstreamHttpAgent = new http.Agent({ keepAlive: true, maxSockets: 64 })
+
+function acceptsGzip(headers) {
+  const raw = headers?.['accept-encoding']
+  const text = Array.isArray(raw) ? raw.join(',') : String(raw || '')
+  return /\bgzip\b/i.test(text)
+}
+
+function shouldBridgeGzip({ method, statusCode, clientAcceptsGzip, outHeaders }) {
+  if (!clientAcceptsGzip || method === 'HEAD') return false
+  if (statusCode < 200 || statusCode === 204 || statusCode === 304) return false
+  if (outHeaders['content-encoding']) return false
+  const ct = String(outHeaders['content-type'] || '')
+  if (!COMPRESSIBLE_CT_RE.test(ct)) return false
+  const cl = Number(outHeaders['content-length'])
+  if (Number.isFinite(cl) && cl >= 0 && cl < GZIP_MIN_BYTES) return false
+  return true
+}
+
+function appendVary(existing, token) {
+  const raw = Array.isArray(existing) ? existing.join(', ') : String(existing || '')
+  if (!raw) return token
+  if (raw.split(',').some((p) => p.trim().toLowerCase() === token.toLowerCase())) return raw
+  return `${raw}, ${token}`
+}
 
 function extractLaunchToken(instance) {
   if (typeof instance?.launchToken === 'string' && instance.launchToken.trim()) {
@@ -126,6 +157,7 @@ export function createUpstreamAuthCache() {
         port,
         method: 'GET',
         path: `/?token=${encodeURIComponent(token)}`,
+        agent: upstreamHttpAgent,
         headers: { host: `${host}:${port}`, 'accept-encoding': 'identity' },
         timeout: BRIDGE_AUTH_TIMEOUT_MS,
       }, (res) => {
@@ -191,6 +223,7 @@ export async function handleInstanceBridgeStream(stream, meta, { resolveInstance
     const method = String(meta.method || 'GET').toUpperCase()
     const path = String(meta.path || '/').startsWith('/') ? String(meta.path) : `/${String(meta.path || '')}`
     const headers = cleanHttpHeadersForMux(meta.headers)
+    const clientAcceptsGzip = acceptsGzip(headers)
     headers.host = `${upstreamHost}:${upstreamPort}`
     headers.origin = `http://${upstreamHost}:${upstreamPort}`
     const cookie = mergeCookieHeader(headers.cookie, authCookies)
@@ -203,9 +236,11 @@ export async function handleInstanceBridgeStream(stream, meta, { resolveInstance
       port: upstreamPort,
       method,
       path,
+      agent: upstreamHttpAgent,
       headers,
     }, (upRes) => {
       responded = true
+      const statusCode = upRes.statusCode || 502
       const outHeaders = {}
       for (const [rawKey, rawVal] of Object.entries(upRes.headers || {})) {
         if (rawVal === undefined) continue
@@ -217,12 +252,58 @@ export async function handleInstanceBridgeStream(stream, meta, { resolveInstance
       if (upRes.headers['set-cookie'] && authCookies) {
         parseSetCookies(upRes.headers['set-cookie'], authCookies)
       }
-      stream.sendMeta({
-        statusCode: upRes.statusCode || 502,
+
+      const canGzip = shouldBridgeGzip({ method, statusCode, clientAcceptsGzip, outHeaders })
+      if (canGzip) {
+        outHeaders['content-encoding'] = 'gzip'
+        outHeaders.vary = appendVary(outHeaders.vary, 'Accept-Encoding')
+        delete outHeaders['content-length']
+      }
+      const respMeta = {
+        statusCode,
         headers: outHeaders,
         upstreamHost,
         upstreamPort,
-      })
+      }
+
+      const knownLen = outHeaders['content-length'] !== undefined ? Number(outHeaders['content-length']) : NaN
+      const isNoBody = method === 'HEAD' || statusCode === 204 || statusCode === 304 || knownLen === 0
+      if (isNoBody && typeof stream.sendMetaAndEnd === 'function') {
+        upRes.resume()
+        if (!stream.isClosed()) stream.sendMetaAndEnd(respMeta)
+        return
+      }
+
+      // 已知体积 ≤ 64KB 的小响应（且非流式压缩/SSE）合并进单帧发送，省去 2 次加密与中转帧
+      const isEventStream = /^text\/event-stream\b/i.test(String(outHeaders['content-type'] || ''))
+      if (!canGzip && !isEventStream && Number.isFinite(knownLen) && knownLen > 0 && knownLen <= COALESCE_MAX_BYTES && typeof stream.sendMetaAndEnd === 'function') {
+        const parts = []
+        upRes.on('data', (chunk) => parts.push(chunk))
+        upRes.on('end', () => {
+          if (!stream.isClosed()) stream.sendMetaAndEnd(respMeta, Buffer.concat(parts))
+        })
+        upRes.on('error', (err) => stream.destroy(err))
+        return
+      }
+
+      stream.sendMeta(respMeta)
+      if (canGzip) {
+        const gz = createGzip({ level: 3 })
+        upRes.pipe(gz)
+        gz.on('data', (chunk) => {
+          if (!stream.isClosed()) stream.write(chunk)
+        })
+        gz.on('end', () => {
+          if (!stream.isClosed()) stream.end()
+        })
+        gz.on('error', (err) => stream.destroy(err))
+        upRes.on('error', (err) => {
+          gz.destroy(err)
+          stream.destroy(err)
+        })
+        return
+      }
+
       upRes.on('data', (chunk) => {
         if (!stream.isClosed()) stream.write(chunk)
       })
@@ -388,15 +469,21 @@ export function createLocalBridgeManager({ getChannel }) {
         res.end('对端设备当前离线，连接恢复后刷新页面即可继续使用。')
         return
       }
+      const reqMethod = String(req.method || 'GET').toUpperCase()
+      const hasBody = Boolean(
+        (req.headers['content-length'] && Number(req.headers['content-length']) > 0)
+        || req.headers['transfer-encoding'],
+      )
+      const bodyless = !hasBody && (reqMethod === 'GET' || reqMethod === 'HEAD' || reqMethod === 'DELETE' || reqMethod === 'OPTIONS')
       let stream
       try {
         stream = channel.openStream({
           kind: 'http',
           instanceKey: key,
-          method: req.method || 'GET',
+          method: reqMethod,
           path: req.url || '/',
           headers: cleanHttpHeadersForMux(req.headers),
-        })
+        }, { end: bodyless })
       } catch (error) {
         res.writeHead(503, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' })
         res.end(`打开远端通道失败：${error?.message || error}`)
@@ -427,12 +514,16 @@ export function createLocalBridgeManager({ getChannel }) {
         }
       })
 
-      req.on('data', (chunk) => {
-        if (!stream.isClosed()) stream.write(chunk)
-      })
-      req.on('end', () => {
-        if (!stream.isClosed()) stream.end()
-      })
+      if (bodyless) {
+        req.resume()
+      } else {
+        req.on('data', (chunk) => {
+          if (!stream.isClosed()) stream.write(chunk)
+        })
+        req.on('end', () => {
+          if (!stream.isClosed()) stream.end()
+        })
+      }
       req.on('error', (error) => {
         stream.destroy(error)
       })

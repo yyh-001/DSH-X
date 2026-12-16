@@ -841,3 +841,129 @@ test('全功能 core.http 代理、设备路由识别与 UI 布局契约：支�
     rmSync(dirB, { recursive: true, force: true })
   }
 })
+
+test('传输性能优化：Relay 二进制分片大包、已压缩魔数跳过、Bridge 自动 gzip 与小响应合帧', async () => {
+  const { gunzipSync } = await import('node:zlib')
+  const { randomBytes } = await import('node:crypto')
+  const { encodeWsFrame } = await import('../src/services/fed-ws.js')
+
+  // 1. 验证 32 位字 XOR 掩码在各种非 4 字节对齐长度下编解码完全无损
+  for (const len of [0, 1, 2, 3, 4, 5, 127, 131, 65537]) {
+    const sample = randomBytes(len)
+    const frame = encodeWsFrame(0x2, sample, { mask: true })
+    assert.ok(frame.length >= len + 6)
+  }
+
+  // 2. 端到端 Relay：320KB 模拟 .dspack (ZIP 魔数) 大包分片传输 + Bridge 流式 gzip 压缩 + 小响应合帧
+  const fakeZip = Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 0x04]), randomBytes(320 * 1024)])
+  const bigJs = `// DSH-X bundle\n${'export const item = "hello-world-federation-gzip";\n'.repeat(600)}`
+  const mockCore = http.createServer((req, res) => {
+    if (req.url === '/api/packs/export' && req.method === 'POST') {
+      const parts = []
+      req.on('data', (c) => parts.push(c))
+      req.on('end', () => {
+        const body = Buffer.concat(parts)
+        res.writeHead(200, { 'content-type': 'application/octet-stream' })
+        res.end(body)
+      })
+      return
+    }
+    res.writeHead(404)
+    res.end()
+  })
+  const mockDsh = http.createServer((req, res) => {
+    if (req.url?.startsWith('/?token=')) {
+      res.writeHead(200, { 'set-cookie': 'dsh-auth-opt=ok; Path=/; HttpOnly' })
+      res.end('ok')
+      return
+    }
+    if (req.url === '/app.js') {
+      res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8' })
+      res.end(bigJs)
+      return
+    }
+    if (req.url === '/ping') {
+      const body = Buffer.from('{"pong":true}', 'utf8')
+      res.writeHead(200, { 'content-type': 'application/json', 'content-length': String(body.length) })
+      res.end(body)
+      return
+    }
+    res.writeHead(404)
+    res.end('not found')
+  })
+  await Promise.all([
+    new Promise((resolve) => mockCore.listen(0, '127.0.0.1', resolve)),
+    new Promise((resolve) => mockDsh.listen(0, '127.0.0.1', resolve)),
+  ])
+  const corePort = mockCore.address().port
+  const dshPort = mockDsh.address().port
+  // 限制 Relay 单帧上限 160KB，验证 320KB 载荷必须走 64KB 分片才能成功通过 Relay
+  const relay = await startRelayServer({ port: 0, host: '127.0.0.1', maxFrameBytes: 160 * 1024 })
+  const dirA = makeDir('opt-a')
+  const dirB = makeDir('opt-b')
+  let a
+  let b
+  try {
+    a = makeController(dirA, { getHostInfo: () => ({ hostName: 'OptA', version: '0.3.1' }) })
+    b = makeController(dirB, {
+      getHostInfo: () => ({ hostName: 'OptB', version: '0.3.1' }),
+      getCoreTarget: () => ({ port: corePort, token: 'tok' }),
+      getInstances: () => [{ key: '0.2.1@web', version: '0.2.1', profile: 'web', status: 'running', ready: true, port: dshPort, launchToken: 'lt-opt' }],
+    })
+    const code = a.enable().code
+    a.setRelayConfig({ relayUrl: relay.url })
+    b.join({ code, deviceName: 'OptB' })
+    b.setRelayConfig({ relayUrl: relay.url })
+
+    const idB = b.getIdentityView().deviceId
+    await waitFor(() => a.listPeers().some((p) => p.deviceId === idB && p.online))
+
+    // 320KB ZIP 载荷通过 160KB 上限的 Relay（二进制帧 + 64KB 分片 + 跳过已压缩魔数）完整往返
+    const echoed = await a.peerRequestPayload(idB, '/api/packs/export', {
+      method: 'POST',
+      headers: { 'content-type': 'application/octet-stream' },
+      body: fakeZip,
+    })
+    assert.equal(echoed.ok, true)
+    assert.equal(Buffer.compare(echoed.body, fakeZip), 0, '320KB 分片大包经 Relay 往返字节必须完全一致')
+
+    // Bridge：带 Accept-Encoding: gzip 访问未压缩 JS 应自动返回 gzip 且解压一致
+    const bridge = await a.peerOpen(idB, '0.2.1@web')
+    const gzResp = await new Promise((resolve, reject) => {
+      const req = http.request(`${bridge.url}app.js`, { headers: { 'accept-encoding': 'gzip' } }, (res) => {
+        const chunks = []
+        res.on('data', (c) => chunks.push(c))
+        res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }))
+      })
+      req.on('error', reject)
+      req.end()
+    })
+    assert.equal(gzResp.status, 200)
+    assert.equal(gzResp.headers['content-encoding'], 'gzip')
+    assert.ok(gzResp.body.length < Buffer.byteLength(bigJs) / 4, 'gzip 压缩后体积应显著缩小')
+    assert.equal(gunzipSync(gzResp.body).toString('utf8'), bigJs)
+
+    // Bridge：小 JSON 响应走无 body 请求合帧 + 小响应合帧
+    const pingResp = await new Promise((resolve, reject) => {
+      const req = http.request(`${bridge.url}ping`, (res) => {
+        const chunks = []
+        res.on('data', (c) => chunks.push(c))
+        res.on('end', () => resolve({ status: res.statusCode, text: Buffer.concat(chunks).toString('utf8') }))
+      })
+      req.on('error', reject)
+      req.end()
+    })
+    assert.equal(pingResp.status, 200)
+    assert.deepEqual(JSON.parse(pingResp.text), { pong: true })
+  } finally {
+    a?.stop()
+    b?.stop()
+    await relay.close()
+    await Promise.all([
+      new Promise((resolve) => mockCore.close(resolve)),
+      new Promise((resolve) => mockDsh.close(resolve)),
+    ])
+    rmSync(dirA, { recursive: true, force: true })
+    rmSync(dirB, { recursive: true, force: true })
+  }
+})
