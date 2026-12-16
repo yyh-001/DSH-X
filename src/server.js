@@ -269,6 +269,7 @@ import { createPluginsRouter } from './routes/plugins.js'
 import { createFederationRouter } from './routes/federation.js'
 import { createFederationController } from './services/federation.js'
 import {
+  compileCacheDir,
   createRuntimeEnvService,
   findSystemNode,
   manualDshHomeCommand,
@@ -279,6 +280,7 @@ import {
   parseNodeRange,
   pathWithEntry,
   profileStoreVersion,
+  recommendedThreadpoolSize,
   withVersionBin,
 } from './services/runtime-env.js'
 import {
@@ -1921,6 +1923,8 @@ async function pruneVersions(config) {
     if (!isManaged(version)) continue // 系统装的 dsh 不归启动器管
     try {
       await rm(versionDir(version), { recursive: true, force: true })
+      const cache = compileCacheDir(DATA, version)
+      if (cache) await rm(cache, { recursive: true, force: true }).catch(() => {})
       removed.push(version)
       pushLog(`清理旧版本 ${version}（保留 ${[...keep].join('、')}）`)
     } catch (error) {
@@ -3788,6 +3792,7 @@ const {
 export {
   applySystemPath,
   applyUserDshHome,
+  compileCacheDir,
   currentUserDshHome,
   currentUserDshHomeAsync,
   dshEnv,
@@ -3803,6 +3808,7 @@ export {
   pathWithEntry,
   pickPnpmDir,
   pnpmCandidates,
+  recommendedThreadpoolSize,
   profileStoreVersion,
   readUserDshHome,
   readUserDshHomeAsync,
@@ -6747,6 +6753,8 @@ async function uninstall(version) {
     pushLog(`移除 ${ver}`)
     await rm(versionDir(ver), { recursive: true, force: true })
   }
+  const cache = compileCacheDir(DATA, ver)
+  if (cache) await rm(cache, { recursive: true, force: true }).catch(() => {})
   const system = detectSystemDsh()
   if (system?.version === ver) await uninstallSystem(ver)
   config.versions = versions.filter((item) => item !== ver)

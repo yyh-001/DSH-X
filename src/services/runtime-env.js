@@ -9,7 +9,7 @@
  */
 import { execFile as nodeExecFile, spawnSync as nodeSpawnSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { homedir as osHomedir, tmpdir as osTmpdir } from 'node:os'
+import { availableParallelism as osAvailableParallelism, homedir as osHomedir, tmpdir as osTmpdir } from 'node:os'
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import { APP_DIR, fileManager as defaultFileManager } from '../filemanager.js'
 import { IN_ELECTRON, IS_WINDOWS, RUNTIME_NODE, RUNTIME_NODE_ENV } from '../platform.js'
@@ -211,6 +211,30 @@ export function ensureWindowsSystemEnv(
     setIfMissing('TMP', tempDir)
   }
   return env
+}
+
+/**
+ * 按本机逻辑核心数推导给 dsh 子进程的 libuv 线程池大小（UV_THREADPOOL_SIZE）：
+ * Node 默认只有 4 个线程，并发扫目录、读插件、DNS 解析或加解密时容易排队；
+ * 至少提到 8、上限封顶 16，兼顾并发 I/O 与子进程线程栈开销。
+ */
+export function recommendedThreadpoolSize(cores = osAvailableParallelism()) {
+  const count = Number(cores)
+  if (!Number.isFinite(count) || count <= 0) return 8
+  return Math.min(16, Math.max(8, Math.floor(count)))
+}
+
+/**
+ * 按 dsh 版本隔离的 V8 字节码编译缓存目录（落在 DATA/compile-cache/<版本>）。
+ * 放在版本目录之外，避免被版本体积统计、pnpm 依赖优化扫进去；卸载/清理版本时同步删掉。
+ */
+export function compileCacheDir(dataDir, version) {
+  const base = String(dataDir || '').trim()
+  const raw = String(version || '').trim()
+  if (!base || !raw) return ''
+  const safe = raw.replace(/[^0-9A-Za-z._-]/g, '_')
+  if (!safe || safe === '.' || safe === '..') return ''
+  return join(base, 'compile-cache', safe)
 }
 
 /**
@@ -702,10 +726,21 @@ export function createRuntimeEnvService(deps = {}) {
     const host = getHost()
     const workerCompatExists = workerCompat && existsSync(workerCompat)
     const cliEntry = join(root, 'cli.js')
-    return ensureWindowsSystemEnv({
+    const hasUserThreadpool = Boolean(String(process.env.UV_THREADPOOL_SIZE || '').trim())
+    const cacheDir = process.env.DSH_PERF_COMPILE_CACHE === '0'
+      || String(process.env.NODE_DISABLE_COMPILE_CACHE || '').trim() === '1'
+      || String(process.env.NODE_COMPILE_CACHE || '').trim()
+      ? ''
+      : compileCacheDir(getDataDir(), version)
+    const env = ensureWindowsSystemEnv({
       ...process.env,
       // 打包后 RUNTIME_NODE 是 Electron 本体：子进程带这个变量才会按 node 跑（见 platform.js）
       ...runtimeNodeEnv,
+      // 调大 libuv 线程池（必须在子进程启动前通过 env 传入，libuv 初始化后再改无效）；用户已显式配置时不覆盖。
+      ...(!hasUserThreadpool ? { UV_THREADPOOL_SIZE: String(recommendedThreadpoolSize()) } : {}),
+      // 按 dsh 版本隔离 V8 编译缓存：通过内部变量交给 perf/register.mjs 调用 enableCompileCache 后即删，
+      // 不直接传 NODE_COMPILE_CACHE，避免 agent 在 shell 里跑用户项目 node 时反向污染缓存目录。
+      ...(cacheDir ? { DSH_X_COMPILE_CACHE_DIR: cacheDir } : {}),
       DSH_HOME: home,
       DSH_NODE: runtimeNode,
       DSH_BIN: binPath(version),
@@ -734,6 +769,8 @@ export function createRuntimeEnvService(deps = {}) {
       // 末尾追加两个目录：先是启动器写的 dsh shim（node 写死成启动器自己的），再是版本自己的 .bin。
       PATH: withVersionBin(withBundledRuntime(process.env.PATH || '', options.pnpmDir), join(getDataDir(), '.bin'), versionBinDir(version)),
     }, { isWindows })
+    if (!cacheDir) delete env.DSH_X_COMPILE_CACHE_DIR
+    return env
   }
 
   return {
