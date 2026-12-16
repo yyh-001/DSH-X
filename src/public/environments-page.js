@@ -117,8 +117,36 @@
   const REMOTE_PROXY_API_RE = /^\/api\/(?:environments(?:\/|$)|versions(?:\/|$)|install(?:\/|$)|uninstall(?:\/|$)|plugins(?:\/|$)|mcp(?:\/|$)|skills(?:\/|$)|packs(?:\/|$)|profiles(?:\/|$)|profile-backups(?:\/|$)|recover(?:\/|$)|storage\/breakdown(?:\/|$)|plugin-profile(?:\/|$))/
   const REMOTE_LOCAL_ONLY_RE = /^\/api\/packs\/(?:pick-file|reveal)(?:\/|$)/
 
+  function fedConnectionsList() {
+    const raw = typeof globalThis.federationUi?.getDevices === 'function'
+      ? globalThis.federationUi.getDevices()
+      : []
+    if (!Array.isArray(raw)) return []
+    return raw.filter((d) => d && d.deviceId).map((d) => ({
+      id: d.deviceId,
+      name: d.name || d.deviceId,
+      kind: 'fed',
+      transport: d.transport || '',
+      version: d.version || '',
+      online: Boolean(d.online),
+      error: d.error || '',
+    }))
+  }
+
   function safeConnectionsList() {
-    return typeof connectionsList === 'function' ? connectionsList() : []
+    const manual = typeof connectionsList === 'function' ? connectionsList() : []
+    const seen = new Set(manual.map((item) => item?.id).filter(Boolean))
+    const merged = [...manual]
+    for (const peer of fedConnectionsList()) {
+      if (!seen.has(peer.id)) merged.push(peer)
+    }
+    return merged
+  }
+
+  function deviceKindIcon(kind) {
+    if (kind === 'fed') return 'lucide-github'
+    if (kind === 'wsl') return 'lucide-box'
+    return 'lucide-globe'
   }
 
   function safeConnectionById(id) {
@@ -147,6 +175,10 @@
 
   function connectionTargetText(conn) {
     if (!conn) return ''
+    if (conn.kind === 'fed') {
+      const via = conn.transport === 'direct' ? t('直连') : conn.transport === 'relay' ? t('中转') : ''
+      return [t('GitHub 互通'), via, conn.version ? `v${conn.version}` : ''].filter(Boolean).join(' · ')
+    }
     if (typeof connectionTarget === 'function') return connectionTarget(conn) || ''
     return conn.kind === 'ssh'
       ? `${conn.username || ''}@${conn.host || ''}:${conn.port || 22}`
@@ -155,6 +187,9 @@
 
   function connectionLiveStatus(conn) {
     if (!conn) return 'offline'
+    if (conn.kind === 'fed') {
+      return conn.online ? 'online' : (conn.error ? 'error' : 'offline')
+    }
     const ov = safeOverviewEntry(conn.id)
     const rt = safeConnectionRuntime(conn.id)
     return rt.status || ov?.status || (ov?.ready ? 'online' : 'offline')
@@ -366,7 +401,7 @@
       const active = connId === conn.id
       const status = connectionLiveStatus(conn)
       const dotCls = status === 'online' ? 'is-online' : (status === 'preparing' || status === 'awaiting-install') ? 'is-preparing' : status === 'error' ? 'is-error' : ''
-      const iconId = conn.kind === 'wsl' ? 'lucide-box' : 'lucide-globe'
+      const iconId = deviceKindIcon(conn.kind)
       const ov = safeOverviewEntry(conn.id)
       const cachedCount = remoteEnvironmentsByConn.has(conn.id)
         ? remoteEnvironmentsByConn.get(conn.id).length
@@ -396,7 +431,7 @@
     const target = connectionTargetText(conn)
     const status = connectionLiveStatus(conn)
     const badge = connectionStatusBadge(status)
-    const iconId = conn?.kind === 'wsl' ? 'lucide-box' : 'lucide-globe'
+    const iconId = deviceKindIcon(conn?.kind)
     const refreshBtn = compact ? '' : `<button class="ghost" type="button" data-env-remote-refresh ${busy || remoteScopeState.loading ? 'disabled' : ''}><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-refresh-cw"/></svg><span>${escapeHtml(t('刷新'))}</span></button>`
     const pushBtn = compact ? '' : `<button class="ghost" type="button" data-env-remote-push-local ${busy ? 'disabled' : ''}><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-arrow-up-to-line"/></svg><span>${escapeHtml(t('推送本机实例'))}</span></button>`
     const dataBtn = typeof globalThis.openSessionsForConnection === 'function'
@@ -474,7 +509,7 @@
       el.remoteState.classList.remove('is-error')
       el.grid.hidden = true
       el.hint.hidden = true
-      const iconId = conn?.kind === 'wsl' ? 'lucide-box' : 'lucide-globe'
+      const iconId = deviceKindIcon(conn?.kind)
       el.remoteState.innerHTML = `
         <svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#${iconId}"/></svg>
         <div class="sess-remote-state-title">${escapeHtml(t('正在读取远端设备「{name}」的实例…', { name }))}</div>
@@ -483,21 +518,26 @@
       return
     }
     if (remoteScopeState.error) {
-      const notPrepared = remoteScopeState.errorCode === 'remote-not-prepared'
+      const isFed = conn?.kind === 'fed'
+      const notPrepared = !isFed && (remoteScopeState.errorCode === 'remote-not-prepared'
         || remoteScopeState.errorCode === 'remote-offline'
-        || status !== 'online'
+        || status !== 'online')
       const preparing = status === 'preparing'
-      const title = remoteScopeState.errorCode === 'remote-not-prepared'
-        ? t('远端设备「{name}」尚未连接或初始化', { name })
-        : t('无法读取远端设备「{name}」的实例', { name })
-      const desc = remoteScopeState.errorCode === 'remote-not-prepared'
-        ? t('需先在远端初始化并启动 dsh-x-core，完成后将自动加载该设备的实例列表。')
-        : (remoteScopeState.error || t('需先在远端初始化并启动 dsh-x-core，完成后将自动加载该设备的实例列表。'))
+      const title = isFed
+        ? t('互通设备「{name}」暂未连线', { name })
+        : remoteScopeState.errorCode === 'remote-not-prepared'
+          ? t('远端设备「{name}」尚未连接或初始化', { name })
+          : t('无法读取远端设备「{name}」的实例', { name })
+      const desc = isFed
+        ? (remoteScopeState.error || t('请确认对端电脑保持在线并已登录同一 GitHub 账号，随后点击重试。'))
+        : remoteScopeState.errorCode === 'remote-not-prepared'
+          ? t('需先在远端初始化并启动 dsh-x-core，完成后将自动加载该设备的实例列表。')
+          : (remoteScopeState.error || t('需先在远端初始化并启动 dsh-x-core，完成后将自动加载该设备的实例列表。'))
       el.remoteState.hidden = false
-      el.remoteState.classList.toggle('is-error', !notPrepared || remoteScopeState.errorCode === 'connection-not-found')
+      el.remoteState.classList.toggle('is-error', isFed || !notPrepared || remoteScopeState.errorCode === 'connection-not-found')
       el.grid.hidden = true
       el.hint.hidden = true
-      const prepareBtn = conn && typeof startConnectionPrepare === 'function'
+      const prepareBtn = !isFed && conn && typeof startConnectionPrepare === 'function'
         ? `<button class="primary" type="button" data-env-prepare-remote ${preparing ? 'disabled' : ''}>${escapeHtml(preparing ? t('连接中') : t('连接并初始化远端环境'))}</button>`
         : ''
       el.remoteState.innerHTML = `
@@ -2564,7 +2604,7 @@
         : t('暂无远程设备，点击添加')
     }
     if (devIcon) {
-      const iconId = !pickedConn ? 'lucide-server' : pickedConn.kind === 'wsl' ? 'lucide-box' : 'lucide-globe'
+      const iconId = !pickedConn ? 'lucide-server' : deviceKindIcon(pickedConn.kind)
       devIcon.querySelector?.('use')?.setAttribute?.('href', `/icons.svg#${iconId}`)
     }
     if (devDot) {
@@ -2583,7 +2623,7 @@
           const selected = conn.id === syncDialogState.pushConnId
           const status = connectionLiveStatus(conn)
           const dotCls = status === 'online' ? 'is-online' : (status === 'preparing' || status === 'awaiting-install') ? 'is-preparing' : status === 'error' ? 'is-error' : ''
-          const iconId = conn.kind === 'wsl' ? 'lucide-box' : 'lucide-globe'
+          const iconId = deviceKindIcon(conn.kind)
           rows.push(`<button class="project-device-option${selected ? ' is-selected' : ''}" type="button" role="option" aria-selected="${selected}" data-push-conn="${escapeHtml(conn.id)}" ${syncDialogState.pushBusy ? 'disabled' : ''}><span class="project-device-option-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#${iconId}"/></svg></span><span class="project-device-option-text"><strong>${escapeHtml(connectionDisplayName(conn))}</strong><small>${escapeHtml(connectionTargetText(conn))}</small></span><span class="project-device-option-state"><span class="project-device-dot${dotCls ? ` ${dotCls}` : ''}" aria-hidden="true"></span>${selected ? `<span class="project-device-check">${checkSvg}</span>` : ''}</span></button>`)
         }
       }
@@ -3022,4 +3062,7 @@
     paintLaunchHint()
   }
   globalThis.onLaunchEditorOpen = (entry) => { void fillLaunchEnvironments(entry) }
+  window.addEventListener('dshx:federation-updated', () => {
+    globalThis.environmentsUi?.syncDevices?.()
+  })
 })()

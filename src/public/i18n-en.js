@@ -2410,6 +2410,20 @@ const EN = {
   "多端互通设备": "Multi-device peers",
   "WSL / SSH 连接": "WSL / SSH connections",
   "高级设置：自定义中转": "Advanced: Custom relay",
+  "GitHub 登录": "GitHub sign in",
+  "使用 GitHub 登录互通": "Sign in with GitHub for multi-device sync",
+  "多端互通设置": "Multi-device settings",
+  "已连接 · {n} 台在线": "Connected · {n} online",
+  "互通已连接": "Sync connected",
+  "中转待重连": "Relay reconnecting",
+  "在多台电脑登录同一个 GitHub 账号即可自动互通：同步实例、数据与远程启动。": "Sign in with the same GitHub account on your computers to sync instances, data, and remote launches.",
+  "刷新设备": "Refresh devices",
+  "GitHub 互通": "GitHub Sync",
+  "互通": "Sync",
+  "互通设备「{name}」暂未连线": "Synced device \"{name}\" is offline",
+  "请确认对端电脑保持在线并已登录同一 GitHub 账号，随后点击重试。": "Make sure the other computer is online with the same GitHub account signed in, then retry.",
+  "多端同步": "Multi-device sync",
+  "开启后在左下角显示 GitHub 登录入口，可在多台电脑间互通实例、数据与启动项。": "Show GitHub sign-in in the bottom-left to sync instances, data, and launches across computers.",
 }
 // 中文首屏跳过静态引入时，按需注入脚本需要把词典挂到全局供主脚本读取。
 globalThis.EN = EN

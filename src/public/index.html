@@ -219,6 +219,32 @@
             <span data-i18n="关于">关于</span>
           </button>
         </div>
+        <div class="nav-fed-dock" id="fedSidebarDock" hidden>
+          <div class="nav-fed-guest" id="fedLoginActions">
+            <button class="nav-fed-account nav-fed-login" id="fedGithubLogin" type="button" title="使用 GitHub 登录互通" data-i18n-title="使用 GitHub 登录互通">
+              <span class="nav-fed-avatar is-guest" aria-hidden="true">
+                <svg viewBox="0 0 24 24"><use href="/icons.svg#lucide-github"/></svg>
+              </span>
+              <span class="nav-fed-meta">
+                <strong data-i18n="GitHub 登录">GitHub 登录</strong>
+                <small data-i18n="多端互通">多端互通</small>
+              </span>
+              <svg class="nav-fed-caret" viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-chevron-right"/></svg>
+            </button>
+          </div>
+          <button class="nav-fed-account" id="fedDockAccount" type="button" hidden>
+            <span class="nav-fed-avatar" id="fedAvatar" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><use href="/icons.svg#lucide-github"/></svg>
+              <img class="fed-avatar-img" id="fedAvatarImg" referrerpolicy="no-referrer" alt="" hidden />
+              <span class="nav-fed-dot" id="fedDockDot"></span>
+            </span>
+            <span class="nav-fed-meta">
+              <strong id="fedDockName">GitHub</strong>
+              <small id="fedDockStatus" data-i18n="连接中…">连接中…</small>
+            </span>
+            <svg class="nav-fed-caret" viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-chevron-right"/></svg>
+          </button>
+        </div>
       </aside>
       <div class="settings-body">
         <section class="pane active" id="pane-control">
@@ -508,93 +534,9 @@
               </div>
             </div>
             <div class="remote-tab-panel" id="remoteDevicesPanel" role="tabpanel">
-              <!-- 多端互通与远程设备统一收口在同一视图：上方为 GitHub 自动互通，下方为手动 WSL / SSH 连接 -->
-              <div class="ra-panel fed-embedded" id="remoteFederationPanel">
-                <div class="set-group ra-card">
-                  <div class="set-row ra-master-row fed-hero-row">
-                    <div class="fed-hero-main">
-                      <span class="fed-avatar" id="fedAvatar" aria-hidden="true">
-                        <svg viewBox="0 0 24 24"><use href="/icons.svg#lucide-github"/></svg>
-                        <img class="fed-avatar-img" id="fedAvatarImg" referrerpolicy="no-referrer" alt="" hidden />
-                      </span>
-                      <span class="set-text">
-                        <span class="ra-title-line">
-                          <span class="set-name" id="fedTitle" data-i18n="多端互通">多端互通</span>
-                          <span class="ra-pill is-stopped" id="fedPill"><span class="ra-dot" aria-hidden="true"></span><span id="fedPillText" data-i18n="未登录">未登录</span></span>
-                        </span>
-                        <span class="set-desc" id="fedSubtitle" data-i18n="在多台电脑登录同一个 GitHub 账号即可自动互通：直接启停、看日志并打开另一台的实例。">在多台电脑登录同一个 GitHub 账号即可自动互通：直接启停、看日志并打开另一台的实例。</span>
-                      </span>
-                    </div>
-                    <div class="set-control" id="fedLoginActions">
-                      <button class="fed-github-btn" id="fedGithubLogin" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-github"/></svg><span data-i18n="使用 GitHub 登录">使用 GitHub 登录</span></button>
-                    </div>
-                    <div class="set-control" id="fedReadyActions" hidden>
-                      <button class="ghost ra-btn-sm" id="fedRelogin" type="button" data-i18n="重新授权">重新授权</button>
-                      <button class="ghost danger ra-btn-sm" id="fedLeave" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-x"/></svg><span data-i18n="退出登录">退出登录</span></button>
-                    </div>
-                  </div>
-                  <div class="ra-banner is-error" id="fedError" role="alert" hidden>
-                    <svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-triangle-alert"/></svg>
-                    <span id="fedErrorText"></span>
-                  </div>
-                  <div class="ra-active-area" id="fedReadyBlock" hidden>
-                    <div class="set-row fed-inline-row">
-                      <div class="set-text">
-                        <label class="set-name" for="fedDeviceName" data-i18n="本机设备名">本机设备名</label>
-                        <span class="set-desc" data-i18n="在其他电脑的设备列表与首页标签中显示。">在其他电脑的设备列表与首页标签中显示。</span>
-                      </div>
-                      <div class="fed-inline-input">
-                        <input id="fedDeviceName" type="text" spellcheck="false" autocomplete="off" maxlength="64" />
-                        <button class="ghost ra-btn-sm" id="fedSaveName" type="button" data-i18n="保存">保存</button>
-                      </div>
-                    </div>
-                  </div>
-                  <details class="fed-adv-inline" id="fedAdvanced">
-                    <summary class="fed-adv-summary">
-                      <span data-i18n="高级设置：自定义中转">高级设置：自定义中转</span>
-                      <svg class="ra-chevron" viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-chevron-down"/></svg>
-                    </summary>
-                    <div class="set-row fed-inline-row fed-adv-body">
-                      <div class="set-text">
-                        <label class="set-name" for="fedRelayUrl" data-i18n="中转服务器">中转服务器</label>
-                        <span class="set-desc" id="fedRelayStatus" data-i18n="默认使用官方中转，同一局域网下仍优先直连。">默认使用官方中转，同一局域网下仍优先直连。</span>
-                      </div>
-                      <div class="fed-inline-input fed-relay-input">
-                        <input id="fedRelayUrl" type="text" spellcheck="false" autocomplete="off" placeholder="留空默认使用官方中转（可填自建地址）" data-placeholder-i18n="留空默认使用官方中转（可填自建地址）" />
-                        <button class="ghost ra-btn-sm" id="fedSaveRelay" type="button" data-i18n="保存">保存</button>
-                      </div>
-                    </div>
-                  </details>
-                  <p class="hint ra-card-hint" id="fedHint" role="status" aria-live="polite" hidden></p>
-                </div>
-
-                <!-- 自动发现的同账号互通设备 -->
-                <div class="set-group ra-card" id="fedDevicesCard" hidden>
-                  <div class="set-row ra-devices-header">
-                    <div class="ra-section-title-group">
-                      <span class="set-name" data-i18n="多端互通设备">多端互通设备</span>
-                      <span class="ra-count-badge" id="fedDeviceCount">0</span>
-                    </div>
-                    <div class="set-control">
-                      <button class="ghost ra-btn-sm" id="fedRefresh" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-refresh-cw"/></svg><span data-i18n="刷新">刷新</span></button>
-                    </div>
-                  </div>
-                  <div class="ra-device-list" id="fedDeviceList"></div>
-                  <div id="fedRevokedBlock" hidden>
-                    <div class="set-row ra-devices-header fed-revoked-header">
-                      <span class="set-name" data-i18n="已撤销设备">已撤销设备</span>
-                    </div>
-                    <div class="ra-device-list" id="fedRevokedList"></div>
-                  </div>
-                </div>
-              </div>
-
-              <section class="remote-device-section">
-                <div class="remote-section-head">
-                  <span class="remote-section-title" data-i18n="WSL / SSH 连接">WSL / SSH 连接</span>
-                </div>
-                <div class="remote-device-list" id="remoteDeviceList"></div>
-              </section>
+              <div class="sess-device-bar env-device-bar remote-device-bar" id="remoteDeviceBar" role="tablist" aria-label="按设备筛选" data-i18n-aria-label="按设备筛选" data-motion-indicator="pill"></div>
+              <div class="remote-device-list" id="fedPeerList"></div>
+              <div class="remote-device-list" id="remoteDeviceList"></div>
             </div>
             <div class="remote-tab-panel ra-panel" id="remoteMobilePanel" role="tabpanel" hidden>
               <!-- 卡片 1：远程访问一键开关、开启后自动呈现的扫码/链接配对与外网隧道开关 -->
@@ -840,6 +782,7 @@
                 <button type="button" class="sess-device-pill" role="tab" data-device-filter="local" aria-selected="false"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-app-window"/></svg><span data-i18n="本机">本机</span><span class="sess-pill-mini" id="sessDevCountLocal">0</span></button>
                 <button type="button" class="sess-device-pill" role="tab" data-device-filter="wsl" aria-selected="false"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-box"/></svg><span data-i18n="WSL">WSL</span><span class="sess-pill-mini" id="sessDevCountWsl">0</span></button>
                 <button type="button" class="sess-device-pill" role="tab" data-device-filter="ssh" aria-selected="false"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-globe"/></svg><span data-i18n="SSH">SSH</span><span class="sess-pill-mini" id="sessDevCountSsh">0</span></button>
+                <button type="button" class="sess-device-pill" role="tab" data-device-filter="fed" aria-selected="false" id="sessDevPillFed" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-github"/></svg><span data-i18n="多端互通">多端互通</span><span class="sess-pill-mini" id="sessDevCountFed">0</span></button>
               </div>
               <div class="sess-notice" id="sessOverviewNotice" role="status" aria-live="polite" hidden></div>
               <div id="sessHomeGrid"></div>
@@ -987,6 +930,13 @@
                     <select id="openMode"></select>
                   </div>
                 </div>
+                <label class="toggle set-row">
+                  <span class="set-text">
+                    <span class="set-name" data-i18n="多端同步">多端同步</span>
+                    <span class="set-desc" data-i18n="开启后在左下角显示 GitHub 登录入口，可在多台电脑间互通实例、数据与启动项。">开启后在左下角显示 GitHub 登录入口，可在多台电脑间互通实例、数据与启动项。</span>
+                  </span>
+                  <input id="multiDeviceSync" type="checkbox" />
+                </label>
               </div>
               <!-- dsh 那一类已经并进常规：留一条分组小标题，不再单开一个分类 -->
               <div class="set-caption" data-i18n="dsh">dsh</div>
@@ -1013,53 +963,55 @@
               <!-- WSL 的默认值不再单独占一块设置：启动项里已经有发行版 / 用户目录 / Profile，
                    而且每个 WSL 启动项都能单独选，放在常规里反而要多走一步。 -->
               <!-- 桌面端系统开关：外壳直接读 settings.json（shell/prefs.mjs）。硬件加速要重启，
-                   其余由外壳每 1.5 秒的轮询实时跟上；浏览器里打开管理页时整组不可用。 -->
-              <div class="set-caption" data-i18n="系统">系统</div>
-              <div class="set-group">
-                <label class="toggle set-row">
-                  <span class="set-text">
-                    <span class="set-name" data-i18n="Chrome 硬件加速">Chrome 硬件加速</span>
-                    <span class="set-desc" data-i18n="关闭后可规避部分显卡或驱动导致的白屏、闪退、渲染异常。修改后需重启应用生效。">关闭后可规避部分显卡或驱动导致的白屏、闪退、渲染异常。修改后需重启应用生效。</span>
-                  </span>
-                  <input id="hardwareAcceleration" type="checkbox" />
-                </label>
-                <label class="toggle set-row">
-                  <span class="set-text">
-                    <span class="set-name" data-i18n="自动下载 DSH-X 更新">自动下载 DSH-X 更新</span>
-                    <span class="set-desc" data-i18n="只针对 DSH-X 的外壳与核心，不涉及 dsh 版本；检测到更新会自动下载，安装仍要你手动点「更新」。">只针对 DSH-X 的外壳与核心，不涉及 dsh 版本；检测到更新会自动下载，安装仍要你手动点「更新」。</span>
-                  </span>
-                  <input id="autoUpdate" type="checkbox" />
-                </label>
-                <label class="toggle set-row">
-                  <span class="set-text">
-                    <span class="set-name" data-i18n="任务通知">任务通知</span>
-                    <span class="set-desc" data-i18n="dsh 实例启动失败或意外退出时发桌面通知（插件自己的提醒由 dsh 插件页的开关控制）。">dsh 实例启动失败或意外退出时发桌面通知（插件自己的提醒由 dsh 插件页的开关控制）。</span>
-                  </span>
-                  <input id="taskNotifications" type="checkbox" />
-                </label>
-                <label class="toggle set-row">
-                  <span class="set-text">
-                    <span class="set-name" data-i18n="通知声音">通知声音</span>
-                    <span class="set-desc" data-i18n="通知开启后，可单独关闭任务通知的提示音。">通知开启后，可单独关闭任务通知的提示音。</span>
-                  </span>
-                  <input id="notificationSound" type="checkbox" />
-                </label>
-                <label class="toggle set-row">
-                  <span class="set-text">
-                    <span class="set-name" data-i18n="关闭窗口时隐藏到托盘">关闭窗口时隐藏到托盘</span>
-                    <span class="set-desc" data-i18n="开启时点击关闭按钮隐藏窗口，托盘里的退出仍会完全退出应用；关闭时点关闭即退出（有实例在运行会先问一句，再停止它们）。Linux 没有系统托盘时总是关闭即退出。">开启时点击关闭按钮隐藏窗口，托盘里的退出仍会完全退出应用；关闭时点关闭即退出（有实例在运行会先问一句，再停止它们）。Linux 没有系统托盘时总是关闭即退出。</span>
-                  </span>
-                  <input id="closeToTray" type="checkbox" />
-                </label>
-                <label class="toggle set-row">
-                  <span class="set-text">
-                    <span class="set-name" data-i18n="保持电脑运行">保持电脑运行</span>
-                    <span class="set-desc" data-i18n="阻止系统因空闲进入休眠（仍可手动睡眠 / 合盖休眠）。">阻止系统因空闲进入休眠（仍可手动睡眠 / 合盖休眠）。</span>
-                  </span>
-                  <input id="keepAwake" type="checkbox" />
-                </label>
+                   其余由外壳每 1.5 秒的轮询实时跟上；浏览器里打开管理页时隐藏，不占界面。 -->
+              <div id="systemPrefsWrap" hidden>
+                <div class="set-caption" data-i18n="系统">系统</div>
+                <div class="set-group">
+                  <label class="toggle set-row">
+                    <span class="set-text">
+                      <span class="set-name" data-i18n="Chrome 硬件加速">Chrome 硬件加速</span>
+                      <span class="set-desc" data-i18n="关闭后可规避部分显卡或驱动导致的白屏、闪退、渲染异常。修改后需重启应用生效。">关闭后可规避部分显卡或驱动导致的白屏、闪退、渲染异常。修改后需重启应用生效。</span>
+                    </span>
+                    <input id="hardwareAcceleration" type="checkbox" />
+                  </label>
+                  <label class="toggle set-row">
+                    <span class="set-text">
+                      <span class="set-name" data-i18n="自动下载 DSH-X 更新">自动下载 DSH-X 更新</span>
+                      <span class="set-desc" data-i18n="只针对 DSH-X 的外壳与核心，不涉及 dsh 版本；检测到更新会自动下载，安装仍要你手动点「更新」。">只针对 DSH-X 的外壳与核心，不涉及 dsh 版本；检测到更新会自动下载，安装仍要你手动点「更新」。</span>
+                    </span>
+                    <input id="autoUpdate" type="checkbox" />
+                  </label>
+                  <label class="toggle set-row">
+                    <span class="set-text">
+                      <span class="set-name" data-i18n="任务通知">任务通知</span>
+                      <span class="set-desc" data-i18n="dsh 实例启动失败或意外退出时发桌面通知（插件自己的提醒由 dsh 插件页的开关控制）。">dsh 实例启动失败或意外退出时发桌面通知（插件自己的提醒由 dsh 插件页的开关控制）。</span>
+                    </span>
+                    <input id="taskNotifications" type="checkbox" />
+                  </label>
+                  <label class="toggle set-row">
+                    <span class="set-text">
+                      <span class="set-name" data-i18n="通知声音">通知声音</span>
+                      <span class="set-desc" data-i18n="通知开启后，可单独关闭任务通知的提示音。">通知开启后，可单独关闭任务通知的提示音。</span>
+                    </span>
+                    <input id="notificationSound" type="checkbox" />
+                  </label>
+                  <label class="toggle set-row">
+                    <span class="set-text">
+                      <span class="set-name" data-i18n="关闭窗口时隐藏到托盘">关闭窗口时隐藏到托盘</span>
+                      <span class="set-desc" data-i18n="开启时点击关闭按钮隐藏窗口，托盘里的退出仍会完全退出应用；关闭时点关闭即退出（有实例在运行会先问一句，再停止它们）。Linux 没有系统托盘时总是关闭即退出。">开启时点击关闭按钮隐藏窗口，托盘里的退出仍会完全退出应用；关闭时点关闭即退出（有实例在运行会先问一句，再停止它们）。Linux 没有系统托盘时总是关闭即退出。</span>
+                    </span>
+                    <input id="closeToTray" type="checkbox" />
+                  </label>
+                  <label class="toggle set-row">
+                    <span class="set-text">
+                      <span class="set-name" data-i18n="保持电脑运行">保持电脑运行</span>
+                      <span class="set-desc" data-i18n="阻止系统因空闲进入休眠（仍可手动睡眠 / 合盖休眠）。">阻止系统因空闲进入休眠（仍可手动睡眠 / 合盖休眠）。</span>
+                    </span>
+                    <input id="keepAwake" type="checkbox" />
+                  </label>
+                </div>
+                <p class="hint" id="systemPrefsHint" role="status" aria-live="polite"></p>
               </div>
-              <p class="hint" id="systemPrefsHint" role="status" aria-live="polite"></p>
             </section>
             <section class="set-section" data-category="appearance" aria-labelledby="settingsAppearanceTitle" hidden>
               <div class="set-label" id="settingsAppearanceTitle" data-i18n="外观">外观</div>
@@ -1342,7 +1294,7 @@
             </section>
             <!-- 内置浏览器（右侧栏浏览器）：总开关在核心（启动补丁）与外壳（guest 放行）各管一半；
                  证书策略和浏览数据只有外壳碰得到，能力字段 browserHost 由 /api/settings 给。 -->
-            <section class="set-section" data-category="general" aria-labelledby="settingsBrowserTitle">
+            <section class="set-section" data-category="general" aria-labelledby="settingsBrowserTitle" id="settingsBrowserSection" data-desktop-unavailable="1" hidden>
               <div class="set-label" id="settingsBrowserTitle" data-i18n="浏览器">浏览器</div>
               <div class="set-group">
                 <label class="toggle set-row">
@@ -1933,6 +1885,72 @@
       <div class="connection-progress-actions">
         <button class="ghost" id="connectionProgressBackground" type="button" data-i18n="在后台继续">在后台继续</button>
         <button class="ghost" id="connectionProgressCancel" type="button" data-i18n="取消连接">取消连接</button>
+      </div>
+    </div>
+  </div>
+  <div class="ask" id="fedAccountDialog" hidden>
+    <div class="ask-card fed-account-card" role="dialog" aria-modal="true" aria-labelledby="fedTitle" data-dialog-size="small">
+      <div class="dialog-heading fed-modal-head">
+        <div class="fed-hero-main">
+          <span class="fed-avatar" id="fedModalAvatar" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><use href="/icons.svg#lucide-github"/></svg>
+            <img class="fed-avatar-img" id="fedModalAvatarImg" referrerpolicy="no-referrer" alt="" hidden />
+          </span>
+          <span class="set-text">
+            <span class="ra-title-line">
+              <span class="ask-title" id="fedTitle" data-i18n="多端互通">多端互通</span>
+              <span class="ra-pill is-stopped" id="fedPill"><span class="ra-dot" aria-hidden="true"></span><span id="fedPillText" data-i18n="未登录">未登录</span></span>
+            </span>
+            <span class="dialog-subtitle" id="fedSubtitle" data-i18n="在多台电脑登录同一个 GitHub 账号即可自动互通：同步实例、数据与远程启动。">在多台电脑登录同一个 GitHub 账号即可自动互通：同步实例、数据与远程启动。</span>
+          </span>
+        </div>
+        <button class="ghost icon-btn dialog-close" id="fedAccountClose" type="button" title="关闭" aria-label="关闭" data-i18n-title="关闭" data-i18n-aria-label="关闭"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-x"/></svg></button>
+      </div>
+      <div class="dialog-body fed-modal-body">
+        <div class="ra-banner is-error" id="fedError" role="alert" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-triangle-alert"/></svg>
+          <span id="fedErrorText"></span>
+        </div>
+        <div id="fedReadyBlock" hidden>
+          <div class="fed-setting-row">
+            <label class="set-name" for="fedDeviceName" title="在其他电脑的设备列表与首页标签中显示。" data-i18n="本机设备名" data-i18n-title="在其他电脑的设备列表与首页标签中显示。">本机设备名</label>
+            <div class="fed-inline-input">
+              <input id="fedDeviceName" type="text" spellcheck="false" autocomplete="off" maxlength="64" />
+              <button class="ghost ra-btn-sm" id="fedSaveName" type="button" data-i18n="保存">保存</button>
+            </div>
+          </div>
+          <div id="fedRevokedBlock" hidden>
+            <div class="set-row ra-devices-header fed-revoked-header">
+              <span class="set-name" data-i18n="已撤销设备">已撤销设备</span>
+            </div>
+            <div class="ra-device-list" id="fedRevokedList"></div>
+          </div>
+        </div>
+        <div class="fed-adv-inline" id="fedAdvanced">
+          <button class="fed-adv-summary" id="fedAdvToggle" type="button" aria-expanded="false" aria-controls="fedAdvWrap">
+            <span data-i18n="高级设置：自定义中转">高级设置：自定义中转</span>
+            <svg class="ra-chevron" viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-chevron-down"/></svg>
+          </button>
+          <div class="fed-adv-wrap" id="fedAdvWrap" aria-hidden="true" inert>
+            <div class="fed-adv-wrap-inner">
+              <div class="fed-adv-body">
+                <div class="fed-inline-input fed-relay-input">
+                  <input id="fedRelayUrl" type="text" spellcheck="false" autocomplete="off" value="https://relay.dsh-x.cn" placeholder="https://relay.dsh-x.cn" />
+                  <button class="ghost ra-btn-sm" id="fedSaveRelay" type="button" data-i18n="保存">保存</button>
+                </div>
+                <span class="set-desc fed-adv-note" id="fedRelayStatus" data-i18n="默认使用官方中转，同一局域网下仍优先直连。">默认使用官方中转，同一局域网下仍优先直连。</span>
+              </div>
+            </div>
+          </div>
+        </div>
+        <p class="hint ra-card-hint" id="fedHint" role="status" aria-live="polite" hidden></p>
+      </div>
+      <div class="fed-modal-actions">
+        <button class="fed-github-btn" id="fedModalLogin" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-github"/></svg><span data-i18n="使用 GitHub 登录">使用 GitHub 登录</span></button>
+        <div class="fed-modal-ready-actions" id="fedReadyActions" hidden>
+          <button class="ghost ra-btn-sm" id="fedRelogin" type="button" data-i18n="重新授权">重新授权</button>
+          <button class="ghost danger ra-btn-sm" id="fedLeave" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-x"/></svg><span data-i18n="退出登录">退出登录</span></button>
+        </div>
       </div>
     </div>
   </div>
@@ -3912,20 +3930,19 @@
     const remoteDeviceAddEl = document.getElementById('remoteDeviceAdd')
     let currentRemoteTab = 'devices'
     function syncRemoteAccessView(paneName = currentPane, remoteTab = currentRemoteTab) {
+      if (((paneName === 'remote' && remoteTab === 'devices') || (paneName !== 'control' && window.__fedEntryEnabled === true)) && !globalThis.federationUi?.onViewChange) {
+        void ensureSubpageScript('federation').then(() => {
+          globalThis.federationUi?.onViewChange?.(currentPane, currentRemoteTab)
+        }).catch((error) => {
+          console.error('[lazy] failed to load federation.js:', error)
+        })
+      }
       if (paneName === 'remote' && remoteTab === 'mobile' && !globalThis.remoteAccessUi?.onViewChange) {
         void ensureSubpageScript('remoteAccess').then(() => {
           globalThis.flushPendingRemoteAccessStatus?.()
           globalThis.remoteAccessUi?.onViewChange?.(currentPane, currentRemoteTab)
         }).catch((error) => {
           console.error('[lazy] failed to load remote-access.js:', error)
-        })
-        return
-      }
-      if (paneName === 'remote' && remoteTab === 'devices' && !globalThis.federationUi?.onViewChange) {
-        void ensureSubpageScript('federation').then(() => {
-          globalThis.federationUi?.onViewChange?.(currentPane, currentRemoteTab)
-        }).catch((error) => {
-          console.error('[lazy] failed to load federation.js:', error)
         })
         return
       }
@@ -4056,7 +4073,9 @@
       }
       if (name === 'settings') {
         currentSettingsCategory = nextCategory
-        settingsSections.forEach((section) => { section.hidden = section.dataset.category !== nextCategory })
+        settingsSections.forEach((section) => {
+          section.hidden = section.dataset.category !== nextCategory || section.dataset.desktopUnavailable === '1'
+        })
         settingsTitleEl.dataset.i18n = settingsCategories[nextCategory][0]
         settingsSubtitleEl.dataset.i18n = settingsCategories[nextCategory][1]
         settingsTitleEl.textContent = t(settingsTitleEl.dataset.i18n)
@@ -7241,6 +7260,19 @@
     }
     const autoDisableEl = document.getElementById('autoDisable')
     const autoCleanEl = document.getElementById('autoCleanVersions')
+    const multiDeviceSyncEl = document.getElementById('multiDeviceSync')
+    const fedSidebarDockEl = document.getElementById('fedSidebarDock')
+    const fedAccountDialogEl = document.getElementById('fedAccountDialog')
+    function syncFedDockVisibility(enabled) {
+      const on = Boolean(enabled)
+      window.__fedEntryEnabled = on
+      if (fedSidebarDockEl) fedSidebarDockEl.hidden = !on
+      if (!on && fedAccountDialogEl && !fedAccountDialogEl.hidden) {
+        if (typeof hidePackDialog === 'function') hidePackDialog(fedAccountDialogEl)
+        else fedAccountDialogEl.hidden = true
+      }
+      globalThis.federationUi?.onEntryToggle?.(on)
+    }
     // 桌面端系统开关。外壳直接读 settings.json（shell/prefs.mjs），这里的勾选只是回显与保存；
     // 没跑在认识这些键的外壳里时整组禁用（见 showSystemPrefsAvailability）。
     const systemPrefRows = [
@@ -7251,7 +7283,9 @@
       ['closeToTray', document.getElementById('closeToTray')],
       ['keepAwake', document.getElementById('keepAwake')],
     ]
+    const systemPrefsWrapEl = document.getElementById('systemPrefsWrap')
     const systemPrefsHintEl = document.getElementById('systemPrefsHint')
+    const settingsBrowserSectionEl = document.getElementById('settingsBrowserSection')
     const savedSystemPrefs = {}
     // 内置浏览器那一组：前两个键和系统开关同一套保存链路，后两个按钮走 /api/browser/*，
     // 由外壳清理 guest 分区（浏览器模式 / 旧外壳没有这层能力，见 showBrowserPrefs）。
@@ -7598,17 +7632,17 @@
       // fillSettings 也会被 /api/state 的外观推送调用（只带主题那几项）：没有能力字段时
       // 不要动可用性，否则每次状态推送都会把这一组误判成「浏览器里打开」再禁用
       if (!('desktopShell' in data) && !('shellPrefs' in data)) return
+      const inDesktopShell = data.desktopShell === true
       const supported = data.desktopShell === true && data.shellPrefs === true
+      if (systemPrefsWrapEl) systemPrefsWrapEl.hidden = !inDesktopShell
       for (const [, input] of systemPrefRows) input.disabled = !supported
-      systemPrefsHintEl.textContent = supported ? ''
-        : data.desktopShell === true
-          ? t('当前外壳版本还不支持这些开关，更新 DSH-X 后可用。')
-          : t('这些开关在 DSH-X 桌面端里生效；浏览器里打开管理页时不可用。')
+      systemPrefsHintEl.textContent = !inDesktopShell || supported ? ''
+        : t('当前外壳版本还不支持这些开关，更新 DSH-X 后可用。')
     }
 
     /**
      * 内置浏览器：回显 + 可用性。browserHost 只有带上浏览器数据能力的 Electron 外壳才有，
-     * 浏览器模式 / 旧外壳整组禁用并说明原因；清理按钮的忙碌状态也在这里收口。
+     * 浏览器模式直接隐藏，旧外壳保留升级提示。
      */
     function showBrowserPrefs(data) {
       for (const [key, input] of browserPrefRows) {
@@ -7618,16 +7652,22 @@
       }
       // 和 showSystemPrefs 同理：外观推送只带主题那几项，不能把能力判断冲掉
       if (!('desktopShell' in data) && !('browserHost' in data)) return
+      const inDesktopShell = data.desktopShell === true
       const supported = data.desktopShell === true && data.browserHost === true
+      if (settingsBrowserSectionEl) {
+        if (inDesktopShell) {
+          delete settingsBrowserSectionEl.dataset.desktopUnavailable
+          settingsBrowserSectionEl.hidden = currentPane !== 'settings' || currentSettingsCategory !== 'general'
+        } else {
+          settingsBrowserSectionEl.dataset.desktopUnavailable = '1'
+          settingsBrowserSectionEl.hidden = true
+        }
+      }
       for (const [, input] of browserPrefRows) input.disabled = !supported
       browserClearCacheEl.disabled = !supported || browserClearing
       browserClearAllEl.disabled = !supported || browserClearing
-      if (supported) browserHintEl.textContent = ''
-      else {
-        browserHintEl.textContent = data.desktopShell === true
-          ? t('当前外壳版本还不支持浏览器控制，更新 DSH-X 后可用。')
-          : t('这些开关在 DSH-X 桌面端里生效；浏览器里打开管理页时不可用。')
-      }
+      if (!inDesktopShell || supported) browserHintEl.textContent = ''
+      else browserHintEl.textContent = t('当前外壳版本还不支持浏览器控制，更新 DSH-X 后可用。')
     }
 
     function fillSettings(data) {
@@ -7763,6 +7803,11 @@
       if ('webBind' in data) webBindEl.value = data.webBind === 'lan' ? 'lan' : 'loopback'
       if (webBindHintEl) webBindHintEl.textContent = t('本机仍用 127.0.0.1 访问；其他设备用复制的局域网链接。换网络后需重启实例。')
       if ('autoStart' in data) autoStartEl.checked = Boolean(data.autoStart)
+      if ('multiDeviceSync' in data) {
+        const enabled = data.multiDeviceSync === true
+        if (multiDeviceSyncEl) multiDeviceSyncEl.checked = enabled
+        syncFedDockVisibility(enabled)
+      }
       if ('pluginMarketSources' in data) pluginMarketSourcesEl.value = data.pluginMarketSources.join('\n')
       if ('autoDisablePlugins' in data) autoDisableEl.checked = data.autoDisablePlugins !== false
       if ('autoCleanVersions' in data) autoCleanEl.checked = data.autoCleanVersions !== false
@@ -8048,6 +8093,13 @@
     }
 
     autoStartEl.onchange = () => queueSetting('autoStart', autoStartEl.checked)
+    if (multiDeviceSyncEl) {
+      multiDeviceSyncEl.onchange = () => {
+        const on = multiDeviceSyncEl.checked
+        syncFedDockVisibility(on)
+        queueSetting('multiDeviceSync', on)
+      }
+    }
     autoDisableEl.onchange = () => queueSetting('autoDisablePlugins', autoDisableEl.checked)
     autoCleanEl.onchange = () => queueSetting('autoCleanVersions', autoCleanEl.checked)
     for (const [key, input] of systemPrefRows) {

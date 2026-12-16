@@ -16,11 +16,15 @@ import {
   decodeUserCode,
   deriveRelayRoomId,
   encodeUserCode,
+  isAllowedCoreHttpPath,
   isAllowedCoreProxyPath,
+  isFederationDeviceId,
   verifyFedDiscoveryReply,
 } from '../src/services/federation.js'
 import { createFederationRouter } from '../src/routes/federation.js'
-import { acceptWebSocket, connectWebSocket } from '../src/services/fed-ws.js'
+import { parseConnectionHeader, parseFedHomeKey } from '../src/routes/remote-proxy.js'
+import { fedHomeKey, parseFedHomeKey as parseSessionFedHomeKey } from '../src/routes/sessions.js'
+import { acceptWebSocket, connectOverProxyTls, connectWebSocket } from '../src/services/fed-ws.js'
 import { LAN_DISCOVERY_MAGIC, LAN_DISCOVERY_PORT, createRemoteAccessController } from '../src/remote-access.js'
 import { pickLanAddress } from '../src/lan-proxy.js'
 import { safeRemoteAccess } from '../src/settings.js'
@@ -675,6 +679,164 @@ test('GitHub 登录自动互通：零口令零审批，两台登同一 GitHub �
     a.stop()
     b.stop()
     await relay.close()
+    rmSync(dirA, { recursive: true, force: true })
+    rmSync(dirB, { recursive: true, force: true })
+  }
+})
+
+test('代理隧道 TLS 握手：对端 CONNECT 200 后静默断连或卡死均必须在 timeoutMs 内干净失败', async () => {
+  const http = await import('node:http')
+  let mode = 'drop'
+  const sockets = new Set()
+  const proxyServer = http.createServer()
+  proxyServer.on('connect', (_req, clientSocket) => {
+    sockets.add(clientSocket)
+    clientSocket.once('close', () => sockets.delete(clientSocket))
+    clientSocket.write('HTTP/1.1 200 Connection established\r\n\r\n')
+    if (mode === 'drop') clientSocket.end()
+  })
+  await new Promise((resolve) => proxyServer.listen(0, '127.0.0.1', resolve))
+  const proxyUrl = `http://127.0.0.1:${proxyServer.address().port}`
+  const target = new URL('https://relay.example.invalid:443/room/0123')
+
+  try {
+    mode = 'drop'
+    const t0 = Date.now()
+    await assert.rejects(
+      () => connectOverProxyTls(proxyUrl, target, 443, { timeoutMs: 3000 }),
+      /关闭|结束|超时|reset|ECONNRESET|socket/i,
+    )
+    assert.ok(Date.now() - t0 < 1500, '静默断连应立即失败而不是死等')
+
+    mode = 'stall'
+    const t1 = Date.now()
+    await assert.rejects(
+      () => connectOverProxyTls(proxyUrl, target, 443, { timeoutMs: 250 }),
+      /超时/,
+    )
+    assert.ok(Date.now() - t1 < 1500, '代理隧道 TLS 卡死应在 timeoutMs 内超时释放')
+  } finally {
+    for (const s of sockets) s.destroy()
+    const closed = new Promise((resolve) => proxyServer.close(resolve))
+    proxyServer.closeAllConnections?.()
+    await closed
+  }
+})
+
+test('全功能 core.http 代理、设备路由识别与 UI 布局契约：支持实例与数据同步且隔离敏感路由', async () => {
+  assert.equal(isFederationDeviceId('fdev_0123456789ab'), true)
+  assert.equal(isFederationDeviceId('bad-id'), false)
+  assert.equal(isAllowedCoreHttpPath('/api/environments'), true)
+  assert.equal(isAllowedCoreHttpPath('/api/environments/env1/plugins'), true)
+  assert.equal(isAllowedCoreHttpPath('/api/sessions/remote'), true)
+  assert.equal(isAllowedCoreHttpPath('/api/settings'), false)
+  assert.equal(isAllowedCoreHttpPath('/api/federation/identity'), false)
+
+  assert.deepEqual(parseConnectionHeader({ 'x-dsh-connection': 'FDEV_0123456789AB' }), {
+    scoped: true,
+    valid: true,
+    connectionId: 'fdev_0123456789ab',
+    raw: 'FDEV_0123456789AB',
+  })
+  const fKey = fedHomeKey('fdev_0123456789ab', 'C:\\Users\\demo\\.dsh')
+  assert.deepEqual(parseFedHomeKey(fKey), { deviceId: 'fdev_0123456789ab', home: 'C:\\Users\\demo\\.dsh' })
+  assert.deepEqual(parseSessionFedHomeKey(fKey), { deviceId: 'fdev_0123456789ab', home: 'C:\\Users\\demo\\.dsh' })
+
+  // UI 布局校验：左下角账号入口、账号弹窗、统一设备胶囊条（移除独立小卡片）、数据页多端互通筛选
+  const html = readFileSync(join(PUBLIC_DIR, 'index.html'), 'utf8')
+  assert.match(html, /class="nav-fed-dock"\s+id="fedSidebarDock"/)
+  assert.match(html, /id="fedAccountDialog"/)
+  assert.match(html, /id="remoteDeviceBar"/)
+  assert.match(html, /id="sessDevPillFed"/)
+  assert.doesNotMatch(html, /id="fedDevicesCard"/)
+
+  // 端到端验证 core.http RPC：允许管理与会话路径、拒绝 /api/settings
+  const mockCore = http.createServer((req, res) => {
+    if (req.url === '/api/environments' && req.method === 'GET') {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ environments: [{ id: 'env_peer', name: 'Office' }] }))
+      return
+    }
+    if (req.url === '/api/sessions' && req.method === 'GET') {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      const many = Array.from({ length: 80 }, (_, idx) => ({ sessionId: `s${idx}`, title: `Session ${idx}`.repeat(4) }))
+      res.end(JSON.stringify({ homes: [{ home: '~/.dsh', isDefault: true }], sessions: many }))
+      return
+    }
+    if (req.url === '/api/environments/create' && req.method === 'POST') {
+      const chunks = []
+      req.on('data', (c) => chunks.push(c))
+      req.on('end', () => {
+        const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ ok: true, echoed: parsed.name, len: parsed.pad?.length || 0 }))
+      })
+      return
+    }
+    res.writeHead(404)
+    res.end('{}')
+  })
+  await new Promise((resolve) => mockCore.listen(0, '127.0.0.1', resolve))
+  const corePort = mockCore.address().port
+  const relay = await startRelayServer({ port: 0, host: '127.0.0.1', hmacSecret: 'http-proxy-test-secret' })
+  const dirA = makeDir('http-a')
+  const dirB = makeDir('http-b')
+  let a
+  let b
+  try {
+    a = makeController(dirA, {
+      getHostInfo: () => ({ hostName: 'Laptop', version: '0.3.1' }),
+      getDefaultHome: () => '~/.dsh',
+    })
+    b = makeController(dirB, {
+      getHostInfo: () => ({ hostName: 'Office', version: '0.3.1' }),
+      getDefaultHome: () => '/home/office/.dsh',
+      getCoreTarget: () => ({ port: corePort, token: 'mock-tok' }),
+    })
+    const ghToken = issueRelayToken({ secret: 'http-proxy-test-secret', uid: 'gh:888001', login: 'alice', days: 30, maxDevices: 6 })
+    const sharedSecret = 'cd'.repeat(32)
+    for (const [ctrl, tag] of [[a, 'A'], [b, 'B']]) {
+      const start = ctrl.startGithubLogin({ callbackOrigin: 'http://127.0.0.1:4100', relayUrl: relay.url })
+      const auth = new URL(start.authorizeUrl)
+      const stateParam = auth.searchParams.get('state')
+      ctrl.completeGithubLogin({
+        state: stateParam,
+        token: ghToken,
+        uid: 'gh:888001',
+        login: 'alice',
+        name: `Alice-${tag}`,
+        secret: sharedSecret,
+      })
+    }
+    const idB = b.getIdentityView().deviceId
+    await waitFor(() => a.listPeers().some((p) => p.deviceId === idB && p.online))
+
+    const envPayload = await a.peerRequestPayload(idB, '/api/environments')
+    assert.equal(envPayload.ok, true)
+    assert.equal(JSON.parse(envPayload.text).environments[0].id, 'env_peer')
+
+    const sessPayload = await a.peerRequestPayload(idB, '/api/sessions')
+    assert.equal(sessPayload.ok, true)
+    assert.equal(JSON.parse(sessPayload.text).sessions.length, 80)
+
+    const largeBody = JSON.stringify({ name: 'FastEnv', pad: 'x'.repeat(4096) })
+    const postPayload = await a.peerRequestPayload(idB, '/api/environments/create', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: Buffer.from(largeBody, 'utf8'),
+    })
+    assert.equal(postPayload.ok, true)
+    assert.deepEqual(JSON.parse(postPayload.text), { ok: true, echoed: 'FastEnv', len: 4096 })
+
+    await assert.rejects(
+      () => a.peerRequestPayload(idB, '/api/settings'),
+      /core_path_not_allowed/,
+    )
+  } finally {
+    a?.stop()
+    b?.stop()
+    await relay.close()
+    await new Promise((resolve) => mockCore.close(resolve))
     rmSync(dirA, { recursive: true, force: true })
     rmSync(dirB, { recursive: true, force: true })
   }

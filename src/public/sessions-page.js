@@ -34,6 +34,8 @@
     devCountLocal: byId('sessDevCountLocal'),
     devCountWsl: byId('sessDevCountWsl'),
     devCountSsh: byId('sessDevCountSsh'),
+    devPillFed: byId('sessDevPillFed'),
+    devCountFed: byId('sessDevCountFed'),
     overviewNotice: byId('sessOverviewNotice'),
     homeGrid: byId('sessHomeGrid'),
     overviewHint: byId('sessOverviewHint'),
@@ -371,7 +373,7 @@
 
   function homeKind(h) {
     const k = h?.deviceKind || h?.source || 'local'
-    return k === 'wsl' || k === 'ssh' ? k : 'local'
+    return k === 'wsl' || k === 'ssh' || k === 'fed' ? k : 'local'
   }
 
   function isRemoteHome(h) {
@@ -386,19 +388,31 @@
       if (conn?.id) return conn.id
     }
     const raw = String(h.home || '')
-    if (raw.startsWith('ssh://')) {
-      const rest = raw.slice('ssh://'.length)
-      const slash = rest.indexOf('/')
-      if (slash > 0) return rest.slice(0, slash)
+    for (const prefix of ['ssh://', 'fed://']) {
+      if (raw.startsWith(prefix)) {
+        const rest = raw.slice(prefix.length)
+        const slash = rest.indexOf('/')
+        if (slash > 0) return rest.slice(0, slash)
+      }
     }
     return ''
   }
 
   function connectionByIdSafe(id) {
     if (!id) return null
-    if (typeof connectionById === 'function') return connectionById(id)
+    if (typeof connectionById === 'function') {
+      const found = connectionById(id)
+      if (found) return found
+    }
     const list = typeof connectionsList === 'function' ? connectionsList() : []
-    return list.find((c) => c.id === id) || null
+    const manual = list.find((c) => c.id === id) || null
+    if (manual) return manual
+    const fedPeers = typeof globalThis.federationUi?.getDevices === 'function' ? globalThis.federationUi.getDevices() : []
+    const peer = Array.isArray(fedPeers) ? fedPeers.find((p) => p?.deviceId === id) : null
+    if (peer) {
+      return { id: peer.deviceId, name: peer.name || peer.deviceId, kind: 'fed' }
+    }
+    return null
   }
 
   function homeDisplayPath(h) {
@@ -725,6 +739,9 @@
     if (kind === 'ssh') {
       return { text: h.deviceName ? `SSH · ${h.deviceName}` : 'SSH', cls: 'is-ssh' }
     }
+    if (kind === 'fed') {
+      return { text: h.deviceName ? `${tr('互通')} · ${h.deviceName}` : tr('多端互通'), cls: 'is-fed' }
+    }
     return { text: tr('本机'), cls: 'is-local' }
   }
 
@@ -808,12 +825,14 @@
   }
 
   function updateDeviceFilterBar(homes) {
-    const counts = { all: homes.length, local: 0, wsl: 0, ssh: 0 }
+    const counts = { all: homes.length, local: 0, wsl: 0, ssh: 0, fed: 0 }
     for (const h of homes) counts[homeKind(h)] += 1
     if (dom.devCountAll) dom.devCountAll.textContent = String(counts.all)
     if (dom.devCountLocal) dom.devCountLocal.textContent = String(counts.local)
     if (dom.devCountWsl) dom.devCountWsl.textContent = String(counts.wsl)
     if (dom.devCountSsh) dom.devCountSsh.textContent = String(counts.ssh)
+    if (dom.devCountFed) dom.devCountFed.textContent = String(counts.fed)
+    if (dom.devPillFed) dom.devPillFed.hidden = counts.fed === 0 && state.deviceFilter !== 'fed'
     if (dom.deviceFilterBar) {
       dom.deviceFilterBar.querySelectorAll('[data-device-filter]').forEach((btn) => {
         const active = btn.dataset.deviceFilter === state.deviceFilter
@@ -833,7 +852,7 @@
     }
     const conn = connectionByIdSafe(connId)
     const connName = conn?.name || conn?.wslDistro || conn?.host || connId
-    const iconName = conn?.kind === 'wsl' ? 'box' : 'globe'
+    const iconName = conn?.kind === 'fed' ? 'github' : conn?.kind === 'wsl' ? 'box' : 'globe'
     dom.connFilterBar.hidden = false
     dom.connFilterBar.textContent = ''
     const left = el('div', 'sess-conn-filter-label')
@@ -892,6 +911,7 @@
     if (dom.overviewHint) dom.overviewHint.textContent = ''
     const groups = [
       { key: 'local', title: tr('本机（此电脑）'), iconName: 'app-window', items: visible.filter((h) => homeKind(h) === 'local') },
+      { key: 'fed', title: tr('多端互通'), iconName: 'github', items: visible.filter((h) => homeKind(h) === 'fed') },
       { key: 'wsl', title: 'WSL', iconName: 'box', items: visible.filter((h) => homeKind(h) === 'wsl') },
       { key: 'ssh', title: tr('SSH 远端'), iconName: 'globe', items: visible.filter((h) => homeKind(h) === 'ssh') },
     ].filter((g) => g.items.length > 0)
@@ -2454,7 +2474,7 @@
     const connId = connectionId && connectionId !== 'local' ? String(connectionId) : ''
     const conn = connId ? connectionByIdSafe(connId) : null
     state.connectionFilter = connId
-    state.deviceFilter = conn?.kind === 'wsl' || conn?.kind === 'ssh' ? conn.kind : 'all'
+    state.deviceFilter = conn?.kind === 'wsl' || conn?.kind === 'ssh' || conn?.kind === 'fed' ? conn.kind : 'all'
     state.activeHome = ''
     state.selected.clear()
     showOverviewNotice('')
@@ -2488,4 +2508,11 @@
       if (state.del) paintDeleteDialog()
     },
   }
+  window.addEventListener('dshx:federation-updated', () => {
+    if (paneEl.classList?.contains?.('active') && !state.activeHome && !state.loading) {
+      void load()
+    } else if (state.connectionFilter && !connectionByIdSafe(state.connectionFilter)) {
+      globalThis.sessionsUi?.syncDevices?.()
+    }
+  })
 })()

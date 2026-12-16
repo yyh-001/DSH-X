@@ -29,6 +29,25 @@ import {
 import { parseWslHomeKey, wslHomeKey } from '../wsl.js'
 import { dispatchRoutes } from './http.js'
 
+const FED_DEVICE_ID_RE = /^fdev_[0-9a-f]{12}$/i
+
+/** 多端互通设备的 home 合成键。 */
+export function fedHomeKey(deviceId, home) {
+  const id = String(deviceId || '').trim().toLowerCase()
+  return `fed://${id}/${encodeURIComponent(String(home || '~/.dsh').trim() || '~/.dsh')}`
+}
+
+export function parseFedHomeKey(key) {
+  const text = String(key || '')
+  if (!text.startsWith('fed://')) return null
+  const rest = text.slice('fed://'.length)
+  const slash = rest.indexOf('/')
+  if (slash < 0) return null
+  const id = rest.slice(0, slash).trim().toLowerCase()
+  if (!FED_DEVICE_ID_RE.test(id)) return null
+  try { return { deviceId: id, home: decodeURIComponent(rest.slice(slash + 1)) } } catch { return null }
+}
+
 /** SSH 实例的 home 合成键；与页面及 server.js 保持同一格式。 */
 export function sshHomeKey(connectionId, home) {
   return `ssh://${safeConnectionId(connectionId)}/${encodeURIComponent(String(home || '~/.dsh').trim() || '~/.dsh')}`
@@ -45,13 +64,17 @@ export function parseSshHomeKey(key) {
   try { return { connectionId: id, home: decodeURIComponent(rest.slice(slash + 1)) } } catch { return null }
 }
 
-/** 按目标主机拆分会话批量操作：本机项归为一组，远端（WSL / SSH）按各自合成 home 键分别归组。 */
+export function isRemoteHomeKey(key) {
+  return Boolean(parseSshHomeKey(key) || parseWslHomeKey(key) || parseFedHomeKey(key))
+}
+
+/** 按目标主机拆分会话批量操作：本机项归为一组，远端（WSL / SSH / 多端互通）按各自合成 home 键分别归组。 */
 export function partitionSessionItemsByTarget(items) {
   const localItems = []
   const remoteGroups = new Map()
   for (const item of Array.isArray(items) ? items : []) {
     const home = typeof item?.home === 'string' ? item.home : ''
-    if (parseSshHomeKey(home) || parseWslHomeKey(home)) {
+    if (isRemoteHomeKey(home)) {
       let list = remoteGroups.get(home)
       if (!list) {
         list = []
@@ -220,6 +243,7 @@ export function createSessionsRouter(deps) {
     stop,
     openLocalUrl,
     pushLog,
+    getFederationController = () => null,
   } = deps
 
   const isHomeActive = (target) => instanceList().some((proc) =>
@@ -341,6 +365,44 @@ export function createSessionsRouter(deps) {
         })
       }
     }
+    // 纳入 GitHub 多端互通已发现的在线/已知设备，与 WSL/SSH 统一进入「数据」设备列表
+    const fedCtrl = typeof getFederationController === 'function' ? getFederationController() : null
+    const fedPeers = typeof fedCtrl?.listPeers === 'function' ? fedCtrl.listPeers() : []
+    for (const peer of fedPeers) {
+      if (!peer?.deviceId) continue
+      const remoteHome = peer.dshHome || '~/.dsh'
+      const key = fedHomeKey(peer.deviceId, remoteHome)
+      if (byKey.has(key)) continue
+      const name = peer.name || peer.deviceId
+      byKey.set(key, {
+        home: key,
+        displayPath: remoteHome,
+        remoteHome,
+        label: name,
+        customName: false,
+        source: 'fed',
+        deviceKind: 'fed',
+        deviceName: name,
+        connectionId: peer.deviceId,
+        connectionStatus: peer.online ? 'online' : 'offline',
+        wslDistro: '',
+        wslUser: '',
+        isDefault: false,
+        running: Boolean(peer.counts?.instances),
+        exists: true,
+        registered: false,
+        sessionCount: null,
+        activeCount: null,
+        archivedCount: null,
+        blankCount: null,
+        orphanCount: null,
+        bytes: null,
+        presets: [],
+        presetCount: 0,
+        profiles: [],
+        profileCount: 0,
+      })
+    }
     return [...byKey.values()]
   }
 
@@ -348,6 +410,20 @@ export function createSessionsRouter(deps) {
     const remotes = await remoteHomeEntries()
     const entry = remotes.find((r) => r.home === homeKey)
     if (!entry) throw new Error('未登记的远端用户目录')
+    const fedKey = parseFedHomeKey(homeKey)
+    if (fedKey) {
+      const fedCtrl = typeof getFederationController === 'function' ? getFederationController() : null
+      if (!fedCtrl || typeof fedCtrl.peerRequestPayload !== 'function') {
+        throw new Error('多端互通尚未就绪')
+      }
+      return {
+        entry,
+        core: {
+          requestPayload: (path, opts) => fedCtrl.peerRequestPayload(fedKey.deviceId, path, opts),
+        },
+        resolvedHome: fedKey.home || entry.remoteHome || '~/.dsh',
+      }
+    }
     const stored = await loadSettings()
     const conn = entry.connectionId ? safeConnections(stored.connections).find((c) => c.id === entry.connectionId) : null
     if (entry.source === 'ssh') {
@@ -418,8 +494,11 @@ export function createSessionsRouter(deps) {
           }
           if (resRemote.status >= 400) throw new Error(resRemote.data?.error || `远端返回 HTTP ${resRemote.status}`)
           const remoteData = resRemote.data || {}
-          const matchRemoteHome = (p) => String(p || '') === resolvedHome || (remoteData.homes?.length === 1)
-          const matchedHome = (remoteData.homes || []).find((h) => matchRemoteHome(h.home)) || remoteData.homes?.[0] || null
+          const matchRemoteHome = (p) => String(p || '') === resolvedHome
+          const matchedHome = (remoteData.homes || []).find((h) => matchRemoteHome(h.home))
+            || (remoteData.homes || []).find((h) => h.isDefault)
+            || remoteData.homes?.[0]
+            || null
           const targetRemotePath = matchedHome?.home || resolvedHome
           // 把远端条目映射到本机合成键（保留 remoteRawHome 便于转发写操作）
           const sessions = (remoteData.sessions || [])
@@ -454,7 +533,7 @@ export function createSessionsRouter(deps) {
       async handle({ res, url }) {
         try {
           const target = url.searchParams.get('home') || ''
-          if (parseSshHomeKey(target) || parseWslHomeKey(target)) {
+          if (isRemoteHomeKey(target)) {
             const { entry, core, resolvedHome } = await resolveRemoteCoreForHomeKey(target)
             const resRemote = await remoteCoreJson(core, `/api/sessions/home-stats?home=${encodeURIComponent(resolvedHome)}`)
             if (resRemote.status === 404) {
@@ -608,7 +687,7 @@ export function createSessionsRouter(deps) {
       path: '/api/sessions/workspace/remove',
       async handle({ res, body }) {
         try {
-          if (parseSshHomeKey(body.home) || parseWslHomeKey(body.home)) {
+          if (isRemoteHomeKey(body.home)) {
             const { core, resolvedHome } = await resolveRemoteCoreForHomeKey(body.home)
             const resRemote = await remoteCoreJson(core, '/api/sessions/workspace/remove', {
               method: 'POST',
@@ -675,6 +754,40 @@ export function createSessionsRouter(deps) {
         try {
           const rawHome = String(body.home || '').trim()
           const sessionId = String(body.sessionId || '').trim()
+          const fedKey = parseFedHomeKey(rawHome)
+          if (fedKey) {
+            if (body.archived === true) throw new Error('已归档会话不能直接打开，请先取消归档')
+            const fedCtrl = typeof getFederationController === 'function' ? getFederationController() : null
+            if (!fedCtrl) throw new Error('多端互通尚未就绪')
+            let snap = await fedCtrl.peerState(fedKey.deviceId)
+            let inst = (Array.isArray(snap?.instances) ? snap.instances : []).find((i) => i?.status === 'running' || i?.status === 'starting')
+            let mode = 'focused'
+            if (!inst) {
+              const firstLaunch = Array.isArray(snap?.launches) ? snap.launches[0] : null
+              if (!firstLaunch) throw new Error('对端设备还没有可启动的实例')
+              await fedCtrl.peerAction(fedKey.deviceId, 'start', {
+                ...(firstLaunch.id ? { launchId: firstLaunch.id } : {}),
+                ...(firstLaunch.version ? { version: firstLaunch.version } : {}),
+                ...(firstLaunch.profile ? { profile: firstLaunch.profile } : {}),
+              })
+              snap = await fedCtrl.peerState(fedKey.deviceId)
+              inst = (Array.isArray(snap?.instances) ? snap.instances : []).find((i) => i?.status === 'running' || i?.status === 'starting')
+              mode = 'started'
+            }
+            if (!inst?.key) throw new Error('对端实例尚未就绪，请稍后再试')
+            const bridge = await fedCtrl.peerOpen(fedKey.deviceId, inst.key)
+            if (bridge?.url) await openLocalUrl(bridge.url)
+            send(res, 200, {
+              ok: true,
+              mode,
+              sessionId,
+              url: bridge?.url || '',
+              remote: true,
+              connectionId: fedKey.deviceId,
+              home: rawHome,
+            })
+            return
+          }
           // 远端用户目录（wsl://... / ssh://...）：优先聚焦已有本机/隧道实例，否则启动匹配的远端启动项
           if (parseSshHomeKey(rawHome) || parseWslHomeKey(rawHome)) {
             if (body.archived === true) throw new Error('已归档会话不能直接打开，请先取消归档')
@@ -785,11 +898,13 @@ export function createSessionsRouter(deps) {
           const stoppedHomes = []
           for (const h of homes) {
             const raw = String(h || '').trim()
-            if (parseSshHomeKey(raw) || parseWslHomeKey(raw)) {
+            if (isRemoteHomeKey(raw)) {
               const matchedRemote = remotes.find((r) => r.home === raw)
               if (!matchedRemote) continue
-              const procs = instanceList().filter((proc) => proc.home === raw && ['starting', 'running', 'stopping'].includes(proc.status))
-              for (const proc of procs) await stop(proc.version, proc.profile, proc.home)
+              if (!parseFedHomeKey(raw)) {
+                const procs = instanceList().filter((proc) => proc.home === raw && ['starting', 'running', 'stopping'].includes(proc.status))
+                for (const proc of procs) await stop(proc.version, proc.profile, proc.home)
+              }
               try {
                 const { core, resolvedHome } = await resolveRemoteCoreForHomeKey(raw)
                 await remoteCoreJson(core, '/api/sessions/stop-home', { method: 'POST', body: { home: resolvedHome } })

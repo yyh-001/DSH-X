@@ -502,8 +502,10 @@ main:not(.home) .shell {
 }
 .settings-nav {
   position: relative;
+  display: flex;
+  flex-direction: column;
   flex: 0 0 216px;
-  padding: 16px 14px 24px;
+  padding: 16px 14px 16px;
   /* 和右侧靠底色分开（--settings-nav-bg），不再画中间那条分隔线 */
   background: var(--settings-nav-bg);
   overflow-y: auto;
@@ -2090,7 +2092,7 @@ html.reduce-motion .connection-import-caret { transition: none; }
 #pane-remote .pane-inner { max-width: 980px; margin: 0 auto; }
 .remote-toolbar {
   display: flex; align-items: center; justify-content: space-between; gap: 12px;
-  margin: 10px 0 0; padding: 0;
+  margin: 10px 0 16px; padding: 0;
   border-bottom: 1px solid color-mix(in srgb, var(--line) 68%, transparent);
 }
 .remote-tabs {
@@ -2746,11 +2748,21 @@ html.reduce-motion .ask-notes-spinner { animation: none; }
 .ask-actions .primary,
 .ask-actions .ghost {
   width: auto;
-  flex: 0 0 auto;
-  font-size: 13px;
-  padding: 9px 15px;
+  min-width: 76px;
+  height: 36px;
+  padding: 0 16px;
+  border: 1px solid transparent;
   border-radius: 10px;
+  font-size: 13px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
+.ask-actions .ghost { border-color: var(--line); }
 /* 「手动下载」是链接不是按钮，对齐一下 */
 .ask-actions a.ghost { display: inline-flex; align-items: center; text-decoration: none; }
 .ask-note { margin: 12px 0 0; color: var(--muted); font-size: 12.5px; }
@@ -3191,7 +3203,11 @@ html.reduce-motion .version-manage-row.is-optimizing::after { animation: none; }
 .profile-dialog-card .dialog-subtitle { margin-top: 10px; line-height: 1.7; }
 .profile-error { color: var(--danger); }
 .profile-dialog-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 24px; }
-.profile-dialog-actions button { width: auto; min-width: 80px; height: 36px; padding: 0 14px; border-radius: 9px; font-size: 12px; }
+.profile-dialog-actions button {
+  width: auto; min-width: 80px; height: 36px; padding: 0 14px; border-radius: 9px; font-size: 12px; line-height: 1;
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px; white-space: nowrap;
+}
+.profile-dialog-actions .primary { border: 1px solid transparent; }
 .profile-dialog-actions .spin { width: 14px; height: 14px; border-width: 2px; }
 @media (max-width: 560px) {
   .ask { padding: 14px; --dialog-safe-area: 28px; }
@@ -5689,15 +5705,24 @@ html[data-color-scheme="dark"] .sess-ana-hero,
 html[data-color-scheme="dark"] .sess-ana-card { background: color-mix(in srgb, var(--card) 92%, #000); }
 
 /* ---- 数据目录总览卡片精修 ---- */
+.sess-home-card {
+  height: calc(126px * var(--font-scale, 1));
+}
 .sess-home-card-btn {
-  align-items: flex-start;
-  padding: 15px 54px 15px 16px;
+  align-items: center;
+  height: 100%;
+  padding: 14px 54px 14px 16px;
   gap: 13px;
   cursor: pointer;
 }
-.sess-home-card-btn .pack-tile { margin-top: 2px; flex-shrink: 0; }
+.sess-home-card-btn .pack-tile { flex-shrink: 0; }
 .sess-home-card-body {
   display: flex; flex-direction: column; gap: 3px; min-width: 0; text-align: left;
+}
+.sess-home-card-body .pack-card-name,
+.sess-home-card-summary,
+.sess-home-card-path {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .sess-home-card-summary {
   font-size: 12.5px; color: var(--muted); font-variant-numeric: tabular-nums; line-height: 1.4;
@@ -5705,14 +5730,14 @@ html[data-color-scheme="dark"] .sess-ana-card { background: color-mix(in srgb, v
 .sess-home-card-path {
   font-family: var(--font-mono);
   font-size: calc(11.5px * var(--font-scale)); color: var(--muted); opacity: .72;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .sess-home-card-tags {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px;
+  display: flex; flex-wrap: nowrap; align-items: center; gap: 5px; margin-top: 6px;
+  overflow: hidden;
 }
 .sess-card-tag {
-  display: inline-flex; align-items: center; gap: 5px;
-  font-size: 11.5px; line-height: 1.25; padding: 2px 9px; border-radius: 999px;
+  display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto;
+  font-size: 11px; line-height: 1.25; padding: 2px 7px; border-radius: 999px;
   border: 1px solid color-mix(in srgb, var(--line) 72%, transparent);
   background: color-mix(in srgb, var(--accent-soft) 72%, transparent);
   color: var(--muted); white-space: nowrap;
@@ -7175,6 +7200,8 @@ html[data-color-scheme="dark"] .field input:focus {
     padding: 4px max(8px, env(safe-area-inset-right)) max(8px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left));
   }
   .settings-nav {
+    flex-direction: row;
+    align-items: center;
     flex-wrap: nowrap;
     overflow-x: auto;
     -webkit-overflow-scrolling: touch;
@@ -7183,6 +7210,16 @@ html[data-color-scheme="dark"] .field input:focus {
     gap: 6px;
   }
   .settings-nav::-webkit-scrollbar { display: none; }
+  .nav-fed-dock {
+    margin-top: 0;
+    margin-left: auto;
+    padding-top: 0;
+    border-top: 0;
+    flex: 0 0 auto;
+  }
+  .nav-fed-meta,
+  .nav-fed-caret { display: none; }
+  .nav-fed-account { padding: 4px; width: auto; border-radius: 999px; }
   .nav-group { flex-wrap: nowrap; flex: 0 0 auto; }
   .nav-back { flex-basis: auto; flex: 0 0 auto; }
   .nav-item { flex: 0 0 auto; white-space: nowrap; min-height: 36px; padding: 7px 12px; }
@@ -7340,30 +7377,63 @@ html[data-color-scheme="dark"] .field input:focus {
   border-top: 1px solid color-mix(in srgb, var(--line) 72%, transparent);
 }
 .fed-adv-summary {
-  list-style: none;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  font: inherit;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 10px 18px;
+  padding: 10px 14px;
   font-size: 12.5px;
   font-weight: 500;
   color: var(--muted);
   cursor: pointer;
   user-select: none;
+  text-align: left;
   transition: color var(--motion-fast) var(--ease-standard), background-color var(--motion-fast) var(--ease-standard);
 }
-.fed-adv-summary::-webkit-details-marker { display: none; }
 .fed-adv-summary:hover {
   color: var(--text);
   background: color-mix(in srgb, var(--line) 22%, transparent);
 }
-.fed-adv-inline[open] > .fed-adv-summary .ra-chevron {
+.fed-adv-summary .ra-chevron {
+  width: 15px;
+  height: 15px;
+  flex: 0 0 auto;
+  transition: transform var(--motion-base, .22s) var(--ease-decelerate, cubic-bezier(.22, 1, .36, 1));
+}
+.fed-adv-inline.is-open > .fed-adv-summary .ra-chevron {
   transform: rotate(180deg);
 }
+.fed-adv-wrap {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition: grid-template-rows .26s var(--ease-decelerate, cubic-bezier(.22, 1, .36, 1)), opacity .2s ease;
+}
+.fed-adv-inline.is-open .fed-adv-wrap {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+.fed-adv-wrap-inner {
+  overflow: hidden;
+  min-height: 0;
+}
 .fed-adv-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 14px 12px;
   border-top: 1px dashed color-mix(in srgb, var(--line) 72%, transparent);
 }
+.fed-adv-note {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+html.reduce-motion .fed-adv-wrap,
+html.reduce-motion .fed-adv-summary .ra-chevron { transition: none; }
 /* 远程设备页的分区标题（区分上方 GitHub 多端互通与下方手动 WSL/SSH 连接） */
 .remote-section-head {
   display: flex;
@@ -7392,9 +7462,9 @@ html[data-color-scheme="dark"] .field input:focus {
   height: 36px;
   padding: 0 16px;
   border-radius: 10px;
-  border: 1px solid rgba(27, 31, 36, 0.15);
-  background: #24292f;
-  color: #ffffff;
+  border: 1px solid color-mix(in srgb, var(--accent) 85%, transparent);
+  background: var(--accent);
+  color: var(--accent-fg);
   font-size: 13px;
   font-weight: 600;
   line-height: 1;
@@ -7404,12 +7474,12 @@ html[data-color-scheme="dark"] .field input:focus {
   justify-content: center;
   gap: 8px;
   cursor: pointer;
-  box-shadow: 0 1px 2px rgba(27, 31, 36, 0.12);
-  transition: background-color var(--motion-fast) var(--ease-standard), transform var(--motion-fast) var(--ease-standard), box-shadow var(--motion-fast) var(--ease-standard);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--accent) 22%, transparent);
+  transition: background-color var(--motion-fast) var(--ease-standard), transform var(--motion-fast) var(--ease-standard), box-shadow var(--motion-fast) var(--ease-standard), filter var(--motion-fast) var(--ease-standard);
 }
 .fed-github-btn:hover {
-  background: #1b1f23;
-  box-shadow: 0 3px 10px rgba(27, 31, 36, 0.2);
+  filter: brightness(1.06);
+  box-shadow: 0 4px 12px color-mix(in srgb, var(--accent) 28%, transparent);
   transform: translateY(-0.5px);
 }
 .fed-github-btn:active {
@@ -7419,16 +7489,6 @@ html[data-color-scheme="dark"] .field input:focus {
   width: 16px;
   height: 16px;
   flex: 0 0 auto;
-}
-html[data-theme="dark"] .fed-github-btn {
-  background: #f0f6fc;
-  color: #1f2328;
-  border-color: rgba(240, 246, 252, 0.22);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
-}
-html[data-theme="dark"] .fed-github-btn:hover {
-  background: #ffffff;
-  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.42);
 }
 /* 本机设备名 / 自定义中转：右侧紧凑行内输入框，不再占满整行 */
 .fed-inline-row {
@@ -7662,4 +7722,208 @@ html[data-theme="dark"] .fed-github-btn:hover {
   white-space: pre-wrap;
   word-break: break-word;
   color: var(--text);
+}
+
+/* ==========================================================================
+ * 左下角 GitHub 多端互通入口、账号弹窗与图 2 风格统一设备栏
+ * ========================================================================== */
+.nav-fed-dock {
+  margin-top: auto;
+  padding-top: 12px;
+  border-top: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+}
+.nav-fed-dock [hidden] { display: none !important; }
+.nav-fed-guest {
+  display: block;
+}
+.nav-fed-account {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 7px 9px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--line) 78%, transparent);
+  background: color-mix(in srgb, var(--card) 78%, transparent);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--motion-fast) var(--ease-standard), border-color var(--motion-fast) var(--ease-standard);
+}
+.nav-fed-account:hover {
+  background: var(--card);
+  border-color: color-mix(in srgb, var(--accent) 34%, var(--line));
+}
+.nav-fed-login {
+  background: color-mix(in srgb, var(--accent-soft) 55%, var(--card));
+  border-color: color-mix(in srgb, var(--accent) 22%, var(--line));
+}
+.nav-fed-login:hover {
+  background: color-mix(in srgb, var(--accent-soft) 85%, var(--card));
+  border-color: color-mix(in srgb, var(--accent) 44%, var(--line));
+}
+.nav-fed-avatar.is-guest {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 28%, transparent);
+}
+.nav-fed-avatar {
+  position: relative;
+  flex: 0 0 auto;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: color-mix(in srgb, var(--accent) 10%, var(--card));
+  color: var(--text);
+  border: 1px solid color-mix(in srgb, var(--line) 85%, transparent);
+}
+.nav-fed-avatar > svg { width: 15px; height: 15px; }
+.nav-fed-avatar.has-photo > svg { opacity: 0; }
+.nav-fed-avatar .fed-avatar-img { border-radius: 50%; }
+.nav-fed-dot {
+  position: absolute;
+  right: -1px;
+  bottom: -1px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--muted);
+  border: 2px solid var(--card);
+  z-index: 2;
+}
+.nav-fed-dot.is-online { background: #35b467; }
+.nav-fed-dot.is-preparing { background: #d69a2d; animation: connection-pulse var(--motion-pulse) ease-in-out infinite; }
+.nav-fed-dot.is-error { background: var(--danger); }
+.nav-fed-meta {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.nav-fed-meta strong {
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.25;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nav-fed-meta small {
+  font-size: 11px;
+  color: var(--muted);
+  line-height: 1.2;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nav-fed-caret {
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
+  color: var(--muted);
+}
+
+/* 账号弹窗 */
+.fed-account-card {
+  width: min(470px, calc(100vw - 32px));
+}
+.fed-account-card [hidden] { display: none !important; }
+.fed-modal-head {
+  align-items: center;
+  margin-bottom: 14px;
+}
+.fed-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.fed-setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--bg) 42%, var(--card));
+}
+.fed-setting-row > label.set-name {
+  flex: 0 0 auto;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.fed-setting-row .fed-inline-input {
+  flex: 1 1 auto;
+  max-width: 248px;
+  width: auto;
+  background: var(--card);
+}
+.fed-modal-body .fed-adv-inline {
+  border: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
+  border-radius: 11px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--bg) 42%, var(--card));
+}
+.fed-modal-body .fed-relay-input {
+  flex: none;
+  width: 100%;
+  background: var(--card);
+}
+.fed-account-card .ra-btn-sm {
+  height: 28px;
+  padding: 0 11px;
+  font-size: 12px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+.fed-account-card .ra-btn-sm svg {
+  width: 13px;
+  height: 13px;
+  flex: 0 0 auto;
+}
+.fed-modal-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid color-mix(in srgb, var(--line) 72%, transparent);
+}
+.fed-modal-ready-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  gap: 8px;
+}
+
+/* 图 2 风格统一设备条 + 融合卡片列表 */
+.remote-device-bar {
+  margin: 0 0 14px;
+}
+.remote-device-bar[hidden] { display: none !important; }
+#remoteDevicesPanel.has-fed-peers #remoteDeviceList .remote-device-empty {
+  display: none;
+}
+#fedPeerList:not(:empty) + #remoteDeviceList:not(:empty) {
+  margin-top: 10px;
+}
+.fed-peer-launches {
+  padding: 4px 0 2px;
+}
+.sess-card-tag.is-fed {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 32%, transparent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
 }

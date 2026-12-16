@@ -799,6 +799,7 @@ function ensureFederation() {
   federation = createFederationController({
     appDir: APP_DIR,
     getHostInfo: () => ({ hostName: hostname(), version: APP_VERSION }),
+    getDefaultHome: () => defaultHome(),
     getGatewayUrls: () => {
       const status = remoteAccess?.getStatus?.()
       return {
@@ -2510,6 +2511,7 @@ async function publicSettings() {
     listenPort: PORT,
     portDefault: DEFAULT_PORT,
     autoStart,
+    multiDeviceSync: stored.multiDeviceSync === true,
     pluginMarketSources: safePluginMarketSources(stored.pluginMarketSources),
     autoDisablePlugins: stored.autoDisablePlugins !== false,
     autoCleanVersions: autoCleanEnabled(stored),
@@ -3541,6 +3543,7 @@ async function saveManagerSettings(body) {
     ...('keepAwake' in body ? { keepAwake: body.keepAwake === true } : {}),
     ...('browserIgnoreCertificate' in body ? { browserIgnoreCertificate: body.browserIgnoreCertificate === true } : {}),
     ...('autoStart' in body ? { autoStart: Boolean(body.autoStart) } : {}),
+    ...('multiDeviceSync' in body ? { multiDeviceSync: body.multiDeviceSync === true } : {}),
     ...('pluginMarketSources' in body ? { pluginMarketSources: safePluginMarketSources(body.pluginMarketSources) } : {}),
     ...('autoDisablePlugins' in body ? { autoDisablePlugins: body.autoDisablePlugins !== false } : {}),
     ...('autoCleanVersions' in body ? { autoCleanVersions: body.autoCleanVersions !== false } : {}),
@@ -3548,6 +3551,15 @@ async function saveManagerSettings(body) {
     ...('wsl' in body ? { wsl: safeWslSettings(body.wsl) } : {}),
     ...('wslPorts' in body ? { wslPorts: safeWslPorts(body.wslPorts) } : {}),
   })
+  if ('multiDeviceSync' in body) {
+    try {
+      if (stored.multiDeviceSync === true) ensureFederation().start()
+      else federation?.stop()
+    } catch (error) {
+      pushLog(`[多端互通] 切换失败：${error instanceof Error ? error.message : error}`)
+    }
+    pushLog(stored.multiDeviceSync ? '多端同步已开启' : '多端同步已关闭')
+  }
   if ('autoStart' in body) {
     try {
       await fileManager.setAutoStart(stored.autoStart)
@@ -6944,6 +6956,7 @@ const sessionsRouter = createSessionsRouter({
   stop,
   openLocalUrl,
   pushLog,
+  getFederationController: () => federation,
 })
 
 const mcpSkillsRouter = createMcpSkillsRouter({
@@ -7125,6 +7138,18 @@ async function ensureRemoteProxyRouter() {
           instanceList,
           findLiveCore: findLiveRemoteCore,
           ensureRemoteCore: ensureRemoteCoreForConnection,
+          getFederationDevice: (deviceId) => {
+            const ctrl = ensureFederation()
+            const peer = ctrl.listPeers().find((item) => item.deviceId === deviceId) || null
+            if (!peer) return null
+            return {
+              id: peer.deviceId,
+              name: peer.name || peer.deviceId,
+              online: Boolean(peer.online),
+              dshHome: peer.dshHome || '',
+              requestPayload: (path, opts) => ctrl.peerRequestPayload(peer.deviceId, path, opts),
+            }
+          },
           exportLocalEnvironment: (body) => ENVIRONMENT_ROUTES['/api/environments/export'](body),
           inspectLocalEnvironmentImport: (body) => ENVIRONMENT_ROUTES['/api/environments/import/inspect'](body),
           importLocalEnvironment: (body) => ENVIRONMENT_ROUTES['/api/environments/import'](body),
@@ -9133,9 +9158,9 @@ export async function startServer() {
         .then((ctrl) => ctrl.start())
         .catch((error) => pushLog(`[远程访问] 启动失败：${error instanceof Error ? error.message : error}`))
     }
-    // 多端互通：身份开启时恢复发现与对端在线态；没加入过就什么也不做（默认零监听）
+    // 多端互通：只有在常规里打开「多端同步」且身份已启用时才启动发现与中转连接
     try {
-      ensureFederation().start()
+      if (stored.multiDeviceSync === true) ensureFederation().start()
     } catch (error) {
       pushLog(`[多端互通] 启动失败：${error instanceof Error ? error.message : error}`)
     }

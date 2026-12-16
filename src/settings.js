@@ -865,6 +865,8 @@ export const DEFAULTS = {
   // 水面是整页 WebGL 动画，默认关掉省 GPU；想要背景的去设置里自己打开
   hideBackground: true,
   hideBigFish: false,
+  // 多端同步入口开关：默认关闭，在「设置 → 常规」打开后左下角才显示 GitHub 登录
+  multiDeviceSync: false,
   // ---- 桌面端系统开关（Electron 外壳直接读 settings.json，见 shell/prefs.mjs）----
   // Chromium 硬件加速：关闭能规避显卡/驱动导致的白屏与闪退，代价是动画更吃 CPU，重启生效
   hardwareAcceleration: true,
@@ -1554,6 +1556,7 @@ async function saveSettingsNow(patch) {
   merged.reduceMotion = merged.reduceMotion === true
   merged.hideBackground = merged.hideBackground === true
   merged.hideBigFish = merged.hideBigFish === true
+  merged.multiDeviceSync = merged.multiDeviceSync === true
   // 桌面端系统开关：只认布尔，脏值回默认（true 的两个用 !== false，其余 === true）
   merged.hardwareAcceleration = merged.hardwareAcceleration !== false
   merged.autoUpdate = merged.autoUpdate === true

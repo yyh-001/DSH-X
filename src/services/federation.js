@@ -24,6 +24,7 @@ import { existsSync, mkdirSync, readFileSync, unlinkSync } from 'node:fs'
 import http from 'node:http'
 import { hostname as osHostname, networkInterfaces } from 'node:os'
 import { join as joinPath } from 'node:path'
+import { gunzipSync, gzipSync } from 'node:zlib'
 import { writeJsonAtomicSync } from '../fs-utils.js'
 import { createSecretStore, isSecretEnvelope } from '../secret-store.js'
 import { createLocalBridgeManager, createUpstreamAuthCache, handleInstanceBridgeStream } from './fed-bridge.js'
@@ -57,6 +58,13 @@ const RATE_MAX_ENTRIES = 512
 const OAUTH_STATE_TTL_MS = 10 * 60_000
 const DEVICE_ID_RE = /^fdev_[0-9a-f]{12}$/i
 const REPLY_PROOF_PREFIX = 'dshx-fed-v2'
+const FED_HTTP_MAX_BODY_BYTES = 4 * 1024 * 1024
+const FED_HTTP_GZIP_THRESHOLD = 1024
+const DIRECT_UPGRADE_COOLDOWN_MS = 10_000
+
+export function isFederationDeviceId(value) {
+  return DEVICE_ID_RE.test(String(value || '').trim())
+}
 
 const CORE_PROXY_READ_EXACT = new Set([
   '/api/state',
@@ -69,12 +77,42 @@ const CORE_PROXY_READ_PREFIXES = Object.freeze([
   '/api/skills',
 ])
 
+// core.http 全功能远程管理/会话代理白名单：严格排除 /api/federation 与 /api/settings，避免本机凭证越界暴露
+const FED_HTTP_PREFIXES = Object.freeze([
+  '/api/environments',
+  '/api/versions',
+  '/api/plugins',
+  '/api/mcp',
+  '/api/skills',
+  '/api/packs',
+  '/api/launch-presets',
+  '/api/dsh-homes',
+  '/api/profiles',
+  '/api/recover',
+  '/api/profile-backups',
+  '/api/sessions',
+])
+const FED_HTTP_EXACT = new Set([
+  '/api/install',
+  '/api/uninstall',
+  '/api/storage/breakdown',
+  '/api/plugin-profile',
+  '/api/state',
+  '/api/launch-log',
+])
+
 export function isAllowedCoreProxyPath(path, method = 'GET') {
   const cleanMethod = String(method || 'GET').toUpperCase()
   if (cleanMethod !== 'GET' && cleanMethod !== 'HEAD') return false
   const clean = String(path || '')
   if (CORE_PROXY_READ_EXACT.has(clean)) return true
   return CORE_PROXY_READ_PREFIXES.some((prefix) => clean === prefix || clean.startsWith(`${prefix}/`))
+}
+
+export function isAllowedCoreHttpPath(pathname) {
+  const clean = String(pathname || '')
+  return FED_HTTP_EXACT.has(clean)
+    || FED_HTTP_PREFIXES.some((prefix) => clean === prefix || clean.startsWith(`${prefix}/`))
 }
 
 /* ------------------------------------------------------------------ 纯函数：编码、KDF、发现签名与房间号 */
@@ -324,13 +362,14 @@ function sanitizeLaunch(launch) {
   }
 }
 
-function requestLocalCore({ port, token }, corePath, { method = 'GET' } = {}) {
+function requestLocalCore({ port, token, agent = undefined }, corePath, { method = 'GET' } = {}) {
   return new Promise((resolve, reject) => {
     const req = http.request({
       hostname: '127.0.0.1',
       port,
       method,
       path: corePath,
+      ...(agent ? { agent } : {}),
       headers: {
         host: `127.0.0.1:${port}`,
         origin: `http://127.0.0.1:${port}`,
@@ -381,12 +420,116 @@ function requestLocalCore({ port, token }, corePath, { method = 'GET' } = {}) {
   })
 }
 
+const FED_HTTP_FORWARD_HEADERS = new Set([
+  'content-type',
+  'accept',
+  'x-dsh-home',
+  'x-dsh-profile',
+  'x-dsh-pack-name',
+  'x-dsh-filename',
+  'content-disposition',
+])
+
+function maybeCompressPayload(buf) {
+  if (!buf || buf.length < FED_HTTP_GZIP_THRESHOLD) return { buf: buf || Buffer.alloc(0), enc: '' }
+  try {
+    const gz = gzipSync(buf, { level: 6 })
+    if (gz.length < buf.length) return { buf: gz, enc: 'gzip' }
+  } catch { /* 压缩失败回退原文 */ }
+  return { buf, enc: '' }
+}
+
+function decodeRpcPayload(binary, base64Fallback = '', enc = '') {
+  const raw = Buffer.isBuffer(binary) && binary.length > 0
+    ? binary
+    : (typeof base64Fallback === 'string' && base64Fallback ? Buffer.from(base64Fallback, 'base64') : Buffer.alloc(0))
+  if (!raw.length) return raw
+  if (enc === 'gzip') {
+    const out = gunzipSync(raw, { maxOutputLength: FED_HTTP_MAX_BODY_BYTES })
+    return out
+  }
+  return raw
+}
+
+function requestLocalCorePayload({ port, token, agent = undefined }, corePath, { method = 'GET', headers = {}, body = null, timeoutMs = 120_000 } = {}) {
+  return new Promise((resolve, reject) => {
+    const cleanMethod = String(method || 'GET').toUpperCase()
+    const payloadBuf = body ? (Buffer.isBuffer(body) ? body : Buffer.from(body)) : null
+    if (payloadBuf && payloadBuf.length > FED_HTTP_MAX_BODY_BYTES) {
+      const error = new Error('跨设备同步数据超过单次传输限制')
+      error.statusCode = 413
+      reject(error)
+      return
+    }
+    const reqHeaders = {
+      host: `127.0.0.1:${port}`,
+      origin: `http://127.0.0.1:${port}`,
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
+      'x-dshx-remote-app': '1',
+    }
+    if (headers && typeof headers === 'object') {
+      for (const [rawKey, rawVal] of Object.entries(headers)) {
+        const key = String(rawKey).toLowerCase()
+        if (!FED_HTTP_FORWARD_HEADERS.has(key)) continue
+        const val = String(Array.isArray(rawVal) ? rawVal[0] : (rawVal ?? '')).replace(/[\r\n\x00-\x1f\x7f]/g, '').trim()
+        if (val) reqHeaders[key] = val.slice(0, 2048)
+      }
+    }
+    if (payloadBuf && payloadBuf.length > 0) {
+      reqHeaders['content-length'] = String(payloadBuf.length)
+    }
+    const req = http.request({
+      hostname: '127.0.0.1',
+      port,
+      method: cleanMethod,
+      path: corePath,
+      ...(agent ? { agent } : {}),
+      headers: reqHeaders,
+      timeout: Math.max(5000, Math.min(15 * 60_000, Number(timeoutMs) || 120_000)),
+    }, (res) => {
+      const chunks = []
+      let total = 0
+      res.on('data', (c) => {
+        total += c.length
+        if (total > FED_HTTP_MAX_BODY_BYTES) {
+          req.destroy(Object.assign(new Error('远端响应体积超过单次传输限制'), { statusCode: 413 }))
+          return
+        }
+        chunks.push(c)
+      })
+      res.on('end', () => {
+        const buf = Buffer.concat(chunks)
+        const status = Number(res.statusCode || 502)
+        const responseHeaders = {}
+        for (const [k, v] of Object.entries(res.headers || {})) {
+          if (typeof v === 'string') responseHeaders[k] = v
+        }
+        resolve({
+          ok: status >= 200 && status < 400,
+          status,
+          contentType: String(res.headers?.['content-type'] || 'application/json; charset=utf-8'),
+          headers: responseHeaders,
+          body: buf,
+        })
+      })
+    })
+    req.on('timeout', () => req.destroy(new Error('本机 core 响应超时')))
+    req.on('error', reject)
+    if (payloadBuf && payloadBuf.length > 0 && cleanMethod !== 'GET' && cleanMethod !== 'HEAD') {
+      req.end(payloadBuf)
+    } else {
+      req.end()
+    }
+  })
+}
+
 /* ------------------------------------------------------------------ 控制器 */
 
 export function createFederationController({
   appDir,
   getHostInfo = () => ({}),
   getGatewayUrls = () => ({}),
+  getDefaultHome = () => '',
   getInstances = () => [],
   getLaunches = () => [],
   startLaunch = async () => { throw new Error('当前环境未提供启动能力') },
@@ -417,6 +560,8 @@ export function createFederationController({
   const liveSessions = new Map()
   const dialingPeers = new Map()
   const peerRetryState = new Map()
+  const lastDirectUpgradeProbe = new Map()
+  const loopbackAgent = new http.Agent({ keepAlive: true, maxSockets: 16 })
 
   // Relay 长连接态
   let relayWs = null
@@ -664,6 +809,7 @@ export function createFederationController({
       deviceId: identity?.deviceId || '',
       deviceName: identity?.deviceName || defaultDeviceName(),
       version: hostVersion(),
+      dshHome: String(getDefaultHome?.() || ''),
       urls: selfReachableUrls(),
       instances: (Array.isArray(instances) ? instances : []).map(sanitizeInstance),
       launches: (Array.isArray(launches) ? launches : []).map(sanitizeLaunch),
@@ -740,7 +886,52 @@ export function createFederationController({
         error.statusCode = 503
         throw error
       }
-      return requestLocalCore({ port, token: String(target?.token || '') }, rawPath, { method })
+      return requestLocalCore({ port, token: String(target?.token || ''), agent: loopbackAgent }, rawPath, { method })
+    })
+
+    channel.handleRpc('core.http', async (params, { binary } = {}) => {
+      const rawPath = String(params?.path || '')
+      const method = String(params?.method || 'GET').toUpperCase()
+      const [pathname] = rawPath.split('?')
+      if (!isAllowedCoreHttpPath(pathname)) {
+        const error = new Error('core_path_not_allowed')
+        error.statusCode = 403
+        throw error
+      }
+      const target = typeof getCoreTarget === 'function' ? getCoreTarget() : null
+      const port = Number(target?.port)
+      if (!Number.isInteger(port) || port <= 0 || port > 65535) {
+        const error = new Error('core_not_ready')
+        error.statusCode = 503
+        throw error
+      }
+      const bodyBuf = decodeRpcPayload(binary, params?.bodyBase64, params?.enc)
+      const res = await requestLocalCorePayload({ port, token: String(target?.token || ''), agent: loopbackAgent }, rawPath, {
+        method,
+        headers: params?.headers && typeof params.headers === 'object' ? params.headers : {},
+        body: bodyBuf.length ? bodyBuf : null,
+        timeoutMs: params?.timeoutMs,
+      })
+      const compressed = maybeCompressPayload(res.body)
+      if (params?.bin) {
+        return {
+          meta: {
+            ok: res.ok,
+            status: res.status,
+            contentType: res.contentType,
+            headers: res.headers,
+            ...(compressed.enc ? { enc: compressed.enc } : {}),
+          },
+          __binary: compressed.buf,
+        }
+      }
+      return {
+        ok: res.ok,
+        status: res.status,
+        contentType: res.contentType,
+        headers: res.headers,
+        bodyBase64: res.body.toString('base64'),
+      }
     })
 
     channel.onStream((stream, meta) => {
@@ -802,6 +993,7 @@ export function createFederationController({
         urls: snap?.urls,
         lastSeenAt: now(),
       })
+      if (session.transport === 'relay') maybeUpgradeToDirect(id)
       onChange()
     })
 
@@ -822,8 +1014,22 @@ export function createFederationController({
       if (channel.isReady()) channel.sendSnapshot(snap)
     }).catch(() => {})
 
+    if (transport === 'relay') maybeUpgradeToDirect(id)
     onChange()
     return session
+  }
+
+  function maybeUpgradeToDirect(deviceId) {
+    if (!running || !identity?.enabled || !isSecretUnlocked()) return
+    const id = String(deviceId || '').toLowerCase()
+    const session = liveSessions.get(id)
+    if (!session || session.transport !== 'relay' || !session.channel.isReady()) return
+    const peer = findPeer(id)
+    if (!peer || peerCandidateBases(peer).length === 0) return
+    const ts = now()
+    if (ts - (lastDirectUpgradeProbe.get(id) || 0) < DIRECT_UPGRADE_COOLDOWN_MS) return
+    lastDirectUpgradeProbe.set(id, ts)
+    void connectPeerDirect(peer)
   }
 
   /* ------------------------------------------------ 直连多链路竞速 */
@@ -1131,8 +1337,9 @@ export function createFederationController({
     } catch (error) {
       if (gen !== relayGeneration) return
       const message = error instanceof Error ? error.message : String(error)
-      onChange()
+      onLog(`中转连接失败：${message}`)
       scheduleRelayReconnect(message)
+      onChange()
     }
   }
 
@@ -1433,6 +1640,7 @@ export function createFederationController({
       deviceId: peer.deviceId,
       name: snap?.deviceName || peer.name || '',
       version: snap?.version || peer.version || '',
+      dshHome: snap?.dshHome || '',
       online,
       transport: online ? session.transport : '',
       error: online ? '' : (retry?.lastError || ''),
@@ -1444,6 +1652,8 @@ export function createFederationController({
         instances: Array.isArray(snap.instances) ? snap.instances.length : 0,
         launches: Array.isArray(snap.launches) ? snap.launches.length : 0,
       } : null,
+      launches: Array.isArray(snap?.launches) ? snap.launches : [],
+      instances: Array.isArray(snap?.instances) ? snap.instances : [],
     }
   }
 
@@ -1766,6 +1976,38 @@ export function createFederationController({
     return session.channel.call('core.request', { path: clean, method }, { timeoutMs: CORE_RPC_TIMEOUT_MS })
   }
 
+  async function peerRequestPayload(deviceId, corePath, { method = 'GET', headers = {}, body = null, timeoutMs = 120_000 } = {}) {
+    const clean = String(corePath || '')
+    if (!clean.startsWith('/api/')) throw new Error('只支持代理 core 的 /api/ 路径')
+    const session = await requireActiveSession(deviceId)
+    const bodyBuf = body ? (Buffer.isBuffer(body) ? body : Buffer.from(body)) : null
+    if (bodyBuf && bodyBuf.length > FED_HTTP_MAX_BODY_BYTES) {
+      throw new Error('请求数据体积超过互通单次传输限制')
+    }
+    const callTimeout = Math.max(5000, Math.min(15 * 60_000, Number(timeoutMs) || 120_000))
+    const reqCompressed = maybeCompressPayload(bodyBuf)
+    const resp = await session.channel.call('core.http', {
+      path: clean,
+      method: String(method || 'GET').toUpperCase(),
+      headers: headers && typeof headers === 'object' ? headers : {},
+      bin: 1,
+      ...(reqCompressed.enc ? { enc: reqCompressed.enc } : {}),
+      timeoutMs: callTimeout,
+    }, {
+      timeoutMs: callTimeout,
+      ...(reqCompressed.buf.length > 0 ? { binary: reqCompressed.buf } : {}),
+    })
+    const respBody = decodeRpcPayload(resp?.__binary, resp?.bodyBase64, resp?.enc)
+    return {
+      ok: Boolean(resp?.ok),
+      status: Number(resp?.status || 502),
+      contentType: String(resp?.contentType || 'application/json; charset=utf-8'),
+      headers: resp?.headers && typeof resp.headers === 'object' ? resp.headers : {},
+      body: respBody,
+      text: respBody.toString('utf8'),
+    }
+  }
+
   async function peerOpen(deviceId, instanceKey) {
     const key = String(instanceKey || '').trim()
     if (!key) throw new Error('缺少实例 ID')
@@ -1790,7 +2032,7 @@ export function createFederationController({
         if (!liveSessions.has(peer.deviceId)) void connectPeerDirect(peer)
       }
     }
-    if (identity.relayUrl && (!relayWs || !relayWs.isOpen())) {
+    if (activeRelayUrl() && (!relayWs || !relayWs.isOpen())) {
       relayAttempt = 0
       void connectRelay()
     }
@@ -1815,6 +2057,7 @@ export function createFederationController({
     stopDiscovery()
     disconnectAllSessions('stopped')
     bridgeManager.closeAll()
+    loopbackAgent.destroy()
     if (persistTimer) {
       clearTimeout(persistTimer)
       persistTimer = null
@@ -1848,6 +2091,8 @@ export function createFederationController({
     triggerDiscover,
     peerState,
     peerCore,
+    peerRequestPayload,
+    listPeers: () => (identity?.enabled && isSecretUnlocked() ? identity.peers.map(describePeerSync) : []),
     peerOpen,
     peerAction,
     peerLogs,

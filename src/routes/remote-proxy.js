@@ -68,10 +68,31 @@ export function isConnectionProxyRoute(pathname) {
     || CONNECTION_PROXY_PREFIXES.some((prefix) => path === prefix || path.startsWith(`${prefix}/`))
 }
 
+const FED_DEVICE_ID_RE = /^fdev_[0-9a-f]{12}$/i
+
+export function isFederationConnectionId(value) {
+  return FED_DEVICE_ID_RE.test(String(value || '').trim())
+}
+
+export function parseFedHomeKey(rawKey) {
+  const text = String(rawKey || '').trim()
+  if (!text.startsWith('fed://')) return null
+  const rest = text.slice('fed://'.length)
+  const slash = rest.indexOf('/')
+  if (slash <= 0) return null
+  const deviceId = rest.slice(0, slash).trim().toLowerCase()
+  if (!isFederationConnectionId(deviceId)) return null
+  try {
+    return { deviceId, home: decodeURIComponent(rest.slice(slash + 1)) }
+  } catch {
+    return null
+  }
+}
+
 /**
  * 解析 `x-dsh-connection` 请求头：
  * - 缺省、空串或 `'local'` 视作本机请求，不走远端代理；
- * - 其它非空值必须通过 `safeConnectionId` 校验（16 位小写十六进制）。
+ * - 其它非空值必须通过 `safeConnectionId` 校验（16 位小写十六进制）或为 `fdev_<12hex>` 多端互通设备 ID。
  */
 export function parseConnectionHeader(headers) {
   const rawValue = headers?.['x-dsh-connection']
@@ -80,7 +101,7 @@ export function parseConnectionHeader(headers) {
   if (!raw || raw.toLowerCase() === 'local') {
     return { scoped: false, valid: true, connectionId: '', raw: '' }
   }
-  const connectionId = safeConnectionId(raw)
+  const connectionId = safeConnectionId(raw) || (isFederationConnectionId(raw) ? raw.toLowerCase() : '')
   return { scoped: true, valid: Boolean(connectionId), connectionId, raw }
 }
 
@@ -103,6 +124,14 @@ export function normalizeRemoteHomeHeader(rawHeader, { connectionId = '', resolv
   try { decoded = decodeURIComponent(cleaned) } catch { decoded = cleaned }
   let candidate = decoded.trim()
   if (!candidate) return ''
+  // 多端互通对端可能是 Windows/macOS/Linux：只有显式带匹配的 fed:// 键时保留真实远端路径
+  if (isFederationConnectionId(connectionId)) {
+    const fedKey = parseFedHomeKey(candidate)
+    if (fedKey && fedKey.deviceId === connectionId.toLowerCase()) {
+      return fedKey.home || ''
+    }
+    return ''
+  }
   const sshKey = parseSshHomeKey(candidate)
   if (sshKey) {
     if (connectionId && sshKey.connectionId !== connectionId) return ''
@@ -302,6 +331,7 @@ export function createRemoteProxyRouter(deps) {
     instanceList = () => [],
     findLiveCore = () => null,
     ensureRemoteCore,
+    getFederationDevice = null,
     exportLocalEnvironment,
     inspectLocalEnvironmentImport,
     importLocalEnvironment,
@@ -383,8 +413,19 @@ export function createRemoteProxyRouter(deps) {
     })
   }
 
-  function resolveSavedConnection(rawId) {
-    const id = safeConnectionId(rawId)
+  function resolveTargetDevice(rawId) {
+    const rawText = String(rawId ?? '').trim()
+    if (isFederationConnectionId(rawText) && typeof getFederationDevice === 'function') {
+      const id = rawText.toLowerCase()
+      const fed = getFederationDevice(id)
+      if (!fed) {
+        const error = new Error('指定的互通设备不存在，请刷新后重试')
+        error.remoteProxyCode = REMOTE_PROXY_ERROR.CONNECTION_NOT_FOUND
+        throw error
+      }
+      return { id, name: fed.name || id, kind: 'fed', fed }
+    }
+    const id = safeConnectionId(rawText)
     if (!id) {
       const error = new Error('远程连接 ID 不合法')
       error.remoteProxyCode = REMOTE_PROXY_ERROR.INVALID_CONNECTION_ID
@@ -396,7 +437,24 @@ export function createRemoteProxyRouter(deps) {
       error.remoteProxyCode = REMOTE_PROXY_ERROR.CONNECTION_NOT_FOUND
       throw error
     }
-    return connection
+    return { id: connection.id, name: connection.name, kind: connection.kind, connection }
+  }
+
+  async function ensureTargetRemoteCore(target, requestedHome = '~/.dsh') {
+    if (target.kind === 'fed') {
+      const fed = target.fed
+      if (!fed?.online || typeof fed.requestPayload !== 'function') {
+        const error = new Error(`对端设备「${target.name}」当前离线`)
+        error.remoteProxyCode = REMOTE_PROXY_ERROR.REMOTE_OFFLINE
+        throw error
+      }
+      return {
+        home: fed.dshHome || '',
+        identity: { home: fed.dshHome || '' },
+        core: { requestPayload: fed.requestPayload },
+      }
+    }
+    return ensureRemoteCore(target.connection, requestedHome)
   }
 
   function extractRequestedRemoteHome(reqHeaders) {
@@ -429,11 +487,14 @@ export function createRemoteProxyRouter(deps) {
       return true
     }
 
-    const connection = getConnections().find((item) => item.id === parsed.connectionId) || null
-    if (!connection) {
-      send(res, 404, {
-        error: '指定的远程连接不存在，请刷新后重试',
-        code: REMOTE_PROXY_ERROR.CONNECTION_NOT_FOUND,
+    let target
+    try {
+      target = resolveTargetDevice(parsed.connectionId)
+    } catch (error) {
+      const mapped = classifyRemoteError(error, { redactFn: redact })
+      send(res, mapped.status, {
+        error: mapped.message,
+        code: mapped.code,
         connectionId: parsed.connectionId,
       })
       return true
@@ -441,13 +502,13 @@ export function createRemoteProxyRouter(deps) {
 
     let remoteCtx
     try {
-      remoteCtx = await ensureRemoteCore(connection, extractRequestedRemoteHome(req.headers))
+      remoteCtx = await ensureTargetRemoteCore(target, extractRequestedRemoteHome(req.headers))
     } catch (error) {
       const mapped = classifyRemoteError(error, { redactFn: redact })
       send(res, mapped.status, {
         error: mapped.message,
         code: mapped.code,
-        connectionId: connection.id,
+        connectionId: target.id,
         ...(mapped.reasonCode ? { reasonCode: mapped.reasonCode } : {}),
         ...(mapped.prepareStatus ? { prepareStatus: mapped.prepareStatus } : {}),
       })
@@ -469,7 +530,7 @@ export function createRemoteProxyRouter(deps) {
     }
 
     const forwardHeaders = buildForwardHeaders(req.headers, {
-      connectionId: connection.id,
+      connectionId: target.id,
       resolvedHome: remoteCtx.home || '',
       identityHome: remoteCtx.identity?.home || '',
     })
@@ -488,7 +549,7 @@ export function createRemoteProxyRouter(deps) {
       if (payload.ok && (url.pathname === '/api/environments' || url.pathname === '/api/state')) {
         const parsedJson = parseJsonSafe(payload.text)
         if (url.pathname === '/api/environments' && Array.isArray(parsedJson?.environments)) {
-          updateCachedCounts(connection.id, { environments: parsedJson.environments.length })
+          updateCachedCounts(target.id, { environments: parsedJson.environments.length })
         } else if (url.pathname === '/api/state' && parsedJson) {
           const patch = {}
           if (Array.isArray(parsedJson.installed)) patch.versions = parsedJson.installed.length
@@ -496,7 +557,7 @@ export function createRemoteProxyRouter(deps) {
           if (Array.isArray(parsedJson.instances)) {
             patch.runningInstances = parsedJson.instances.filter((item) => item?.status === 'running' || item?.status === 'starting').length
           }
-          if (Object.keys(patch).length) updateCachedCounts(connection.id, patch)
+          if (Object.keys(patch).length) updateCachedCounts(target.id, patch)
         }
       }
       const responseBody = Buffer.isBuffer(payload.body) ? payload.body : Buffer.from(String(payload.text ?? ''), 'utf8')
@@ -508,7 +569,7 @@ export function createRemoteProxyRouter(deps) {
       send(res, mapped.status, {
         error: mapped.message,
         code: mapped.code,
-        connectionId: connection.id,
+        connectionId: target.id,
         ...(mapped.reasonCode ? { reasonCode: mapped.reasonCode } : {}),
       })
       return true
@@ -721,7 +782,7 @@ export function createRemoteProxyRouter(deps) {
         let includeSkills = false
         try {
           const body = await readJson(req)
-          connection = resolveSavedConnection(body.connectionId)
+          connection = resolveTargetDevice(body.connectionId)
           environmentId = safeEnvironmentId(body.environmentId)
           customName = body.name ? safeEnvironmentName(body.name) : ''
           includeSkills = body.includeSkills === true
@@ -737,7 +798,7 @@ export function createRemoteProxyRouter(deps) {
 
         let remoteCtx
         try {
-          remoteCtx = await ensureRemoteCore(connection, '~/.dsh')
+          remoteCtx = await ensureTargetRemoteCore(connection, '~/.dsh')
         } catch (error) {
           const mapped = classifyRemoteError(error, { redactFn: redact })
           send(res, mapped.status, {
@@ -820,7 +881,7 @@ export function createRemoteProxyRouter(deps) {
         let includeSkills = false
         try {
           const body = await readJson(req)
-          connection = resolveSavedConnection(body.connectionId)
+          connection = resolveTargetDevice(body.connectionId)
           environmentId = safeEnvironmentId(body.environmentId)
           customName = body.name ? safeEnvironmentName(body.name) : ''
           includeSkills = body.includeSkills === true
@@ -836,7 +897,7 @@ export function createRemoteProxyRouter(deps) {
 
         let remoteCtx
         try {
-          remoteCtx = await ensureRemoteCore(connection, '~/.dsh')
+          remoteCtx = await ensureTargetRemoteCore(connection, '~/.dsh')
         } catch (error) {
           const mapped = classifyRemoteError(error, { redactFn: redact })
           send(res, mapped.status, {
