@@ -694,7 +694,90 @@ function upgradeOverSocket(socket, parsed, {
   })
 }
 
-/** 客户端发起 HTTP(S) Upgrade 建立 WebSocket 连接；公网域名自动兼容系统/手动 HTTP 代理，失败回退直连。 */
+/** 通过 HTTP CONNECT 隧道建立 TCP/TLS 连接，全流程（含 TLS 握手与对端静默断连）统一受 timeoutMs 与 signal 约束。 */
+export function connectOverProxyTls(proxyUrl, parsed, targetPort, { timeoutMs = DEFAULT_CONNECT_TIMEOUT_MS, signal = null } = {}) {
+  return new Promise((resolve, reject) => {
+    const controller = new AbortController()
+    const onOuterAbort = () => controller.abort()
+    if (signal) {
+      if (signal.aborted) {
+        reject(new Error('WebSocket 连接已取消'))
+        return
+      }
+      signal.addEventListener('abort', onOuterAbort, { once: true })
+    }
+
+    let settled = false
+    let tunnelSocket = null
+    let tlsSocket = null
+    const cleanup = () => {
+      if (timer) clearTimeout(timer)
+      if (signal) signal.removeEventListener('abort', onOuterAbort)
+    }
+    const fail = (err) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      try { tlsSocket?.destroy?.() } catch { /* ignore */ }
+      try { tunnelSocket?.destroy?.() } catch { /* ignore */ }
+      reject(err instanceof Error ? err : new Error(String(err || '代理隧道连接失败')))
+    }
+
+    const onAbort = () => fail(new Error('WebSocket 连接已取消'))
+    controller.signal.addEventListener('abort', onAbort, { once: true })
+
+    const timer = timeoutMs > 0
+      ? setTimeout(() => fail(new Error('代理隧道 TLS 握手超时')), timeoutMs)
+      : null
+    timer?.unref?.()
+
+    void openConnectTunnel(proxyUrl, parsed.hostname, targetPort, {
+      timeoutMs,
+      signal: controller.signal,
+    }).then((sock) => {
+      if (settled) {
+        sock.destroy()
+        return
+      }
+      tunnelSocket = sock
+      if (parsed.protocol !== 'https:') {
+        settled = true
+        cleanup()
+        controller.signal.removeEventListener('abort', onAbort)
+        resolve(sock)
+        return
+      }
+      const ts = tls.connect({ socket: sock, servername: parsed.hostname, ALPNProtocols: ['http/1.1'] })
+      tlsSocket = ts
+      ts.once('secureConnect', () => {
+        if (settled) {
+          ts.destroy()
+          return
+        }
+        settled = true
+        cleanup()
+        controller.signal.removeEventListener('abort', onAbort)
+        resolve(ts)
+      })
+      ts.once('error', fail)
+      // 代理在 CONNECT 200 后静默断流/发 FIN 时可能只触发 end/close 而没有 error，必须一并兜底否则 Promise 永不 settle
+      ts.once('close', () => fail(new Error('代理隧道 TLS 握手期间关闭')))
+      ts.once('end', () => fail(new Error('代理隧道 TLS 握手提前结束')))
+    }).catch(fail)
+  })
+}
+
+async function connectViaProxy(proxyUrl, parsed, targetPort, options) {
+  const readySocket = await connectOverProxyTls(proxyUrl, parsed, targetPort, options)
+  try {
+    return await upgradeOverSocket(readySocket, parsed, options)
+  } catch (error) {
+    try { readySocket.destroy() } catch { /* ignore */ }
+    throw error
+  }
+}
+
+/** 客户端发起 HTTP(S) Upgrade 建立 WebSocket 连接；配置了代理时并行竞速直连与代理，谁先握手成功用谁。 */
 export async function connectWebSocket(rawUrl, options = {}) {
   const normalized = String(rawUrl || '')
     .trim()
@@ -703,31 +786,59 @@ export async function connectWebSocket(rawUrl, options = {}) {
   const parsed = new URL(normalized)
   const targetPort = Number(parsed.port || (parsed.protocol === 'https:' ? 443 : 80))
 
+  let proxy = null
   if (!isPrivateOrLanHost(parsed.hostname)) {
-    let proxy = null
     try { proxy = resolveProxy() } catch { proxy = null }
-    if (proxy?.url && /^https?:/i.test(proxy.url) && !hostBypassed(parsed.hostname, proxy)) {
-      let tunnelSocket = null
-      try {
-        tunnelSocket = await openConnectTunnel(proxy.url, parsed.hostname, targetPort, {
-          timeoutMs: options.timeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS,
-          signal: options.signal,
-        })
-        const isTls = parsed.protocol === 'https:'
-        const readySocket = isTls
-          ? await new Promise((resolve, reject) => {
-            const ts = tls.connect({ socket: tunnelSocket, servername: parsed.hostname, ALPNProtocols: ['http/1.1'] })
-            ts.once('secureConnect', () => resolve(ts))
-            ts.once('error', reject)
-          })
-          : tunnelSocket
-        return await upgradeOverSocket(readySocket, parsed, options)
-      } catch (proxyError) {
-        tunnelSocket?.destroy?.()
-        // 明确收到对端业务拒绝（如 403/404）时直接抛出，不重复直连
-        if (Number.isInteger(proxyError?.statusCode)) throw proxyError
-      }
-    }
   }
-  return connectWebSocketDirect(parsed, options)
+  const useProxy = Boolean(proxy?.url && /^https?:/i.test(proxy.url) && !hostBypassed(parsed.hostname, proxy))
+  if (!useProxy) {
+    return connectWebSocketDirect(parsed, options)
+  }
+
+  // 国内用户常见「本地代理连不上可直连的 CF 域名」与「直连不通必须走代理」两种相反环境：
+  // 两条链路并行竞速并立即中止败者，避免串行等代理死等 6~27 秒才回退直连。
+  const raceAc = new AbortController()
+  const outerSignal = options.signal || null
+  const onOuterAbort = () => raceAc.abort()
+  if (outerSignal) {
+    if (outerSignal.aborted) throw new Error('WebSocket 连接已取消')
+    outerSignal.addEventListener('abort', onOuterAbort, { once: true })
+  }
+
+  const raceOpts = { ...options, signal: raceAc.signal }
+  const attempts = [
+    connectWebSocketDirect(parsed, raceOpts),
+    connectViaProxy(proxy.url, parsed, targetPort, raceOpts),
+  ]
+
+  try {
+    return await new Promise((resolve, reject) => {
+      let settled = false
+      let pending = attempts.length
+      let serverError = null
+      let lastError = null
+
+      for (const promise of attempts) {
+        promise.then((ws) => {
+          if (settled) {
+            try { ws.close(1000, 'lost_race') } catch { /* ignore */ }
+            return
+          }
+          settled = true
+          raceAc.abort()
+          resolve(ws)
+        }).catch((err) => {
+          if (settled) return
+          if (Number.isInteger(err?.statusCode)) serverError = err
+          else lastError = err
+          pending -= 1
+          if (pending === 0) {
+            reject(serverError || lastError || new Error('WebSocket 连接失败'))
+          }
+        })
+      }
+    })
+  } finally {
+    if (outerSignal) outerSignal.removeEventListener('abort', onOuterAbort)
+  }
 }
