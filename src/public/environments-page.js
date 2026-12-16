@@ -3062,7 +3062,9 @@
     paintLaunchHint()
   }
   globalThis.onLaunchEditorOpen = (entry) => { void fillLaunchEnvironments(entry) }
-  window.addEventListener('dshx:federation-updated', () => {
-    globalThis.environmentsUi?.syncDevices?.()
-  })
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('dshx:federation-updated', () => {
+      globalThis.environmentsUi?.syncDevices?.()
+    })
+  }
 })()

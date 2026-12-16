@@ -3930,7 +3930,7 @@
     const remoteDeviceAddEl = document.getElementById('remoteDeviceAdd')
     let currentRemoteTab = 'devices'
     function syncRemoteAccessView(paneName = currentPane, remoteTab = currentRemoteTab) {
-      if (((paneName === 'remote' && remoteTab === 'devices') || (paneName !== 'control' && window.__fedEntryEnabled === true)) && !globalThis.federationUi?.onViewChange) {
+      if (paneName !== 'control' && globalThis.__fedEntryEnabled === true && !globalThis.federationUi?.onViewChange) {
         void ensureSubpageScript('federation').then(() => {
           globalThis.federationUi?.onViewChange?.(currentPane, currentRemoteTab)
         }).catch((error) => {
