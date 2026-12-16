@@ -12,7 +12,7 @@
 ## 2. 传输与本机回环代理
 
 - **直连优先 + 中转兜底（同一套 AES-256-GCM 双向 WS 协议）**：
-  - 同局域网（UDP 41982 签名防篡改发现）或 Tailscale / 单边隧道优先走直连 `WS /_dshx/fed/ws`，跨网无端口自动走 `https://relay.4560456.xyz` 房间转发。
+  - 同局域网（UDP 41982 签名防篡改发现）或 Tailscale / 单边隧道优先走直连 `WS /_dshx/fed/ws`，跨网无端口自动走官方中转 `https://relay.dsh-x.cn` 房间转发。
   - 事件驱动实时推送精简快照，无轮询开销。
 - **本机回环代理（`src/services/fed-bridge.js`）**：
   - 打开远端实例时在本机 `127.0.0.1:<localPort>` 开固定透明代理（透传 HTTP + WebSocket，对端自动桥接 `dsh-auth-*` Cookie），无缝进入 Electron 内置标签页。

@@ -505,11 +505,94 @@
               <div class="launch-isolation-tabs remote-tabs" id="remoteTabs" role="tablist" aria-label="远程视图" data-i18n-aria-label="远程视图" data-active="devices">
                 <button type="button" class="launch-isolation-tab" role="tab" data-remote-tab="devices" aria-selected="true" aria-controls="remoteDevicesPanel" data-i18n="远程设备">远程设备</button>
                 <button type="button" class="launch-isolation-tab" role="tab" data-remote-tab="mobile" aria-selected="false" aria-controls="remoteMobilePanel" data-i18n="远程访问">远程访问</button>
-                <button type="button" class="launch-isolation-tab" role="tab" data-remote-tab="federation" aria-selected="false" aria-controls="remoteFederationPanel" data-i18n="多端互通">多端互通</button>
               </div>
             </div>
             <div class="remote-tab-panel" id="remoteDevicesPanel" role="tabpanel">
+              <!-- 多端互通与远程设备统一收口在同一视图：上方为 GitHub 自动互通，下方为手动 WSL / SSH 连接 -->
+              <div class="ra-panel fed-embedded" id="remoteFederationPanel">
+                <div class="set-group ra-card">
+                  <div class="set-row ra-master-row fed-hero-row">
+                    <div class="fed-hero-main">
+                      <span class="fed-avatar" id="fedAvatar" aria-hidden="true">
+                        <svg viewBox="0 0 24 24"><use href="/icons.svg#lucide-github"/></svg>
+                        <img class="fed-avatar-img" id="fedAvatarImg" referrerpolicy="no-referrer" alt="" hidden />
+                      </span>
+                      <span class="set-text">
+                        <span class="ra-title-line">
+                          <span class="set-name" id="fedTitle" data-i18n="多端互通">多端互通</span>
+                          <span class="ra-pill is-stopped" id="fedPill"><span class="ra-dot" aria-hidden="true"></span><span id="fedPillText" data-i18n="未登录">未登录</span></span>
+                        </span>
+                        <span class="set-desc" id="fedSubtitle" data-i18n="在多台电脑登录同一个 GitHub 账号即可自动互通：直接启停、看日志并打开另一台的实例。">在多台电脑登录同一个 GitHub 账号即可自动互通：直接启停、看日志并打开另一台的实例。</span>
+                      </span>
+                    </div>
+                    <div class="set-control" id="fedLoginActions">
+                      <button class="fed-github-btn" id="fedGithubLogin" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-github"/></svg><span data-i18n="使用 GitHub 登录">使用 GitHub 登录</span></button>
+                    </div>
+                    <div class="set-control" id="fedReadyActions" hidden>
+                      <button class="ghost ra-btn-sm" id="fedRelogin" type="button" data-i18n="重新授权">重新授权</button>
+                      <button class="ghost danger ra-btn-sm" id="fedLeave" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-x"/></svg><span data-i18n="退出登录">退出登录</span></button>
+                    </div>
+                  </div>
+                  <div class="ra-banner is-error" id="fedError" role="alert" hidden>
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-triangle-alert"/></svg>
+                    <span id="fedErrorText"></span>
+                  </div>
+                  <div class="ra-active-area" id="fedReadyBlock" hidden>
+                    <div class="set-row fed-inline-row">
+                      <div class="set-text">
+                        <label class="set-name" for="fedDeviceName" data-i18n="本机设备名">本机设备名</label>
+                        <span class="set-desc" data-i18n="在其他电脑的设备列表与首页标签中显示。">在其他电脑的设备列表与首页标签中显示。</span>
+                      </div>
+                      <div class="fed-inline-input">
+                        <input id="fedDeviceName" type="text" spellcheck="false" autocomplete="off" maxlength="64" />
+                        <button class="ghost ra-btn-sm" id="fedSaveName" type="button" data-i18n="保存">保存</button>
+                      </div>
+                    </div>
+                  </div>
+                  <details class="fed-adv-inline" id="fedAdvanced">
+                    <summary class="fed-adv-summary">
+                      <span data-i18n="高级设置：自定义中转">高级设置：自定义中转</span>
+                      <svg class="ra-chevron" viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-chevron-down"/></svg>
+                    </summary>
+                    <div class="set-row fed-inline-row fed-adv-body">
+                      <div class="set-text">
+                        <label class="set-name" for="fedRelayUrl" data-i18n="中转服务器">中转服务器</label>
+                        <span class="set-desc" id="fedRelayStatus" data-i18n="默认使用官方中转，同一局域网下仍优先直连。">默认使用官方中转，同一局域网下仍优先直连。</span>
+                      </div>
+                      <div class="fed-inline-input fed-relay-input">
+                        <input id="fedRelayUrl" type="text" spellcheck="false" autocomplete="off" placeholder="留空默认使用官方中转（可填自建地址）" data-placeholder-i18n="留空默认使用官方中转（可填自建地址）" />
+                        <button class="ghost ra-btn-sm" id="fedSaveRelay" type="button" data-i18n="保存">保存</button>
+                      </div>
+                    </div>
+                  </details>
+                  <p class="hint ra-card-hint" id="fedHint" role="status" aria-live="polite" hidden></p>
+                </div>
+
+                <!-- 自动发现的同账号互通设备 -->
+                <div class="set-group ra-card" id="fedDevicesCard" hidden>
+                  <div class="set-row ra-devices-header">
+                    <div class="ra-section-title-group">
+                      <span class="set-name" data-i18n="多端互通设备">多端互通设备</span>
+                      <span class="ra-count-badge" id="fedDeviceCount">0</span>
+                    </div>
+                    <div class="set-control">
+                      <button class="ghost ra-btn-sm" id="fedRefresh" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-refresh-cw"/></svg><span data-i18n="刷新">刷新</span></button>
+                    </div>
+                  </div>
+                  <div class="ra-device-list" id="fedDeviceList"></div>
+                  <div id="fedRevokedBlock" hidden>
+                    <div class="set-row ra-devices-header fed-revoked-header">
+                      <span class="set-name" data-i18n="已撤销设备">已撤销设备</span>
+                    </div>
+                    <div class="ra-device-list" id="fedRevokedList"></div>
+                  </div>
+                </div>
+              </div>
+
               <section class="remote-device-section">
+                <div class="remote-section-head">
+                  <span class="remote-section-title" data-i18n="WSL / SSH 连接">WSL / SSH 连接</span>
+                </div>
                 <div class="remote-device-list" id="remoteDeviceList"></div>
               </section>
             </div>
@@ -735,83 +818,6 @@
                   </div>
                 </div>
               </details>
-            </div>
-            <div class="remote-tab-panel ra-panel" id="remoteFederationPanel" role="tabpanel" hidden>
-              <!-- 多端互通：登录同一 GitHub 账号即自动发现并互通，零口令、零审批。 -->
-              <div class="set-group ra-card">
-                <label class="toggle set-row ra-master-row">
-                  <span class="set-text">
-                    <span class="ra-title-line">
-                      <span class="set-name" data-i18n="多端互通">多端互通</span>
-                      <span class="ra-pill is-stopped" id="fedPill"><span class="ra-dot" aria-hidden="true"></span><span id="fedPillText" data-i18n="未登录">未登录</span></span>
-                    </span>
-                    <span class="set-desc" data-i18n="在多台电脑登录同一个 GitHub 账号即可自动互通：直接启停、看日志并打开另一台的实例。">在多台电脑登录同一个 GitHub 账号即可自动互通：直接启停、看日志并打开另一台的实例。</span>
-                  </span>
-                  <input id="fedEnabled" type="checkbox" />
-                </label>
-                <div class="ra-banner is-error" id="fedError" role="alert" hidden>
-                  <svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-triangle-alert"/></svg>
-                  <span id="fedErrorText"></span>
-                </div>
-                <div class="ra-active-area" id="fedBody">
-                  <!-- 状态 1：未登录 -->
-                  <div id="fedLoginBlock">
-                    <div class="set-row">
-                      <span class="set-text">
-                        <span class="set-name" data-i18n="使用 GitHub 账号一键互通">使用 GitHub 账号一键互通</span>
-                        <span class="set-desc" data-i18n="两台电脑登录同一 GitHub 账号即可自动连接，同一局域网下优先直连。">两台电脑登录同一 GitHub 账号即可自动连接，同一局域网下优先直连。</span>
-                      </span>
-                      <button class="primary ra-btn-sm" id="fedGithubLogin" type="button" data-i18n="使用 GitHub 登录">使用 GitHub 登录</button>
-                    </div>
-                    <details class="set-row stacked">
-                      <summary class="hint" data-i18n="高级：自定义中转地址">高级：自定义中转地址</summary>
-                      <div class="ra-copy-box" style="margin-top:8px">
-                        <input id="fedRelayUrl" type="text" spellcheck="false" autocomplete="off" placeholder="https://relay.4560456.xyz" />
-                        <button class="ghost ra-btn-sm" id="fedSaveRelay" type="button" data-i18n="保存">保存</button>
-                      </div>
-                      <p class="hint" id="fedRelayStatus" data-i18n="默认使用官方中转，同一局域网下仍优先直连。">默认使用官方中转，同一局域网下仍优先直连。</p>
-                    </details>
-                  </div>
-
-                  <!-- 状态 2：已登录即就绪 -->
-                  <div id="fedReadyBlock" hidden>
-                    <div class="set-row">
-                      <span class="set-text">
-                        <span class="set-name" id="fedAccountLabel">GitHub</span>
-                        <span class="set-desc" id="fedReadyRelayStatus"></span>
-                      </span>
-                      <div class="set-control">
-                        <button class="ghost ra-btn-sm" id="fedRelogin" type="button" data-i18n="重新授权">重新授权</button>
-                        <button class="ghost danger ra-btn-sm" id="fedLeave" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-x"/></svg><span data-i18n="退出登录">退出登录</span></button>
-                      </div>
-                    </div>
-                    <div class="set-row stacked">
-                      <label class="set-name" for="fedDeviceName" data-i18n="本机设备名">本机设备名</label>
-                      <div class="ra-copy-box">
-                        <input id="fedDeviceName" type="text" spellcheck="false" autocomplete="off" maxlength="64" />
-                        <button class="ghost ra-btn-sm" id="fedSaveName" type="button" data-i18n="保存">保存</button>
-                      </div>
-                    </div>
-                    <div class="set-row ra-devices-header">
-                      <div class="ra-section-title-group">
-                        <span class="set-name" data-i18n="已加入设备">已加入设备</span>
-                        <span class="ra-count-badge" id="fedDeviceCount">0</span>
-                      </div>
-                      <div class="set-control">
-                        <button class="ghost ra-btn-sm" id="fedRefresh" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-refresh-cw"/></svg><span data-i18n="刷新">刷新</span></button>
-                      </div>
-                    </div>
-                    <div class="ra-device-list" id="fedDeviceList"></div>
-                    <div id="fedRevokedBlock" hidden>
-                      <div class="set-row ra-devices-header">
-                        <span class="set-name" data-i18n="已撤销设备">已撤销设备</span>
-                      </div>
-                      <div class="ra-device-list" id="fedRevokedList"></div>
-                    </div>
-                  </div>
-                  <p class="hint ra-card-hint" id="fedHint" role="status" aria-live="polite" hidden></p>
-                </div>
-              </div>
             </div>
           </div>
         </section>
@@ -3903,7 +3909,6 @@
     const remoteTabsEl = document.getElementById('remoteTabs')
     const remoteDevicesPanelEl = document.getElementById('remoteDevicesPanel')
     const remoteMobilePanelEl = document.getElementById('remoteMobilePanel')
-    const remoteFederationPanelEl = document.getElementById('remoteFederationPanel')
     const remoteDeviceAddEl = document.getElementById('remoteDeviceAdd')
     let currentRemoteTab = 'devices'
     function syncRemoteAccessView(paneName = currentPane, remoteTab = currentRemoteTab) {
@@ -3916,7 +3921,7 @@
         })
         return
       }
-      if (paneName === 'remote' && remoteTab === 'federation' && !globalThis.federationUi?.onViewChange) {
+      if (paneName === 'remote' && remoteTab === 'devices' && !globalThis.federationUi?.onViewChange) {
         void ensureSubpageScript('federation').then(() => {
           globalThis.federationUi?.onViewChange?.(currentPane, currentRemoteTab)
         }).catch((error) => {
@@ -3929,7 +3934,7 @@
     }
     globalThis.syncRemoteAccessView = syncRemoteAccessView
     function setRemoteTab(tab) {
-      const next = tab === 'mobile' ? 'mobile' : (tab === 'federation' ? 'federation' : 'devices')
+      const next = tab === 'mobile' ? 'mobile' : 'devices'
       currentRemoteTab = next
       if (remoteTabsEl) {
         remoteTabsEl.dataset.active = next
@@ -3940,7 +3945,6 @@
       }
       if (remoteDevicesPanelEl) remoteDevicesPanelEl.hidden = next !== 'devices'
       if (remoteMobilePanelEl) remoteMobilePanelEl.hidden = next !== 'mobile'
-      if (remoteFederationPanelEl) remoteFederationPanelEl.hidden = next !== 'federation'
       if (remoteDeviceAddEl) remoteDeviceAddEl.hidden = next !== 'devices'
       syncRemoteAccessView(currentPane, currentRemoteTab)
     }

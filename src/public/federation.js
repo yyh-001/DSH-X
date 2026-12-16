@@ -8,18 +8,21 @@
   if (!panelEl) return
 
   const dom = {
-    enabled: byId('fedEnabled'),
+    avatar: byId('fedAvatar'),
+    avatarImg: byId('fedAvatarImg'),
+    title: byId('fedTitle'),
+    subtitle: byId('fedSubtitle'),
     pill: byId('fedPill'),
     pillText: byId('fedPillText'),
     error: byId('fedError'),
     errorText: byId('fedErrorText'),
-    loginBlock: byId('fedLoginBlock'),
+    loginActions: byId('fedLoginActions'),
+    readyActions: byId('fedReadyActions'),
     githubLogin: byId('fedGithubLogin'),
     relayUrl: byId('fedRelayUrl'),
     saveRelay: byId('fedSaveRelay'),
     readyBlock: byId('fedReadyBlock'),
-    accountLabel: byId('fedAccountLabel'),
-    readyRelayStatus: byId('fedReadyRelayStatus'),
+    devicesCard: byId('fedDevicesCard'),
     relogin: byId('fedRelogin'),
     leave: byId('fedLeave'),
     deviceName: byId('fedDeviceName'),
@@ -109,12 +112,60 @@
   function renderPill(identity) {
     if (!dom.pill || !dom.pillText) return
     const loggedIn = Boolean(identity?.hasIdentity && identity?.account && identity?.unlocked)
-    const on = Boolean(identity?.enabled)
-    const active = loggedIn && on
-    dom.pill.classList.toggle('is-running', active)
-    dom.pill.classList.toggle('is-stopped', !active)
+    const rs = state.data?.relay || identity?.relayStatus || {}
+    const anyOnline = Array.isArray(state.data?.devices) && state.data.devices.some((d) => d.online)
+    const connected = loggedIn && (rs.connected || anyOnline)
+    dom.pill.classList.toggle('is-running', connected)
+    dom.pill.classList.toggle('is-pending', loggedIn && !connected)
+    dom.pill.classList.toggle('is-stopped', !loggedIn)
+    dom.avatar?.classList.toggle('is-connected', connected)
     if (!loggedIn) dom.pillText.textContent = tr('未登录')
-    else dom.pillText.textContent = on ? tr('已开启') : tr('已暂停')
+    else dom.pillText.textContent = connected ? tr('已连接') : tr('连接中…')
+  }
+
+  function githubAvatarUrl(account) {
+    const uid = String(account?.uid || '').trim()
+    const match = /^gh:(\d+)$/i.exec(uid)
+    if (match) return `https://avatars.githubusercontent.com/u/${match[1]}?s=88&v=4`
+    const login = String(account?.login || '').trim()
+    if (/^[a-z0-9-]+$/i.test(login)) return `https://github.com/${encodeURIComponent(login)}.png?size=88`
+    return ''
+  }
+
+  function renderAvatar(loggedIn, account) {
+    if (!dom.avatar || !dom.avatarImg) return
+    const url = loggedIn ? githubAvatarUrl(account) : ''
+    if (!url) {
+      dom.avatarImg.hidden = true
+      dom.avatarImg.removeAttribute('src')
+      dom.avatar.classList.remove('has-photo')
+      return
+    }
+    if (dom.avatarImg.dataset.loadedUrl === url) {
+      if (dom.avatarImg.dataset.ok === '1') {
+        dom.avatarImg.hidden = false
+        dom.avatar.classList.add('has-photo')
+      }
+      return
+    }
+    dom.avatarImg.dataset.loadedUrl = url
+    dom.avatarImg.dataset.ok = '0'
+    dom.avatarImg.hidden = true
+    dom.avatar.classList.remove('has-photo')
+    dom.avatarImg.alt = account?.login ? `@${account.login}` : 'GitHub'
+    dom.avatarImg.onload = () => {
+      if (dom.avatarImg.dataset.loadedUrl !== url) return
+      dom.avatarImg.dataset.ok = '1'
+      dom.avatarImg.hidden = false
+      dom.avatar.classList.add('has-photo')
+    }
+    dom.avatarImg.onerror = () => {
+      if (dom.avatarImg.dataset.loadedUrl !== url) return
+      dom.avatarImg.dataset.ok = '0'
+      dom.avatarImg.hidden = true
+      dom.avatar.classList.remove('has-photo')
+    }
+    dom.avatarImg.src = url
   }
 
   function renderIdentity() {
@@ -122,26 +173,33 @@
     if (!identity) return
     const loggedIn = Boolean(identity.hasIdentity && identity.account && identity.unlocked)
 
-    if (dom.enabled) {
-      dom.enabled.checked = Boolean(identity.enabled)
-      dom.enabled.disabled = !loggedIn
-    }
     renderPill(identity)
+    renderAvatar(loggedIn, identity.account)
 
-    if (dom.loginBlock) dom.loginBlock.hidden = loggedIn
+    if (dom.loginActions) dom.loginActions.hidden = loggedIn
+    if (dom.readyActions) dom.readyActions.hidden = !loggedIn
     if (dom.readyBlock) dom.readyBlock.hidden = !loggedIn
+    if (dom.devicesCard) dom.devicesCard.hidden = !loggedIn
 
     if (dom.relayUrl && document.activeElement !== dom.relayUrl) {
-      dom.relayUrl.value = (identity.relayUrl || identity.defaultRelayUrl || '').replace(/^wss:/i, 'https:').replace(/^ws:/i, 'http:')
+      dom.relayUrl.value = identity.relayUrl
+        ? identity.relayUrl.replace(/^wss:/i, 'https:').replace(/^ws:/i, 'http:')
+        : ''
     }
 
     if (loggedIn) {
-      if (dom.accountLabel) dom.accountLabel.textContent = `GitHub · @${identity.account.login}`
-      if (dom.readyRelayStatus) dom.readyRelayStatus.textContent = relaySummary(identity)
+      const displayName = identity.account.name && identity.account.name !== identity.account.login
+        ? `${identity.account.name} (@${identity.account.login})`
+        : `@${identity.account.login}`
+      if (dom.title) dom.title.textContent = displayName
+      if (dom.subtitle) dom.subtitle.textContent = relaySummary(identity)
       if (dom.deviceName && document.activeElement !== dom.deviceName) {
         dom.deviceName.value = identity.deviceName || ''
       }
       renderRevoked()
+    } else {
+      if (dom.title) dom.title.textContent = tr('多端互通')
+      if (dom.subtitle) dom.subtitle.textContent = tr('在多台电脑登录同一个 GitHub 账号即可自动互通：直接启停、看日志并打开另一台的实例。')
     }
   }
 
@@ -177,15 +235,32 @@
 
     if (devices.length === 0) {
       const empty = document.createElement('div')
-      empty.className = 'ra-empty-state'
-      empty.textContent = tr('还没有其他设备在线。在另一台电脑上用同一 GitHub 账号登录即可自动出现。')
+      empty.className = 'fed-empty-state'
+      const iconWrap = document.createElement('span')
+      iconWrap.className = 'fed-empty-icon'
+      iconWrap.append(makeIcon('lucide-server'))
+      const title = document.createElement('p')
+      title.className = 'fed-empty-title'
+      title.textContent = tr('还没有其他设备在线')
+      const desc = document.createElement('p')
+      desc.className = 'fed-empty-desc'
+      desc.textContent = tr('在另一台电脑登录同一 GitHub 账号即可自动出现。')
+      empty.append(iconWrap, title, desc)
       dom.deviceList.append(empty)
       return
     }
 
     for (const device of devices) {
+      const item = document.createElement('div')
+      item.className = 'fed-device-item'
+
       const row = document.createElement('div')
-      row.className = 'ra-device-row'
+      row.className = 'ra-device-row fed-device-top'
+
+      const badge = document.createElement('span')
+      badge.className = `fed-device-badge ${device.online ? 'is-online' : ''}`
+      badge.setAttribute('aria-hidden', 'true')
+      badge.append(makeIcon('lucide-app-window'))
 
       const info = document.createElement('div')
       info.className = 'ra-device-info'
@@ -211,8 +286,11 @@
       const meta = document.createElement('div')
       meta.className = 'ra-device-meta'
       const url = primaryUrl(device)
-      meta.textContent = [device.version ? `v${device.version}` : '', url].filter(Boolean).join(' · ')
-      info.append(meta)
+      const metaText = [device.version ? `v${device.version}` : '', url].filter(Boolean).join(' · ')
+      if (metaText) {
+        meta.textContent = metaText
+        info.append(meta)
+      }
 
       if (!device.online && device.error) {
         const err = document.createElement('div')
@@ -254,8 +332,9 @@
       revokeBtn.onclick = () => void revokeDevice(device)
 
       actions.append(launchesBtn, refreshBtn, revokeBtn)
-      row.append(info, actions, launchesBox)
-      dom.deviceList.append(row)
+      row.append(badge, info, actions)
+      item.append(row, launchesBox)
+      dom.deviceList.append(item)
     }
   }
 
@@ -367,31 +446,13 @@
         body: { relayUrl },
       })
       showHint(tr('已在浏览器打开 GitHub 授权页，授权完成后自动互通'))
-      if (res?.authorizeUrl && !window.dshxShell) {
+      if (res?.authorizeUrl) {
         window.open(res.authorizeUrl, '_blank', 'noopener')
       }
     } catch (error) {
       showError(error instanceof Error ? error.message : String(error))
     } finally {
       state.busy = false
-    }
-  }
-
-  async function setEnabled(enabled) {
-    if (state.busy) return
-    state.busy = true
-    try {
-      const data = await requestJson(`/api/federation/${enabled ? 'enable' : 'disable'}`, { method: 'POST' })
-      state.identity = data.identity
-      renderIdentity()
-      await refresh({ silent: true })
-      showHint(enabled ? tr('多端互通已开启') : tr('多端互通已关闭'))
-    } catch (error) {
-      showError(error instanceof Error ? error.message : String(error))
-      if (dom.enabled) dom.enabled.checked = Boolean(state.identity?.enabled)
-    } finally {
-      state.busy = false
-      renderIdentity()
     }
   }
 
@@ -426,7 +487,7 @@
       }
       await requestJson('/api/federation/relay', { method: 'POST', body: { relayUrl } })
       await refresh({ silent: true })
-      showHint(tr('中转地址已保存'))
+      showHint(relayUrl ? tr('中转地址已保存') : tr('已恢复使用官方默认中转'))
     } catch (error) {
       showError(error instanceof Error ? error.message : String(error))
     } finally {
@@ -501,7 +562,6 @@
     }
   }
 
-  dom.enabled?.addEventListener('change', () => void setEnabled(Boolean(dom.enabled.checked)))
   dom.githubLogin?.addEventListener('click', () => void startGithubLogin())
   dom.relogin?.addEventListener('click', () => void startGithubLogin())
   dom.saveRelay?.addEventListener('click', () => void saveRelayUrl())
@@ -511,7 +571,7 @@
 
   globalThis.federationUi = {
     onViewChange(paneName, remoteTab) {
-      state.visible = paneName === 'remote' && remoteTab === 'federation'
+      state.visible = paneName === 'remote' && remoteTab === 'devices'
       if (state.visible) void refresh()
     },
     onSignal() {

@@ -37,7 +37,7 @@ export const FED_DISCOVERY_MAGIC = 'DSHX_DISCOVER_V1'
 export const FED_PREFIX = '/_dshx/fed/'
 export const FED_WS_PATH = '/_dshx/fed/ws'
 export const USER_CODE_PREFIX = 'dshx-fx-'
-export const DEFAULT_RELAY_URL = 'https://relay.4560456.xyz'
+export const DEFAULT_RELAY_URL = 'https://relay.dsh-x.cn'
 
 const SCHEMA = 2
 const USER_ID_BYTES = 8
@@ -1028,16 +1028,23 @@ export function createFederationController({
         channel.close('relay_peer_mismatch')
         return
       }
-      attachVerifiedChannel(channel, peerInfo, { transport: 'relay', url: identity.relayUrl })
+      attachVerifiedChannel(channel, peerInfo, { transport: 'relay', url: identity.relayUrl || '' })
     }).catch(() => {
       if (relayVirtualLinks.get(id) === link) relayVirtualLinks.delete(id)
     })
     return link
   }
 
+  /** 实际连接的中转地址：自定义地址留空且已登录 GitHub 时自动走官方默认中转，不把默认域名暴露到 UI。 */
+  function activeRelayUrl() {
+    if (!identity) return ''
+    if (identity.relayUrl) return identity.relayUrl
+    return identity.account ? normalizeRelayUrl(defaultRelayUrl) : ''
+  }
+
   function scheduleRelayReconnect(errorMsg = '') {
-    if (!running || !identity?.enabled || !identity.relayUrl) return
-    relayStatus = { connected: false, error: errorMsg, url: identity.relayUrl }
+    if (!running || !identity?.enabled || !activeRelayUrl()) return
+    relayStatus = { connected: false, error: errorMsg, url: identity.relayUrl || '' }
     if (relayRetryTimer) return
     const delay = Math.min(RECONNECT_MAX_MS, RECONNECT_BASE_MS * (2 ** Math.min(relayAttempt, 4)))
     relayAttempt += 1
@@ -1049,12 +1056,13 @@ export function createFederationController({
   }
 
   async function connectRelay() {
-    if (!running || !identity?.enabled || !identity.relayUrl) return
+    const targetRelayUrl = activeRelayUrl()
+    if (!running || !identity?.enabled || !targetRelayUrl) return
     if (relayWs && relayWs.isOpen()) return
     const gen = ++relayGeneration
     const roomId = deriveRelayRoomId({ userId: identity.userId, secret: secretPlain })
     const inviteQuery = relayTokenPlain ? `?invite=${encodeURIComponent(relayTokenPlain)}` : ''
-    const endpoint = `${identity.relayUrl}/room/${roomId}${inviteQuery}`
+    const endpoint = `${targetRelayUrl}/room/${roomId}${inviteQuery}`
     try {
       const ws = await connectWebSocket(endpoint, { timeoutMs: connectTimeoutMs })
       if (gen !== relayGeneration || !running || !identity?.enabled) {
@@ -1063,7 +1071,7 @@ export function createFederationController({
       }
       relayWs = ws
       relayAttempt = 0
-      relayStatus = { connected: true, error: '', url: identity.relayUrl }
+      relayStatus = { connected: true, error: '', url: identity.relayUrl || '' }
       onChange()
 
       ws.onMessage((raw) => {
@@ -1311,9 +1319,8 @@ export function createFederationController({
     const authorizeUrl = new URL(`${httpBase}/auth/github/start`)
     authorizeUrl.searchParams.set('state', state)
     authorizeUrl.searchParams.set('callback', `${String(callbackOrigin || '').replace(/\/+$/, '')}/api/federation/oauth/callback`)
-    if (typeof openExternalUrl === 'function') {
-      void Promise.resolve(openExternalUrl(authorizeUrl.href)).catch(() => {})
-    }
+    // 前端统一用 window.open 打开（浏览器开新标签，Electron 由 setWindowOpenHandler 调 shell.openExternal），
+    // 避免 Windows cmd /c start 拒绝带 & 和 % 的 OAuth URL，也避免重复弹两个标签页。
     return { ok: true, authorizeUrl: authorizeUrl.href, relayUrl: resolvedRelay }
   }
 
@@ -1336,10 +1343,12 @@ export function createFederationController({
     const account = { provider: 'github', uid: cleanUid, login: cleanLogin, name: cleanName(name, cleanLogin) }
 
     stop()
+    const defaultNormalized = normalizeRelayUrl(defaultRelayUrl)
+    const customRelayUrl = record.relayUrl && record.relayUrl !== defaultNormalized ? record.relayUrl : ''
     if (identity && identity.userId === derivedUserId) {
       identity.account = account
       identity.enabled = true
-      identity.relayUrl = record.relayUrl
+      identity.relayUrl = customRelayUrl
       identity.relayInvite = secretStore.protect(cleanToken)
       identity.secret = secretStore.protect(cleanSecret)
       secretPlain = cleanSecret
@@ -1350,7 +1359,7 @@ export function createFederationController({
         userId: derivedUserId,
         secret: cleanSecret,
         account,
-        relayUrl: record.relayUrl,
+        relayUrl: customRelayUrl,
         relayToken: cleanToken,
       })
       secretPlain = cleanSecret
@@ -1377,8 +1386,7 @@ export function createFederationController({
         userId: '',
         code: '',
         qrSvg: '',
-        relayUrl: normalizeRelayUrl(defaultRelayUrl),
-        defaultRelayUrl: normalizeRelayUrl(defaultRelayUrl),
+        relayUrl: '',
         relayInvite: '',
         relayStatus: { connected: false, error: '', url: '' },
         createdAt: '',
@@ -1399,8 +1407,7 @@ export function createFederationController({
       deviceName: identity.deviceName,
       userId: identity.userId,
       code,
-      relayUrl: identity.relayUrl || normalizeRelayUrl(defaultRelayUrl),
-      defaultRelayUrl: normalizeRelayUrl(defaultRelayUrl),
+      relayUrl: identity.relayUrl || '',
       relayInvite: includeSecret ? relayTokenPlain : '',
       relayStatus: { ...relayStatus },
       createdAt: identity.createdAt,
@@ -1604,7 +1611,9 @@ export function createFederationController({
 
   function setRelayConfig({ relayUrl = '', relayInvite } = {}) {
     if (!identity) throw new Error('还没有加入多端互通')
-    identity.relayUrl = normalizeRelayUrl(relayUrl)
+    const normalized = normalizeRelayUrl(relayUrl)
+    const defaultNormalized = normalizeRelayUrl(defaultRelayUrl)
+    identity.relayUrl = normalized && normalized !== defaultNormalized ? normalized : ''
     if (relayInvite !== undefined) {
       const cleanToken = String(relayInvite || '').trim().slice(0, 512)
       relayTokenPlain = cleanToken
@@ -1612,7 +1621,7 @@ export function createFederationController({
     }
     persistNow()
     closeRelayConnection()
-    if (running && identity.enabled && identity.relayUrl) {
+    if (running && identity.enabled && activeRelayUrl()) {
       relayAttempt = 0
       void connectRelay()
     }
@@ -1796,7 +1805,7 @@ export function createFederationController({
         void connectPeerDirect(peer)
       }
     }
-    if (identity.relayUrl) {
+    if (activeRelayUrl()) {
       void connectRelay()
     }
   }

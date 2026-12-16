@@ -2401,6 +2401,15 @@ const EN = {
   "使用 GitHub 账号一键互通": "One-click sync with GitHub",
   "两台电脑登录同一 GitHub 账号即可自动连接，同一局域网下优先直连。": "Sign in with the same GitHub account on both computers to connect automatically (direct on the same LAN).",
   "已在浏览器打开 GitHub 授权页，授权完成后自动互通": "Opened GitHub authorization in your browser. Sync starts automatically once authorized.",
+  "中转服务器": "Relay server",
+  "留空默认使用官方中转（可填自建地址）": "Leave blank to use default relay (or enter custom URL)",
+  "已恢复使用官方默认中转": "Restored default relay",
+  "在其他电脑的设备列表与首页标签中显示。": "Shown in other devices' lists and home tags.",
+  "还没有其他设备在线": "No other devices online yet",
+  "在另一台电脑登录同一 GitHub 账号即可自动出现。": "Sign in with the same GitHub account on another computer to connect automatically.",
+  "多端互通设备": "Multi-device peers",
+  "WSL / SSH 连接": "WSL / SSH connections",
+  "高级设置：自定义中转": "Advanced: Custom relay",
 }
 // 中文首屏跳过静态引入时，按需注入脚本需要把词典挂到全局供主脚本读取。
 globalThis.EN = EN

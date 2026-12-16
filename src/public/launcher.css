@@ -4821,33 +4821,34 @@ html.reduce-motion .plugin-market-install.is-installing { animation: none; }
   .ra-device-actions { justify-content: flex-end; }
 }
 
-/* ---- 远程页「手机访问」Tab ---- */
+/* ---- 远程页「远程访问 / 多端互通」Tab 公共面板样式 ---- */
 .ra-panel {
   display: flex;
   flex-direction: column;
   gap: 14px;
   margin-top: 16px;
 }
+.ra-panel [hidden],
 #remoteMobilePanel [hidden] { display: none !important; }
 /* 局部归零全局 label / .toggle 的表单间距，避免污染分段胶囊与整行开关对齐 */
-#remoteMobilePanel label {
+.ra-panel label {
   margin: 0;
   letter-spacing: 0;
   color: inherit;
   font-size: inherit;
 }
-#remoteMobilePanel .toggle { margin: 0; }
-#remoteMobilePanel .set-row {
+.ra-panel .toggle { margin: 0; }
+.ra-panel .set-row {
   padding: 15px 18px;
   gap: 16px;
 }
-#remoteMobilePanel .set-name {
+.ra-panel .set-name {
   font-size: 14px;
   font-weight: 650;
   color: var(--text);
   line-height: 1.35;
 }
-#remoteMobilePanel .set-desc {
+.ra-panel .set-desc {
   margin-top: 3px;
   font-size: 12.5px;
   line-height: 1.5;
@@ -4872,8 +4873,8 @@ html.reduce-motion .plugin-market-install.is-installing { animation: none; }
   font-weight: 600;
   letter-spacing: 0;
 }
-#remoteMobilePanel button.primary,
-#remoteMobilePanel button.ghost {
+.ra-panel button.primary,
+.ra-panel button.ghost {
   width: auto;
   height: 34px;
   padding: 0 13px;
@@ -4886,31 +4887,31 @@ html.reduce-motion .plugin-market-install.is-installing { animation: none; }
   justify-content: center;
   gap: 6px;
 }
-#remoteMobilePanel button.ra-btn-sm {
+.ra-panel button.ra-btn-sm {
   height: 30px;
   padding: 0 10px;
   font-size: 12px;
   border-radius: 8px;
 }
-#remoteMobilePanel button.primary svg,
-#remoteMobilePanel button.ghost svg {
+.ra-panel button.primary svg,
+.ra-panel button.ghost svg {
   width: 14px;
   height: 14px;
   flex: 0 0 auto;
 }
-#remoteMobilePanel .ra-icon-sm {
+.ra-panel .ra-icon-sm {
   width: 30px;
   height: 30px;
   padding: 0;
   border-radius: 8px;
   flex: 0 0 auto;
 }
-#remoteMobilePanel .ra-icon-sm svg { width: 14px; height: 14px; }
-#remoteMobilePanel .ra-icon-sm.is-copied {
+.ra-panel .ra-icon-sm svg { width: 14px; height: 14px; }
+.ra-panel .ra-icon-sm.is-copied {
   color: var(--status-running);
   border-color: color-mix(in srgb, var(--status-running) 45%, var(--line));
 }
-#remoteMobilePanel .is-spinning svg {
+.ra-panel .is-spinning svg {
   animation: ra-spin var(--motion-spin) linear infinite;
 }
 @keyframes ra-spin { to { transform: rotate(360deg); } }
@@ -5331,10 +5332,10 @@ html.reduce-motion .plugin-market-install.is-installing { animation: none; }
   line-height: 1.45;
 }
 .ra-probe-warn svg { width: 15px; height: 15px; flex: 0 0 auto; }
-html.reduce-motion #remoteMobilePanel .is-spinning svg,
+html.reduce-motion .ra-panel .is-spinning svg,
 html.reduce-motion .ra-pill.is-pending .ra-dot { animation: none; }
 @media (prefers-reduced-motion: reduce) {
-  #remoteMobilePanel .is-spinning svg,
+  .ra-panel .is-spinning svg,
   .ra-pill.is-pending .ra-dot { animation: none; }
 }
 
@@ -7263,8 +7264,301 @@ html[data-color-scheme="dark"] .field input:focus {
   .remote-shell-section-actions { width: 100%; justify-content: flex-start; }
 }
 
-/* 多端互通：复用远程访问的卡片与设备行样式，只补输入框和二维码居中 */
-#fedQrFrame { margin: 0 auto; }
+/* 多端互通：复用远程访问的卡片与设备行样式，补充头像徽章、行内输入框、空状态与 GitHub 按钮 */
+#remoteFederationPanel .ra-master-row {
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+}
+.fed-hero-main {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.fed-hero-main > .set-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.fed-avatar {
+  position: relative;
+  flex: 0 0 42px;
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  display: inline-grid;
+  place-items: center;
+  background: var(--accent-soft);
+  color: var(--accent);
+  border: 1.5px solid color-mix(in srgb, var(--accent) 22%, transparent);
+  transition: background-color var(--motion-fast) var(--ease-standard), color var(--motion-fast) var(--ease-standard), border-color var(--motion-fast) var(--ease-standard);
+}
+.fed-avatar svg {
+  width: 20px;
+  height: 20px;
+}
+.fed-avatar-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  object-fit: cover;
+  display: block;
+}
+.fed-avatar.has-photo {
+  background: transparent;
+  border-color: color-mix(in srgb, var(--line) 90%, transparent);
+}
+.fed-avatar.has-photo > svg {
+  opacity: 0;
+}
+.fed-avatar.is-connected {
+  background: rgba(22, 163, 74, 0.11);
+  color: var(--status-running);
+  border-color: rgba(22, 163, 74, 0.45);
+}
+.fed-avatar.has-photo.is-connected {
+  background: transparent;
+  box-shadow: 0 0 0 2px rgba(22, 163, 74, 0.2);
+}
+.fed-avatar.is-connected::after {
+  content: '';
+  position: absolute;
+  right: -1px;
+  bottom: -1px;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: var(--status-running);
+  border: 2px solid var(--card);
+  z-index: 2;
+}
+/* 内嵌在主卡片底部的轻量高级设置折叠行 */
+.fed-adv-inline {
+  border-top: 1px solid color-mix(in srgb, var(--line) 72%, transparent);
+}
+.fed-adv-summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 18px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--muted);
+  cursor: pointer;
+  user-select: none;
+  transition: color var(--motion-fast) var(--ease-standard), background-color var(--motion-fast) var(--ease-standard);
+}
+.fed-adv-summary::-webkit-details-marker { display: none; }
+.fed-adv-summary:hover {
+  color: var(--text);
+  background: color-mix(in srgb, var(--line) 22%, transparent);
+}
+.fed-adv-inline[open] > .fed-adv-summary .ra-chevron {
+  transform: rotate(180deg);
+}
+.fed-adv-body {
+  border-top: 1px dashed color-mix(in srgb, var(--line) 72%, transparent);
+}
+/* 远程设备页的分区标题（区分上方 GitHub 多端互通与下方手动 WSL/SSH 连接） */
+.remote-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 2px 2px 10px;
+}
+.remote-section-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--muted);
+  letter-spacing: 0.01em;
+}
+#remoteDevicesPanel .remote-device-section {
+  margin-top: 20px;
+}
+#remoteFederationPanel .ra-master-row > .set-control {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.fed-github-btn {
+  flex: 0 0 auto;
+  width: auto;
+  height: 36px;
+  padding: 0 16px;
+  border-radius: 10px;
+  border: 1px solid rgba(27, 31, 36, 0.15);
+  background: #24292f;
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  cursor: pointer;
+  box-shadow: 0 1px 2px rgba(27, 31, 36, 0.12);
+  transition: background-color var(--motion-fast) var(--ease-standard), transform var(--motion-fast) var(--ease-standard), box-shadow var(--motion-fast) var(--ease-standard);
+}
+.fed-github-btn:hover {
+  background: #1b1f23;
+  box-shadow: 0 3px 10px rgba(27, 31, 36, 0.2);
+  transform: translateY(-0.5px);
+}
+.fed-github-btn:active {
+  transform: translateY(0);
+}
+.fed-github-btn svg {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 auto;
+}
+html[data-theme="dark"] .fed-github-btn {
+  background: #f0f6fc;
+  color: #1f2328;
+  border-color: rgba(240, 246, 252, 0.22);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+}
+html[data-theme="dark"] .fed-github-btn:hover {
+  background: #ffffff;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.42);
+}
+/* 本机设备名 / 自定义中转：右侧紧凑行内输入框，不再占满整行 */
+.fed-inline-row {
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.fed-inline-row > .set-text {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+.fed-inline-input {
+  flex: 0 1 280px;
+  width: 280px;
+  max-width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 4px 4px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--bg) 55%, var(--card));
+  transition: border-color var(--motion-fast) var(--ease-standard), box-shadow var(--motion-fast) var(--ease-standard);
+}
+.fed-inline-input:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
+  background: var(--card);
+}
+.fed-relay-input {
+  flex: 0 1 340px;
+  width: 340px;
+}
+.fed-inline-input input[type="text"] {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  outline: none;
+}
+.fed-inline-input input[type="text"]::placeholder {
+  color: var(--muted);
+  font-size: 12px;
+}
+.fed-inline-input > .ra-btn-sm {
+  flex: 0 0 auto;
+  height: 28px !important;
+  padding: 0 11px !important;
+  border-radius: 7px !important;
+}
+/* 设备列表空状态：居中图标 + 双行引导，和远程设备页视觉一致 */
+.fed-empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 36px 24px;
+  gap: 6px;
+}
+.fed-empty-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  display: inline-grid;
+  place-items: center;
+  background: color-mix(in srgb, var(--line) 42%, transparent);
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+.fed-empty-icon svg {
+  width: 20px;
+  height: 20px;
+}
+.fed-empty-title {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+.fed-empty-desc {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+/* 设备条目：顶部信息栏 + 下方展开的启动项区，避免横向挤压 */
+.fed-device-item {
+  display: flex;
+  flex-direction: column;
+}
+.fed-device-item + .fed-device-item {
+  border-top: 1px solid color-mix(in srgb, var(--line) 72%, transparent);
+}
+.fed-device-top {
+  padding: 14px 18px;
+}
+.fed-device-badge {
+  flex: 0 0 34px;
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  display: inline-grid;
+  place-items: center;
+  background: color-mix(in srgb, var(--line) 42%, transparent);
+  color: var(--muted);
+}
+.fed-device-badge.is-online {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.fed-device-badge svg {
+  width: 17px;
+  height: 17px;
+}
+.fed-revoked-header {
+  border-top: 1px solid color-mix(in srgb, var(--line) 72%, transparent);
+}
+#remoteFederationPanel .ra-device-launches {
+  margin: 0 18px 14px 66px;
+  padding: 10px 12px;
+  border-top: 0;
+  border: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--bg) 50%, var(--card));
+}
 #remoteFederationPanel .ra-copy-box input[type="text"] {
   flex: 1 1 auto;
   min-width: 0;
