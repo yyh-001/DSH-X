@@ -192,6 +192,8 @@ dshx api GET /api/state           # 任意 /api/* 路由通用入口（自动 Be
 | `npm run electron` | 从源码启动 Electron 桌面外壳 |
 | `npm run dist` | 构建当前平台桌面安装包 |
 
+**插件开发者**：想把插件加入「精选插件」清单，请用[精选插件收录 issue 模板](https://github.com/yyh-001/DSH-X/issues/new?template=curated_plugin.yml)提交，分类与字段见 [`docs/curated-plugins.json`](docs/curated-plugins.json)。
+
 **项目文档**
 
 - 贡献指南、提交规范与目录结构：[`CONTRIBUTING.md`](CONTRIBUTING.md)（内置[推荐实例](src/packs/dsh-x-recommended/manifest.json)与[桌面工作台](src/packs/dsh-x-workbench/README.md)配方，可执行 `node scripts/make-pack.mjs` 打包 `.dspack`）

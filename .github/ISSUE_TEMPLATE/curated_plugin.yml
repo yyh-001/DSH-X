@@ -1,0 +1,148 @@
+name: 精选插件收录
+description: 把自己的 DSH 插件推荐到 DSH-X「精选插件」清单
+title: '[插件收录] '
+labels: ['enhancement']
+body:
+  - type: markdown
+    attributes:
+      value: |
+        想把插件加入 DSH-X 的「精选插件」？按下面的字段填一遍，维护者会据此审核并追加到 [`docs/curated-plugins.json`](https://github.com/yyh-001/DSH-X/blob/Staging/docs/curated-plugins.json)。
+
+        清单里的分类 id：`manage`（管理与统计）、`perf`（性能与效率）、`bridge`（IM 与媒体桥接）、`memory`（记忆与上下文）、`ext`（功能扩展）、`ui`（界面增强）、`theme`（皮肤与桌宠）。`stars` 评分由维护者决定。收录后用户仍是在「精选」里主动安装，不代表官方背书。
+
+  - type: input
+    id: package_name
+    attributes:
+      label: npm 包名
+      description: '对应清单的 `name`，也是安装时识别插件的名字；带 scope 就写全，例如 `@scope/dsh-foo`。'
+      placeholder: dsh-foo
+    validations:
+      required: true
+
+  - type: input
+    id: install_spec
+    attributes:
+      label: 安装坐标
+      description: '对应 `installSpec`。默认与 npm 包名相同，留空即按包名安装；从 GitHub 等源安装请写完整坐标，例如 `dsh-foo@github:owner/repo`。'
+      placeholder: 'dsh-foo（留空 = 与 npm 包名相同）'
+    validations:
+      required: false
+
+  - type: input
+    id: display_title
+    attributes:
+      label: 展示名称
+      description: '对应 `title`，留空则使用包名。'
+      placeholder: DSH Foo
+    validations:
+      required: false
+
+  - type: dropdown
+    id: category
+    attributes:
+      label: 分类
+      description: '对应 `category`，从清单现有的 7 个分类里选。'
+      options:
+        - '管理与统计（manage）'
+        - '性能与效率（perf）'
+        - 'IM 与媒体桥接（bridge）'
+        - '记忆与上下文（memory）'
+        - '功能扩展（ext）'
+        - '界面增强（ui）'
+        - '皮肤与桌宠（theme）'
+    validations:
+      required: true
+
+  - type: textarea
+    id: description_zh
+    attributes:
+      label: 中文简介
+      description: '对应 `description`，一句话说清用户能得到什么，尽量不超过 40 字。'
+      placeholder: 一句话说明这个插件能做什么。
+    validations:
+      required: true
+
+  - type: textarea
+    id: description_en
+    attributes:
+      label: 英文简介
+      description: '对应 `descriptionEn`，英文界面会直接显示这段；可以留空由维护者补译。'
+      placeholder: One line describing what the plugin does.
+    validations:
+      required: false
+
+  - type: input
+    id: repo_url
+    attributes:
+      label: 仓库或主页
+      description: '可供用户与维护者核对的公开地址。'
+      placeholder: 'https://github.com/owner/repo'
+    validations:
+      required: true
+
+  - type: input
+    id: author
+    attributes:
+      label: 作者 / 维护者 GitHub 账号
+      placeholder: '@owner'
+    validations:
+      required: true
+
+  - type: input
+    id: license
+    attributes:
+      label: 许可证与分发方式
+      description: '如 MIT、Apache-2.0；源码不公开或只分发编译版也请写明。'
+      placeholder: 'MIT，npm 公开包'
+    validations:
+      required: true
+
+  - type: textarea
+    id: network_and_data
+    attributes:
+      label: 联网、账号与数据
+      description: '是否必须联网或登录？会访问哪些外部服务、保存什么用户数据？自动更新与使用数据上报默认是否开启？不涉及就写「无」。'
+      placeholder: '无需登录；仅访问 xxx；无自动更新；无遥测。'
+    validations:
+      required: true
+
+  - type: textarea
+    id: verification
+    attributes:
+      label: 验证方法
+      description: '写出你在 DSH-X 中实际安装并加载成功的环境（DSH-X 版本、dsh 版本、系统），以及安装后能看到什么。'
+      placeholder: |
+        例如：Windows 11 / DSH-X 0.3.0-rc.2 / dsh 0.3.0，用上面的 installSpec 安装并重启，实例正常启动，侧栏能看到 xxx。
+    validations:
+      required: true
+
+  - type: input
+    id: icon
+    attributes:
+      label: 建议的 Lucide 图标（可选）
+      description: '如 `lucide-sparkles`；只接受 `lucide-` 开头的图标名，留空由维护者选择。'
+      placeholder: lucide-sparkles
+    validations:
+      required: false
+
+  - type: textarea
+    id: extra
+    attributes:
+      label: 补充信息（可选）
+      description: 截图、使用说明、更新日志或需要维护者注意的地方。
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: confirmations
+    attributes:
+      label: 确认
+      options:
+        - label: '上面填写的包名与安装坐标已在 DSH-X 中实际安装并加载成功'
+          required: true
+        - label: '插件可公开获取；许可证允许展示和分发，联网、数据、更新与遥测情况已如实说明'
+          required: true
+        - label: '同意 DSH-X 在精选清单中展示名称、简介与图标，并在需要时更新这些信息'
+          required: true
+        - label: '已搜过已有 issue，没有重复提交'
+          required: true
