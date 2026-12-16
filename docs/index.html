@@ -21,6 +21,15 @@
       r.dataset.mascotStyle = pick('dsh-x-mascot-style', ['classic', 'whale', 'sakura-cat', 'kitsune', 'cyber-fish'], 'classic')
       if (localStorage.getItem('dsh-x-reduce-motion') === '1') r.classList.add('reduce-motion')
     })()
+    // 移动端部分内置 WebView 对 WebP 兼容性或弱网截断敏感：任意 .webp 立绘加载失败时自动回退同目录 .png
+    document.addEventListener('error', (event) => {
+      const img = event.target
+      if (!img || img.tagName !== 'IMG' || img.dataset.pngFallback) return
+      const src = img.getAttribute('src') || ''
+      if (!/\.webp(?:$|\?)/i.test(src)) return
+      img.dataset.pngFallback = '1'
+      img.src = src.replace(/\.webp(?=$|\?)/i, '.png')
+    }, true)
   </script>
   <link rel="stylesheet" href="./landing.css" />
 </head>
@@ -1188,7 +1197,10 @@
       const mascotSrc = `./mascot/preview-${mascot}.webp`
       for (const id of ['mockHomeMascot', 'mockMobileMascot', 'closingMascotImg']) {
         const img = document.getElementById(id)
-        if (img) img.src = mascotSrc
+        if (img) {
+          delete img.dataset.pngFallback
+          img.src = mascotSrc
+        }
       }
 
       const navThemeBtn = document.getElementById('theme')

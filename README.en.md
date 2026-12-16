@@ -8,7 +8,7 @@
     English | <a href="README.md">简体中文</a>
   </p>
   <p>
-    <a href="https://yyh-001.github.io/DSH-X/">Website</a> ·
+    <a href="https://dsh-x.cn/">Website</a> ·
     <a href="#installation">Installation</a> ·
     <a href="#core-concepts">Core Concepts</a> ·
     <a href="#features">Features</a> ·
@@ -43,7 +43,7 @@ Built on a zero-build **Node.js 22.18+** core and an **Electron** cross-platform
 
 ## Installation
 
-Download the package for your platform from [GitHub Releases](https://github.com/yyh-001/DSH-X/releases/latest) or the [website](https://yyh-001.github.io/DSH-X/):
+Download the package for your platform from [GitHub Releases](https://github.com/yyh-001/DSH-X/releases/latest) or the [website](https://dsh-x.cn/):
 
 | Platform | Package | Install |
 | --- | --- | --- |

@@ -8,7 +8,7 @@
     简体中文 | <a href="README.en.md">English</a>
   </p>
   <p>
-    <a href="https://yyh-001.github.io/DSH-X/">官网下载</a> ·
+    <a href="https://dsh-x.cn/">官网下载</a> ·
     <a href="#安装">安装</a> ·
     <a href="#核心概念">核心概念</a> ·
     <a href="#功能概览">功能概览</a> ·
@@ -43,7 +43,7 @@
 
 ## 安装
 
-从 [GitHub Releases](https://github.com/yyh-001/DSH-X/releases/latest) 或[官网](https://yyh-001.github.io/DSH-X/)下载对应平台安装包：
+从 [GitHub Releases](https://github.com/yyh-001/DSH-X/releases/latest) 或[官网](https://dsh-x.cn/)下载对应平台安装包：
 
 | 平台 | 下载文件 | 安装方式 |
 | --- | --- | --- |
