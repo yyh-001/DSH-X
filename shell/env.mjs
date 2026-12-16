@@ -51,25 +51,33 @@ if (IS_WINDOWS) {
 /** 从 Finder / 程序坞打开的应用只拿到 launchd 的精简 PATH；插件的构建脚本会用到 git 之类，补上常见位置。 */
 const EXTRA_PATHS = ['/opt/homebrew/bin', '/usr/local/bin']
 
+const ALREADY_INITIALIZED = globalThis.__DSH_ENV_INITIALIZED__ === true
+
 // Linux 打包版用独立 Node，避开 Electron/GTK 与 sharp/libvips 的 GLib 符号冲突。
+// 薄引导壳（resources/app/shell/env.mjs）已经初始化过进程环境后，热更核心里的 shell/env.mjs
+// 再次被 import 时只提供 APP_DIR，绝不能把引导壳定好的 DSH_BUNDLED_NODE 删掉或重复改写 PATH。
 const bundled = join(ROOT, 'node')
 const linuxHostNode = join(bundled, 'node')
 let nativeBundled = ''
-if (process.platform === 'linux') {
-  try {
-    accessSync(linuxHostNode, constants.X_OK)
-    if (statSync(linuxHostNode).isFile()) nativeBundled = linuxHostNode
-  } catch { /* 旧外壳和源码树没有独立 Node */ }
+if (!ALREADY_INITIALIZED) {
+  if (process.platform === 'linux') {
+    try {
+      accessSync(linuxHostNode, constants.X_OK)
+      if (statSync(linuxHostNode).isFile()) nativeBundled = linuxHostNode
+    } catch { /* 旧外壳和源码树没有独立 Node */ }
+  }
+  if (nativeBundled) process.env.DSH_BUNDLED_NODE = nativeBundled
+  else delete process.env.DSH_BUNDLED_NODE
 }
-if (nativeBundled) process.env.DSH_BUNDLED_NODE = nativeBundled
-else delete process.env.DSH_BUNDLED_NODE
 
 // 系统 Node 只能在原 PATH 里找，不能把自己打包的 Node 或转调 Electron 的包装脚本认成系统版本。
 const userDirs = String(process.env.PATH || '').split(delimiter).filter(Boolean)
-const dirs = [...userDirs]
-if (!nativeBundled && existsSync(bundled)) dirs.unshift(bundled)
-for (const extra of EXTRA_PATHS) if (!dirs.includes(extra)) dirs.push(extra)
-process.env.PATH = [...new Set(dirs)].join(delimiter)
+if (!ALREADY_INITIALIZED) {
+  const dirs = [...userDirs]
+  if (!nativeBundled && existsSync(bundled)) dirs.unshift(bundled)
+  for (const extra of EXTRA_PATHS) if (!dirs.includes(extra)) dirs.push(extra)
+  process.env.PATH = [...new Set(dirs)].join(delimiter)
+}
 
 /** 每用户目录：和核心的 filemanager 同一套约定（%APPDATA%\DSH / ~/Library/Application Support/DSH / $XDG_CONFIG_HOME/DSH）。 */
 const APP_DATA = IS_MAC
@@ -146,3 +154,4 @@ process.env.DSH_INTERNAL_TABS = '1'
 // 这个外壳认设置文件里的系统开关（硬件加速 / 更新通道 / 通知 / 托盘 / 防休眠，见 prefs.mjs）。
 // 旧外壳没有这个标记，管理页据此把那一组开关标成「更新后可用」，而不是假装它们已经生效。
 process.env.DSH_SHELL_PREFS = '1'
+globalThis.__DSH_ENV_INITIALIZED__ = true

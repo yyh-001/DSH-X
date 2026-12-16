@@ -26,9 +26,11 @@ import {
   copyPnpm as copyPnpmModule,
   download,
   downloadNodeFile,
+  prunePackageBloat,
   run,
 } from './pack-common.mjs'
 import { nodeShimPosix, nodeShimWindows } from '../src/electron-bin.js'
+import { BOOT_SHELL_FILES, CORE_SHELL_EXCLUDED_FILES } from '../shell/boot-resolve.mjs'
 
 const IS_MAC = process.platform === 'darwin'
 const IS_WINDOWS = process.platform === 'win32'
@@ -39,6 +41,7 @@ const ARCHIVE = IS_WINDOWS ? `${DIST}.zip` : `${DIST}.tar.gz`
 const EXTRACTED = join(VENDOR, DIST)
 const SHELL_STAGE = join(ROOT, 'release', 'shell-stage')
 const CORE_STAGE = join(ROOT, 'release', 'core-stage')
+const NODE_STAGE = join(ROOT, 'release', 'node-stage')
 const SHELL_DIR = join(ROOT, 'shell')
 const ELECTRON_BUILDER = join(ROOT, 'node_modules', 'electron-builder', 'cli.js')
 const SHELL_PKG = JSON.parse(readFileSync(join(SHELL_DIR, 'package.json'), 'utf8'))
@@ -57,25 +60,42 @@ async function copyLinuxHostNode() {
   const dist = `node-v${LINUX_NODE_VERSION}-linux-${process.arch}`
   const sha256 = LINUX_NODE_SHA256[process.arch]
   if (!sha256) throw new Error(`不支持的 Linux Node 架构：${process.arch}`)
-  const name = `${dist}.tar.xz`
-  const archive = join(VENDOR, name)
-  await mkdir(VENDOR, { recursive: true })
-  if (!existsSync(archive)) {
-    const pending = `${archive}.${process.pid}.tmp`
-    try {
-      await download(`https://nodejs.org/dist/v${LINUX_NODE_VERSION}/${name}`, pending)
-      await rename(pending, archive)
-    } finally {
-      await rm(pending, { force: true })
+  const cachedDir = join(VENDOR, `linux-host-node-v${LINUX_NODE_VERSION}-${process.arch}`)
+  const cachedNode = join(cachedDir, 'node')
+  const cachedLicense = join(cachedDir, 'LICENSE')
+  if (!existsSync(cachedNode) || !existsSync(cachedLicense)) {
+    const name = `${dist}.tar.xz`
+    const archive = join(VENDOR, name)
+    await mkdir(VENDOR, { recursive: true })
+    if (!existsSync(archive)) {
+      const pending = `${archive}.${process.pid}.tmp`
+      try {
+        await download(`https://nodejs.org/dist/v${LINUX_NODE_VERSION}/${name}`, pending)
+        await rename(pending, archive)
+      } finally {
+        await rm(pending, { force: true })
+      }
     }
-  }
-  if (createHash('sha256').update(readFileSync(archive)).digest('hex') !== sha256) {
-    throw new Error(`Linux Node SHA-256 不匹配，请删掉缓存后重试：${archive}`)
+    if (createHash('sha256').update(readFileSync(archive)).digest('hex') !== sha256) {
+      throw new Error(`Linux Node SHA-256 不匹配，请删掉缓存后重试：${archive}`)
+    }
+    const tmpExtract = `${cachedDir}.${process.pid}.tmp`
+    await rm(tmpExtract, { recursive: true, force: true })
+    await mkdir(tmpExtract, { recursive: true })
+    try {
+      // 单次解压同时取出 bin/node 与 LICENSE（避免对 28MB .tar.xz 跑两遍 xz 解压），并留在 vendor 供 CI 缓存复用
+      run('tar', ['-xJf', archive, '-C', tmpExtract, '--strip-components=1', `${dist}/bin/node`, `${dist}/LICENSE`])
+      await mkdir(cachedDir, { recursive: true })
+      await rename(join(tmpExtract, 'bin', 'node'), cachedNode)
+      await rename(join(tmpExtract, 'LICENSE'), cachedLicense)
+    } finally {
+      await rm(tmpExtract, { recursive: true, force: true })
+    }
   }
   const dir = join(SHELL_STAGE, 'node')
   await mkdir(dir, { recursive: true })
-  run('tar', ['-xJf', archive, '-C', dir, '--strip-components=2', `${dist}/bin/node`])
-  run('tar', ['-xJf', archive, '-C', dir, '--strip-components=1', `${dist}/LICENSE`])
+  await cp(cachedNode, join(dir, 'node'))
+  await cp(cachedLicense, join(dir, 'LICENSE'))
 }
 
 async function ensureNode() {
@@ -120,7 +140,18 @@ async function copyNodeRuntime(nodeDir) {
     await writeFile(file, [
       '#!/bin/sh',
       'dir="$(cd "$(dirname "$0")" && pwd)"',
-      `exec "$dir/node" "$dir/node_modules/${cli}" "$@"`,
+      `if [ -f "$dir/node_modules/${cli}" ]; then`,
+      `  exec "$dir/node" "$dir/node_modules/${cli}" "$@"`,
+      'fi',
+      'fallback=""',
+      'OLD_IFS="$IFS"; IFS=":"',
+      'for p in $PATH; do',
+      `  if [ "$p" != "$dir" ] && [ -x "$p/${name}" ]; then fallback="$p/${name}"; break; fi`,
+      'done',
+      'IFS="$OLD_IFS"',
+      'if [ -n "$fallback" ]; then exec "$fallback" "$@"; fi',
+      `echo "${name}: bundled runtime missing ($dir/node_modules/${cli})" >&2`,
+      'exit 127',
       '',
     ].join('\n'))
     await chmod(file, 0o755)
@@ -132,23 +163,46 @@ async function copyNodeRuntime(nodeDir) {
     '@ECHO off',
     'SETLOCAL',
     'SET "PNPM_JS=%~dp0node_modules\\pnpm\\bin\\pnpm.cjs"',
-    'call "%~dp0node.cmd" "%PNPM_JS%" %*',
+    'IF EXIST "%PNPM_JS%" (',
+    '  call "%~dp0node.cmd" "%PNPM_JS%" %*',
+    '  EXIT /B %ERRORLEVEL%',
+    ')',
+    'echo pnpm: bundled runtime missing ^(%PNPM_JS%^) 1>&2',
+    'EXIT /B 127',
     '',
   ].join('\r\n'))
   await writeFile(join(nodeDir, 'pnpx.cmd'), [
     '@ECHO off',
     'SETLOCAL',
-    'call "%~dp0node.cmd" "%~dp0node_modules\\pnpm\\bin\\pnpx.cjs" %*',
+    'SET "PNPX_JS=%~dp0node_modules\\pnpm\\bin\\pnpx.cjs"',
+    'IF EXIST "%PNPX_JS%" (',
+    '  call "%~dp0node.cmd" "%PNPX_JS%" %*',
+    '  EXIT /B %ERRORLEVEL%',
+    ')',
+    'echo pnpx: bundled runtime missing ^(%PNPX_JS%^) 1>&2',
+    'EXIT /B 127',
     '',
   ].join('\r\n'))
 }
 
-/** 核心层：既打成 npm 核心包，也内置进桌面安装包的 resources/core。 */
+/** 桌面安装包内置工具链（resources/node）：npm / pnpm + 命令行包装，给没装 Node/pnpm 的干净电脑兜底。 */
+async function buildNodeStage() {
+  await rm(NODE_STAGE, { recursive: true, force: true })
+  await copyNodeRuntime(NODE_STAGE)
+  console.log(`内置工具链：${NODE_STAGE}`)
+}
+
+/** 核心层：只含启动器源码、前端、整合包配方、可热更桌面壳与 ssh2，不带 33 MB 的 npm/pnpm；既打成 npm 核心包，也内置进安装包 resources/core。 */
 async function buildCoreStage() {
   await rm(CORE_STAGE, { recursive: true, force: true })
   await mkdir(CORE_STAGE, { recursive: true })
   await copyAppFiles(CORE_STAGE)
-  await copyNodeRuntime(join(CORE_STAGE, 'node'))
+  // 可热更桌面壳随核心包分发（剔除薄引导壳专属文件与强依赖 electron-updater 的 updater.mjs）
+  const excludedShell = new Set(CORE_SHELL_EXCLUDED_FILES.map((name) => join(SHELL_DIR, name)))
+  await cp(SHELL_DIR, join(CORE_STAGE, 'shell'), {
+    recursive: true,
+    filter: (src) => !excludedShell.has(src),
+  })
   await writeFile(join(CORE_STAGE, 'package.json'), `${JSON.stringify({
     // 核心包跨平台：同一个 dsh-x-core 在 Windows / mac / Linux 上都能用，只有外壳按平台分开
     name: 'dsh-x-core',
@@ -169,16 +223,20 @@ async function buildCoreStage() {
     shell: process.platform === 'win32',
   })
   if (npm.status !== 0) throw new Error(`npm install (core stage) failed${npm.error ? `: ${npm.error.message}` : ''}`)
+  await prunePackageBloat(join(CORE_STAGE, 'node_modules'))
   console.log(`核心层：${CORE_STAGE}（${PKG.version}）`)
 }
 
-/** 外壳：安装包的 resources/app；版本来自 shell/package.json，和核心版本分开。 */
+/** 外壳：安装包的 resources/app（薄引导壳 + electron-updater）；版本来自 shell/package.json，和核心版本分开。 */
 async function buildShellStage() {
   await rm(SHELL_STAGE, { recursive: true, force: true })
-  await mkdir(SHELL_STAGE, { recursive: true })
-  await cp(SHELL_DIR, join(SHELL_STAGE, 'shell'), { recursive: true })
+  await mkdir(join(SHELL_STAGE, 'shell'), { recursive: true })
+  // 只装引导期必需的薄引导壳文件；主窗口/标签页/托盘/内置浏览器等全部随 core-stage/shell 热更
+  for (const name of BOOT_SHELL_FILES) {
+    await cp(join(SHELL_DIR, name), join(SHELL_STAGE, 'shell', name))
+  }
   await copyLinuxHostNode()
-  // 托盘 / 窗口图标（shell/main.mjs 的 ICON_FILE 指向 app 根目录的 assets）
+  // 托盘 / 窗口图标（引导期错误窗口与兜底图标使用）
   await cp(join(ROOT, 'src', 'assets'), join(SHELL_STAGE, 'assets'), { recursive: true })
   await writeFile(join(SHELL_STAGE, 'package.json'), `${JSON.stringify({
     // 这个 name 就是 deb 的包名——electron-builder 读的是 app 目录这份 package.json，
@@ -191,38 +249,43 @@ async function buildShellStage() {
     description: 'DSH-X desktop shell',
     author: 'yyh',
     license: 'MIT',
-    main: 'shell/main.mjs',
+    main: 'shell/boot.mjs',
     // 外壳依赖版本从根 package.json 读，避免升级依赖时两处脱节
     dependencies: { 'electron-updater': PKG.devDependencies['electron-updater'] },
   }, null, 2)}\n`)
-  // 外壳自更新依赖装进 app 层
-  const npm = spawnSync(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['install', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund'], { cwd: SHELL_STAGE, stdio: 'inherit', windowsHide: false, shell: process.platform === 'win32' })
+  // 外壳自更新依赖装进 app 层（优先复用 npm 缓存，不生成 lockfile）
+  const npm = spawnSync(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['install', '--omit=dev', '--ignore-scripts', '--no-package-lock', '--no-audit', '--no-fund', '--prefer-offline'], { cwd: SHELL_STAGE, stdio: 'inherit', windowsHide: false, shell: process.platform === 'win32' })
   if (npm.status !== 0) throw new Error('npm install (shell stage) failed')
+  await prunePackageBloat(join(SHELL_STAGE, 'node_modules'))
   console.log(`外壳层：${SHELL_STAGE}（${SHELL_PKG.version}）`)
 }
 
 function buildInstaller() {
   if (!existsSync(ELECTRON_BUILDER)) throw new Error('缺少 electron-builder，先 npm install')
   if (!existsSync(join(CORE_STAGE, 'server.js'))) throw new Error(`缺少核心层：${CORE_STAGE}（内置核心必须先构建 core-stage）`)
+  if (!existsSync(join(NODE_STAGE, 'node_modules', 'pnpm', 'package.json'))) throw new Error(`缺少内置工具链：${NODE_STAGE}`)
   const args = [ELECTRON_BUILDER, '--config', join(ROOT, 'electron-builder.config.mjs'), '--publish', 'never']
-  if (IS_MAC) args.push('--mac', process.arch === 'arm64' ? '--arm64' : '--x64')
-  else if (IS_LINUX) args.push('--linux')
+  if (IS_MAC) {
+    const macArch = process.env.DSH_MAC_ARCH === 'arm64' || process.env.DSH_MAC_ARCH === 'x64'
+      ? process.env.DSH_MAC_ARCH
+      : (process.arch === 'arm64' ? 'arm64' : 'x64')
+    args.push('--mac', macArch === 'arm64' ? '--arm64' : '--x64')
+  } else if (IS_LINUX) args.push('--linux')
   else args.push('--win')
   run(process.execPath, args)
   console.log(`安装包输出：${join(ROOT, 'release', 'eb')}`)
 }
 
 if (process.argv.includes('--stage-only')) {
-  await ensureNode()
+  // 纯核心层不带 npm/pnpm，无需下载 Node/pnpm 缓存，秒级完成
   await buildCoreStage()
-  console.log('--stage-only：只组装核心层，不出安装包')
+  console.log('--stage-only：只组装核心层（不含 npm/pnpm），不出安装包')
 } else if (process.argv.includes('--shell-stage-only')) {
   await buildShellStage()
   console.log('--shell-stage-only：只组装外壳层，不出安装包')
 } else {
-  // 默认打包把当前版本核心一并组装并内置进 resources/core，装完离线可直启
+  // 桌面安装包内置三层：resources/app（外壳）+ resources/core（核心）+ resources/node（npm/pnpm 兜底工具链）
   await ensureNode()
-  await buildCoreStage()
-  await buildShellStage()
+  await Promise.all([buildCoreStage(), buildNodeStage(), buildShellStage()])
   buildInstaller()
 }

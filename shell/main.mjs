@@ -14,7 +14,6 @@ import { BROWSER_IPC, DesktopBrowserGuests } from './browser-guests.mjs'
 import { createCoreRecovery, isEnvironmentStartupError } from './core-recovery.mjs'
 import { createCoreBootstrap } from './core-bootstrap.mjs'
 import { bundledCoreDir, resolvePackagedCore } from './core-seed.mjs'
-import { createUpdater } from './updater.mjs'
 import { readPrefs } from './prefs.mjs'
 import { shellRelaunchOptions } from './relaunch.mjs'
 import { dataUrl, errorPage, nativeThemeSource, resolveDark, tabBaseColor, tabWindowFallbackPage, tabDragPreviewPage } from './pages.mjs'
@@ -58,6 +57,12 @@ import {
  * 关窗口 ≠ 退出：托盘还在、dsh 照常跑；⌘Q、托盘「退出」才真正退出。
  */
 
+/**
+ * 若由薄引导壳（resources/app/shell/boot.mjs）动态加载，boot.mjs 会先在 globalThis.__DSH_BOOT__
+ * 注入外壳版本、createUpdater（electron-updater 只装在 resources/app）与核心恢复回调；
+ * 源码直接运行 `electron shell/main.mjs` 时为 null，走独立启动分支。
+ */
+const BOOT = globalThis.__DSH_BOOT__ || null
 const HERE = dirname(fileURLToPath(import.meta.url))
 const ROOT = join(HERE, '..')
 const PRELOAD = join(HERE, 'preload.cjs')
@@ -75,7 +80,10 @@ const PREVIOUS_CORE = join(APP_DIR, 'core', 'previous')
 const PENDING_CORE = join(APP_DIR, 'core', 'pending')
 /** 安装包内置的核心目录（resources/core，macOS 为 Contents/Resources/core）。 */
 const BUNDLED_CORE = bundledCoreDir(process.resourcesPath)
-const { recoverCore, failedCoreVersions, markHealthy } = createCoreRecovery({ appDir: APP_DIR, relaunch: relaunchApp })
+const localRecovery = BOOT ? null : createCoreRecovery({ appDir: APP_DIR, relaunch: relaunchApp })
+const recoverCore = BOOT?.recoverCore || localRecovery.recoverCore
+const failedCoreVersions = BOOT?.failedCoreVersions || localRecovery.failedCoreVersions
+const markHealthy = BOOT?.markHealthy || localRecovery.markHealthy
 /** 源码运行（npm run electron）用仓库自己的核心；安装版优先用 core/current 或内置 resources/core。 */
 const SOURCE_CORE = existsSync(join(ROOT, 'src', 'server.js')) ? join(ROOT, 'src') : ''
 /** 和 preload.cjs 的 IPC_CHANNEL 一致。 */
@@ -97,8 +105,12 @@ const ERROR_WINDOW = { width: 560, height: 300, logHeight: 420 }
 const QUIT_CONFIRM_TIMEOUT_MS = 30_000
 /** 菜单栏图标按 18pt（macOS）显示；Linux 托盘用 16px 基图，再补一档 2x。 */
 const TRAY_ICON_POINTS = IS_MAC ? 18 : 16
-/** 图标目录：源码运行时在仓库的 src/assets；安装包由 pack.mjs 放到 resources/app/assets。 */
-const ASSET_DIR = existsSync(join(ROOT, 'src', 'assets')) ? join(ROOT, 'src', 'assets') : join(ROOT, 'assets')
+/** 图标目录：源码运行时在仓库的 src/assets；热更核心里在 core/current/assets；兜底用引导壳自带 assets。 */
+const ASSET_DIR = existsSync(join(ROOT, 'src', 'assets'))
+  ? join(ROOT, 'src', 'assets')
+  : existsSync(join(ROOT, 'assets'))
+    ? join(ROOT, 'assets')
+    : (BOOT?.bootAssetsDir || join(ROOT, 'assets'))
 const ICON_FILE = join(ASSET_DIR, 'icon.png')
 /**
  * 托盘图标用带圆角/透明边的版本，不用 icon.png——后者是不透明的方形母版，
@@ -158,10 +170,22 @@ let prefsStamp = 0
 
 // 硬件加速必须在 app ready 之前决定（Chromium 启动后再关无效）。
 // 用户用「关掉硬件加速」规避显卡/驱动导致的白屏、闪退，重启启动器才生效。
-if (prefs.hardwareAcceleration === false) app.disableHardwareAcceleration()
+// 薄引导壳模式由 boot.mjs 在 ready 前已完成，这里跳过避免重复调用。
+if (!BOOT && prefs.hardwareAcceleration === false) app.disableHardwareAcceleration()
 
-/** 外壳版本：源码运行（npm run electron）时 app.getVersion() 是 Electron 的版本，所以自己读 shell/package.json。 */
-const VERSION = JSON.parse(readFileSync(join(HERE, 'package.json'), 'utf8')).version
+/** 外壳版本：薄引导壳模式下以安装包 resources/app/shell/package.json 为准，源码直接运行时读本地 shell/package.json。 */
+function readLocalShellVersion() {
+  const file = join(HERE, 'package.json')
+  return existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')).version : ''
+}
+const VERSION = String(BOOT?.shellVersion || process.env.DSH_SHELL_VERSION || readLocalShellVersion() || '0.0.0')
+
+/** electron-updater 只装在安装包 resources/app；热更核心里由 boot.mjs 注入，源码独立运行按需加载本地 updater.mjs。 */
+async function loadCreateUpdater() {
+  if (typeof BOOT?.createUpdater === 'function') return BOOT.createUpdater
+  const mod = await import('./updater.mjs')
+  return mod.createUpdater
+}
 
 /**
  * 启动哪个核心：DSH_CORE_DIR 最高优先 → 源码运行用仓库的 src/ → 打包态交给 resolvePackagedCore
@@ -291,13 +315,20 @@ const { setupCore } = createCoreBootstrap({
   showStartupError,
 })
 
+/** 薄引导壳（shell/boot.mjs）的托管启动入口：绑定二次实例唤出回调并启动完整桌面壳。 */
+export async function startDesktopShell(boot = BOOT) {
+  boot?.onSecondInstance?.(() => showManager())
+  await start()
+}
+
 // 浏览器数据（cookie、站点权限、缓存）放在每用户目录下，和 Rust 外壳的 DSH/webview 并排；
 // 不用 Electron 默认的 ~/Library/Application Support/<应用名>——源码运行时那个名字是「Electron」。
 // 必须在 ready 和单实例锁之前设：两者都按 userData 定位。
-app.setPath('userData', join(APP_DIR, 'electron'))
+// 薄引导壳模式下上述初始化已由 boot.mjs 完成，这里仅在源码直跑 `electron shell/main.mjs` 时执行。
+if (!BOOT) app.setPath('userData', join(APP_DIR, 'electron'))
 
 /** 先占单实例锁：第二次打开只把已有实例的窗口叫出来（对应 Rust 外壳的 find_manager + /api/wake）。 */
-if (!app.requestSingleInstanceLock()) {
+if (!BOOT) if (!app.requestSingleInstanceLock()) {
   app.quit()
 } else {
   app.on('second-instance', () => showManager())
@@ -312,8 +343,8 @@ async function start() {
   // Windows 的任务栏分组 / 通知要用 AppUserModelID；macOS 没有这个概念（bundle id 在 Info.plist 里）
   if (IS_WINDOWS) app.setAppUserModelId('io.github.yyh-001.dsh-x')
   if (IS_MAC) app.setAboutPanelOptions({ applicationName: 'DSH-X', applicationVersion: VERSION })
-  // 优先用用户目录 core/current 或离线播种安装包内置的 resources/core；两者都不可用才回退在线下载
-  let coreDir = resolveCoreDir()
+  // 优先用薄引导壳已解析的核心目录；独立运行时走本地 core/current 或离线播种安装包内置的 resources/core
+  let coreDir = BOOT?.coreDir || resolveCoreDir()
   if (!coreDir) {
     coreDir = await setupCore()
     if (!coreDir) return
@@ -399,6 +430,7 @@ async function start() {
   try { rmSync(PREVIOUS_CORE, { recursive: true, force: true }) } catch { /* ignore */ }
   // 黑名单和自动重启计数也一起清：它们只为挡住「这一轮」起不来的版本，留着会让一次误判永久生效
   markHealthy()
+  const createUpdater = await loadCreateUpdater()
   updater = createUpdater({
     version: VERSION,
     onBeforeInstall: async () => {

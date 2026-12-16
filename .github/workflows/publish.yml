@@ -9,10 +9,11 @@
 # 签名是可选的：仓库里配了 DSH_RELEASE_KEY（私钥文件内容）才会签，没配就只出清单。
 #
 # 两条通道各发各的：
-# - 外壳/Electron：三个平台的安装包（内置当前版本核心 resources/core，新装与离线环境装完直启；electron-updater 用 latest*.yml）
-# - 核心：npm 上的 dsh-x-core，由独立的 core-package job 打包发布，供已安装老用户在线轻量更新内核
-# 只有「外壳层」变了（或手动触发）才出安装包（shell/、外壳/安装包图标、Electron 版本、electron-builder 配置、
-# 打包脚本）。纯核心发版（shell_changed == '0'）跳过三个平台的 dist 打包（测试照跑），只发布 dsh-x-core npm 包；
+# - 外壳/Electron（薄引导壳）：三个平台的安装包（内置当前版本核心 resources/core 与工具链 resources/node；electron-updater 用 latest*.yml）
+# - 核心（含可热更桌面壳 core/shell/*）：npm 上的 dsh-x-core，由独立的 core-package job 打包发布，供已安装用户在线热更
+# 只有「薄引导壳 / 安装包层」变了（或手动触发）才出安装包（薄引导壳文件、安装包图标、Electron / electron-updater 版本、
+# electron-builder 配置、打包脚本）。修改 shell/main.mjs、shell/tabs.mjs、shell/tray.mjs 等桌面功能属于纯核心热更
+# （shell_changed == '0'），跳过三个平台的 dist 打包（测试照跑），只发布 dsh-x-core npm 包；
 # Release 标 --latest=false、安装包资产沿用上一次；预发布通道会在新 release 里放一份上次的 latest*.yml 和它引用的安装包，
 # 否则 electron-updater 在最新 tag 上找不到清单（或按清单去下包时 404）会直接报错。
 name: build
@@ -57,11 +58,34 @@ jobs:
             exit 0
           fi
           changed=0
-          # 外壳自己的文件 + 只有外壳/安装包用的图标 + 打包配置和打包脚本
-          if ! git diff --quiet "$prev" "$tag" -- shell/ src/assets/icon.png src/assets/tray.ico src/assets/tray.png src/assets/dsh.ico electron-builder.config.mjs scripts/pack.mjs scripts/pack-common.mjs scripts/electron-prune.mjs; then
+          # 薄引导壳文件（resources/app/shell/）+ 安装包图标 + 打包配置和打包脚本；
+          # 其余 shell/*.mjs（窗口/标签页/托盘/内置浏览器/IPC/preload 等）随 dsh-x-core 在线热更，不触发重打安装包。
+          boot_paths=(
+            shell/boot.mjs
+            shell/boot-resolve.mjs
+            shell/env.mjs
+            shell/prefs.mjs
+            shell/relaunch.mjs
+            shell/pages.mjs
+            shell/core-fetch.mjs
+            shell/core-seed.mjs
+            shell/core-bootstrap.mjs
+            shell/core-recovery.mjs
+            shell/updater.mjs
+            shell/package.json
+            src/assets/icon.png
+            src/assets/tray.ico
+            src/assets/tray.png
+            src/assets/dsh.ico
+            electron-builder.config.mjs
+            scripts/pack.mjs
+            scripts/pack-common.mjs
+            scripts/electron-prune.mjs
+          )
+          if ! git diff --quiet "$prev" "$tag" -- "${boot_paths[@]}"; then
             changed=1
             echo "外壳层文件有改动："
-            git diff --stat "$prev" "$tag" -- shell/ src/assets/icon.png src/assets/tray.ico src/assets/tray.png src/assets/dsh.ico electron-builder.config.mjs scripts/pack.mjs scripts/pack-common.mjs scripts/electron-prune.mjs | tail -1
+            git diff --stat "$prev" "$tag" -- "${boot_paths[@]}" | tail -1
           fi
           # 外壳层依赖的版本在根 package.json：Electron 本体或 electron-updater
           # 任一变化都要重建安装包（pack.mjs 会把 electron-updater 写进 release/shell-stage/package.json）
@@ -102,7 +126,26 @@ jobs:
             echo "外壳层没变，外壳版本保持 $version（bump 了也没人会收到这个安装包）"
             exit 0
           fi
-          if git diff --quiet "$prev" "$tag" -- shell/ src/assets/icon.png src/assets/tray.ico src/assets/tray.png src/assets/dsh.ico electron-builder.config.mjs; then
+          boot_runtime_paths=(
+            shell/boot.mjs
+            shell/boot-resolve.mjs
+            shell/env.mjs
+            shell/prefs.mjs
+            shell/relaunch.mjs
+            shell/pages.mjs
+            shell/core-fetch.mjs
+            shell/core-seed.mjs
+            shell/core-bootstrap.mjs
+            shell/core-recovery.mjs
+            shell/updater.mjs
+            shell/package.json
+            src/assets/icon.png
+            src/assets/tray.ico
+            src/assets/tray.png
+            src/assets/dsh.ico
+            electron-builder.config.mjs
+          )
+          if git diff --quiet "$prev" "$tag" -- "${boot_runtime_paths[@]}"; then
             # 只有打包脚本/工具链变了：不影响用户手上的外壳，不强制 bump
             echo "只有打包脚本/工具链变化，外壳版本可以保持 $version"
             exit 0
@@ -157,6 +200,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0 # 要按版本号列出之前的 tag
+          filter: blob:none # 只需要 tag 列表，不拉历史大文件
 
       - name: 复制上一次外壳发版的更新清单与安装包
         shell: bash
@@ -164,27 +208,39 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="${GITHUB_REF_NAME}"
+          cache_dir="$RUNNER_TEMP/shell-feed-meta"
+          mkdir -p "$cache_dir"
+          tags="$(git tag --sort=-v:refname | head -20)"
           for yml in latest.yml latest-linux.yml latest-linux-arm64.yml; do
-            for t in $(git tag --sort=-v:refname | head -20); do
+            for t in $tags; do
               [ "$t" = "$tag" ] && continue
-              assets="$(gh release view "$t" --json isDraft,assets --jq 'if .isDraft then empty else .assets[].name end' 2>/dev/null || true)"
-              grep -qxF "$yml" <<<"$assets" || continue
+              meta="$cache_dir/$t.assets"
+              if [ ! -f "$meta" ]; then
+                gh release view "$t" --json isDraft,assets --jq 'if .isDraft then empty else .assets[].name end' 2>/dev/null > "$meta" || : > "$meta"
+              fi
+              grep -qxF "$yml" "$meta" || continue
               dir="$RUNNER_TEMP/shell-feed/$t"
               mkdir -p "$dir"
               gh release download "$t" --pattern "$yml" --dir "$dir" --clobber
               # 清单里引用的文件：files[].url 与（旧格式的）顶层 path，去重；值可能带引号
               refs="$(sed -nE 's/^[[:space:]]*(-[[:space:]]+)?(url|path):[[:space:]]*["'"'"']?([^"'"'"'[:space:]]+)["'"'"']?[[:space:]]*$/\3/p' "$dir/$yml" | sort -u)"
               # 先传安装包、最后传清单：客户端看到清单时，它指的文件已经在了
+              upload_files=()
               for ref in $refs; do
                 for name in "$ref" "$ref.blockmap"; do
-                  if grep -qxF "$name" <<<"$assets"; then
-                    gh release download "$t" --pattern "$name" --dir "$dir" --clobber
-                    gh release upload "$tag" "$dir/$name" --clobber
+                  if grep -qxF "$name" "$meta"; then
+                    if [ ! -f "$dir/$name" ]; then
+                      gh release download "$t" --pattern "$name" --dir "$dir" --clobber
+                    fi
+                    upload_files+=("$dir/$name")
                   elif [ "$name" = "$ref" ]; then
                     echo "::warning::$t 上没有 $yml 引用的 $name，比它更旧的外壳从 $tag 更新会 404"
                   fi
                 done
               done
+              if [ "${#upload_files[@]}" -gt 0 ]; then
+                gh release upload "$tag" "${upload_files[@]}" --clobber
+              fi
               gh release upload "$tag" "$dir/$yml" --clobber
               echo "已把 $t 的 $yml 及其安装包复制到 $tag（外壳版本没变，预发布通道照旧）"
               break
@@ -195,17 +251,42 @@ jobs:
     needs: prepare
     runs-on: windows-latest
     timeout-minutes: 40
+    env:
+      ELECTRON_CACHE: ${{ runner.temp }}/electron-cache
+      ELECTRON_BUILDER_CACHE: ${{ runner.temp }}/electron-builder-cache
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+          cache: 'npm'
           registry-url: 'https://registry.npmjs.org'
 
-      # 打包要 devDependencies（electron + electron-builder）
+      # 打包依赖与测试都不需要 postinstall 编译 ssh2/cpu-features 原生扩展（electron-builder 会自行从 ELECTRON_CACHE 拉取 Electron zip），
+      # 跳过脚本可将 Windows 上约 2.5 分钟的 node-gyp 编译压到十几秒。
       - name: 安装打包依赖
-        run: npm ci
+        run: npm ci --ignore-scripts
+
+      - name: 缓存 Electron 与 electron-builder 工具
+        if: needs.prepare.outputs.shell_changed == '1'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.temp }}/electron-cache
+            ${{ runner.temp }}/electron-builder-cache
+          key: eb-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json', 'electron-builder.config.mjs') }}
+          restore-keys: |
+            eb-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: 缓存 vendor（Node / pnpm 运行时）
+        if: needs.prepare.outputs.shell_changed == '1'
+        uses: actions/cache@v4
+        with:
+          path: vendor
+          key: vendor-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/pack.mjs', 'scripts/pack-common.mjs') }}
+          restore-keys: |
+            vendor-${{ runner.os }}-${{ runner.arch }}-
 
       - name: 跑测试
         shell: pwsh
@@ -224,30 +305,14 @@ jobs:
         if: needs.prepare.outputs.shell_changed == '1'
         run: npm run dist
 
-      # 0.1.18 及更早的 Inno 安装版找 releases/latest/download/DSH-Setup.exe，
-      # 并用 /silent /log=... 交接；这里做一个兼容桥，先写日志再静默跑新 NSIS 包。
-      - name: 构建旧版兼容安装包（DSH-Setup.exe）
-        if: needs.prepare.outputs.shell_changed == '1'
-        shell: pwsh
-        run: |
-          # 安装包名跟外壳版本（shell/package.json）；根 package.json 是核心版本，两者可能不同。
-          # 正常安装包的命名见 electron-builder.config.mjs（DSH-X-<版本>-win-x64.exe）。
-          $version = (Get-Content shell/package.json | ConvertFrom-Json).version
-          $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
-          $source = Join-Path $PWD "scripts\legacy-updater-bridge.cs"
-          $installer = Join-Path $PWD "release\eb\DSH-X-$version-win-x64.exe"
-          $out = Join-Path $PWD "release\eb\DSH-Setup.exe"
-          & $csc /nologo /target:winexe "/out:$out" "/resource:$installer,DSH-Setup-payload.exe" $source
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
       - uses: actions/upload-artifact@v4
         if: needs.prepare.outputs.shell_changed == '1'
         with:
           name: DSH-X-win-x64
+          compression-level: 0
           path: |
             release/eb/DSH-X-*-win-x64.exe
             release/eb/DSH-X-*-win-x64.exe.blockmap
-            release/eb/DSH-Setup.exe
             release/eb/latest.yml
           if-no-files-found: error
 
@@ -264,10 +329,11 @@ jobs:
           fi
           # 安装包放发布页；核心包在 npm 上，SBOM/发布清单留在本机自查
           # electron-updater 要 latest.yml + 安装包 + blockmap；核心包在 npm 上
-          # DSH-Setup.exe 是给 0.1.18 旧更新器的兼容桥
-          gh release upload "$tag" release/eb/DSH-X-*-win-x64.exe release/eb/DSH-X-*-win-x64.exe.blockmap release/eb/DSH-Setup.exe release/eb/latest.yml --clobber
+          gh release upload "$tag" release/eb/DSH-X-*-win-x64.exe release/eb/DSH-X-*-win-x64.exe.blockmap release/eb/latest.yml --clobber
 
   # macOS：electron-builder 出 arm64 / x64 两份 dmg（ad-hoc 或固定证书签名）。
+  # 两架构均运行在 Apple Silicon（macos-15）：外壳与内置核心全部是纯 JS（ssh2 跳过可选原生扩展），
+  # codesign / hdiutil 在 Apple Silicon 上原生支持 x64 Mach-O 与 dmg，打包速度比 Intel runner 快约一倍且免排队。
   macos:
     needs: prepare
     # 纯核心发版没有 mac 安装包可出；mac 的测试由 Windows / Linux job 覆盖同一份 JS
@@ -278,12 +344,14 @@ jobs:
         include:
           - runner: macos-15 # Apple Silicon（macos-14 的 arm64 镜像 GitHub 已退役，用了会直接报 unsupported）
             arch: arm64
-          - runner: macos-15-intel # Intel（macos-13 这个标签 GitHub 已经退役，用了会一直排队）
+          - runner: macos-15 # 同样在 Apple Silicon 上交叉打包 x64 dmg，避开稀缺且慢的 Intel runner
             arch: x64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
     env:
       DSH_MAC_ARCH: ${{ matrix.arch }}
+      ELECTRON_CACHE: ${{ runner.temp }}/electron-cache
+      ELECTRON_BUILDER_CACHE: ${{ runner.temp }}/electron-builder-cache
       # tag 构建只有在配置了固定证书时才强制签名；没配就退回 ad-hoc，
       # 否则没有证书的仓库打 tag 时 mac 两个 job 必红、dmg 出不来。
       DSH_MAC_REQUIRE_SIGNED: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.DSH_MAC_CERT_P12_BASE64 != '' && '1' || '0' }}
@@ -293,11 +361,30 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+          cache: 'npm'
           registry-url: 'https://registry.npmjs.org'
 
-      # mac 外壳是 Electron（shell/）：打包要 devDependencies 里的 electron 与 electron-builder
+      # mac 外壳是 Electron（shell/）：打包要 devDependencies 里的 electron 与 electron-builder，跳过无用原生脚本
       - name: 安装打包依赖
-        run: npm ci
+        run: npm ci --ignore-scripts
+
+      - name: 缓存 Electron 与 electron-builder 工具
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.temp }}/electron-cache
+            ${{ runner.temp }}/electron-builder-cache
+          key: eb-${{ runner.os }}-${{ matrix.arch }}-${{ hashFiles('package-lock.json', 'electron-builder.config.mjs') }}
+          restore-keys: |
+            eb-${{ runner.os }}-${{ matrix.arch }}-
+
+      - name: 缓存 vendor（Node / pnpm 运行时）
+        uses: actions/cache@v4
+        with:
+          path: vendor
+          key: vendor-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/pack.mjs', 'scripts/pack-common.mjs') }}
+          restore-keys: |
+            vendor-${{ runner.os }}-${{ runner.arch }}-
 
       # 不在 macOS 上重复整套测试：tag 里 Windows、Linux x64 与 Linux arm64 的打包 job 都会先跑全套测试，
       # 常规 CI 也在同一个 commit 上跑过 Ubuntu / Windows。arm64 runner 只有 3 核，串行一套要 4–6 分钟，
@@ -317,6 +404,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: DSH-X-mac-${{ matrix.arch }}
+          compression-level: 0
           path: release/eb/DSH-X-*-mac-${{ matrix.arch }}.dmg
           if-no-files-found: error
 
@@ -359,15 +447,39 @@ jobs:
             arch: arm64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
+    env:
+      ELECTRON_CACHE: ${{ runner.temp }}/electron-cache
+      ELECTRON_BUILDER_CACHE: ${{ runner.temp }}/electron-builder-cache
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+          cache: 'npm'
 
       - name: 安装打包依赖
-        run: npm ci
+        run: npm ci --ignore-scripts
+
+      - name: 缓存 Electron 与 electron-builder 工具
+        if: needs.prepare.outputs.shell_changed == '1'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.temp }}/electron-cache
+            ${{ runner.temp }}/electron-builder-cache
+          key: eb-${{ runner.os }}-${{ matrix.arch }}-${{ hashFiles('package-lock.json', 'electron-builder.config.mjs') }}
+          restore-keys: |
+            eb-${{ runner.os }}-${{ matrix.arch }}-
+
+      - name: 缓存 vendor（Node / pnpm 运行时）
+        if: needs.prepare.outputs.shell_changed == '1'
+        uses: actions/cache@v4
+        with:
+          path: vendor
+          key: vendor-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/pack.mjs', 'scripts/pack-common.mjs') }}
+          restore-keys: |
+            vendor-${{ runner.os }}-${{ runner.arch }}-
 
       - name: 跑测试
         run: |
@@ -388,6 +500,7 @@ jobs:
         if: needs.prepare.outputs.shell_changed == '1'
         with:
           name: DSH-X-linux-${{ matrix.arch }}
+          compression-level: 0
           path: |
             release/eb/DSH-X-*.AppImage
             release/eb/DSH-X-*.deb
@@ -407,14 +520,13 @@ jobs:
             echo "还没有 $tag 的 Release，AppImage 和 deb 先留在 workflow artifacts 里"
           fi
 
-  # 核心 npm 包构建与验证：和安装包构建并行跑，先出 tarball 上传为 artifact；
-  # 真正的 `npm publish` 放到 publish-release 把 GitHub Release 正式公开之后（见 publish-core），
-  # 彻底消除「npm 已发新核心、GitHub 仍是 Draft 导致在线用户先更核心再更外壳」的时间窗口，
-  # 同时也避免任一平台打包失败时把半成品核心先发到 npm。
+  # 核心 npm 包构建：与各平台测试/安装包构建完全并行，只出 tarball 上传为 artifact；
+  # 测试门禁由并行的 windows 与 linux 矩阵共同把关，真正的 `npm publish` 放到 publish-release
+  # 把 GitHub Release 正式公开之后（见 publish-core），消除竞态窗口并避免重复跑测试拖慢发版。
   core-package:
-    needs: [prepare, windows]
+    needs: prepare
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 20
     permissions:
       contents: read
     steps:
@@ -423,25 +535,15 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+          cache: 'npm'
           registry-url: 'https://registry.npmjs.org'
 
       # 只要 node_modules/electron/package.json 里的版本号（写进核心包的 dshX.electron），
-      # 不需要 Electron 本体，跳过它的下载脚本
+      # 跳过无用原生构建脚本；纯核心层不再内置 npm/pnpm，无需下载或缓存 vendor/
       - name: 安装打包依赖（跳过 Electron 下载）
         run: npm ci --ignore-scripts
 
-      # 代替原来对 linux 矩阵的依赖：同一套用例在 ubuntu x64 上过一遍再打包（npm test 用不到 Electron 本体）
-      - name: 跑测试
-        run: |
-          for attempt in 1 2 3; do
-            npm test -- --test-timeout=120000 && exit 0
-            if [ "$attempt" -eq 3 ]; then exit 1; fi
-            echo "第 $attempt 次测试失败，5 秒后重试整套"
-            sleep 5
-          done
-
-      # 核心层：APP_FILES + public/compat/perf/packs + node 包装（npm/pnpm 的 JS）。
-      # --stage-only 只组装这一层，不碰外壳、不跑 electron-builder。
+      # 核心层：仅启动器源码 + 前端 + 整合包配方 + ssh2，不含 npm/pnpm，秒级组装。
       - name: 组装核心层
         run: node scripts/pack.mjs --stage-only
 
@@ -451,6 +553,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: dsh-x-core-npm
+          compression-level: 0
           path: release/dsh-x-core-*.tgz
           if-no-files-found: error
 
@@ -528,14 +631,17 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          # Node 24 自带 npm 11.5.1+，满足 OIDC trusted publishing 要求，免去每次现装 npm@11
+          node-version: '24'
           registry-url: 'https://registry.npmjs.org'
 
-      # trusted publishing 要 npm 11.5.1+，Node 22 自带的 npm 10 不够。
-      # 锁 11 不跟 latest：npm 12 默认拒收 lockfile 里指向非 npmjs 的 tarball
-      # （EALLOWREMOTE），和镜像源生成的 lockfile 直接冲突。
-      - name: 升级 npm（OIDC 发布要求 11.5.1+）
-        run: npm install -g npm@11
+      # 兜底检查：若镜像自带 npm 低于 11.5.1 再升到 11（锁 11 不跟 latest，避免 npm 12 EALLOWREMOTE）
+      - name: 校验 npm 版本（OIDC 发布要求 11.5.1+）
+        shell: bash
+        run: |
+          if ! node -e "const [a,b,c]=process.argv[1].split('.').map(Number); process.exit((a>11||(a===11&&(b>5||(b===5&&c>=1))))?0:1)" "$(npm -v)"; then
+            npm install -g npm@11
+          fi
 
       - uses: actions/download-artifact@v4
         with:

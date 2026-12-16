@@ -35,6 +35,7 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { BOOT_SHELL_FILES } from '../shell/boot-resolve.mjs'
 
 const IS_WIN = process.platform === 'win32'
 const IS_MAC = process.platform === 'darwin'
@@ -165,12 +166,24 @@ function syncDevApp() {
   }
   const app = appResources(DEV_APP)
   if (!existsSync(app)) fail(`解包目录里没有 resources/app：${app}`)
-  // 整目录替换：删除的文件（例如退役的 startup-error.mjs）不会残留在伪安装里。
+  // 整目录替换：只同步薄引导壳文件，并把伪安装入口对齐到 shell/boot.mjs，
+  // 这样 dev:app 验收的正是「薄引导壳 → core-stage/shell/main.mjs」的真实热更链路。
   rmSync(join(app, 'shell'), { recursive: true, force: true })
-  cpSync(join(ROOT, 'shell'), join(app, 'shell'), { recursive: true })
+  mkdirSync(join(app, 'shell'), { recursive: true })
+  for (const name of BOOT_SHELL_FILES) {
+    cpSync(join(ROOT, 'shell', name), join(app, 'shell', name))
+  }
+  const appPkgFile = join(app, 'package.json')
+  if (existsSync(appPkgFile)) {
+    const appPkg = JSON.parse(readFileSync(appPkgFile, 'utf8'))
+    if (appPkg.main !== 'shell/boot.mjs') {
+      appPkg.main = 'shell/boot.mjs'
+      writeFileSync(appPkgFile, `${JSON.stringify(appPkg, null, 2)}\n`)
+    }
+  }
   rmSync(join(app, 'assets'), { recursive: true, force: true })
   cpSync(join(ROOT, 'src', 'assets'), join(app, 'assets'), { recursive: true })
-  console.log('已同步 shell/ 与 assets/ 到伪安装。')
+  console.log('已同步薄引导壳与 assets/ 到伪安装。')
 }
 
 const [mode, ...rest] = process.argv.slice(2)
