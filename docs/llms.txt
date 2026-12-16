@@ -1,0 +1,28 @@
+# DSH-X
+
+> Open-source, local-first multi-instance launcher and management console for DeepSeek Harness (`dsh`), available on Windows, macOS, Linux, Android, and headless Node.js (`dsh-x-core`).
+
+DSH-X does not replace or alter the official DeepSeek Harness web UI; after launching an instance, users still interact with the untouched official DSH Web interface. It is an independent community project under the MIT license and is not affiliated with DeepSeek.
+
+## Core Architecture
+
+- **Container = Instance + Data**: Decouples runtime versions, plugins, and MCP servers ("Instances") from conversation sessions, memory, and attachments ("Data" / `DSH_HOME`), enabling parallel multi-instance execution and zero-risk version trials.
+- **Multi-Version & Compatibility Guard**: Install and switch multiple `dsh` versions (`stable` / `rc` / `alpha`), run pre-launch plugin compatibility checks, and isolate profile failures safely (`cordis.patch.yml` toggle + one-click recovery).
+- **Plugins, MCP, Skills & `.dspack` Packs**: Built-in marketplace and portable `.dspack` export/import.
+- **Session & Data Hub**: Offline inspection, search, analytics, pinning, archiving, and cleanup across local, WSL, and SSH user directories.
+- **Multi-Device Federation & Remote Access**: Unified encrypted WebSocket peer sync (LAN auto-discovery direct connection or GitHub OAuth auto-sync via `https://relay.dsh-x.cn`), WSL/SSH host management, plus mobile app / QR browser remote control.
+- **`dshx` AI-Native CLI**: Control-plane CLI designed for automation and coding agents.
+
+## Installation & Links
+
+- Website: https://dsh-x.cn/
+- GitHub Repository: https://github.com/yyh-001/DSH-X
+- Latest Releases (Windows / macOS / Linux / Android): https://github.com/yyh-001/DSH-X/releases/latest
+- npm Core Package (Node.js 22.18+): https://www.npmjs.com/package/dsh-x-core (`npx dsh-x-core`)
+
+## Documentation
+
+- [Multi-Device Federation Protocol](https://dsh-x.cn/federation.md): LAN discovery, end-to-end encrypted WebSocket channels, local loopback proxy bridge, and GitHub OAuth auto-sync relay.
+- [Desktop Plugin API](https://dsh-x.cn/desktop-api.md): Local HTTP bridge for desktop notifications and native dialogs.
+- [Windows Instance Setup](https://dsh-x.cn/instance-windows.md): Windows runtime and isolation notes.
+- [macOS Signing Guide](https://dsh-x.cn/mac-signing.md): Gatekeeper and macOS packaging details.
