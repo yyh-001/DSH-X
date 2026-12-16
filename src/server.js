@@ -3511,6 +3511,8 @@ const {
   profileKey: (...args) => profileKey(...args),
   packDataDir: (...args) => packDataDir(...args),
   packDataDirFor: (...args) => packDataDirFor(...args),
+  profileBootsWeb: (home, profile) => profile.toLowerCase() !== 'desktop' && profileBootsWebIn(home, profile),
+  nudgeHotReload: () => nudgeDshHotReload(),
   loadConfig: (...args) => loadConfig(...args),
   listedVersions: (...args) => listedVersions(...args),
   resolvePresetVersion: (...args) => resolvePresetVersion(...args),
@@ -4167,13 +4169,26 @@ function profileBootsWebIn(home, name) {
  * 走 `--patch` 叠加层，不改用户的 profile 文件，也不要求 profile 改名叫 desktop。
  */
 const SIDEBAR_BROWSER_PATCH_HEADER = '# 由 DSH-X 外壳生成：右侧栏浏览器（原生 webview 载体见 shell/browser-guests.mjs）。'
-function sidebarBrowserPatchText() {
+// 就绪的实例靠 HMR 盯着这个 --patch 叠层。装 / 卸 / 调序插件会让 package.json 里的 bundles
+// 变化，HMR 自己会重算；但只换依赖版本时 bundles 没变，HMR 不会因 manifest 改动重算。改这一行
+// 注释内容就能让它重新组合一次，把磁盘上已换新的已加载模块替换掉（dsh-hmr 会比对文件变化）。
+const HOT_RELOAD_MARKER = '# dsh-x-hot-reload: '
+let dshHotReloadMarker = ''
+let dshHotReloadSeq = 0
+
+function sidebarBrowserPatchText(marker = '') {
   // 1) 把官方右侧栏 Browser 那一行放开（web profile 默认是关的）。右键菜单 /
   //    侧栏浏览器控制两个插件装不装、开不开，归 dsh 插件页管。
   // 2) 让 deepseek-account 在 DSH-X 外壳里按桌面端上报平台身份，和官方 desktop
   //    profile 对齐；!!js 在 dsh 加载补丁时求值，纯浏览器模式没有 DSH_X_DESKTOP，
   //    仍然是 web 身份。
-  return `${SIDEBAR_BROWSER_PATCH_HEADER}\n- id: ui-sidebar-browser\n  disabled: false\n- id: deepseek-account\n  config:\n    desktopPlatform: !!js "process.env.DSH_X_DESKTOP === '1' && ['darwin', 'win32', 'linux'].includes(process.platform) ? process.platform : null"\n`
+  return `${SIDEBAR_BROWSER_PATCH_HEADER}\n${marker ? `${HOT_RELOAD_MARKER}${marker}\n` : ''}- id: ui-sidebar-browser\n  disabled: false\n- id: deepseek-account\n  config:\n    desktopPlatform: !!js "process.env.DSH_X_DESKTOP === '1' && ['darwin', 'win32', 'linux'].includes(process.platform) ? process.platform : null"\n`
+}
+
+/** 从叠层文件里读回上次的刷新标记，启动新实例时原样写回，不因为重写文件让别的在跑实例白重算一次。 */
+function rememberHotReloadMarker(text) {
+  const line = String(text || '').split(/\r?\n/).find((item) => item.startsWith(HOT_RELOAD_MARKER))
+  if (line) dshHotReloadMarker = line.slice(HOT_RELOAD_MARKER.length).trim()
 }
 
 function sidebarBrowserPatchArgs(profile) {
@@ -4186,13 +4201,32 @@ function sidebarBrowserPatchArgs(profile) {
     try {
       current = readFileSync(file, 'utf8')
     } catch { /* 还没有：写一份 */ }
-    const text = sidebarBrowserPatchText()
+    rememberHotReloadMarker(current)
+    const text = sidebarBrowserPatchText(dshHotReloadMarker)
     if (current !== text) writeFileSync(file, text)
     return ['--patch', file]
   } catch (error) {
     pushLog(`右侧栏浏览器补丁写不出来：${error instanceof Error ? error.message : error}`)
     return []
   }
+}
+
+/**
+ * 只换依赖版本（挂载表没变）时，HMR 看 package.json 不会重算。改一下 DSH-X 自己的 --patch 叠层
+ * 里的注释标记，让所有带这个叠层的运行中实例重新组合一次；没有变化文件的实例重算也不改任何东西。
+ * @returns {string} 新的标记
+ */
+function nudgeDshHotReload() {
+  const file = join(DATA, 'shell', 'sidebar-browser.patch.yml')
+  mkdirSync(dirname(file), { recursive: true })
+  let current = ''
+  try { current = readFileSync(file, 'utf8') } catch { /* 还没有就按当前标记写一份 */ }
+  rememberHotReloadMarker(current)
+  dshHotReloadSeq += 1
+  // 同一毫秒里连着两次也要让文件内容不同，不然 HMR 比对 inputs 会认为什么都没变
+  dshHotReloadMarker = `${Date.now().toString(36)}-${dshHotReloadSeq}`
+  writeFileSync(file, sidebarBrowserPatchText(dshHotReloadMarker))
+  return dshHotReloadMarker
 }
 
 /**

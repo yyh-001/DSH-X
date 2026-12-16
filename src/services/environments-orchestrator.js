@@ -201,6 +201,8 @@ export function createEnvironmentsOrchestrator(deps) {
     profileKey,
     packDataDir,
     packDataDirFor,
+    profileBootsWeb = () => true,
+    nudgeHotReload = () => '',
     loadConfig,
     listedVersions,
     resolvePresetVersion,
@@ -712,6 +714,11 @@ export function createEnvironmentsOrchestrator(deps) {
         const [home, profile] = key.split('\0')
         return { home, profile }
       }),
+      // 现在就有正在跑的实例在用这个环境：页面据此说清改动会不会立刻生效
+      running: runningInstancesForEnvironment(env, state, presets).map((item) => ({
+        home: item.home, profile: item.profile, version: item.version,
+        hotReload: item.hotReload, ...(item.reason ? { reason: item.reason } : {}),
+      })),
     }
   }
 
@@ -753,6 +760,265 @@ export function createEnvironmentsOrchestrator(deps) {
     const env = store.get(safeEnvironmentId(id))
     if (!env) throw new Error('这个实例已不存在，请刷新后重试')
     return env
+  }
+
+  // ---- 实例页装 / 卸 / 升插件时，立刻应用到正在运行的实例 ----
+  //
+  // dsh 0.3 的 HMR 会盯着 profile 的 package.json 和 --patch 叠层：package.json 里的
+  // dsh.profile.bundles 变了（装 / 卸 / 调序），它重新组合并带上新插件；只是依赖换了版本、
+  // bundles 没变时它不重算，所以要另外动一下 DSH-X 自己传进去的 --patch 叠层（见 server.js 的
+  // nudgeDshHotReload）。旧内核没有 dsh-hmr（或不是起网页的 profile）热加载无从谈起：环境照样
+  // 保存，只把「需要重启」如实告诉页面，下次用它启动时套用。
+
+  /** 依赖表比较：顺序无关。 */
+  function sameDependencies(left = {}, right = {}) {
+    const names = Object.keys(left)
+    if (names.length !== Object.keys(right).length) return false
+    return names.every((name) => Object.hasOwn(right, name) && left[name] === right[name])
+  }
+
+  /** 这个已安装的 dsh 版本有没有带热重载（dsh-hmr + base 组合包里的 hmr 行）。 */
+  function versionSupportsHotReload(version) {
+    try {
+      // binPath = <…>/node_modules/@deepseek-ai/dsh/lib/bin.js：上一层 lib，再上一层才是包根
+      const dshPackage = resolve(dirname(binPath(version)), '..')
+      const siblings = dirname(dshPackage)
+      if (!existsSync(join(siblings, 'dsh-hmr', 'package.json'))) return false
+      const basePatch = join(siblings, 'dsh-base', 'cordis.patch.yml')
+      if (!existsSync(basePatch)) return false
+      return /^\s*-\s*id:\s*hmr\s*$/m.test(readFileSync(basePatch, 'utf8'))
+    } catch {
+      return false
+    }
+  }
+
+  /** 运行中的实例能不能靠 HMR 自己加载改动；不能时 reason 说明为什么，页面据此提示需要重启。 */
+  function hotReloadCapability(home, profile, version) {
+    let bootsWeb = false
+    try { bootsWeb = Boolean(profileBootsWeb(home, profile)) } catch { bootsWeb = false }
+    if (!bootsWeb) return { ok: false, reason: 'profile-not-web' }
+    if (!versionSupportsHotReload(version)) return { ok: false, reason: 'no-hmr' }
+    return { ok: true, reason: '' }
+  }
+
+  /**
+   * 这个环境现在落在哪些正在运行的本机实例上。两条线索都要看：
+   * - state.applied：目录里写着它是哪个环境的（正常启动都会记）；
+   * - 启动项绑定：插件列表相同、只是 DSH 版本不同的另一个环境后启动时，目录不会改记成它，
+   *   但用它的启动项确实正在跑，改它的插件也该跟着让那个进程热加载。
+   * 同一个目录同时有几个版本在跑时，优先挑能热加载的那个（插件命令只需要一个版本就能改目录）。
+   */
+  function runningInstancesForEnvironment(env, state, presets) {
+    const live = instanceList().filter((proc) => proc && !proc.backend && proc.status === 'running')
+    const found = new Map()
+    for (const proc of live) {
+      const key = appliedKey(proc.home, proc.profile)
+      const record = state.applied?.[key]
+      const bound = presets.some((entry) => entry.environment === env.id
+        && entry.backend !== 'wsl' && entry.backend !== 'ssh'
+        && entry.profile === proc.profile
+        && fileManager.samePath(entry.dshHome || defaultHome(), proc.home))
+      if (record?.environment !== env.id && !bound) continue
+      const capability = hotReloadCapability(proc.home, proc.profile, proc.version)
+      const candidate = {
+        home: proc.home,
+        profile: proc.profile,
+        version: proc.version,
+        hotReload: capability.ok,
+        reason: capability.reason,
+      }
+      const current = found.get(key)
+      if (!current || (candidate.hotReload && !current.hotReload)) found.set(key, candidate)
+    }
+    return [...found.values()]
+  }
+
+  /**
+   * 把 afterEnv 对应的插件清单写进一个正在运行的 profile 目录。
+   * 顺序是踩过坑的：
+   * 1. 要卸的挂载先去掉：HMR 一看到 bundles 少了行就停掉、卸载这些插件；
+   * 2. 依赖先按新清单写、挂载暂时还是旧列表（去掉要卸的）：HMR 只认 bundles 变化，
+   *    不会在包还没装好时尝试加载新插件；这时跑一次 dsh plugin install；
+   * 3. 最后才把要新增 / 调序的挂载写进去，让 HMR 在依赖已就位后重新组合；
+   * 4. 挂载表没变（只是换了版本 / 改了依赖坐标）HMR 不会重算，再戳一下 DSH-X 的 --patch 叠层。
+   * 任一步失败都按原字节还原清单与锁文件并装回原依赖，运行中的实例最多经历一次回弹。
+   * @returns 记录（含 targetList 和还原所需信息）；record.applied 表示真实写过目录
+   */
+  async function applyEnvironmentToTarget(target, afterEnv) {
+    return launchScope.run({ home: target.home }, async () => {
+      const dir = profileDirOf(target.profile)
+      const manifestPath = join(dir, 'package.json')
+      const lockPath = join(dir, 'pnpm-lock.yaml')
+      const originalText = readFileSync(manifestPath, 'utf8')
+      const originalManifest = JSON.parse(originalText)
+      const lockText = existsSync(lockPath) ? readFileSync(lockPath) : null
+      const fromList = profilePluginList(originalManifest, dir)
+      const targetList = listForProfile(effectiveList(afterEnv), fromList)
+      const record = {
+        home: target.home,
+        profile: target.profile,
+        version: target.version,
+        manifestPath,
+        lockPath,
+        originalText,
+        lockText,
+        fromList,
+        targetList,
+        applied: false,
+      }
+      if (samePluginList(fromList, targetList)) return record
+      await withProfileLock(dir, async () => {
+        const manifest = originalManifest
+        const write = (list) => writeFile(manifestPath, `${JSON.stringify(withPluginList(manifest, list), null, 2)}\n`)
+        const removed = fromList.bundles.filter((name) => !targetList.bundles.includes(name))
+        const workingBundles = fromList.bundles.filter((name) => !removed.includes(name))
+        const depsChanged = !sameDependencies(fromList.dependencies, targetList.dependencies)
+        const bundlesChanged = JSON.stringify(fromList.bundles) !== JSON.stringify(targetList.bundles)
+        let steps = 0
+        try {
+          if (removed.length) {
+            await write({ dependencies: fromList.dependencies, bundles: workingBundles })
+            steps += 1
+          }
+          if (depsChanged) {
+            await write({ dependencies: targetList.dependencies, bundles: workingBundles })
+            steps += 1
+          }
+          if (depsChanged) await runProfileInstall(target.version, { profile: target.profile })
+          if (steps === 0 || JSON.stringify(workingBundles) !== JSON.stringify(targetList.bundles)) {
+            await write(targetList)
+            steps += 1
+          }
+          // 挂载表没变，HMR 看 package.json 不会重算；换过一次依赖就得让它重新组合才能替换已加载模块。
+          if (!bundlesChanged) await nudgeHotReload({ home: target.home, profile: target.profile })
+          record.applied = true
+        } catch (error) {
+          try {
+            await writeFile(manifestPath, originalText)
+            if (lockText === null) await rm(lockPath, { force: true })
+            else await writeFile(lockPath, lockText)
+            // 目录已经被改过，就得把 node_modules 也装回原来的版本；装不回去也只记日志，别盖住原始错误。
+            if (steps > 0) {
+              await runProfileInstall(target.version, { profile: target.profile })
+                .catch((rollbackError) => pushLog(`[实例] 配置「${target.profile}」热加载失败后恢复依赖失败：${errorText(rollbackError)}`))
+            }
+          } catch (rollbackError) {
+            pushLog(`[实例] 配置「${target.profile}」热加载失败后还原清单失败：${errorText(rollbackError)}`)
+          }
+          throw error
+        }
+      })
+      return record
+    })
+  }
+
+  /** 把已经热改过的目录还原成动手前的样子（后面的目录失败或环境没存成时用）。 */
+  async function rollbackLiveTarget(record) {
+    if (!record.applied) return
+    await launchScope.run({ home: record.home }, async () => {
+      await withProfileLock(dirname(record.manifestPath), async () => {
+        await writeFile(record.manifestPath, record.originalText)
+        if (record.lockText === null) await rm(record.lockPath, { force: true })
+        else await writeFile(record.lockPath, record.lockText)
+        try {
+          await runProfileInstall(record.version, { profile: record.profile })
+          record.applied = false
+        } catch (error) {
+          pushLog(`[实例] 配置「${record.profile}」回滚依赖失败：${errorText(error)}`)
+        }
+      })
+    })
+  }
+
+  /**
+   * 环境插件清单变了：找正在跑的相关实例，能热加载的当场写盘并触发热加载；不能的记进
+   * restartRequired（环境照常保存，下次启动生效）。任何一步失败都回滚已经动过的目录并抛错，
+   * 调用方因此不会保存环境——失败时环境和运行中的实例都保持原样。
+   */
+  async function applyEnvironmentChangeToRunning(store, beforeEnv, afterEnv) {
+    const result = { applied: [], restartRequired: [], records: [] }
+    if (samePluginList(effectiveList(beforeEnv), effectiveList(afterEnv))) return result
+    const state = store.readState()
+    const presets = safeLaunchPresets(loadSettingsSync().launchPresets)
+    const targets = runningInstancesForEnvironment(beforeEnv, state, presets)
+    const hot = []
+    for (const target of targets) {
+      if (target.hotReload) hot.push(target)
+      else result.restartRequired.push({ ...target, reason: target.reason || 'no-hmr' })
+    }
+    if (!hot.length) return result
+    const keys = hot.map((target) => appliedKey(target.home, target.profile))
+    if (getPluginBusy() || getSyncRunning() || keys.some((key) => maintainingProfiles.has(key))) {
+      throw new Error('正在修改插件，等操作结束再试')
+    }
+    setPluginBusy(true)
+    const added = []
+    for (const key of keys) {
+      if (!maintainingProfiles.has(key)) { maintainingProfiles.add(key); added.push(key) }
+    }
+    const done = []
+    try {
+      for (const target of hot) {
+        const record = await applyEnvironmentToTarget(target, afterEnv)
+        done.push(record)
+        result.records.push(record)
+        if (record.applied) result.applied.push({ home: target.home, profile: target.profile, version: target.version })
+      }
+    } catch (error) {
+      for (const record of [...done].reverse()) {
+        await rollbackLiveTarget(record).catch((rollbackError) => pushLog(`[实例] 配置「${record.profile}」回滚失败：${errorText(rollbackError)}`))
+      }
+      result.records.length = 0
+      result.applied.length = 0
+      throw error
+    } finally {
+      setPluginBusy(false)
+      for (const key of added) maintainingProfiles.delete(key)
+    }
+    return result
+  }
+
+  /**
+   * 保存环境插件改动并把它应用到运行中的实例；任一步失败都回滚目录且不写环境。
+   * 成功后把「目录里现在装的是这份环境清单」记进 state.applied，下一次收集改动时
+   * 不会把刚热加载进去的插件又当成在 dsh 里手工装的改动重复并进环境。
+   */
+  async function commitEnvironmentPluginChange(store, beforeEnv, afterEnv) {
+    const outcome = await applyEnvironmentChangeToRunning(store, beforeEnv, afterEnv)
+    let saved
+    try {
+      saved = store.save(afterEnv)
+      if (outcome.records.length) {
+        const state = store.readState()
+        for (const record of outcome.records) {
+          state.applied[appliedKey(record.home, record.profile)] = { environment: saved.id, list: record.targetList }
+        }
+        store.writeState(state)
+      }
+    } catch (error) {
+      for (const record of [...outcome.records].reverse()) {
+        await rollbackLiveTarget(record).catch((rollbackError) => pushLog(`[实例] 配置「${record.profile}」回滚失败：${errorText(rollbackError)}`))
+      }
+      throw error
+    }
+    return { environment: saved, live: publicLiveOutcome(outcome), records: outcome.records }
+  }
+
+  function publicLiveOutcome(outcome) {
+    return {
+      applied: outcome.applied.map((item) => ({ home: item.home, profile: item.profile, version: item.version })),
+      restartRequired: outcome.restartRequired.map((item) => ({
+        home: item.home, profile: item.profile, version: item.version, reason: item.reason,
+      })),
+    }
+  }
+
+  /** 日志尾巴：写清楚这次改动是热加载了、要重启还是留到下次启动。 */
+  function liveOutcomeSuffix(live, idleText) {
+    if (live.applied.length && live.restartRequired.length) return '（已热加载到部分运行中的实例，其余需重启后生效）'
+    if (live.applied.length) return '（已热加载到运行中的实例）'
+    if (live.restartRequired.length) return '（运行中的实例需重启后生效）'
+    return idleText
   }
 
   /**
@@ -946,19 +1212,28 @@ export function createEnvironmentsOrchestrator(deps) {
     return withEnvironmentWrite(async () => {
       const store = environmentStore()
       const env = requireEnvironment(store, id)
-      const saved = store.save(setEnvironmentPlugin(env, name, spec))
-      pushLog(`[实例] 实例「${env.name}」加入 ${name}@${spec}（下次用它启动时安装）`)
-      return { ok: true, environment: saved, plugin: { name, spec } }
+      // 先把在 dsh 里手工装 / 卸 / 升过的插件并进环境，再叠加这一次改动，免得热写目录覆盖掉它们
+      collectAllNow(store)
+      const current = requireEnvironment(store, id)
+      const next = setEnvironmentPlugin(current, name, spec)
+      const committed = await commitEnvironmentPluginChange(store, current, next)
+      const live = committed.live
+      pushLog(`[实例] 实例「${env.name}」加入 ${name}@${spec}${liveOutcomeSuffix(live, '（下次用它启动时安装）')}`)
+      return { ok: true, environment: committed.environment, plugin: { name, spec }, live }
     })
   }
 
-  function removeEnvironmentPluginNow(id, name) {
+  async function removeEnvironmentPluginNow(id, name) {
     return withEnvironmentWrite(async () => {
       const store = environmentStore()
       const env = requireEnvironment(store, id)
-      const saved = store.save(removeEnvironmentPlugin(env, safePluginName(name)))
-      pushLog(`[实例] 实例「${env.name}」移除 ${name}（下次用它启动时生效）`)
-      return { ok: true, environment: saved }
+      collectAllNow(store)
+      const current = requireEnvironment(store, id)
+      const next = removeEnvironmentPlugin(current, safePluginName(name))
+      const committed = await commitEnvironmentPluginChange(store, current, next)
+      const live = committed.live
+      pushLog(`[实例] 实例「${env.name}」移除 ${name}${liveOutcomeSuffix(live, '（下次用它启动时生效）')}`)
+      return { ok: true, environment: committed.environment, live }
     })
   }
 
@@ -992,17 +1267,18 @@ export function createEnvironmentsOrchestrator(deps) {
         return { ok: true, enabled }
       }
     }
-    await withEnvironmentWrite(() => {
+    let live = { applied: [], restartRequired: [] }
+    await withEnvironmentWrite(async () => {
       const current = requireEnvironment(store, id)
       const before = effectivePlugins(current)
       const nextBundles = enabled
         ? (before.bundles.includes(name) ? before.bundles : [...before.bundles, name])
         : before.bundles.filter((item) => item !== name)
       const folded = foldPluginChanges(current, before, { ...before, bundles: nextBundles })
-      if (folded.changed) store.save(folded.env)
+      if (folded.changed) live = (await commitEnvironmentPluginChange(store, current, folded.env)).live
     })
-    pushLog(`[实例] 实例「${env.name}」插件 ${name} → ${enabled ? '启用' : '禁用'}`)
-    return { ok: true, enabled }
+    pushLog(`[实例] 实例「${env.name}」插件 ${name} → ${enabled ? '启用' : '禁用'}${liveOutcomeSuffix(live, '')}`)
+    return { ok: true, enabled, live }
   }
 
   /**
@@ -1046,14 +1322,22 @@ export function createEnvironmentsOrchestrator(deps) {
     const { found, failed } = await checkEnvironmentPluginUpdates(current, only)
     return withEnvironmentWrite(async () => {
       const store = environmentStore()
-      let env = requireEnvironment(store, id)
+      collectAllNow(store)
+      const env = requireEnvironment(store, id)
       const now = effectivePlugins(env).dependencies
       const upgraded = found.filter((item) => now[item.name] === item.from)
+      let next = env
       // bundle: false = 挂载状态保持原样（只进依赖表的插件升级后也不会被顺手挂上）
-      for (const item of upgraded) env = setEnvironmentPlugin(env, item.name, item.to, { bundle: false })
-      const saved = upgraded.length ? store.save(env) : env
-      if (upgraded.length) pushLog(`[实例] 实例「${env.name}」升级 ${upgraded.map((item) => `${item.name} ${item.from} → ${item.to}`).join('、')}`)
-      return { ok: true, environment: saved, upgraded, failed }
+      for (const item of upgraded) next = setEnvironmentPlugin(next, item.name, item.to, { bundle: false })
+      let saved = env
+      let live = { applied: [], restartRequired: [] }
+      if (upgraded.length) {
+        const committed = await commitEnvironmentPluginChange(store, env, next)
+        saved = committed.environment
+        live = committed.live
+        pushLog(`[实例] 实例「${env.name}」升级 ${upgraded.map((item) => `${item.name} ${item.from} → ${item.to}`).join('、')}${liveOutcomeSuffix(live, '（下次用它启动时生效）')}`)
+      }
+      return { ok: true, environment: saved, upgraded, failed, live }
     })
   }
 
@@ -1819,8 +2103,13 @@ export function createEnvironmentsOrchestrator(deps) {
         const next = updatedFromUpstream(env, upstreamFrom(preview, filesDir), { discard })
         // 先存旧清单：后面哪一步失败，最多多出一份备份，不会启动项换了版本、环境却还是旧的
         const archived = store.archive(env)
-        if (environmentVersionKey(next) !== environmentVersionKey(env)) await syncPresetVersions(store, next)
-        return { environment: store.save(next), archived, report: upstreamUpdateReport(env, next) }
+        if (environmentVersionKey(next) !== environmentVersionKey(env)) {
+          await syncPresetVersions(store, next)
+          return { environment: store.save(next), archived, report: upstreamUpdateReport(env, next), live: { applied: [], restartRequired: [] } }
+        }
+        // 内核版本没变：插件清单的差别照常应用到运行中的实例（换版本时它会被停掉，下次启动才套新清单）
+        const committed = await commitEnvironmentPluginChange(store, env, next)
+        return { environment: committed.environment, archived, report: upstreamUpdateReport(env, next), live: committed.live }
       }))
     })
     pushLog(`[实例] 实例「${result.environment.name}」已更新到上游 ${result.environment.source?.release || result.environment.packVersion || ''}（旧清单存为 ${result.archived}）`)
@@ -1845,11 +2134,18 @@ export function createEnvironmentsOrchestrator(deps) {
       }
       // 先存现在这份：后面同步启动项失败，最多多一份备份
       const saved = store.archive(env)
-      if (environmentVersionKey(restored) !== environmentVersionKey(env)) await syncPresetVersions(store, restored)
-      const environment = store.save(restored)
-      pushLog(`[实例] 实例「${env.name}」切回 ${name}（现在这份存为 ${saved}）`)
+      if (environmentVersionKey(restored) !== environmentVersionKey(env)) {
+        await syncPresetVersions(store, restored)
+        const environment = store.save(restored)
+        pushLog(`[实例] 实例「${env.name}」切回 ${name}（现在这份存为 ${saved}）`)
+        await emitState()
+        return { ok: true, environment, live: { applied: [], restartRequired: [] } }
+      }
+      // 只回到另一份插件清单（内核版本没变）：同样直接热加载到运行中的实例
+      const committed = await commitEnvironmentPluginChange(store, env, restored)
+      pushLog(`[实例] 实例「${env.name}」切回 ${name}（现在这份存为 ${saved}）${liveOutcomeSuffix(committed.live, '')}`)
       await emitState()
-      return { ok: true, environment }
+      return { ok: true, environment: committed.environment, live: committed.live }
     }))
   }
 

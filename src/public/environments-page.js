@@ -1,7 +1,7 @@
 // 环境页（导航「实例」）：列出环境，新建 / 复制 / 删除，改名改版本，加入 / 移除 / 升级插件、检查兼容性，
 // 导入（实例文件、GitHub 仓库、内置配方）和导出，跟随上游的检查更新 / 应用更新 / 切回旧版本。
-// 这里只改环境清单（服务端的 environment.json），不碰任何 profile 目录：下次用这个环境启动时，
-// 服务端才把清单写进 Profile 并装依赖（见 server.js 的 applyLaunchEnvironment）。
+// 插件改动写进环境清单（服务端的 environment.json）；有正在运行的实例时，服务端会把改动立刻
+// 写进它的 Profile 并触发热加载（见 environments-orchestrator.js），没有在跑的就等下次启动。
 //
 // 单独一个文件，跑在主脚本之后，用主脚本的全局：t、post、getJson、escapeHtml、notify、appConfirm、
 // installedList、UPDATE_CHANNEL_NAMES、UPDATE_CHANNELS、paneLoaders、createUiSelect、syncUiSelect、
@@ -950,6 +950,7 @@
             }
             const failed = (result?.failed || []).map((item) => `${item.name}：${item.error}`).join('\n')
             if (failed) notify('', t('升级结果'), failed)
+            notifyLiveChange(result)
           },
         })
       }
@@ -963,16 +964,25 @@
     el.plugins.querySelectorAll('[data-remove-plugin]').forEach((button) => {
       button.onclick = (event) => {
         event?.stopPropagation?.()
-        return run(() => post('/api/environments/plugins/remove', { id: env.id, name: button.dataset.removePlugin }))
+        return run(() => post('/api/environments/plugins/remove', { id: env.id, name: button.dataset.removePlugin }), {
+          after: (result) => notifyLiveChange(result),
+        })
       }
     })
+    // 这一段要在 renderView 里写完：页面测试会单独抠出 renderView 去跑，别依赖外面的新函数
     const users = usedBy.map((entry) => entry.name).join('、')
     const written = applied.map((item) => item.profile).join('、')
+    const runningNow = Array.isArray(env.running) ? env.running : []
+    const applyHint = !runningNow.length
+      ? t('改动在下次用这个实例启动时生效。')
+      : runningNow.every((item) => item.hotReload)
+        ? t('改动会立刻加载到正在运行的实例。')
+        : t('改动会立刻加载到支持热加载的运行中实例；其余实例仍在下次启动时生效。')
     el.usage.textContent = [
       users ? t('在用的启动项：{names}', { names: users }) : t('还没有启动项用这个实例。'),
       written ? t('现在装在配置：{names}。', { names: written }) : '',
       env.following ? t('跟随上游 {repo}：这里的改动记成本地改动，上游更新后会重放。', { repo: env.source.repo }) : '',
-      t('改动在下次用这个实例启动时生效。'),
+      applyHint,
     ].filter(Boolean).join(' ')
     for (const control of [el.exportButton, el.duplicate, el.name, el.version, el.spec, el.addSubmit, el.addOpen]) {
       if (control) control.disabled = busy
@@ -1233,6 +1243,15 @@
       if (typeof environmentState !== 'undefined') environmentState.busy = false
       await load()
     }
+  }
+
+  /** 装 / 卸 / 升插件后的反馈：运行中的实例有没有当场热加载，或是不是还得重启。 */
+  function notifyLiveChange(result) {
+    const applied = result?.live?.applied?.length || 0
+    const restart = result?.live?.restartRequired?.length || 0
+    if (applied && !restart) notify(t('已生效，运行中的实例已立刻热加载。'))
+    else if (applied && restart) notify(t('已热加载到部分运行中的实例；其余实例重启后生效。'))
+    else if (restart) notify(t('已保存；运行中的实例需重启后才能加载改动。'))
   }
 
   /** 一次只做一件事：按钮在请求期间全部禁用，结束后按服务端返回的最新列表重画。 */
@@ -1562,11 +1581,17 @@
             syncUiSelect(el.version)
             const users = (mergedEnv.usedBy || []).map((entry) => entry.name).join('、')
             const written = (mergedEnv.applied || []).map((item) => item.profile).join('、')
+            const runningNow = Array.isArray(mergedEnv.running) ? mergedEnv.running : []
+            const applyHint = !runningNow.length
+              ? t('改动在下次用这个实例启动时生效。')
+              : runningNow.every((item) => item.hotReload)
+                ? t('改动会立刻加载到正在运行的实例。')
+                : t('改动会立刻加载到支持热加载的运行中实例；其余实例仍在下次启动时生效。')
             el.usage.textContent = [
               users ? t('在用的启动项：{names}', { names: users }) : t('还没有启动项用这个实例。'),
               written ? t('现在装在配置：{names}。', { names: written }) : '',
               mergedEnv.following ? t('跟随上游 {repo}：这里的改动记成本地改动，上游更新后会重放。', { repo: mergedEnv.source.repo }) : '',
-              t('改动在下次用这个实例启动时生效。'),
+              applyHint,
             ].filter(Boolean).join(' ')
           }
           globalThis.onEnvironmentConfigSaved?.(mergedEnv)
@@ -1892,8 +1917,9 @@
     if (!fromMarketCard && el.addDialogError) el.addDialogError.hidden = true
     marketState.installingSpec = fromMarketCard ? clean : ''
     void run(() => post('/api/environments/plugins/add', { id: env.id, spec: clean }), {
-      after: () => {
+      after: (result) => {
         marketState.installingSpec = ''
+        notifyLiveChange(result)
         if (!fromMarketCard) {
           if (el.spec) el.spec.value = ''
           pluginSubTab = 'installed'
@@ -2223,7 +2249,7 @@
             removeBtn.disabled = true
             let ok = false
             await run(() => post('/api/environments/plugins/remove', { id: env.id, name: pkgName }), {
-              after: () => { ok = true },
+              after: (result) => { ok = true; notifyLiveChange(result) },
               onError: (error) => showModalError(error.message),
             })
             if (ok && modal.isCurrent(seq)) modal.close()
@@ -2266,6 +2292,7 @@
                   }
                   const failed = (result?.failed || []).map((item) => `${item.name}：${item.error}`).join('\n')
                   if (failed) showModalError(failed)
+                  notifyLiveChange(result)
                 },
                 onError: (error) => showModalError(error.message),
               })
@@ -2294,7 +2321,7 @@
             installBtn.textContent = t('安装中…')
             marketState.installingSpec = installSpec
             await run(() => post('/api/environments/plugins/add', { id: env.id, spec: installSpec }), {
-              after: () => { marketState.installingSpec = '' },
+              after: (result) => { marketState.installingSpec = ''; notifyLiveChange(result) },
               onError: (error) => {
                 marketState.installingSpec = ''
                 showModalError(error.message)
@@ -2954,7 +2981,7 @@
     el.updateHint.textContent = check.dsh && !check.dsh.installed ? t('正在安装 DSH {version}，装好后更新…', { version: check.dsh.version }) : t('正在更新…')
     // 忙碌标记归 run 管；失败的原因留在更新框里，不另弹通知
     await run(() => post('/api/environments/update/apply', { token: check.token, discard }), {
-      after: () => {
+      after: (result) => {
         delete updates[check.environment.id]
         // 上游可能换了版本和通道：成功后重填这份表单，免得稍后只改名却把旧版本写回。
         // 更新期间若已切到另一实例，不冲掉那边尚未保存的输入；失败也照留原稿。
@@ -2963,7 +2990,13 @@
           resetCompatibility()
         }
         hideUpdateDialog()
-        notify(t('实例「{name}」已更新到 {version}，下次用它启动时生效。', { name: check.environment.name, version: releaseLabel(check.latest) }))
+        // 这里也要能在测试里单独抠出来跑，直接写判断，别调外面新加的 helper
+        const liveApplied = result?.live?.applied?.length || 0
+        const liveRestart = result?.live?.restartRequired?.length || 0
+        if (liveApplied && !liveRestart) notify(t('已生效，运行中的实例已立刻热加载。'))
+        else if (liveApplied && liveRestart) notify(t('已热加载到部分运行中的实例；其余实例重启后生效。'))
+        else if (liveRestart) notify(t('已保存；运行中的实例需重启后才能加载改动。'))
+        else notify(t('实例「{name}」已更新到 {version}，下次用它启动时生效。', { name: check.environment.name, version: releaseLabel(check.latest) }))
       },
       onError: (error) => { el.updateHint.textContent = error.message },
     })
@@ -2985,7 +3018,7 @@
     if (!env || !name || !(await appConfirm(t('切回 {time} 之前的那份清单？现在这份会先存起来，之后还能切回来。', { time: historyTime(name) }), { title: t('切回之前的版本') }))) return
     // 切回的多半是旧版本：切完重算一次有没有新版本（服务端有缓存，不会多问 GitHub）
     await run(() => post('/api/environments/history/restore', { id: env.id, name }), {
-      after: () => { delete updates[env.id]; el.editForm.dataset.environment = '' },
+      after: (result) => { delete updates[env.id]; el.editForm.dataset.environment = ''; notifyLiveChange(result) },
     })
     void checkUpdates()
   }
