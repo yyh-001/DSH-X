@@ -1259,6 +1259,9 @@ export function createRemoteAccessController({
     return {
       config: {
         ...config,
+        capabilities: {
+          federation: federation?.isEnabled?.() ? 2 : 0,
+        },
         tunnel: {
           ...config.tunnel,
           hasToken: hasTunnelToken(),
@@ -2080,69 +2083,6 @@ export function createRemoteAccessController({
     const { pathname, url, auth, clientIP, isSecure, activeInstanceKey } = ctx
     const replyJson = (status, payload, extraHeaders = {}) => sendJson(res, status, payload, extraHeaders, req)
 
-    // 0. 多端互通控制面：签名鉴权由联邦控制器完成，这里不看设备 Cookie。
-    //    网关外侧已把 `/_dshx/fed/*` 作为公开分支放行（限流在控制器里做），
-    //    没开多端互通时控制器返回 404，和「网关没开」时的 401 区分开。
-    if (pathname.startsWith('/_dshx/fed/')) {
-      if (!federation || typeof federation.handleGatewayRequest !== 'function') {
-        replyJson(404, { ok: false, error: 'federation_not_enabled' })
-        return true
-      }
-      // 一次性打开票据兑换：浏览器顶层导航带不了 HMAC，票据本身就是凭据（60 秒、一次）。
-      // 兑换时给这个标签页签一张受限设备 Cookie，再 303 到实例页；实例页仍走原来的设备鉴权。
-      if (pathname === '/_dshx/fed/open') {
-        if (typeof federation.consumeOpenTicket !== 'function') {
-          replyJson(404, { ok: false, error: 'federation_not_enabled' })
-          return true
-        }
-        const replyText = (status, text) => {
-          res.writeHead(status, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' })
-          res.end(text)
-        }
-        const ticket = String(url?.searchParams?.get('t') || '')
-        const record = federation.consumeOpenTicket(ticket)
-        if (!record?.instanceKey) {
-          replyText(403, '链接已失效，请在本机重新打开。')
-          return true
-        }
-        // 联动标签页的设备记录按「对端设备 + 实例」固定：反复打开不会在设备列表里越堆越多；
-        // 一天前的记录顺手清掉，撤销列表里也能单独踢掉。
-        try {
-          const stale = deviceStore.listDevices()
-            .filter((item) => item.platform === 'federation' && now() - Number(item.createdAt || 0) > 86_400_000)
-          for (const item of stale) deviceStore.removeDevice(item.deviceId)
-        } catch { /* 清理失败不影响这次打开 */ }
-        let issued
-        try {
-          issued = deviceStore.addDevice({
-            deviceName: '多端互通 · 联动标签页',
-            platform: 'federation',
-            deviceKey: `federation:${record.deviceId}:${record.instanceKey}`,
-            remoteIP: clientIP,
-          })
-        } catch (error) {
-          replyText(500, `授权失败：${error instanceof Error ? error.message : error}`)
-          return true
-        }
-        res.writeHead(303, {
-          location: `/_dshx/open/${encodeURIComponent(record.instanceKey)}`,
-          'set-cookie': buildDeviceCookie(issued.deviceToken, { secure: isSecure }),
-          'cache-control': 'no-store',
-        })
-        res.end()
-        emitChange()
-        onLog(`多端互通联动标签页已授权（${record.instanceKey}）`)
-        return true
-      }
-      return federation.handleGatewayRequest(req, res, {
-        pathname,
-        url,
-        clientIP,
-        isSecure,
-        publicOrigin: ctx.publicOrigin,
-      })
-    }
-
     // 1. 手机 PWA 静态资产与旧入口重定向（公开：manifest.json / sw.js / pill.js / icon*.png 等）
     if (pathname === '/_dshx/m' || pathname.startsWith(MOBILE_ROOT_PATH)) {
       return serveMobileStatic(req, res, ctx)
@@ -2178,6 +2118,9 @@ export function createRemoteAccessController({
         hostName: meta.hostName,
         ...(meta.appearance ? { appearance: meta.appearance } : {}),
         ...(meta.visual ? { visual: meta.visual } : {}),
+        capabilities: {
+          federation: federation?.isEnabled?.() ? 2 : 0,
+        },
         tunnel: {
           state: tunnel.state,
           publicUrl: tunnel.publicUrl || readConfig().tunnel.publicUrl || '',
@@ -3097,6 +3040,11 @@ export function createRemoteAccessController({
       csrfCheck: (req) => cookieWriteCsrfOk(req, { allowedOrigins: currentAllowedOrigins() }),
       checkPairRateLimit: (clientIP) => pairRateLimiter.check(clientIP),
       handleControlRequest,
+      onFedUpgrade: (req, socket, head, ctx) => (
+        federation && typeof federation.handleGatewayUpgrade === 'function'
+          ? federation.handleGatewayUpgrade(req, socket, head, ctx)
+          : false
+      ),
       resolveInstance: resolveInstanceByKey,
       listRunningInstances: resolveRunningInstances,
       injectReturnPill: true,
@@ -3524,6 +3472,9 @@ export function createRemoteAccessController({
     if (persistEnabled && !config.tunnel.enabled) {
       const updated = safeRemoteAccess({
         ...config,
+        capabilities: {
+          federation: federation?.isEnabled?.() ? 2 : 0,
+        },
         tunnel: { ...config.tunnel, enabled: true },
       })
       await updateSettings(updated)
@@ -3544,7 +3495,10 @@ export function createRemoteAccessController({
       if (config.tunnel.enabled) {
         const updated = safeRemoteAccess({
           ...config,
-          tunnel: { ...config.tunnel, enabled: false },
+          capabilities: {
+          federation: federation?.isEnabled?.() ? 2 : 0,
+        },
+        tunnel: { ...config.tunnel, enabled: false },
         })
         await updateSettings(updated)
       }
@@ -3587,6 +3541,9 @@ export function createRemoteAccessController({
       const mergedDraft = {
         ...current,
         ...patchObj,
+        capabilities: {
+          federation: federation?.isEnabled?.() ? 2 : 0,
+        },
         tunnel: {
           ...current.tunnel,
           ...(patchTunnel || {}),

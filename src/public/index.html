@@ -737,15 +737,15 @@
               </details>
             </div>
             <div class="remote-tab-panel ra-panel" id="remoteFederationPanel" role="tabpanel" hidden>
-              <!-- 多端互通：同一用户下的设备互信。用户码只线下传递，不经过网络。 -->
+              <!-- 多端互通：登录同一 GitHub 账号即自动发现并互通，零口令、零审批。 -->
               <div class="set-group ra-card">
                 <label class="toggle set-row ra-master-row">
                   <span class="set-text">
                     <span class="ra-title-line">
                       <span class="set-name" data-i18n="多端互通">多端互通</span>
-                      <span class="ra-pill is-stopped" id="fedPill"><span class="ra-dot" aria-hidden="true"></span><span id="fedPillText" data-i18n="未开启">未开启</span></span>
+                      <span class="ra-pill is-stopped" id="fedPill"><span class="ra-dot" aria-hidden="true"></span><span id="fedPillText" data-i18n="未登录">未登录</span></span>
                     </span>
-                    <span class="set-desc" data-i18n="同一用户的几台电脑互相信任：本机直接看到、启停另一台的启动项，不需要 SSH。">同一用户的几台电脑互相信任：本机直接看到、启停另一台的启动项，不需要 SSH。</span>
+                    <span class="set-desc" data-i18n="在多台电脑登录同一个 GitHub 账号即可自动互通：直接启停、看日志并打开另一台的实例。">在多台电脑登录同一个 GitHub 账号即可自动互通：直接启停、看日志并打开另一台的实例。</span>
                   </span>
                   <input id="fedEnabled" type="checkbox" />
                 </label>
@@ -753,49 +753,62 @@
                   <svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-triangle-alert"/></svg>
                   <span id="fedErrorText"></span>
                 </div>
-                <div class="ra-active-area" id="fedBody" hidden>
-                  <p class="hint ra-card-hint" data-i18n="还需要在「远程访问」里开启网关（局域网直连或公网隧道），对端才连得进来。">还需要在「远程访问」里开启网关（局域网直连或公网隧道），对端才连得进来。</p>
-                  <div id="fedIdentityBlock" hidden>
-                  <div class="set-row stacked">
-                    <div class="ra-copy-field">
-                      <span class="ra-copy-label" data-i18n="本机用户码">本机用户码</span>
-                      <div class="ra-copy-box">
-                        <code class="ra-code-value" id="fedUserCode"></code>
-                        <button class="ghost icon-btn ra-icon-sm" id="fedCopyCode" type="button" title="复制用户码" aria-label="复制用户码" data-i18n-title="复制用户码" data-i18n-aria-label="复制用户码"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-copy"/></svg></button>
-                        <button class="ghost icon-btn ra-icon-sm" id="fedRotate" type="button" title="轮换用户码" aria-label="轮换用户码" data-i18n-title="轮换用户码" data-i18n-aria-label="轮换用户码"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-refresh-cw"/></svg></button>
+                <div class="ra-active-area" id="fedBody">
+                  <!-- 状态 1：未登录 -->
+                  <div id="fedLoginBlock">
+                    <div class="set-row">
+                      <span class="set-text">
+                        <span class="set-name" data-i18n="使用 GitHub 账号一键互通">使用 GitHub 账号一键互通</span>
+                        <span class="set-desc" data-i18n="两台电脑登录同一 GitHub 账号即可自动连接，同一局域网下优先直连。">两台电脑登录同一 GitHub 账号即可自动连接，同一局域网下优先直连。</span>
+                      </span>
+                      <button class="primary ra-btn-sm" id="fedGithubLogin" type="button" data-i18n="使用 GitHub 登录">使用 GitHub 登录</button>
+                    </div>
+                    <details class="set-row stacked">
+                      <summary class="hint" data-i18n="高级：自定义中转地址">高级：自定义中转地址</summary>
+                      <div class="ra-copy-box" style="margin-top:8px">
+                        <input id="fedRelayUrl" type="text" spellcheck="false" autocomplete="off" placeholder="https://relay.4560456.xyz" />
+                        <button class="ghost ra-btn-sm" id="fedSaveRelay" type="button" data-i18n="保存">保存</button>
+                      </div>
+                      <p class="hint" id="fedRelayStatus" data-i18n="默认使用官方中转，同一局域网下仍优先直连。">默认使用官方中转，同一局域网下仍优先直连。</p>
+                    </details>
+                  </div>
+
+                  <!-- 状态 2：已登录即就绪 -->
+                  <div id="fedReadyBlock" hidden>
+                    <div class="set-row">
+                      <span class="set-text">
+                        <span class="set-name" id="fedAccountLabel">GitHub</span>
+                        <span class="set-desc" id="fedReadyRelayStatus"></span>
+                      </span>
+                      <div class="set-control">
+                        <button class="ghost ra-btn-sm" id="fedRelogin" type="button" data-i18n="重新授权">重新授权</button>
+                        <button class="ghost danger ra-btn-sm" id="fedLeave" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-x"/></svg><span data-i18n="退出登录">退出登录</span></button>
                       </div>
                     </div>
-                    <p class="hint" data-i18n="把用户码复制到另一台电脑的同一入口粘贴一次即可互认。用户码等于全部权限，不要发到网上。">把用户码复制到另一台电脑的同一入口粘贴一次即可互认。用户码等于全部权限，不要发到网上。</p>
-                    <div class="ra-qr-frame" id="fedQrFrame" aria-label="用户码二维码" data-i18n-aria-label="用户码二维码"></div>
-                  </div>
-                  </div>
-                  <div class="set-row stacked">
-                    <label class="set-name" for="fedJoinCode" data-i18n="粘贴其他设备的用户码">粘贴其他设备的用户码</label>
-                    <div class="ra-copy-box">
-                      <input id="fedJoinCode" type="text" spellcheck="false" autocomplete="off" placeholder="dshx-fx-..." />
-                      <button class="primary ra-btn-sm" id="fedJoin" type="button" data-i18n="加入">加入</button>
+                    <div class="set-row stacked">
+                      <label class="set-name" for="fedDeviceName" data-i18n="本机设备名">本机设备名</label>
+                      <div class="ra-copy-box">
+                        <input id="fedDeviceName" type="text" spellcheck="false" autocomplete="off" maxlength="64" />
+                        <button class="ghost ra-btn-sm" id="fedSaveName" type="button" data-i18n="保存">保存</button>
+                      </div>
                     </div>
-                    <p class="hint" data-i18n="加入后本机改用对方的用户码；本机原有身份会被替换。">加入后本机改用对方的用户码；本机原有身份会被替换。</p>
-                  </div>
-                  <div class="set-row stacked">
-                    <label class="set-name" for="fedPeerUrl" data-i18n="手动添加设备地址">手动添加设备地址</label>
-                    <div class="ra-copy-box">
-                      <input id="fedPeerUrl" type="text" spellcheck="false" autocomplete="off" placeholder="https://xxx.trycloudflare.com" />
-                      <button class="ghost ra-btn-sm" id="fedAddPeer" type="button" data-i18n="添加">添加</button>
+                    <div class="set-row ra-devices-header">
+                      <div class="ra-section-title-group">
+                        <span class="set-name" data-i18n="已加入设备">已加入设备</span>
+                        <span class="ra-count-badge" id="fedDeviceCount">0</span>
+                      </div>
+                      <div class="set-control">
+                        <button class="ghost ra-btn-sm" id="fedRefresh" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-refresh-cw"/></svg><span data-i18n="刷新">刷新</span></button>
+                      </div>
                     </div>
-                    <p class="hint" data-i18n="不在同一局域网时，粘贴对方的公网隧道或自定义地址。">不在同一局域网时，粘贴对方的公网隧道或自定义地址。</p>
-                  </div>
-                  <div class="set-row ra-devices-header">
-                    <div class="ra-section-title-group">
-                      <span class="set-name" data-i18n="已加入设备">已加入设备</span>
-                      <span class="ra-count-badge" id="fedDeviceCount">0</span>
-                    </div>
-                    <div class="set-control">
-                      <button class="ghost ra-btn-sm" id="fedRefresh" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-refresh-cw"/></svg><span data-i18n="刷新">刷新</span></button>
-                      <button class="ghost danger ra-btn-sm" id="fedLeave" type="button" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-x"/></svg><span data-i18n="退出互通">退出</span></button>
+                    <div class="ra-device-list" id="fedDeviceList"></div>
+                    <div id="fedRevokedBlock" hidden>
+                      <div class="set-row ra-devices-header">
+                        <span class="set-name" data-i18n="已撤销设备">已撤销设备</span>
+                      </div>
+                      <div class="ra-device-list" id="fedRevokedList"></div>
                     </div>
                   </div>
-                  <div class="ra-device-list" id="fedDeviceList"></div>
                   <p class="hint ra-card-hint" id="fedHint" role="status" aria-live="polite" hidden></p>
                 </div>
               </div>
@@ -6281,6 +6294,7 @@
         }
         try {
           handleIncomingState(JSON.parse(event.data))
+          globalThis.onFederationStateSignal?.()
         } catch { /* ignore malformed frame */ }
       })
       events.addEventListener('message', (event) => {

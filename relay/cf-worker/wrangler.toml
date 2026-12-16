@@ -1,0 +1,16 @@
+name = "dsh-x-fed-relay"
+main = "src/index.js"
+compatibility_date = "2026-01-01"
+
+[durable_objects]
+bindings = [
+  { name = "FED_ROOM", class_name = "FedRoom" }
+]
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["FedRoom"]
+
+# 可选：取消注释并设置邀请码，防止公开中转被陌生人白嫖
+# [vars]
+# INVITE_CODE = "replace-with-your-secret"

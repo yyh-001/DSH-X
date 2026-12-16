@@ -1,22 +1,28 @@
 import { HttpError } from './http.js'
 
+function htmlCallbackPage(ok, title, subtitle) {
+  const esc = (s) => String(s || '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
+  return `<!doctype html><meta charset="utf-8"><title>${esc(title)}</title>`
+    + '<body style="font-family:system-ui,-apple-system,sans-serif;max-width:460px;margin:72px auto;padding:0 20px;text-align:center;line-height:1.6;color:#1f2328">'
+    + `<h2 style="margin-bottom:8px">${esc(title)}</h2>`
+    + `<p style="color:#57606a">${esc(subtitle)}</p>`
+    + (ok ? '<script>try{history.replaceState(null,"","/api/federation/oauth/callback");setTimeout(function(){window.close()},1200)}catch(e){}</script>' : '')
+    + '</body>'
+}
+
 /**
- * `/api/federation/*`：多端互通的本机管理接口（页面用，走管理页鉴权）。
- *
- * 职责只有一层：把 HTTP 请求翻译成 src/services/federation.js 的控制器调用。
- * 对端设备之间的接口不在这里——那是远程访问网关的 `/_dshx/fed/*`，由控制器自己验签。
- *
- * @param {object} deps
- * @param {() => object} deps.getController 取已创建的联邦控制器（懒加载，避免拖慢冷启动）
- * @param {(res: object, status: number, payload: object) => void} deps.send
- * @param {(req: object) => Promise<object>} deps.readJson
+ * `/api/federation/*`：多端互通的本机管理接口（GitHub 登录、口令/ECDH 批准、设备与实例代理）。
  */
-export function createFederationRouter({ getController, send, readJson }) {
+export function createFederationRouter({ getController, send, readJson, getLocalOrigin = null }) {
   function replyError(res, error) {
     const status = Number.isInteger(error?.statusCode) && error.statusCode >= 400 && error.statusCode < 600
       ? error.statusCode
       : 400
     send(res, status, { error: error instanceof Error ? error.message : String(error) })
+  }
+
+  function isFromRemoteApp(req) {
+    return String(req?.headers?.['x-dshx-remote-app'] || '') === '1'
   }
 
   async function handle({ req, res, url }) {
@@ -32,8 +38,29 @@ export function createFederationRouter({ getController, send, readJson }) {
     }
 
     try {
+      const fromRemote = isFromRemoteApp(req)
+
+      // GitHub OAuth 回调：由外部浏览器从 Relay 302 跳回本机 127.0.0.1，以一次性 oauthState 鉴权
+      if (req.method === 'GET' && path === '/api/federation/oauth/callback') {
+        try {
+          const identity = ctrl.completeGithubLogin({
+            state: url.searchParams.get('state') || '',
+            token: url.searchParams.get('token') || '',
+            uid: url.searchParams.get('uid') || '',
+            login: url.searchParams.get('login') || '',
+            name: url.searchParams.get('name') || '',
+            secret: url.searchParams.get('secret') || '',
+          })
+          const loginName = identity?.account?.login ? `@${identity.account.login}` : 'GitHub'
+          send(res, 200, htmlCallbackPage(true, 'GitHub 登录成功', `已绑定 ${loginName} 并自动开启多端互通，返回 DSH-X 即可直接使用。`), 'text/html; charset=utf-8')
+        } catch (error) {
+          send(res, 400, htmlCallbackPage(false, '登录失败', error instanceof Error ? error.message : String(error)), 'text/html; charset=utf-8')
+        }
+        return true
+      }
+
       if (req.method === 'GET' && path === '/api/federation/identity') {
-        send(res, 200, await ctrl.getIdentityViewWithQr())
+        send(res, 200, await ctrl.getIdentityViewWithQr({ includeSecret: !fromRemote }))
         return true
       }
 
@@ -43,9 +70,35 @@ export function createFederationRouter({ getController, send, readJson }) {
         return true
       }
 
-      // 首页启动项列表用：各对端 core 的启动项/实例只读快照（8 秒缓存）
       if (req.method === 'GET' && path === '/api/federation/overview') {
         send(res, 200, await ctrl.getOverview({ refresh: url.searchParams.get('refresh') === '1' }))
+        return true
+      }
+
+      if (req.method === 'POST' && path === '/api/federation/discover') {
+        ctrl.triggerDiscover()
+        send(res, 200, { ok: true, state: await ctrl.getState({ refresh: true }) })
+        return true
+      }
+
+      // 涉及登录与密钥变更的敏感操作只在宿主机本机执行
+      if (fromRemote && (
+        path === '/api/federation/oauth/start'
+        || path === '/api/federation/join'
+        || path === '/api/federation/leave'
+        || path === '/api/federation/rotate'
+        || path === '/api/federation/relay'
+      )) {
+        throw new HttpError(403, '为保护多端互通密钥，请在宿主机本机执行此操作')
+      }
+
+      if (req.method === 'POST' && path === '/api/federation/oauth/start') {
+        const body = await readJson(req)
+        const origin = typeof getLocalOrigin === 'function' ? getLocalOrigin() : `http://${req.headers?.host || '127.0.0.1'}`
+        send(res, 200, ctrl.startGithubLogin({
+          callbackOrigin: origin,
+          relayUrl: typeof body?.relayUrl === 'string' ? body.relayUrl : '',
+        }))
         return true
       }
 
@@ -56,20 +109,6 @@ export function createFederationRouter({ getController, send, readJson }) {
 
       if (req.method === 'POST' && path === '/api/federation/disable') {
         send(res, 200, { ok: true, identity: ctrl.disable() })
-        return true
-      }
-
-      if (req.method === 'POST' && path === '/api/federation/join') {
-        const body = await readJson(req)
-        const code = typeof body?.code === 'string' ? body.code : ''
-        if (!code.trim()) throw new HttpError(400, '请填写用户码')
-        send(res, 200, {
-          ok: true,
-          identity: ctrl.join({
-            code,
-            deviceName: typeof body?.deviceName === 'string' ? body.deviceName : undefined,
-          }),
-        })
         return true
       }
 
@@ -89,6 +128,18 @@ export function createFederationRouter({ getController, send, readJson }) {
         return true
       }
 
+      if (req.method === 'POST' && path === '/api/federation/relay') {
+        const body = await readJson(req)
+        send(res, 200, {
+          ok: true,
+          identity: ctrl.setRelayConfig({
+            relayUrl: typeof body?.relayUrl === 'string' ? body.relayUrl : '',
+            ...(body?.relayInvite !== undefined ? { relayInvite: body.relayInvite } : {}),
+          }),
+        })
+        return true
+      }
+
       if (req.method === 'POST' && path === '/api/federation/devices') {
         const body = await readJson(req)
         const target = typeof body?.url === 'string' ? body.url.trim() : ''
@@ -102,11 +153,7 @@ export function createFederationRouter({ getController, send, readJson }) {
         const slash = rest.indexOf('/')
         if (slash <= 0) throw new HttpError(404, 'not found')
         let id = ''
-        try {
-          id = decodeURIComponent(rest.slice(0, slash))
-        } catch {
-          throw new HttpError(400, '设备 ID 格式不对')
-        }
+        try { id = decodeURIComponent(rest.slice(0, slash)) } catch { throw new HttpError(400, '设备 ID 格式不对') }
         const action = rest.slice(slash + 1)
 
         if (req.method === 'POST' && action === 'refresh') {
@@ -115,6 +162,10 @@ export function createFederationRouter({ getController, send, readJson }) {
         }
         if (req.method === 'POST' && action === 'revoke') {
           send(res, 200, { ok: true, identity: ctrl.revoke(id) })
+          return true
+        }
+        if (req.method === 'POST' && action === 'unrevoke') {
+          send(res, 200, { ok: true, identity: ctrl.unrevoke(id) })
           return true
         }
         if (req.method === 'GET' && action === 'state') {
@@ -130,8 +181,8 @@ export function createFederationRouter({ getController, send, readJson }) {
         }
         if (req.method === 'POST' && action === 'open') {
           const body = await readJson(req)
-          const ticket = await ctrl.peerOpenTicket(id, body?.key)
-          send(res, 200, { ok: true, ...ticket })
+          const bridged = await ctrl.peerOpen(id, body?.key)
+          send(res, 200, { ok: true, ...bridged })
           return true
         }
         if (req.method === 'POST' && (action === 'start' || action === 'stop' || action === 'restart')) {
@@ -147,16 +198,10 @@ export function createFederationRouter({ getController, send, readJson }) {
           })
           return true
         }
-        // core 代理：`/api/federation/devices/:id/core/api/state` → 对端 core 的 `/api/state`。
-        // 白名单在对端网关做（本机只做转发），P2 的启动项/实例页统一走这条，字段与 core 完全一致。
         if (action === 'core' || action.startsWith('core/')) {
           const corePath = action === 'core' ? '/' : `/${action.slice('core/'.length)}`
           const method = String(req.method || 'GET').toUpperCase()
-          let body = ''
-          if (method !== 'GET' && method !== 'HEAD') {
-            body = JSON.stringify(await readJson(req))
-          }
-          send(res, 200, await ctrl.peerCore(id, `${corePath}${url.search || ''}`, { method, body }))
+          send(res, 200, await ctrl.peerCore(id, `${corePath}${url.search || ''}`, { method }))
           return true
         }
       }

@@ -714,7 +714,12 @@ function remoteLaunchRows() {
 
 async function remoteStartLaunch({ launchId, version, profile }) {
   if (launchId) {
-    await trayAction({ id: launchId, action: 'start' })
+    const row = trayLaunches().find((item) => item.id === launchId)
+    await trayAction({
+      id: launchId,
+      action: 'start',
+      ...(row?.target?.id ? { targetId: row.target.id } : {}),
+    })
     return { started: true }
   }
   if (!version) throw new Error('请指定启动项或版本')
@@ -794,6 +799,15 @@ function ensureFederation() {
   federation = createFederationController({
     appDir: APP_DIR,
     getHostInfo: () => ({ hostName: hostname(), version: APP_VERSION }),
+    getGatewayUrls: () => {
+      const status = remoteAccess?.getStatus?.()
+      return {
+        port: status?.gateway?.port || 0,
+        lanUrl: status?.gateway?.lanUrl || '',
+        tunnelUrl: status?.tunnel?.publicUrl || '',
+        customUrl: status?.customUrl || '',
+      }
+    },
     getInstances: remoteInstanceRows,
     getLaunches: remoteLaunchRows,
     startLaunch: remoteStartLaunch,
@@ -802,6 +816,8 @@ function ensureFederation() {
     getLogs: remoteGetLogs,
     // fed 代理转发到本机 core 用：端口每次启动可能变，token 每次启动重新生成，取实时值
     getCoreTarget: () => ({ port: PORT, token: managerAuth?.launchToken || '' }),
+    // GitHub OAuth 授权走系统默认浏览器打开（复用用户已登录的 GitHub 会话）
+    openExternalUrl: (targetUrl) => fileManager.openUrl(targetUrl),
     onLog: (msg) => pushLog(`[多端互通] ${msg}`),
     onChange: () => { void emitState() },
   })
@@ -812,6 +828,7 @@ function ensureFederationRouter() {
   if (federationRouter) return federationRouter
   federationRouter = createFederationRouter({
     getController: ensureFederation,
+    getLocalOrigin: () => `http://127.0.0.1:${PORT}`,
     send,
     readJson: readHttpJson,
   })
@@ -3711,6 +3728,7 @@ const emitStateCoalesced = createStateEmitter(async () => {
   const snap = await snapshot()
   emit('state', snap)
   remoteAccess?.notifyStateChanged?.()
+  federation?.notifyStateChanged?.()
 })
 
 async function emitState() {
@@ -8942,7 +8960,8 @@ export async function startServer() {
         // 跨站来源的读请求不带会话 cookie 一律拒绝：GET 接口里有 dsh 的临时 token 和
         // 日志，不能只靠 CORS 挡（读不到响应，状态码和错误体还是会被拿到）。写请求仍然
         // 由 handleApi 的 sameSiteRequest 回 403，行为和以前一致。
-        if ((req.method === 'GET' || req.method === 'HEAD') && !sameSiteRequest(req) && !managerAuth?.isAuthenticated(req)) {
+        const isFedOAuthCallback = req.method === 'GET' && url.pathname === '/api/federation/oauth/callback'
+        if (!isFedOAuthCallback && (req.method === 'GET' || req.method === 'HEAD') && !sameSiteRequest(req) && !managerAuth?.isAuthenticated(req)) {
           send(res, 401, { error: '需要访问令牌：重新从启动时打印的地址进入管理页' })
           return
         }

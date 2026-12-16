@@ -1,8 +1,13 @@
-// 首页启动项列表里的「远端设备」行：读 /api/federation/overview，把各对端 core 的启动项
-// 渲染成和本机一样的行。只读 + 启停/重启；打开远端实例页要等 open-ticket（P2 下一步）。
-// 排序、编辑、删除都不在这里：远端条目交给对端自己管，本机只做操作入口。
+// 首页启动项列表里的「远端设备」行：读 /api/federation/overview（服务端内存实时快照，零轮询）。
+// 每次对端通过双向加密 WS 推送变更时，本机 SSE 触发 onFederationStateSignal() 实时重绘；
+// 点击「打开」会由本机在 127.0.0.1 开固定回环透明代理端口，直接走 /api/open 进入内置标签页。
 (() => {
   const tr = (zh, vars) => (typeof t === 'function' ? t(zh, vars) : zh)
+  const reportError = (error) => {
+    const msg = error instanceof Error ? error.message : String(error || '操作失败')
+    if (typeof globalThis.notifyError === 'function') globalThis.notifyError(new Error(msg))
+    else if (typeof globalThis.notify === 'function') globalThis.notify(msg)
+  }
   const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (ch) => ({
     '&': '&amp;',
     '<': '&lt;',
@@ -10,12 +15,25 @@
     '"': '&quot;',
     "'": '&#39;',
   }[ch]))
-  const POLL_MS = 12_000
-  const state = { overview: null, loading: false, lastAt: 0 }
 
-  /** 远端启动项对应的运行实例：auto 版本按 profile 找，钉死版本要版本也一致。 */
+  const state = { overview: null, loading: false, pending: false, throttleTimer: null }
+
+  /**
+   * 远端启动项对应的运行实例：
+   * 优先按对端快照给的精确 runningKey 匹配（多目录 / 同 profile 不串行），
+   * 仅当老快照没有 runningKey 时才回退到 profile + version。
+   */
   function instanceOf(launch, instances) {
-    return (instances || []).find((inst) => (
+    const list = Array.isArray(instances) ? instances : []
+    if (launch.runningKey) {
+      const exact = list.find((inst) => (
+        inst
+        && inst.key === launch.runningKey
+        && (inst.status === 'running' || inst.status === 'starting' || inst.status === 'stopping')
+      ))
+      if (exact) return exact
+    }
+    return list.find((inst) => (
       inst
       && inst.profile === launch.profile
       && (launch.version === 'auto' || inst.version === launch.version)
@@ -69,7 +87,6 @@
     </div>`
   }
 
-  /** index.html 的 paintLaunchHome 会把它拼在本机启动项后面；没开/没设备时返回空串。 */
   function markup() {
     const overview = state.overview
     if (!overview?.enabled) return ''
@@ -85,20 +102,39 @@
   }
 
   async function refresh({ silent = true, force = false } = {}) {
-    if (state.loading) return
+    // 未配对的远程桌面外壳没有管理页鉴权，直接跳过避免无意义的 401
+    if (window.__DSHX_REMOTE_UNPAIRED__) return
+    if (state.loading) {
+      state.pending = true
+      return
+    }
     state.loading = true
     try {
       const res = await fetch(`/api/federation/overview${force ? '?refresh=1' : ''}`, { cache: 'no-store' })
       if (res.ok) {
         state.overview = await res.json()
-        state.lastAt = Date.now()
         globalThis.refreshLaunchHome?.()
       }
     } catch (error) {
-      if (!silent) globalThis.notify?.(String(error?.message || error))
+      if (!silent) reportError(error)
     } finally {
       state.loading = false
+      if (state.pending) {
+        state.pending = false
+        void refresh({ silent: true })
+      }
     }
+  }
+
+  /** SSE 推送触发的防抖刷新：把高频状态变更合并到 250ms 内一次拉取。 */
+  function onStateSignal() {
+    if (window.__DSHX_REMOTE_UNPAIRED__) return
+    if (state.throttleTimer) return
+    state.throttleTimer = setTimeout(() => {
+      state.throttleTimer = null
+      void refresh({ silent: true })
+      globalThis.federationUi?.onSignal?.()
+    }, 250)
   }
 
   async function runAction(button, payload) {
@@ -114,18 +150,16 @@
       })
       const data = await res.json().catch(() => ({}))
       if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`)
-      // 远端启停有延迟：先刷新一次让状态点尽快变，再等一次覆盖启动完成
-      setTimeout(() => { void refresh({ force: true }) }, 900)
-      setTimeout(() => { void refresh({ force: true }) }, 3000)
+      await refresh({ silent: true })
     } catch (error) {
       button.disabled = false
-      globalThis.notify?.(String(error?.message || error))
+      reportError(error)
     }
   }
 
   /**
-   * 打开远端实例：先向对端要一次性票据，再让本机外壳用 /api/open 开内置标签页。
-   * 票据由对端兑换成受限设备 Cookie 后 303 到实例页；浏览器模式下 /api/open 不可用就新窗口打开。
+   * 打开远端实例：本机在 127.0.0.1 上为该远端实例开透明回环代理端口，
+   * 直接交给 /api/open 走内置标签页或独立窗口（浏览器模式退化为新窗口）。
    */
   async function openRemote(button) {
     const deviceId = button.dataset.fedDevice
@@ -150,7 +184,7 @@
         if (!win) throw new Error(tr('打开失败，请检查对端是否仍在线'))
       }
     } catch (error) {
-      globalThis.notify?.(String(error?.message || error))
+      reportError(error)
     } finally {
       button.disabled = false
     }
@@ -170,7 +204,6 @@
     }
   }
 
-  /** 远端启动项日志：走本机的 fed 日志代理，弹一个只读的轻量对话框。 */
   async function openLogs(button) {
     const deviceId = button.dataset.fedDevice
     const key = button.dataset.fedKey
@@ -245,17 +278,14 @@
 
   globalThis.federationLaunchMarkup = markup
   globalThis.refreshFederationOverview = refresh
+  globalThis.onFederationStateSignal = onStateSignal
 
-  // 首页空闲时低频同步：服务端有 8 秒缓存，12 秒一轮不会打穿对端
-  setInterval(() => {
-    if (document.visibilityState === 'visible') void refresh()
-  }, POLL_MS)
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') void refresh()
+    if (document.visibilityState === 'visible') void refresh({ silent: true })
   })
   if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', () => void refresh(), { once: true })
+    document.addEventListener('DOMContentLoaded', () => void refresh({ silent: true }), { once: true })
   } else {
-    void refresh()
+    void refresh({ silent: true })
   }
 })()

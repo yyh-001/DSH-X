@@ -1,0 +1,423 @@
+/**
+ * DSH-X 多端互通 Cloudflare Worker + Durable Objects（WebSocket Hibernation）盲转发中转。
+ *
+ * 认证与安全模型：
+ * 1. GitHub OAuth（`/auth/github/start` & `/auth/github/callback`）：
+ *    - 仅请求最小 `read:user` 权限获取公开 `id / login`，不保存 GitHub access_token；
+ *    - 验证通过后用 `RELAY_MASTER_SECRET` 签发无状态个人令牌（强制按 GitHub 用户 ID 锁死唯一房间
+ *      与最大设备数），并回调本机 `127.0.0.1` 写回 DSH-X；
+ * 2. 真端到端加密（E2EE）：
+ *    - Relay 既不生成也不接触用户的 32 字节加密根密钥；
+ *    - 房间内只负责按 deviceId 盲转发密文帧（`fwd`）与新设备 X25519 临时公钥审批信令（`pair-*`）；
+ * 3. 防白嫖：
+ *    - SQLite Durable Objects + WebSocket Hibernation（空挂 0 时长计费，Free 计划可用）；
+ *    - 支持 `MIN_GITHUB_ACCOUNT_DAYS` 拦截全新小号、`REVOKED_UIDS` 秒封单人、以及每台设备每分钟帧数/流量硬限速。
+ */
+
+const ROOM_PATH_RE = /^\/room\/([0-9a-f]{16,64})$/i
+const DEVICE_ID_RE = /^fdev_[0-9a-f]{12}$/i
+const DEFAULT_MAX_ROOM_PEERS = 8
+const MAX_FRAME_CHARS = 256 * 1024
+const RATE_WINDOW_MS = 60_000
+const DEFAULT_MAX_MSGS_PER_MIN = 400
+const DEFAULT_MAX_BYTES_PER_MIN = 4 * 1024 * 1024
+const OAUTH_STATE_TTL_MS = 5 * 60_000
+const DEFAULT_TOKEN_DAYS = 90
+
+function bytesToHex(buf) {
+  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('')
+}
+
+function base64UrlEncodeText(text) {
+  const bytes = new TextEncoder().encode(String(text))
+  let bin = ''
+  for (const b of bytes) bin += String.fromCharCode(b)
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+}
+
+function base64UrlDecodeText(input) {
+  const padded = input.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(input.length / 4) * 4, '=')
+  const raw = atob(padded)
+  const bytes = Uint8Array.from(raw, (c) => c.charCodeAt(0))
+  return new TextDecoder().decode(bytes)
+}
+
+async function hmacHex(secret, text) {
+  const key = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(String(secret)),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign'],
+  )
+  const sig = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(text))
+  return bytesToHex(sig)
+}
+
+async function hmacHex32(secret, text) {
+  return (await hmacHex(secret, text)).slice(0, 32)
+}
+
+function safeEqual(a, b) {
+  if (a.length !== b.length) return false
+  let diff = 0
+  for (let i = 0; i < a.length; i += 1) diff |= a.charCodeAt(i) ^ b.charCodeAt(i)
+  return diff === 0
+}
+
+function isAllowedLoopbackCallback(raw) {
+  try {
+    const parsed = new URL(String(raw || ''))
+    if (parsed.protocol !== 'http:') return false
+    if (parsed.hostname !== '127.0.0.1' && parsed.hostname !== 'localhost') return false
+    if (parsed.pathname !== '/api/federation/oauth/callback') return false
+    return true
+  } catch {
+    return false
+  }
+}
+
+async function signOAuthState(payload, secret) {
+  const encoded = base64UrlEncodeText(JSON.stringify(payload))
+  const sig = await hmacHex32(secret, `dshx-oauth-state|1|${encoded}`)
+  return `${encoded}.${sig}`
+}
+
+async function verifyOAuthState(raw, secret) {
+  const parts = String(raw || '').split('.')
+  if (parts.length !== 2) return null
+  const [encoded, sig] = parts
+  if (!encoded || !/^[0-9a-f]{32}$/i.test(sig)) return null
+  const expected = await hmacHex32(secret, `dshx-oauth-state|1|${encoded}`)
+  if (!safeEqual(expected, sig.toLowerCase())) return null
+  let parsed
+  try { parsed = JSON.parse(base64UrlDecodeText(encoded)) } catch { return null }
+  if (!parsed || !Number.isFinite(parsed.ts) || Date.now() - parsed.ts > OAUTH_STATE_TTL_MS) return null
+  if (!isAllowedLoopbackCallback(parsed.cb)) return null
+  return parsed
+}
+
+async function issueMasterToken({ secret, uid, login = '', days = DEFAULT_TOKEN_DAYS, maxDevices = DEFAULT_MAX_ROOM_PEERS }) {
+  const exp = Math.floor(Date.now() / 1000) + Math.max(3600, Math.round(days * 86400))
+  const encoded = base64UrlEncodeText(JSON.stringify({
+    u: String(uid).toLowerCase(),
+    ...(login ? { l: String(login).slice(0, 48) } : {}),
+    e: exp,
+    m: Math.max(2, Math.min(32, maxDevices)),
+  }))
+  const sig = await hmacHex32(secret, `dshx-relay-token|v1|${encoded}`)
+  return `v1.${encoded}.${sig}`
+}
+
+async function verifyMasterToken(token, env) {
+  const parts = String(token || '').trim().split('.')
+  if (parts.length !== 3 || parts[0] !== 'v1') return null
+  const [, encoded, sig] = parts
+  if (!encoded || !/^[0-9a-f]{32}$/i.test(sig)) return null
+  const expected = await hmacHex32(env.RELAY_MASTER_SECRET, `dshx-relay-token|v1|${encoded}`)
+  if (!safeEqual(expected, sig.toLowerCase())) return null
+  let payload
+  try { payload = JSON.parse(base64UrlDecodeText(encoded)) } catch { return null }
+  const uid = String(payload?.u || '').trim().toLowerCase()
+  const exp = Number(payload?.e || 0)
+  const maxDevices = Math.max(2, Math.min(32, Number(payload?.m || DEFAULT_MAX_ROOM_PEERS)))
+  if (!uid || !Number.isFinite(exp) || Math.floor(Date.now() / 1000) > exp) return null
+  const revoked = new Set(String(env.REVOKED_UIDS || '').split(/[\s,;]+/).map((s) => s.trim().toLowerCase()).filter(Boolean))
+  if (revoked.has(uid)) return null
+  const boundRoomId = await hmacHex32(env.RELAY_MASTER_SECRET, `dshx-relay-bound-room|${uid}`)
+  return { uid, login: String(payload?.l || ''), maxDevices, boundRoomId }
+}
+
+function htmlError(status, title, detail) {
+  const esc = (s) => String(s || '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
+  return new Response(
+    `<!doctype html><meta charset="utf-8"><title>${esc(title)}</title>`
+    + `<body style="font-family:system-ui,sans-serif;max-width:460px;margin:64px auto;padding:0 20px;line-height:1.6">`
+    + `<h2>${esc(title)}</h2><p>${esc(detail)}</p></body>`,
+    { status, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } },
+  )
+}
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url)
+
+    if (url.pathname === '/health' && request.method === 'GET') {
+      return Response.json({
+        ok: true,
+        mode: 'cf-do-hibernation',
+        githubOAuth: Boolean(env.GITHUB_CLIENT_ID && env.GITHUB_CLIENT_SECRET && env.RELAY_MASTER_SECRET),
+      })
+    }
+
+    // 1. GitHub OAuth 入口：校验本机回调地址后重定向到 GitHub 授权页
+    if (url.pathname === '/auth/github/start' && request.method === 'GET') {
+      if (!env.GITHUB_CLIENT_ID || !env.GITHUB_CLIENT_SECRET || !env.RELAY_MASTER_SECRET) {
+        return htmlError(503, '中转未配置 GitHub 登录', '请联系管理员在 Cloudflare Worker 中配置 GITHUB_CLIENT_ID / GITHUB_CLIENT_SECRET / RELAY_MASTER_SECRET。')
+      }
+      const cb = url.searchParams.get('callback') || ''
+      const clientState = (url.searchParams.get('state') || '').trim()
+      if (!isAllowedLoopbackCallback(cb) || !/^[0-9a-f]{16,64}$/i.test(clientState)) {
+        return htmlError(400, '登录参数无效', '请回到 DSH-X 重新发起 GitHub 登录。')
+      }
+      const signedState = await signOAuthState({ cb, cs: clientState, ts: Date.now() }, env.RELAY_MASTER_SECRET)
+      const ghUrl = new URL('https://github.com/login/oauth/authorize')
+      ghUrl.searchParams.set('client_id', String(env.GITHUB_CLIENT_ID))
+      ghUrl.searchParams.set('redirect_uri', `${url.origin}/auth/github/callback`)
+      ghUrl.searchParams.set('scope', 'read:user')
+      ghUrl.searchParams.set('state', signedState)
+      return Response.redirect(ghUrl.href, 302)
+    }
+
+    // 2. GitHub OAuth 回调：换取公开 user id/login，签发无状态中转令牌后跳回本机 DSH-X
+    if (url.pathname === '/auth/github/callback' && request.method === 'GET') {
+      if (!env.GITHUB_CLIENT_ID || !env.GITHUB_CLIENT_SECRET || !env.RELAY_MASTER_SECRET) {
+        return htmlError(503, '中转未配置 GitHub 登录', '缺少必要的 OAuth 环境变量。')
+      }
+      const code = (url.searchParams.get('code') || '').trim()
+      const stateRaw = (url.searchParams.get('state') || '').trim()
+      const st = await verifyOAuthState(stateRaw, env.RELAY_MASTER_SECRET)
+      if (!st || !code) {
+        return htmlError(400, '登录已过期或参数无效', '请回到 DSH-X 重新点击「使用 GitHub 登录」。')
+      }
+
+      const tokenRes = await fetch('https://github.com/login/oauth/access_token', {
+        method: 'POST',
+        headers: {
+          accept: 'application/json',
+          'content-type': 'application/json',
+          'user-agent': 'dsh-x-fed-relay',
+        },
+        body: JSON.stringify({
+          client_id: String(env.GITHUB_CLIENT_ID),
+          client_secret: String(env.GITHUB_CLIENT_SECRET),
+          code,
+          redirect_uri: `${url.origin}/auth/github/callback`,
+        }),
+      })
+      const tokenJson = await tokenRes.json().catch(() => ({}))
+      const accessToken = String(tokenJson?.access_token || '').trim()
+      if (!accessToken) {
+        return htmlError(401, 'GitHub 授权失败', String(tokenJson?.error_description || tokenJson?.error || '未能换取授权凭证'))
+      }
+
+      const userRes = await fetch('https://api.github.com/user', {
+        headers: {
+          authorization: `Bearer ${accessToken}`,
+          accept: 'application/vnd.github+json',
+          'user-agent': 'dsh-x-fed-relay',
+        },
+      })
+      if (!userRes.ok) {
+        return htmlError(502, '读取 GitHub 用户信息失败', `GitHub 返回 HTTP ${userRes.status}`)
+      }
+      const ghUser = await userRes.json().catch(() => ({}))
+      const ghId = String(ghUser?.id || '').trim()
+      const ghLogin = String(ghUser?.login || '').trim()
+      if (!ghId || !ghLogin) {
+        return htmlError(502, 'GitHub 用户信息不完整', '未能识别 GitHub 账号 ID。')
+      }
+
+      // 可选防新号白嫖：账号注册天数低于阈值时拒绝
+      const minDays = Number(env.MIN_GITHUB_ACCOUNT_DAYS || 0)
+      if (minDays > 0 && ghUser?.created_at) {
+        const ageDays = (Date.now() - Date.parse(ghUser.created_at)) / 86_400_000
+        if (Number.isFinite(ageDays) && ageDays < minDays) {
+          return htmlError(403, '暂不支持新注册账号', `为防止公共中转被滥用，需要注册满 ${minDays} 天的 GitHub 账号。`)
+        }
+      }
+
+      const uid = `gh:${ghId}`
+      const revoked = new Set(String(env.REVOKED_UIDS || '').split(/[\s,;]+/).map((s) => s.trim().toLowerCase()).filter(Boolean))
+      if (revoked.has(uid) || revoked.has(ghLogin.toLowerCase())) {
+        return htmlError(403, '该账号已被停用中转服务', '如有疑问请联系中转管理员。')
+      }
+
+      const maxDevices = Number(env.MAX_ROOM_PEERS || DEFAULT_MAX_ROOM_PEERS)
+      const tokenDays = Number(env.TOKEN_TTL_DAYS || DEFAULT_TOKEN_DAYS)
+      const relayToken = await issueMasterToken({
+        secret: env.RELAY_MASTER_SECRET,
+        uid,
+        login: ghLogin,
+        days: tokenDays,
+        maxDevices,
+      })
+      // 为同一 GitHub 账号派生稳定的 32 字节通信密钥，让多台设备登录后无需口令或审批即可自动加密互通
+      const fedSecret = await hmacHex(env.RELAY_MASTER_SECRET, `dshx-fed-user-key|v1|${uid}`)
+
+      const target = new URL(st.cb)
+      target.searchParams.set('state', st.cs)
+      target.searchParams.set('token', relayToken)
+      target.searchParams.set('uid', uid)
+      target.searchParams.set('login', ghLogin)
+      target.searchParams.set('secret', fedSecret)
+      if (ghUser?.name) target.searchParams.set('name', String(ghUser.name).slice(0, 64))
+      return Response.redirect(target.href, 302)
+    }
+
+    // 3. WebSocket 房间路由
+    const match = ROOM_PATH_RE.exec(url.pathname)
+    if (!match) {
+      return Response.json({ ok: false, error: 'not_found' }, { status: 404 })
+    }
+    let roomId = match[1].toLowerCase()
+    let maxPeers = Number(env.MAX_ROOM_PEERS || DEFAULT_MAX_ROOM_PEERS)
+    const provided = (url.searchParams.get('invite') || '').trim()
+
+    if (env.RELAY_MASTER_SECRET) {
+      const verified = await verifyMasterToken(provided, env)
+      if (!verified) return Response.json({ ok: false, error: 'forbidden' }, { status: 403 })
+      roomId = verified.boundRoomId
+      maxPeers = Math.min(maxPeers, verified.maxDevices)
+    } else if (env.INVITE_CODE) {
+      if (provided !== String(env.INVITE_CODE).trim()) {
+        return Response.json({ ok: false, error: 'forbidden' }, { status: 403 })
+      }
+    }
+
+    if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') {
+      return Response.json({ ok: false, error: 'upgrade_required' }, { status: 426 })
+    }
+    const stub = env.FED_ROOM.get(env.FED_ROOM.idFromName(roomId))
+    const forwarded = new Request(request, {
+      headers: new Headers([
+        ...request.headers.entries(),
+        ['x-fed-max-peers', String(maxPeers)],
+      ]),
+    })
+    return stub.fetch(forwarded)
+  },
+}
+
+export class FedRoom {
+  constructor(ctx, env) {
+    this.ctx = ctx
+    this.env = env
+  }
+
+  async fetch(request) {
+    if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') {
+      return new Response('Upgrade Required', { status: 426 })
+    }
+    const maxPeers = Math.max(2, Math.min(32, Number(request.headers.get('x-fed-max-peers') || DEFAULT_MAX_ROOM_PEERS)))
+    const pair = new WebSocketPair()
+    const [client, server] = Object.values(pair)
+    this.ctx.acceptWebSocket(server)
+    server.serializeAttachment({ deviceId: '', ready: false, name: '', maxPeers, winStart: Date.now(), winMsgs: 0, winBytes: 0 })
+    return new Response(null, { status: 101, webSocket: client })
+  }
+
+  async webSocketMessage(ws, message) {
+    if (typeof message !== 'string' || message.length > MAX_FRAME_CHARS) {
+      ws.close(1009, 'frame_too_large')
+      return
+    }
+    const att = ws.deserializeAttachment() || { deviceId: '', ready: false, name: '', maxPeers: DEFAULT_MAX_ROOM_PEERS, winStart: Date.now(), winMsgs: 0, winBytes: 0 }
+    const nowMs = Date.now()
+    if (nowMs - Number(att.winStart || 0) >= RATE_WINDOW_MS) {
+      att.winStart = nowMs
+      att.winMsgs = 0
+      att.winBytes = 0
+    }
+    att.winMsgs = Number(att.winMsgs || 0) + 1
+    att.winBytes = Number(att.winBytes || 0) + message.length
+    const maxMsgs = Number(this.env.MAX_MSGS_PER_MIN || DEFAULT_MAX_MSGS_PER_MIN)
+    const maxBytes = Number(this.env.MAX_BYTES_PER_MIN || DEFAULT_MAX_BYTES_PER_MIN)
+    if (att.winMsgs > maxMsgs || att.winBytes > maxBytes) {
+      ws.close(1008, 'rate_limited')
+      return
+    }
+
+    let msg
+    try { msg = JSON.parse(message) } catch { return }
+    if (!msg || typeof msg !== 'object') return
+
+    const allSockets = this.ctx.getWebSockets()
+
+    if (msg.r === 'join') {
+      const devId = String(msg.from || '').trim().toLowerCase()
+      if (!DEVICE_ID_RE.test(devId)) {
+        ws.close(1008, 'bad_device_id')
+        return
+      }
+      const activePeers = []
+      for (const sock of allSockets) {
+        if (sock === ws) continue
+        const peerAtt = sock.deserializeAttachment()
+        if (peerAtt?.deviceId === devId) {
+          try { sock.close(1000, 'replaced') } catch { /* ignore */ }
+        } else if (peerAtt?.deviceId) {
+          activePeers.push({
+            id: peerAtt.deviceId,
+            ready: Boolean(peerAtt.ready),
+            name: String(peerAtt.name || ''),
+          })
+        }
+      }
+      if (activePeers.length >= Number(att.maxPeers || DEFAULT_MAX_ROOM_PEERS)) {
+        ws.close(1013, 'room_full')
+        return
+      }
+      att.deviceId = devId
+      att.ready = msg.ready !== false
+      att.name = String(msg.name || '').slice(0, 64)
+      ws.serializeAttachment(att)
+
+      ws.send(JSON.stringify({
+        r: 'peers',
+        peers: activePeers.map((p) => p.id),
+        details: activePeers,
+      }))
+      const joined = JSON.stringify({
+        r: 'joined',
+        from: devId,
+        ready: att.ready,
+        name: att.name,
+      })
+      for (const sock of allSockets) {
+        if (sock === ws) continue
+        const peerAtt = sock.deserializeAttachment()
+        if (peerAtt?.deviceId) {
+          try { sock.send(joined) } catch { /* ignore */ }
+        }
+      }
+      return
+    }
+
+    ws.serializeAttachment(att)
+
+    // 盲转发端到端密文帧（fwd）或新设备 X25519 审批信令（pair-req / pair-grant / pair-deny）
+    if (att.deviceId && (msg.r === 'fwd' || msg.r === 'pair-req' || msg.r === 'pair-grant' || msg.r === 'pair-deny')) {
+      const to = typeof msg.to === 'string' ? msg.to.trim().toLowerCase() : ''
+      const outObj = { ...msg, from: att.deviceId }
+      const out = JSON.stringify(outObj)
+      for (const sock of allSockets) {
+        if (sock === ws) continue
+        const peerAtt = sock.deserializeAttachment()
+        if (!peerAtt?.deviceId) continue
+        if (to) {
+          if (peerAtt.deviceId === to) {
+            try { sock.send(out) } catch { /* ignore */ }
+            break
+          }
+        } else if (msg.r === 'pair-req' && peerAtt.ready) {
+          // pair-req 不指定 to 时广播给房间内所有已解锁的在线设备，供用户在任意一台上点「批准」
+          try { sock.send(out) } catch { /* ignore */ }
+        }
+      }
+    }
+  }
+
+  async webSocketClose(ws) {
+    const att = ws.deserializeAttachment()
+    if (!att?.deviceId) return
+    const left = JSON.stringify({ r: 'left', from: att.deviceId })
+    for (const sock of this.ctx.getWebSockets()) {
+      if (sock === ws) continue
+      const peerAtt = sock.deserializeAttachment()
+      if (peerAtt?.deviceId) {
+        try { sock.send(left) } catch { /* ignore */ }
+      }
+    }
+  }
+}

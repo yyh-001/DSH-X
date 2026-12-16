@@ -1,17 +1,6 @@
-// 「远程 → 多端互通」交互模块：身份开关、用户码、加入、设备列表与在线态。
-// 和 remote-access.js 一样跑在 index.html 主脚本之后，复用全局 t / appConfirm；
-// 全部 DOM 用原生节点构建，二维码 SVG 经白名单重建，绝不把字符串塞进 innerHTML。
+// 「远程 → 多端互通」交互模块：GitHub 一键登录即自动互通，零口令、零审批、零轮询。
 (() => {
   const SVG_NS = 'http://www.w3.org/2000/svg'
-  const ALLOWED_SVG_TAGS = new Set(['svg', 'rect', 'path', 'g', 'circle', 'polygon', 'line', 'title'])
-  const ALLOWED_SVG_ATTRS = new Set([
-    'viewBox', 'width', 'height', 'fill', 'stroke', 'stroke-width',
-    'd', 'x', 'y', 'rx', 'ry', 'cx', 'cy', 'r', 'points', 'x1', 'y1', 'x2', 'y2',
-    'transform', 'shape-rendering', 'role', 'aria-label',
-  ])
-  const SAFE_PAINT_RE = /^(?:none|currentColor|#[0-9a-fA-F]{3,8}|[a-zA-Z]{3,20}|rgba?\([\d.,\s%]+\))$/
-  const POLL_MS = 10_000
-
   const tr = (zh, vars) => (typeof t === 'function' ? t(zh, vars) : zh)
   const byId = (id) => document.getElementById(id)
 
@@ -24,31 +13,31 @@
     pillText: byId('fedPillText'),
     error: byId('fedError'),
     errorText: byId('fedErrorText'),
-    body: byId('fedBody'),
-    identityBlock: byId('fedIdentityBlock'),
-    userCode: byId('fedUserCode'),
-    copyCode: byId('fedCopyCode'),
-    rotate: byId('fedRotate'),
-    qrFrame: byId('fedQrFrame'),
-    joinCode: byId('fedJoinCode'),
-    join: byId('fedJoin'),
-    peerUrl: byId('fedPeerUrl'),
-    addPeer: byId('fedAddPeer'),
+    loginBlock: byId('fedLoginBlock'),
+    githubLogin: byId('fedGithubLogin'),
+    relayUrl: byId('fedRelayUrl'),
+    saveRelay: byId('fedSaveRelay'),
+    readyBlock: byId('fedReadyBlock'),
+    accountLabel: byId('fedAccountLabel'),
+    readyRelayStatus: byId('fedReadyRelayStatus'),
+    relogin: byId('fedRelogin'),
+    leave: byId('fedLeave'),
+    deviceName: byId('fedDeviceName'),
+    saveName: byId('fedSaveName'),
     deviceCount: byId('fedDeviceCount'),
     refresh: byId('fedRefresh'),
-    leave: byId('fedLeave'),
     deviceList: byId('fedDeviceList'),
+    revokedBlock: byId('fedRevokedBlock'),
+    revokedList: byId('fedRevokedList'),
     hint: byId('fedHint'),
   }
 
   const state = {
     visible: false,
-    loaded: false,
     loading: false,
     identity: null,
     data: null,
     hintTimer: null,
-    pollTimer: null,
     busy: false,
   }
 
@@ -83,7 +72,7 @@
     if (message) {
       state.hintTimer = setTimeout(() => {
         if (dom.hint) dom.hint.hidden = true
-      }, 3000)
+      }, 3500)
     }
   }
 
@@ -98,78 +87,86 @@
     return svg
   }
 
-  /** 只保留白名单标签/属性重建二维码，和 remote-access.js 同一套零信任做法。 */
-  function renderSafeQrSvg(container, rawSvg) {
-    container.replaceChildren()
-    const source = String(rawSvg || '').trim()
-    if (!source) return false
-    let doc
-    try {
-      doc = new DOMParser().parseFromString(source, 'image/svg+xml')
-    } catch {
-      return false
-    }
-    if (!doc || doc.querySelector('parsererror')) return false
-    const root = doc.documentElement
-    if (!root || root.tagName.toLowerCase() !== 'svg') return false
-    const cloneSafe = (node) => {
-      if (node.nodeType !== 1) return null
-      const tag = node.tagName.toLowerCase()
-      if (!ALLOWED_SVG_TAGS.has(tag)) return null
-      const out = document.createElementNS(SVG_NS, tag)
-      for (const attr of node.attributes) {
-        const name = attr.name
-        if (!ALLOWED_SVG_ATTRS.has(name)) continue
-        const value = String(attr.value || '').trim()
-        if ((name === 'fill' || name === 'stroke') && !SAFE_PAINT_RE.test(value)) continue
-        out.setAttribute(name, value)
-      }
-      if (tag === 'title') {
-        out.textContent = node.textContent || ''
-        return out
-      }
-      for (const child of node.childNodes) {
-        const clone = cloneSafe(child)
-        if (clone) out.append(clone)
-      }
-      return out
-    }
-    const safeRoot = cloneSafe(root)
-    if (!safeRoot) return false
-    container.append(safeRoot)
-    return true
-  }
-
   function primaryUrl(device) {
     const urls = device?.urls || {}
-    return device?.activeUrl || urls.lan || urls.custom || urls.tunnel || urls.manual || ''
+    return device?.activeUrl || urls.lan || urls.tailscale || urls.custom || urls.tunnel || urls.manual || ''
   }
 
-  function renderPill() {
+  function transportLabel(transport) {
+    if (transport === 'direct') return tr('直连')
+    if (transport === 'inbound') return tr('反向连接')
+    if (transport === 'relay') return tr('中转')
+    return ''
+  }
+
+  function relaySummary(identity) {
+    const rs = state.data?.relay || identity?.relayStatus || {}
+    if (rs.connected) return tr('中转已连接，局域网设备自动优先直连')
+    if (rs.error) return tr('中转未连接：{error}', { error: rs.error })
+    return tr('正在连接中转服务器…')
+  }
+
+  function renderPill(identity) {
     if (!dom.pill || !dom.pillText) return
-    const on = Boolean(state.identity?.enabled)
-    dom.pill.classList.toggle('is-running', on)
-    dom.pill.classList.toggle('is-stopped', !on)
-    dom.pillText.textContent = on ? tr('已开启') : tr('未开启')
+    const loggedIn = Boolean(identity?.hasIdentity && identity?.account && identity?.unlocked)
+    const on = Boolean(identity?.enabled)
+    const active = loggedIn && on
+    dom.pill.classList.toggle('is-running', active)
+    dom.pill.classList.toggle('is-stopped', !active)
+    if (!loggedIn) dom.pillText.textContent = tr('未登录')
+    else dom.pillText.textContent = on ? tr('已开启') : tr('已暂停')
   }
 
   function renderIdentity() {
     const identity = state.identity
     if (!identity) return
-    if (dom.enabled) dom.enabled.checked = Boolean(identity.enabled)
-    renderPill()
-    // 身体始终露出来：新机器还没有身份时要能直接粘用户码加入，
-    // 不能逼用户先开开关（那会先生成另一个用户身份，反而挡住加入）。
-    dom.body.hidden = false
-    if (dom.identityBlock) dom.identityBlock.hidden = !identity.hasIdentity
-    if (dom.leave) dom.leave.hidden = !identity.hasIdentity
-    if (dom.userCode) dom.userCode.textContent = identity.code || ''
-    if (dom.qrFrame) {
-      if (identity.qrSvg) renderSafeQrSvg(dom.qrFrame, identity.qrSvg)
-      else dom.qrFrame.replaceChildren()
+    const loggedIn = Boolean(identity.hasIdentity && identity.account && identity.unlocked)
+
+    if (dom.enabled) {
+      dom.enabled.checked = Boolean(identity.enabled)
+      dom.enabled.disabled = !loggedIn
     }
-    if (dom.rotate) dom.rotate.disabled = !identity.hasIdentity || state.busy
-    if (dom.copyCode) dom.copyCode.disabled = !identity.code
+    renderPill(identity)
+
+    if (dom.loginBlock) dom.loginBlock.hidden = loggedIn
+    if (dom.readyBlock) dom.readyBlock.hidden = !loggedIn
+
+    if (dom.relayUrl && document.activeElement !== dom.relayUrl) {
+      dom.relayUrl.value = (identity.relayUrl || identity.defaultRelayUrl || '').replace(/^wss:/i, 'https:').replace(/^ws:/i, 'http:')
+    }
+
+    if (loggedIn) {
+      if (dom.accountLabel) dom.accountLabel.textContent = `GitHub · @${identity.account.login}`
+      if (dom.readyRelayStatus) dom.readyRelayStatus.textContent = relaySummary(identity)
+      if (dom.deviceName && document.activeElement !== dom.deviceName) {
+        dom.deviceName.value = identity.deviceName || ''
+      }
+      renderRevoked()
+    }
+  }
+
+  function renderRevoked() {
+    if (!dom.revokedBlock || !dom.revokedList) return
+    const revoked = Array.isArray(state.identity?.revoked) ? state.identity.revoked : []
+    dom.revokedBlock.hidden = revoked.length === 0
+    dom.revokedList.replaceChildren()
+    for (const item of revoked) {
+      const row = document.createElement('div')
+      row.className = 'ra-device-row'
+      const info = document.createElement('div')
+      info.className = 'ra-device-info'
+      const name = document.createElement('span')
+      name.className = 'ra-device-name'
+      name.textContent = item.deviceId
+      info.append(name)
+      const btn = document.createElement('button')
+      btn.type = 'button'
+      btn.className = 'ghost ra-btn-sm'
+      btn.textContent = tr('解除撤销')
+      btn.onclick = () => void unrevokeDevice(item.deviceId)
+      row.append(info, btn)
+      dom.revokedList.append(row)
+    }
   }
 
   function renderDevices() {
@@ -181,7 +178,7 @@
     if (devices.length === 0) {
       const empty = document.createElement('div')
       empty.className = 'ra-empty-state'
-      empty.textContent = tr('还没有加入设备。开启后把本机用户码发到另一台电脑即可。')
+      empty.textContent = tr('还没有其他设备在线。在另一台电脑上用同一 GitHub 账号登录即可自动出现。')
       dom.deviceList.append(empty)
       return
     }
@@ -205,7 +202,8 @@
       dot.className = 'ra-dot'
       dot.setAttribute('aria-hidden', 'true')
       const pillText = document.createElement('span')
-      pillText.textContent = device.online ? tr('在线') : tr('离线')
+      const via = device.online ? transportLabel(device.transport) : ''
+      pillText.textContent = device.online ? (via ? `${tr('在线')} · ${via}` : tr('在线')) : tr('离线')
       pill.append(dot, pillText)
       head.append(pill)
       info.append(head)
@@ -226,8 +224,6 @@
       const actions = document.createElement('div')
       actions.className = 'ra-device-actions'
 
-      // P2：直接看对端 core 的启动项（经 fed 代理 /api/state），先做只读预览，
-      // 启停/日志等操作在下一步接进首页启动项列表。
       const launchesBox = document.createElement('div')
       launchesBox.className = 'ra-device-launches'
       launchesBox.hidden = true
@@ -263,10 +259,10 @@
     }
   }
 
-  function renderLaunches(box, state) {
+  function renderLaunches(box, snap) {
     box.replaceChildren()
-    const presets = Array.isArray(state?.launchPresets) ? state.launchPresets : []
-    const instances = Array.isArray(state?.instances) ? state.instances : []
+    const presets = Array.isArray(snap?.launches) ? snap.launches : (Array.isArray(snap?.launchPresets) ? snap.launchPresets : [])
+    const instances = Array.isArray(snap?.instances) ? snap.instances : []
     if (presets.length === 0) {
       const empty = document.createElement('div')
       empty.className = 'ra-device-meta'
@@ -275,12 +271,14 @@
       return
     }
     for (const preset of presets) {
-      const running = instances.some((inst) => (
-        inst
-        && inst.profile === preset.profile
-        && (preset.version === 'auto' || inst.version === preset.version)
-        && (inst.status === 'running' || inst.status === 'starting')
-      ))
+      const running = preset.runningKey
+        ? instances.some((inst) => inst && inst.key === preset.runningKey && (inst.status === 'running' || inst.status === 'starting'))
+        : instances.some((inst) => (
+          inst
+          && inst.profile === preset.profile
+          && (preset.version === 'auto' || inst.version === preset.version)
+          && (inst.status === 'running' || inst.status === 'starting')
+        ))
       const item = document.createElement('div')
       item.className = 'ra-device-launch'
 
@@ -325,8 +323,8 @@
     }))
     button.disabled = true
     try {
-      const state = await requestJson(`/api/federation/devices/${encodeURIComponent(deviceId)}/core/api/state`)
-      renderLaunches(box, state)
+      const snap = await requestJson(`/api/federation/devices/${encodeURIComponent(deviceId)}/state`)
+      renderLaunches(box, snap)
     } catch (error) {
       box.replaceChildren(Object.assign(document.createElement('div'), {
         className: 'ra-device-meta',
@@ -337,17 +335,18 @@
     }
   }
 
-  async function refresh({ silent = false } = {}) {
+  async function refresh({ silent = false, discover = false } = {}) {
     if (state.loading) return
     state.loading = true
     try {
       const [identity, data] = await Promise.all([
         requestJson('/api/federation/identity'),
-        requestJson('/api/federation/state'),
+        discover
+          ? requestJson('/api/federation/discover', { method: 'POST' }).then((r) => r.state)
+          : requestJson('/api/federation/state'),
       ])
       state.identity = identity
       state.data = data
-      state.loaded = true
       showError('')
       renderIdentity()
       renderDevices()
@@ -355,6 +354,26 @@
       if (!silent) showError(error instanceof Error ? error.message : String(error))
     } finally {
       state.loading = false
+    }
+  }
+
+  async function startGithubLogin() {
+    if (state.busy) return
+    state.busy = true
+    try {
+      const relayUrl = String(dom.relayUrl?.value || '').trim()
+      const res = await requestJson('/api/federation/oauth/start', {
+        method: 'POST',
+        body: { relayUrl },
+      })
+      showHint(tr('已在浏览器打开 GitHub 授权页，授权完成后自动互通'))
+      if (res?.authorizeUrl && !window.dshxShell) {
+        window.open(res.authorizeUrl, '_blank', 'noopener')
+      }
+    } catch (error) {
+      showError(error instanceof Error ? error.message : String(error))
+    } finally {
+      state.busy = false
     }
   }
 
@@ -376,21 +395,19 @@
     }
   }
 
-  async function joinWithCode() {
-    const code = String(dom.joinCode?.value || '').trim()
-    if (!code) {
-      showError(tr('请先粘贴用户码'))
+  async function saveDeviceName() {
+    const name = String(dom.deviceName?.value || '').trim()
+    if (!name) {
+      showError(tr('设备名称不能为空'))
       return
     }
     if (state.busy) return
     state.busy = true
     try {
-      const data = await requestJson('/api/federation/join', { method: 'POST', body: { code } })
+      const data = await requestJson('/api/federation/rename', { method: 'POST', body: { name } })
       state.identity = data.identity
-      if (dom.joinCode) dom.joinCode.value = ''
       renderIdentity()
-      await refresh({ silent: true })
-      showHint(tr('已加入，设备会自动出现在列表里'))
+      showHint(tr('设备名称已保存'))
     } catch (error) {
       showError(error instanceof Error ? error.message : String(error))
     } finally {
@@ -398,19 +415,18 @@
     }
   }
 
-  async function addManualPeer() {
-    const url = String(dom.peerUrl?.value || '').trim()
-    if (!url) {
-      showError(tr('请先填写对端地址'))
-      return
-    }
+  async function saveRelayUrl() {
     if (state.busy) return
     state.busy = true
     try {
-      await requestJson('/api/federation/devices', { method: 'POST', body: { url } })
-      if (dom.peerUrl) dom.peerUrl.value = ''
+      const relayUrl = String(dom.relayUrl?.value || '').trim()
+      if (!state.identity?.hasIdentity) {
+        showHint(tr('中转地址将在点击 GitHub 登录时生效'))
+        return
+      }
+      await requestJson('/api/federation/relay', { method: 'POST', body: { relayUrl } })
       await refresh({ silent: true })
-      showHint(tr('设备已添加'))
+      showHint(tr('中转地址已保存'))
     } catch (error) {
       showError(error instanceof Error ? error.message : String(error))
     } finally {
@@ -450,18 +466,13 @@
     }
   }
 
-  async function rotateCode() {
-    if (typeof appConfirm === 'function') {
-      const ok = await appConfirm(tr('确定轮换用户码？其他设备需要用新码重新加入。'), { title: tr('轮换用户码') })
-      if (!ok) return
-    }
+  async function unrevokeDevice(deviceId) {
     if (state.busy) return
     state.busy = true
     try {
-      const data = await requestJson('/api/federation/rotate', { method: 'POST' })
-      state.identity = data.identity
-      renderIdentity()
-      showHint(tr('用户码已轮换，其他设备需要用新码重新加入'))
+      await requestJson(`/api/federation/devices/${encodeURIComponent(deviceId)}/unrevoke`, { method: 'POST' })
+      await refresh({ silent: true })
+      showHint(tr('已解除撤销'))
     } catch (error) {
       showError(error instanceof Error ? error.message : String(error))
     } finally {
@@ -471,7 +482,7 @@
 
   async function leaveFederation() {
     if (typeof appConfirm === 'function') {
-      const ok = await appConfirm(tr('退出后本机身份与设备列表会删除，其他设备需要重新加入。'), { title: tr('退出多端互通') })
+      const ok = await appConfirm(tr('退出后会清除本机的互通身份与设备列表，可随时重新登录 GitHub 恢复。'), { title: tr('退出多端互通') })
       if (!ok) return
     }
     if (state.busy) return
@@ -490,64 +501,22 @@
     }
   }
 
-  async function copyCode() {
-    const code = String(state.identity?.code || '')
-    if (!code) return
-    try {
-      await navigator.clipboard.writeText(code)
-      showHint(tr('已复制用户码'))
-    } catch {
-      showError(tr('复制失败，请手动选中用户码复制'))
-    }
-  }
-
-  dom.enabled?.addEventListener('change', () => {
-    void setEnabled(Boolean(dom.enabled.checked))
-  })
-  dom.copyCode?.addEventListener('click', () => void copyCode())
-  dom.rotate?.addEventListener('click', () => void rotateCode())
+  dom.enabled?.addEventListener('change', () => void setEnabled(Boolean(dom.enabled.checked)))
+  dom.githubLogin?.addEventListener('click', () => void startGithubLogin())
+  dom.relogin?.addEventListener('click', () => void startGithubLogin())
+  dom.saveRelay?.addEventListener('click', () => void saveRelayUrl())
+  dom.saveName?.addEventListener('click', () => void saveDeviceName())
   dom.leave?.addEventListener('click', () => void leaveFederation())
-  dom.join?.addEventListener('click', () => void joinWithCode())
-  dom.joinCode?.addEventListener('keydown', (event) => {
-    if (event.key === 'Enter') {
-      event.preventDefault()
-      void joinWithCode()
-    }
-  })
-  dom.addPeer?.addEventListener('click', () => void addManualPeer())
-  dom.peerUrl?.addEventListener('keydown', (event) => {
-    if (event.key === 'Enter') {
-      event.preventDefault()
-      void addManualPeer()
-    }
-  })
-  dom.refresh?.addEventListener('click', () => void refresh())
+  dom.refresh?.addEventListener('click', () => void refresh({ discover: true }))
 
-  function stopPolling() {
-    if (!state.pollTimer) return
-    clearInterval(state.pollTimer)
-    state.pollTimer = null
-  }
-
-  function startPolling() {
-    stopPolling()
-    state.pollTimer = setInterval(() => {
-      if (!state.visible) return
-      void refresh({ silent: true })
-    }, POLL_MS)
-  }
-
-  // 主脚本在切到「远程 → 多端互通」时调用（首次会懒加载本文件再调一次）
   globalThis.federationUi = {
     onViewChange(paneName, remoteTab) {
       state.visible = paneName === 'remote' && remoteTab === 'federation'
-      if (!state.visible) {
-        stopPolling()
-        return
-      }
-      void refresh()
-      startPolling()
+      if (state.visible) void refresh()
     },
-    refresh: () => refresh(),
+    onSignal() {
+      if (state.visible) void refresh({ silent: true })
+    },
+    refresh: () => refresh({ discover: true }),
   }
 })()

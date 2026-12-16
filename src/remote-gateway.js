@@ -701,6 +701,7 @@ export function startRemoteGateway(options = {}) {
     checkPairRateLimit = null,
     handleControlRequest = null,
     onControlUpgrade = null,
+    onFedUpgrade = null,
     resolveInstance = () => null,
     listRunningInstances = () => [],
     injectReturnPill = true,
@@ -1531,23 +1532,13 @@ export function startRemoteGateway(options = {}) {
       }
 
       // 1b. 移动壳 PWA 静态资源：公开（未配对设备需要打开扫码/配对页）
-      // 1a-fed. 多端互通控制面（`/_dshx/fed/*`）：鉴权是设备之间的 HMAC 签名，不认 Cookie，
-      //    因此必须在设备鉴权之前放行；限流由联邦控制器按 IP 自己做（轮询频率高于配对接口）。
+      // 1a-fed. 多端互通控制面已统一为单条双向加密 WebSocket（`WS /_dshx/fed/ws`）；
+      //    普通 HTTP 请求到此直接返回 426，避免暴露无意义的 HTTP 控制面或误撞设备 Cookie 401。
+      if (pathname === '/_dshx/fed/ws') {
+        sendJson(res, 426, { ok: false, error: 'upgrade_required' })
+        return
+      }
       if (pathname.startsWith('/_dshx/fed/')) {
-        const ctx = {
-          url,
-          pathname,
-          auth: null,
-          clientIP,
-          isLoopbackPeer,
-          isSecure,
-          publicOrigin: publicInfo.origin,
-          activeInstanceKey,
-        }
-        if (handleControlRequest) {
-          const handled = await handleControlRequest(req, res, ctx)
-          if (handled !== false || res.writableEnded || res.headersSent) return
-        }
         sendJson(res, HTTP_NOT_FOUND, { ok: false, error: 'not_found' })
         return
       }
@@ -1729,6 +1720,25 @@ export function startRemoteGateway(options = {}) {
 
     // `/_dshx/*` 的 WS 升级绝不转发到上游 dsh
     if (isControlNamespace(pathname)) {
+      // 多端互通统一入口：`WS /_dshx/fed/ws` 走 E2EE 握手鉴权，不看设备 Cookie
+      if (pathname === '/_dshx/fed/ws') {
+        if (onFedUpgrade) {
+          const ctx = {
+            url,
+            pathname,
+            auth: null,
+            clientIP: extractClientIP(req, isLoopbackPeer),
+            isLoopbackPeer,
+            isSecure: publicInfo.proto === 'https',
+            publicOrigin: publicInfo.origin,
+            activeInstanceKey: readInstanceCookie(req),
+          }
+          const handled = await onFedUpgrade(req, socket, head, ctx)
+          if (handled !== false) return
+        }
+        rejectUpgrade(socket, HTTP_NOT_FOUND, 'Not Found')
+        return
+      }
       if (onControlUpgrade) {
         const auth = authenticateWs ? await authenticateWs(req, url) : await authenticateRequest(req)
         if (!auth || !auth.deviceId) {

@@ -1,0 +1,733 @@
+/**
+ * 零依赖 RFC 6455 WebSocket 双向实现（服务端 upgrade 接管 + 客户端建连）。
+ *
+ * 为什么不用全局 WebSocket 或第三方 ws：
+ * - DSH-X 核心层坚持极简运行时依赖（不拉 ws）；
+ * - 浏览器/Node 原生 WebSocket 客户端不支持自定义升级头、也不走我们的代理/自选链路逻辑；
+ * - 手写一套 ~260 行的 RFC 6455 帧编解码，服务端和客户端共用同一套连接抽象，支持原生 Binary 帧
+ *   与协议级 Ping/Pong（接 Cloudflare Durable Objects Hibernation 时协议级心跳 0 计费）。
+ */
+import { createHash, randomBytes } from 'node:crypto'
+import http from 'node:http'
+import https from 'node:https'
+import tls from 'node:tls'
+import { hostBypassed, isLoopbackHost, resolveProxy } from '../proxy.js'
+
+const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
+const OPCODE_CONT = 0x0
+const OPCODE_TEXT = 0x1
+const OPCODE_BINARY = 0x2
+const OPCODE_CLOSE = 0x8
+const OPCODE_PING = 0x9
+const OPCODE_PONG = 0xa
+
+const DEFAULT_MAX_PAYLOAD = 8 * 1024 * 1024
+const DEFAULT_PING_INTERVAL_MS = 25_000
+const DEFAULT_PONG_TIMEOUT_MS = 15_000
+const DEFAULT_CONNECT_TIMEOUT_MS = 6000
+
+export function computeWsAccept(key) {
+  return createHash('sha1').update(`${String(key || '').trim()}${WS_GUID}`, 'utf8').digest('base64')
+}
+
+/** 构造单帧 RFC 6455 数据；客户端必须掩码，服务端不掩码。 */
+export function encodeWsFrame(opcode, payload, { mask = false } = {}) {
+  const data = Buffer.isBuffer(payload) ? payload : Buffer.from(payload ?? '')
+  const len = data.length
+  let headerLen = 2
+  if (len >= 65536) headerLen += 8
+  else if (len >= 126) headerLen += 2
+  if (mask) headerLen += 4
+
+  const out = Buffer.allocUnsafe(headerLen + len)
+  out[0] = 0x80 | (opcode & 0x0f)
+  let offset = 2
+  if (len < 126) {
+    out[1] = (mask ? 0x80 : 0) | len
+  } else if (len < 65536) {
+    out[1] = (mask ? 0x80 : 0) | 126
+    out.writeUInt16BE(len, 2)
+    offset = 4
+  } else {
+    out[1] = (mask ? 0x80 : 0) | 127
+    out.writeBigUInt64BE(BigInt(len), 2)
+    offset = 10
+  }
+
+  if (mask) {
+    const maskKey = randomBytes(4)
+    maskKey.copy(out, offset)
+    offset += 4
+    for (let i = 0; i < len; i += 1) {
+      out[offset + i] = data[i] ^ maskKey[i & 3]
+    }
+  } else if (len > 0) {
+    data.copy(out, offset)
+  }
+  return out
+}
+
+/**
+ * 把已升级的 TCP/TLS socket 包装成统一的双向 WebSocket 连接。
+ *
+ * @param {import('node:net').Socket} socket
+ * @param {object} [options]
+ * @param {boolean} [options.isClient=false]
+ * @param {Buffer} [options.head]
+ * @param {number} [options.maxPayloadBytes]
+ * @param {number} [options.pingIntervalMs]
+ * @param {number} [options.pongTimeoutMs]
+ */
+export function wrapWebSocket(socket, {
+  isClient = false,
+  head = null,
+  maxPayloadBytes = DEFAULT_MAX_PAYLOAD,
+  pingIntervalMs = DEFAULT_PING_INTERVAL_MS,
+  pongTimeoutMs = DEFAULT_PONG_TIMEOUT_MS,
+} = {}) {
+  let closed = false
+  let closeSent = false
+  let buffer = Buffer.alloc(0)
+  let fragOpcode = 0
+  let fragChunks = []
+  let fragSize = 0
+  let pingTimer = null
+  let pongTimer = null
+
+  const messageListeners = new Set()
+  const closeListeners = new Set()
+  const errorListeners = new Set()
+  /** 在首个 onMessage 注册前到达的帧（常见于升级响应粘在 head 里的首包）先排队，避免竞态丢帧。 */
+  const pendingMessages = []
+
+  socket.setNoDelay?.(true)
+
+  function clearTimers() {
+    if (pingTimer) {
+      clearInterval(pingTimer)
+      pingTimer = null
+    }
+    if (pongTimer) {
+      clearTimeout(pongTimer)
+      pongTimer = null
+    }
+  }
+
+  function finishClose(code = 1006, reason = '') {
+    if (closed) return
+    closed = true
+    clearTimers()
+    buffer = Buffer.alloc(0)
+    fragChunks = []
+    fragSize = 0
+    for (const fn of [...closeListeners]) {
+      try { fn({ code, reason }) } catch { /* 回调异常不阻塞清理 */ }
+    }
+    closeListeners.clear()
+    messageListeners.clear()
+    errorListeners.clear()
+    pendingMessages.length = 0
+  }
+
+  function emitError(error) {
+    for (const fn of [...errorListeners]) {
+      try { fn(error) } catch { /* 忽略监听器异常 */ }
+    }
+  }
+
+  function rawWrite(frame) {
+    if (closed || socket.destroyed || !socket.writable) return false
+    try {
+      socket.write(frame)
+      return true
+    } catch (error) {
+      emitError(error)
+      socket.destroy()
+      finishClose(1006, error?.message || 'write_error')
+      return false
+    }
+  }
+
+  function close(code = 1000, reason = '') {
+    if (closed) return
+    if (!closeSent && !socket.destroyed && socket.writable) {
+      closeSent = true
+      const reasonBuf = Buffer.from(String(reason || '').slice(0, 120), 'utf8')
+      const body = Buffer.allocUnsafe(2 + reasonBuf.length)
+      body.writeUInt16BE(code, 0)
+      reasonBuf.copy(body, 2)
+      rawWrite(encodeWsFrame(OPCODE_CLOSE, body, { mask: isClient }))
+    }
+    try { socket.end() } catch { /* 已关 */ }
+    setTimeout(() => {
+      if (!socket.destroyed) socket.destroy()
+    }, 300).unref?.()
+    finishClose(code, reason)
+  }
+
+  function failProtocol(code, reason) {
+    emitError(new Error(`WebSocket 协议错误(${code}): ${reason}`))
+    close(code, reason)
+  }
+
+  function handleControlFrame(opcode, payload) {
+    if (opcode === OPCODE_PING) {
+      rawWrite(encodeWsFrame(OPCODE_PONG, payload, { mask: isClient }))
+      return
+    }
+    if (opcode === OPCODE_PONG) {
+      if (pongTimer) {
+        clearTimeout(pongTimer)
+        pongTimer = null
+      }
+      return
+    }
+    if (opcode === OPCODE_CLOSE) {
+      let code = 1000
+      let reason = ''
+      if (payload.length >= 2) {
+        code = payload.readUInt16BE(0)
+        reason = payload.subarray(2).toString('utf8')
+      }
+      if (!closeSent) {
+        closeSent = true
+        rawWrite(encodeWsFrame(OPCODE_CLOSE, payload.subarray(0, 2), { mask: isClient }))
+      }
+      try { socket.end() } catch { /* 已关 */ }
+      finishClose(code, reason)
+    }
+  }
+
+  function deliverData(opcode, payload) {
+    const isBinary = opcode === OPCODE_BINARY
+    const value = isBinary ? payload : payload.toString('utf8')
+    if (messageListeners.size === 0) {
+      pendingMessages.push([value, isBinary])
+      return
+    }
+    for (const fn of [...messageListeners]) {
+      try { fn(value, isBinary) } catch (error) { emitError(error) }
+    }
+  }
+
+  function drainFrames() {
+    while (!closed && buffer.length >= 2) {
+      const b0 = buffer[0]
+      const b1 = buffer[1]
+      const fin = (b0 & 0x80) !== 0
+      const rsv = b0 & 0x70
+      const opcode = b0 & 0x0f
+      const masked = (b1 & 0x80) !== 0
+      let payloadLen = b1 & 0x7f
+      let offset = 2
+
+      if (rsv !== 0) {
+        failProtocol(1002, 'unsupported_rsv')
+        return
+      }
+      // 服务端收客户端帧必须带掩码，客户端收服务端帧不能带掩码（RFC 6455 §5.1）
+      if (!isClient && !masked) {
+        failProtocol(1002, 'unmasked_client_frame')
+        return
+      }
+      if (isClient && masked) {
+        failProtocol(1002, 'masked_server_frame')
+        return
+      }
+
+      if (payloadLen === 126) {
+        if (buffer.length < 4) return
+        payloadLen = buffer.readUInt16BE(2)
+        offset = 4
+      } else if (payloadLen === 127) {
+        if (buffer.length < 10) return
+        const bigLen = buffer.readBigUInt64BE(2)
+        if (bigLen > BigInt(maxPayloadBytes)) {
+          failProtocol(1009, 'payload_too_large')
+          return
+        }
+        payloadLen = Number(bigLen)
+        offset = 10
+      }
+
+      if (payloadLen > maxPayloadBytes) {
+        failProtocol(1009, 'payload_too_large')
+        return
+      }
+
+      const maskBytes = masked ? 4 : 0
+      const total = offset + maskBytes + payloadLen
+      if (buffer.length < total) return
+
+      let payload
+      if (masked) {
+        const maskKey = buffer.subarray(offset, offset + 4)
+        payload = Buffer.allocUnsafe(payloadLen)
+        const src = offset + 4
+        for (let i = 0; i < payloadLen; i += 1) {
+          payload[i] = buffer[src + i] ^ maskKey[i & 3]
+        }
+      } else {
+        payload = Buffer.from(buffer.subarray(offset, offset + payloadLen))
+      }
+
+      buffer = total === buffer.length ? Buffer.alloc(0) : buffer.subarray(total)
+
+      // 控制帧（0x8 ~ 0xf）：不得分片，且载荷 ≤ 125 字节
+      if (opcode >= 0x8) {
+        if (!fin || payloadLen > 125) {
+          failProtocol(1002, 'invalid_control_frame')
+          return
+        }
+        handleControlFrame(opcode, payload)
+        continue
+      }
+
+      if (opcode === OPCODE_CONT) {
+        if (!fragOpcode) {
+          failProtocol(1002, 'unexpected_continuation')
+          return
+        }
+        fragSize += payload.length
+        if (fragSize > maxPayloadBytes) {
+          failProtocol(1009, 'fragment_too_large')
+          return
+        }
+        fragChunks.push(payload)
+        if (fin) {
+          const full = Buffer.concat(fragChunks, fragSize)
+          const doneOpcode = fragOpcode
+          fragOpcode = 0
+          fragChunks = []
+          fragSize = 0
+          deliverData(doneOpcode, full)
+        }
+      } else if (opcode === OPCODE_TEXT || opcode === OPCODE_BINARY) {
+        if (fragOpcode) {
+          failProtocol(1002, 'interleaved_data_frame')
+          return
+        }
+        if (fin) {
+          deliverData(opcode, payload)
+        } else {
+          fragOpcode = opcode
+          fragChunks = [payload]
+          fragSize = payload.length
+        }
+      } else {
+        failProtocol(1002, 'unknown_opcode')
+        return
+      }
+    }
+  }
+
+  socket.on('data', (chunk) => {
+    if (closed) return
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+    if (!buf.length) return
+    buffer = buffer.length ? Buffer.concat([buffer, buf]) : buf
+    drainFrames()
+  })
+
+  socket.on('error', (error) => {
+    if (closed) return
+    emitError(error)
+  })
+
+  socket.on('close', () => {
+    finishClose(1006, 'socket_closed')
+  })
+
+  socket.on('end', () => {
+    finishClose(1000, 'socket_end')
+  })
+
+  if (pingIntervalMs > 0) {
+    pingTimer = setInterval(() => {
+      if (closed) return
+      rawWrite(encodeWsFrame(OPCODE_PING, Buffer.alloc(0), { mask: isClient }))
+      if (pongTimeoutMs > 0 && !pongTimer) {
+        pongTimer = setTimeout(() => {
+          pongTimer = null
+          close(1001, 'pong_timeout')
+        }, pongTimeoutMs)
+        pongTimer.unref?.()
+      }
+    }, pingIntervalMs)
+    pingTimer.unref?.()
+  }
+
+  // 把升级响应时已经粘在 head 里的首包字节立刻灌进帧解析器
+  if (head && head.length > 0) {
+    buffer = Buffer.from(head)
+    queueMicrotask(() => {
+      if (!closed && buffer.length) drainFrames()
+    })
+  }
+
+  return {
+    sendText(text) {
+      return rawWrite(encodeWsFrame(OPCODE_TEXT, Buffer.from(String(text ?? ''), 'utf8'), { mask: isClient }))
+    },
+    sendBinary(buf) {
+      return rawWrite(encodeWsFrame(OPCODE_BINARY, Buffer.isBuffer(buf) ? buf : Buffer.from(buf), { mask: isClient }))
+    },
+    ping(data = Buffer.alloc(0)) {
+      return rawWrite(encodeWsFrame(OPCODE_PING, data, { mask: isClient }))
+    },
+    close,
+    isOpen: () => !closed && !socket.destroyed && socket.writable,
+    onMessage(fn) {
+      messageListeners.add(fn)
+      if (pendingMessages.length > 0) {
+        const queued = pendingMessages.splice(0)
+        for (const [val, isBin] of queued) {
+          try { fn(val, isBin) } catch (error) { emitError(error) }
+        }
+      }
+      return () => messageListeners.delete(fn)
+    },
+    onClose(fn) {
+      closeListeners.add(fn)
+      return () => closeListeners.delete(fn)
+    },
+    onError(fn) {
+      errorListeners.add(fn)
+      return () => errorListeners.delete(fn)
+    },
+  }
+}
+
+/** 服务端接管 HTTP Upgrade 并返回 WsConn；请求头不合法时返回 null。 */
+export function acceptWebSocket(req, socket, head, options = {}) {
+  const upgrade = String(req.headers?.upgrade || '').toLowerCase()
+  const key = String(req.headers?.['sec-websocket-key'] || '').trim()
+  if (upgrade !== 'websocket' || !key) return null
+
+  const accept = computeWsAccept(key)
+  const response = [
+    'HTTP/1.1 101 Switching Protocols',
+    'Upgrade: websocket',
+    'Connection: Upgrade',
+    `Sec-WebSocket-Accept: ${accept}`,
+    '',
+    '',
+  ].join('\r\n')
+  try {
+    socket.write(response)
+  } catch {
+    socket.destroy()
+    return null
+  }
+  return wrapWebSocket(socket, { ...options, isClient: false, head })
+}
+
+/** 仅对公网域名走 HTTP CONNECT 代理；回环、内网 IP 与代理绕过列表始终直连。 */
+function isPrivateOrLanHost(host) {
+  const h = String(host || '').toLowerCase()
+  if (isLoopbackHost(h)) return true
+  if (/^10\./.test(h) || /^192\.168\./.test(h) || /^169\.254\./.test(h)) return true
+  const m172 = /^172\.(\d{1,3})\./.exec(h)
+  if (m172 && Number(m172[1]) >= 16 && Number(m172[1]) <= 31) return true
+  const m100 = /^100\.(\d{1,3})\./.exec(h)
+  if (m100 && Number(m100[1]) >= 64 && Number(m100[1]) <= 127) return true
+  return false
+}
+
+function openConnectTunnel(proxyUrl, targetHost, targetPort, { timeoutMs, signal } = {}) {
+  const proxy = new URL(proxyUrl)
+  const isProxyTls = proxy.protocol === 'https:'
+  const client = isProxyTls ? https : http
+  const auth = proxy.username || proxy.password
+    ? `Basic ${Buffer.from(`${decodeURIComponent(proxy.username)}:${decodeURIComponent(proxy.password)}`).toString('base64')}`
+    : ''
+  return new Promise((resolve, reject) => {
+    let settled = false
+    const done = (fn, val) => {
+      if (settled) return
+      settled = true
+      if (timer) clearTimeout(timer)
+      if (signal && onAbort) signal.removeEventListener('abort', onAbort)
+      fn(val)
+    }
+    const req = client.request({
+      hostname: proxy.hostname,
+      port: proxy.port || (isProxyTls ? 443 : 80),
+      method: 'CONNECT',
+      path: `${targetHost}:${targetPort}`,
+      headers: {
+        host: `${targetHost}:${targetPort}`,
+        ...(auth ? { 'proxy-authorization': auth } : {}),
+      },
+    })
+    const onAbort = () => {
+      req.destroy(new Error('代理隧道已取消'))
+      done(reject, new Error('代理隧道已取消'))
+    }
+    if (signal) {
+      if (signal.aborted) { onAbort(); return }
+      signal.addEventListener('abort', onAbort, { once: true })
+    }
+    const timer = timeoutMs > 0
+      ? setTimeout(() => {
+        req.destroy(new Error('代理隧道连接超时'))
+        done(reject, new Error('代理隧道连接超时'))
+      }, timeoutMs)
+      : null
+    timer?.unref?.()
+
+    req.once('connect', (res, socket) => {
+      if (res.statusCode !== 200) {
+        socket.destroy()
+        done(reject, new Error(`代理 CONNECT 失败（HTTP ${res.statusCode}）`))
+        return
+      }
+      done(resolve, socket)
+    })
+    req.once('error', (err) => done(reject, err))
+    req.end()
+  })
+}
+
+function connectWebSocketDirect(parsed, {
+  headers = {},
+  timeoutMs = DEFAULT_CONNECT_TIMEOUT_MS,
+  signal = null,
+  maxPayloadBytes = DEFAULT_MAX_PAYLOAD,
+  pingIntervalMs = DEFAULT_PING_INTERVAL_MS,
+  pongTimeoutMs = DEFAULT_PONG_TIMEOUT_MS,
+  createConnection = null,
+} = {}) {
+  const isTls = parsed.protocol === 'https:'
+  const key = randomBytes(16).toString('base64')
+  const expectedAccept = computeWsAccept(key)
+  // 若外部已提供 createConnection（如代理 CONNECT 后的 TLS socket），用 http.request 避免二次套 TLS
+  const client = createConnection ? http : (isTls ? https : http)
+
+  return new Promise((resolve, reject) => {
+    let settled = false
+    const done = (fn, value) => {
+      if (settled) return
+      settled = true
+      if (timer) clearTimeout(timer)
+      if (signal && onAbort) signal.removeEventListener('abort', onAbort)
+      fn(value)
+    }
+
+    const req = client.request({
+      hostname: parsed.hostname,
+      port: parsed.port || (isTls ? 443 : 80),
+      path: `${parsed.pathname || '/'}${parsed.search || ''}`,
+      method: 'GET',
+      ...(createConnection ? { createConnection, agent: false } : {}),
+      headers: {
+        ...headers,
+        connection: 'Upgrade',
+        upgrade: 'websocket',
+        'sec-websocket-version': '13',
+        'sec-websocket-key': key,
+      },
+    })
+
+    const onAbort = () => {
+      req.destroy(new Error('WebSocket 连接已取消'))
+      done(reject, new Error('WebSocket 连接已取消'))
+    }
+    if (signal) {
+      if (signal.aborted) {
+        onAbort()
+        return
+      }
+      signal.addEventListener('abort', onAbort, { once: true })
+    }
+
+    const timer = timeoutMs > 0
+      ? setTimeout(() => {
+        req.destroy(new Error('WebSocket 连接超时'))
+        done(reject, new Error('WebSocket 连接超时'))
+      }, timeoutMs)
+      : null
+    timer?.unref?.()
+
+    req.once('upgrade', (res, socket, head) => {
+      const accept = String(res.headers?.['sec-websocket-accept'] || '').trim()
+      if (res.statusCode !== 101 || accept !== expectedAccept) {
+        socket.destroy()
+        done(reject, new Error(`WebSocket 握手失败（HTTP ${res.statusCode || 0}）`))
+        return
+      }
+      const ws = wrapWebSocket(socket, {
+        isClient: true,
+        head,
+        maxPayloadBytes,
+        pingIntervalMs,
+        pongTimeoutMs,
+      })
+      done(resolve, ws)
+    })
+
+    req.once('response', (res) => {
+      const chunks = []
+      res.on('data', (c) => chunks.push(c))
+      res.on('end', () => {
+        const text = Buffer.concat(chunks).toString('utf8').slice(0, 200)
+        const error = new Error(text || `WebSocket 握手被拒绝（HTTP ${res.statusCode}）`)
+        error.statusCode = res.statusCode
+        done(reject, error)
+      })
+    })
+
+    req.once('error', (error) => {
+      done(reject, error)
+    })
+
+    req.end()
+  })
+}
+
+/** 在已建立的 TCP/TLS socket 上直接完成 RFC 6455 HTTP/1.1 Upgrade（规避 http.request 等不到 TLSSocket connect 事件的问题）。 */
+function upgradeOverSocket(socket, parsed, {
+  headers = {},
+  timeoutMs = DEFAULT_CONNECT_TIMEOUT_MS,
+  signal = null,
+  maxPayloadBytes = DEFAULT_MAX_PAYLOAD,
+  pingIntervalMs = DEFAULT_PING_INTERVAL_MS,
+  pongTimeoutMs = DEFAULT_PONG_TIMEOUT_MS,
+} = {}) {
+  const key = randomBytes(16).toString('base64')
+  const expectedAccept = computeWsAccept(key)
+  const path = `${parsed.pathname || '/'}${parsed.search || ''}`
+  const headerLines = [
+    `GET ${path} HTTP/1.1`,
+    `Host: ${parsed.host}`,
+    'Connection: Upgrade',
+    'Upgrade: websocket',
+    'Sec-WebSocket-Version: 13',
+    `Sec-WebSocket-Key: ${key}`,
+  ]
+  for (const [k, v] of Object.entries(headers || {})) {
+    if (v === undefined) continue
+    const lower = k.toLowerCase()
+    if (['host', 'connection', 'upgrade', 'sec-websocket-version', 'sec-websocket-key'].includes(lower)) continue
+    headerLines.push(`${k}: ${Array.isArray(v) ? v.join(', ') : String(v)}`)
+  }
+  headerLines.push('', '')
+
+  return new Promise((resolve, reject) => {
+    let settled = false
+    let buf = Buffer.alloc(0)
+    const delim = Buffer.from('\r\n\r\n')
+
+    const cleanup = () => {
+      if (timer) clearTimeout(timer)
+      if (signal && onAbort) signal.removeEventListener('abort', onAbort)
+      socket.off('data', onData)
+      socket.off('error', onError)
+      socket.off('close', onClose)
+    }
+    const done = (fn, val) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      fn(val)
+    }
+
+    const onAbort = () => {
+      socket.destroy()
+      done(reject, new Error('WebSocket 连接已取消'))
+    }
+    if (signal) {
+      if (signal.aborted) { onAbort(); return }
+      signal.addEventListener('abort', onAbort, { once: true })
+    }
+    const timer = timeoutMs > 0
+      ? setTimeout(() => {
+        socket.destroy()
+        done(reject, new Error('WebSocket 握手超时'))
+      }, timeoutMs)
+      : null
+    timer?.unref?.()
+
+    const onError = (err) => done(reject, err)
+    const onClose = () => done(reject, new Error('WebSocket 握手期间连接关闭'))
+    const onData = (chunk) => {
+      buf = buf.length ? Buffer.concat([buf, chunk]) : Buffer.from(chunk)
+      const split = buf.indexOf(delim)
+      if (split === -1) {
+        if (buf.length > 64 * 1024) {
+          socket.destroy()
+          done(reject, new Error('WebSocket 响应头过大'))
+        }
+        return
+      }
+      const headText = buf.subarray(0, split).toString('latin1')
+      const rest = buf.subarray(split + 4)
+      const lines = headText.split('\r\n')
+      const statusMatch = /^HTTP\/1\.[01]\s+(\d{3})/i.exec(lines[0] || '')
+      const statusCode = statusMatch ? Number(statusMatch[1]) : 0
+      const resHeaders = {}
+      for (let i = 1; i < lines.length; i += 1) {
+        const sep = lines[i].indexOf(':')
+        if (sep > 0) resHeaders[lines[i].slice(0, sep).trim().toLowerCase()] = lines[i].slice(sep + 1).trim()
+      }
+      if (statusCode !== 101 || resHeaders['sec-websocket-accept'] !== expectedAccept) {
+        socket.destroy()
+        const err = new Error(`WebSocket 握手被拒绝（HTTP ${statusCode}）`)
+        if (statusCode) err.statusCode = statusCode
+        done(reject, err)
+        return
+      }
+      const ws = wrapWebSocket(socket, {
+        isClient: true,
+        head: rest,
+        maxPayloadBytes,
+        pingIntervalMs,
+        pongTimeoutMs,
+      })
+      done(resolve, ws)
+    }
+
+    socket.on('data', onData)
+    socket.on('error', onError)
+    socket.on('close', onClose)
+    socket.write(headerLines.join('\r\n'))
+  })
+}
+
+/** 客户端发起 HTTP(S) Upgrade 建立 WebSocket 连接；公网域名自动兼容系统/手动 HTTP 代理，失败回退直连。 */
+export async function connectWebSocket(rawUrl, options = {}) {
+  const normalized = String(rawUrl || '')
+    .trim()
+    .replace(/^ws:/i, 'http:')
+    .replace(/^wss:/i, 'https:')
+  const parsed = new URL(normalized)
+  const targetPort = Number(parsed.port || (parsed.protocol === 'https:' ? 443 : 80))
+
+  if (!isPrivateOrLanHost(parsed.hostname)) {
+    let proxy = null
+    try { proxy = resolveProxy() } catch { proxy = null }
+    if (proxy?.url && /^https?:/i.test(proxy.url) && !hostBypassed(parsed.hostname, proxy)) {
+      let tunnelSocket = null
+      try {
+        tunnelSocket = await openConnectTunnel(proxy.url, parsed.hostname, targetPort, {
+          timeoutMs: options.timeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS,
+          signal: options.signal,
+        })
+        const isTls = parsed.protocol === 'https:'
+        const readySocket = isTls
+          ? await new Promise((resolve, reject) => {
+            const ts = tls.connect({ socket: tunnelSocket, servername: parsed.hostname, ALPNProtocols: ['http/1.1'] })
+            ts.once('secureConnect', () => resolve(ts))
+            ts.once('error', reject)
+          })
+          : tunnelSocket
+        return await upgradeOverSocket(readySocket, parsed, options)
+      } catch (proxyError) {
+        tunnelSocket?.destroy?.()
+        // 明确收到对端业务拒绝（如 403/404）时直接抛出，不重复直连
+        if (Number.isInteger(proxyError?.statusCode)) throw proxyError
+      }
+    }
+  }
+  return connectWebSocketDirect(parsed, options)
+}
