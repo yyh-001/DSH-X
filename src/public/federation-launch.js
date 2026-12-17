@@ -48,6 +48,63 @@
     return 'running'
   }
 
+  function findDevice(deviceId) {
+    const devices = Array.isArray(state.overview?.devices) ? state.overview.devices : []
+    return devices.find((device) => device?.deviceId === deviceId) || null
+  }
+
+  function findLaunch(device, launchId) {
+    const launches = Array.isArray(device?.launches) ? device.launches : []
+    return launches.find((launch) => launch?.id === launchId) || null
+  }
+
+  /**
+   * 读取对端完整 /api/state：首页快照里的启动项只有摘要，
+   * 管理实例、看日志、编辑启动项都需要 environment / dshHome / icon 等原始字段。
+   */
+  async function fetchPeerState(deviceId) {
+    const res = await fetch('/api/state', {
+      cache: 'no-store',
+      headers: { 'x-dsh-connection': deviceId },
+    })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`)
+    return data
+  }
+
+  async function resolveLaunchEntry(device, launch) {
+    const deviceId = device?.deviceId || ''
+    if (!deviceId || !launch?.id) throw new Error(tr('这个启动项已不存在，请刷新后重试'))
+    const snap = await fetchPeerState(deviceId)
+    const preset = (Array.isArray(snap?.launchPresets) ? snap.launchPresets : [])
+      .find((item) => item && item.id === launch.id) || null
+    if (!preset) throw new Error(tr('这个启动项已不存在，请刷新后重试'))
+    const instances = Array.isArray(snap?.instances) ? snap.instances : []
+    const active = (inst) => Boolean(inst) && (inst.status === 'running' || inst.status === 'starting')
+    // /api/state 的实例字段叫 remoteKey；互通快照里的摘要叫 key，两种都认。
+    let running = launch.runningKey
+      ? instances.find((inst) => active(inst) && (inst.key === launch.runningKey || inst.remoteKey === launch.runningKey))
+      : null
+    if (!running && (preset.version === 'auto' || launch.version === 'auto' || !preset.version)) {
+      running = instances.find((inst) => active(inst) && inst.profile === (preset.profile || launch.profile)) || null
+    }
+    return {
+      ...preset,
+      id: launch.id,
+      name: preset.name || launch.name || '',
+      version: preset.version || launch.version || 'auto',
+      profile: preset.profile || launch.profile || 'web',
+      backend: preset.backend || 'local',
+      dshHome: preset.dshHome || snap?.dshHome || '',
+      // fedDeviceId 不叫 connectionId：对端启动项自己可能是 WSL/SSH，那个 connectionId 属于对端本机连接。
+      fedDeviceId: deviceId,
+      fedDeviceName: device.name || deviceId,
+      fedRunningVersion: running?.version || '',
+      runningKey: launch.runningKey || '',
+      autoLaunch: launch.autoLaunch !== undefined ? Boolean(launch.autoLaunch) : preset.autoLaunch,
+    }
+  }
+
   function rowMarkup(device, launch) {
     const instance = instanceOf(launch, device.instances)
     const status = statusOf(instance)
@@ -64,11 +121,14 @@
     const action = running
       ? `<button class="primary icon-btn launch-primary" type="button" data-fed-action="open" data-fed-device="${esc(device.deviceId)}" data-fed-key="${esc(instance.key)}" title="${esc(tr('打开'))}" aria-label="${esc(tr('打开'))}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-external-link"/></svg></button>`
       : `<button class="primary icon-btn launch-primary" type="button" data-fed-action="start" data-fed-device="${esc(device.deviceId)}" data-fed-launch="${esc(launch.id)}" title="${esc(tr('启动'))}" aria-label="${esc(tr('启动'))}"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.5a1 1 0 0 1 1.5-.86l10 6.5a1 1 0 0 1 0 1.72l-10 6.5A1 1 0 0 1 8 18.5Z"/></svg></button>`
-    const manage = instance
-      ? `<button class="launch-edit launch-log" type="button" data-fed-action="logs" data-fed-device="${esc(device.deviceId)}" data-fed-key="${esc(instance.key)}" data-fed-title="${esc(launch.name || '')}" title="${esc(tr('查看远端日志'))}" aria-label="${esc(tr('查看远端日志'))}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-file-text"/></svg></button>
-         <button class="icon-btn launch-action" type="button" data-fed-action="restart" data-fed-device="${esc(device.deviceId)}" data-fed-key="${esc(instance.key)}" title="${esc(tr('重启'))}" aria-label="${esc(tr('重启'))}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-rotate-cw"/></svg></button>
+    // 与首页本机启动项同权：管理实例、看日志、编辑启动项始终可用；运行中再加重启/停止。
+    const manage = `<button class="launch-edit launch-plugins" type="button" data-fed-action="manage" data-fed-device="${esc(device.deviceId)}" data-fed-launch="${esc(launch.id)}" title="${esc(tr('管理实例'))}" aria-label="${esc(tr('管理实例'))}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-package"/></svg></button>
+         <button class="launch-edit launch-log" type="button" data-fed-action="logs" data-fed-device="${esc(device.deviceId)}" data-fed-launch="${esc(launch.id)}"${instance ? ` data-fed-key="${esc(instance.key)}"` : ''} data-fed-title="${esc(launch.name || '')}" title="${esc(tr('查看 {name} 的日志', { name: launch.name || '' }))}" aria-label="${esc(tr('查看 {name} 的日志', { name: launch.name || '' }))}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-file-text"/></svg></button>
+         <button class="launch-edit" type="button" data-fed-action="edit" data-fed-device="${esc(device.deviceId)}" data-fed-launch="${esc(launch.id)}" title="${esc(tr('编辑 {name}', { name: launch.name || '' }))}" aria-label="${esc(tr('编辑 {name}', { name: launch.name || '' }))}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-pencil"/></svg></button>`
+      + (running
+        ? `<button class="icon-btn launch-action" type="button" data-fed-action="restart" data-fed-device="${esc(device.deviceId)}" data-fed-key="${esc(instance.key)}" title="${esc(tr('重启'))}" aria-label="${esc(tr('重启'))}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-rotate-cw"/></svg></button>
          <button class="icon-btn launch-action launch-stop" type="button" data-fed-action="stop" data-fed-device="${esc(device.deviceId)}" data-fed-key="${esc(instance.key)}" title="${esc(tr('停止'))}" aria-label="${esc(tr('停止'))}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-square"/></svg></button>`
-      : ''
+        : '')
     return `<div class="launch-preset launch-preset-fed" data-launch-fed="1" data-launch-key="${esc(key)}"${status ? ` data-status="${status}"` : ''}>
       <button class="launch-app-icon" type="button" data-fed-action="focus" data-fed-device="${esc(device.deviceId)}" title="${esc(title)}" aria-label="${esc(title)}">
         <svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-app-window"/></svg>
@@ -204,10 +264,9 @@
     }
   }
 
-  async function openLogs(button) {
+  async function openLogsFallback(button, entry) {
     const deviceId = button.dataset.fedDevice
-    const key = button.dataset.fedKey
-    if (!deviceId || !key) return
+    if (!deviceId || !entry?.id) return
     closeLogs()
     const overlay = document.createElement('div')
     overlay.className = 'fed-log-overlay'
@@ -218,7 +277,7 @@
     const head = document.createElement('div')
     head.className = 'fed-log-head'
     const title = document.createElement('span')
-    title.textContent = `${button.dataset.fedTitle || ''} · ${tr('远端日志')}`
+    title.textContent = `${button.dataset.fedTitle || entry.name || ''} · ${tr('远端日志')}`
     const close = document.createElement('button')
     close.type = 'button'
     close.className = 'ghost icon-btn'
@@ -242,14 +301,80 @@
     document.body.append(overlay)
     logOverlay = overlay
     try {
-      const res = await fetch(`/api/federation/devices/${encodeURIComponent(deviceId)}/logs?key=${encodeURIComponent(key)}&limit=300`, { cache: 'no-store' })
+      const res = await fetch(`/api/launch-log?id=${encodeURIComponent(entry.id)}`, {
+        cache: 'no-store',
+        headers: { 'x-dsh-connection': deviceId },
+      })
       const data = await res.json().catch(() => ({}))
       if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`)
-      const lines = Array.isArray(data.lines) ? data.lines : []
-      body.textContent = lines.length ? lines.join('\n') : tr('没有日志。')
+      body.textContent = String(data.text || '').trim() ? String(data.text) : tr('还没有日志')
       body.scrollTop = body.scrollHeight
     } catch (error) {
       body.textContent = tr('加载日志失败：{error}', { error: String(error?.message || error) })
+    }
+  }
+
+  async function openLogs(button, launchHint = null) {
+    const deviceId = button.dataset.fedDevice
+    const launchId = button.dataset.fedLaunch || launchHint?.id
+    if (!deviceId || !launchId) return
+    const device = findDevice(deviceId) || (launchHint ? { deviceId, name: launchHint.fedDeviceName || '' } : null)
+    const launch = launchHint || findLaunch(device, launchId)
+    if (!launch) {
+      reportError(new Error(tr('这个启动项已不存在，请刷新后重试')))
+      return
+    }
+    button.disabled = true
+    let entry
+    try {
+      entry = await resolveLaunchEntry(device, launch)
+    } catch {
+      // 完整状态暂时取不到也照样打开日志弹窗拿具体报错，别在这里先吞掉原因。
+      entry = {
+        id: launch.id,
+        name: launch.name || '',
+        version: launch.version || 'auto',
+        profile: launch.profile || 'web',
+        backend: 'local',
+        fedDeviceId: deviceId,
+        fedDeviceName: device?.name || deviceId,
+      }
+    } finally {
+      button.disabled = false
+    }
+    if (typeof globalThis.openLaunchLog === 'function') {
+      await globalThis.openLaunchLog(entry)
+      return
+    }
+    await openLogsFallback(button, entry)
+  }
+
+  /** 管理实例 / 编辑启动项：先拿对端完整启动项，再复用本机同一套实例弹窗与编辑框。 */
+  async function openManageOrEdit(button, action, launchHint = null) {
+    const deviceId = button.dataset.fedDevice
+    const launchId = button.dataset.fedLaunch || launchHint?.id
+    const device = findDevice(deviceId) || (launchHint ? { deviceId, name: launchHint.fedDeviceName || '' } : null)
+    const launch = launchHint || findLaunch(device, launchId)
+    if (!device || !launch) {
+      reportError(new Error(tr('这个启动项已不存在，请刷新后重试')))
+      return
+    }
+    button.disabled = true
+    try {
+      const entry = await resolveLaunchEntry(device, launch)
+      if (action === 'manage') {
+        if (typeof globalThis.openEnvironmentDetail !== 'function') throw new Error(tr('刷新页面'))
+        const envId = entry.environment || entry.environmentId || ''
+        const target = envId ? envId : { profile: entry.profile || 'web', home: entry.dshHome || '' }
+        await globalThis.openEnvironmentDetail(target, entry)
+        return
+      }
+      if (typeof globalThis.openEnvLaunchConfig !== 'function') throw new Error(tr('刷新页面'))
+      await globalThis.openEnvLaunchConfig(entry)
+    } catch (error) {
+      reportError(error)
+    } finally {
+      button.disabled = false
     }
   }
 
@@ -259,6 +384,10 @@
     const action = button.dataset.fedAction
     if (action === 'focus') return
     event.preventDefault()
+    if (action === 'manage' || action === 'edit') {
+      void openManageOrEdit(button, action)
+      return
+    }
     if (action === 'open') {
       void openRemote(button)
       return
@@ -279,6 +408,28 @@
   globalThis.federationLaunchMarkup = markup
   globalThis.refreshFederationOverview = refresh
   globalThis.onFederationStateSignal = onStateSignal
+  // 「远程设备」页展开对端启动项时也用同一套动作：复用首页的实例弹窗、日志弹窗与启动项编辑框。
+  globalThis.federationLaunchAction = async (deviceId, launch, action, button = null, deviceName = '') => {
+    if (!deviceId || !launch?.id) return
+    const target = button || { dataset: {}, disabled: false }
+    target.dataset.fedDevice = deviceId
+    target.dataset.fedLaunch = launch.id
+    const hint = { ...launch, fedDeviceName: deviceName || launch.fedDeviceName || findDevice(deviceId)?.name || '' }
+    if (action === 'logs') await openLogs(target, hint)
+    else if (action === 'manage' || action === 'edit') await openManageOrEdit(target, action, hint)
+  }
+  // 实例页/启动项配置按设备作用域管理时需要同一份互通设备清单；不能等设置里的互通页脚本加载过才有。
+  globalThis.federationLaunchDevices = () => {
+    const devices = Array.isArray(state.overview?.devices) ? state.overview.devices : []
+    return devices.map((device) => ({
+      deviceId: device.deviceId,
+      name: device.name || device.deviceId,
+      online: Boolean(device.online),
+      transport: device.transport || '',
+      version: device.version || '',
+      error: device.error || '',
+    }))
+  }
 
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') void refresh({ silent: true })

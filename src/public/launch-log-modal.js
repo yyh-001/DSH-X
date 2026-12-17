@@ -19,6 +19,40 @@
     return `${entry.id}\0${warning.binding?.attemptId || ''}\0${rows.map(row => `${row.name}@${row.version}:${row.tag}`).join('|')}`
   }
 
+  const isFedLogEntry = (entry) => Boolean(entry?.fedDeviceId)
+  const launchLogCacheKey = (entry) => `${entry?.fedDeviceId || 'local'}:${entry?.id || ''}`
+
+  /** 多端互通的启动项日志在对端 core 上：带 x-dsh-connection 走本机代理，本机启动项仍走全局 getJson/post。 */
+  async function logApi(entry, path, { method = 'GET', body } = {}) {
+    if (!isFedLogEntry(entry)) {
+      return method === 'POST' ? post(path, body ?? {}) : getJson(path)
+    }
+    const headers = { 'x-dsh-connection': entry.fedDeviceId }
+    if (method === 'POST') headers['content-type'] = 'application/json'
+    const res = await fetch(path, {
+      method,
+      cache: 'no-store',
+      headers,
+      ...(method === 'POST' ? { body: JSON.stringify(body ?? {}) } : {}),
+    })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) {
+      const error = new Error(t(data.error || res.statusText || `HTTP ${res.status}`))
+      error.status = res.status
+      if (data.code) error.code = data.code
+      throw error
+    }
+    return data
+  }
+
+  function launchLogVersionOf(entry) {
+    if (isFedLogEntry(entry)) {
+      if (entry.version && entry.version !== 'auto') return entry.version
+      return String(entry.fedRunningVersion || '')
+    }
+    return resolveLaunchVersion(entry) || ''
+  }
+
   function formatProfileMs(ms) {
     const value = Number(ms) || 0
     return value >= 1000 ? `${(value / 1000).toFixed(2)}s` : `${Math.round(value)}ms`
@@ -97,6 +131,8 @@
 
   /** 启动项当前实例的插件诊断；没有问题就不返回。 */
   function launchDiagnosis(entry) {
+    // 对端的运行实例不在本机 state 里，首页诊断红点/耗时账本不能拿本机实例顶替。
+    if (isFedLogEntry(entry)) return null
     const version = resolveLaunchVersion(entry)
     const live = version ? runningInfo(version, entry.profile, entry.dshHome || state.dshHome) : null
     const warning = live?.diagnosticWarning
@@ -217,7 +253,7 @@
     syncLaunchLogVisual()
   }
 
-  async function loadLaunchReport(version, profile, runAt = '') {
+  async function loadLaunchReport(version, profile, runAt = '', entry = null) {
     const key = `${version}\0${profile}\0${runAt}`
     if (launchLogReportKey === key) return
     launchLogReportKey = key
@@ -230,7 +266,8 @@
     launchLogWindowEl.textContent = ''
     launchLogRssEl.hidden = true
     try {
-      const report = await getJson(`/api/plugin-profile?version=${encodeURIComponent(version)}&profile=${encodeURIComponent(profile)}`)
+      const path = `/api/plugin-profile?version=${encodeURIComponent(version)}&profile=${encodeURIComponent(profile)}`
+      const report = entry ? await logApi(entry, path) : await getJson(path)
       if (launchLogReportKey !== key) return
       if (report?.missing) {
         launchLogPluginsEl.hidden = true
@@ -293,10 +330,10 @@
     launchLogSpaceBodyEl.hidden = true
     showLaunchLogEmpty(launchLogSpaceEmptyEl, t('正在计算占用…'))
     try {
-      const data = await getJson(
-        `/api/storage/breakdown?version=${encodeURIComponent(version)}&profile=${encodeURIComponent(profile)}`,
-        { launchId: entry.id },
-      )
+      const path = `/api/storage/breakdown?version=${encodeURIComponent(version)}&profile=${encodeURIComponent(profile)}`
+      const data = isFedLogEntry(entry)
+        ? await logApi(entry, path)
+        : await getJson(path, { launchId: entry.id })
       if (launchLogStorageKey !== key) return
       if (!Array.isArray(data?.segments) || !data.segments.length) throw new Error('empty')
       renderStorageBreakdown(data)
@@ -347,14 +384,14 @@
     }
     const query = ++launchLogQuery
     try {
-      const data = await getJson(`/api/launch-log?id=${encodeURIComponent(entry.id)}`)
+      const data = await logApi(entry, `/api/launch-log?id=${encodeURIComponent(entry.id)}`)
       if (query !== launchLogQuery || launchLogEntry !== entry || launchLogDialogEl.hidden) return null
       const nearBottom = launchLogTextEl.scrollHeight - launchLogTextEl.scrollTop - launchLogTextEl.clientHeight < 24
       const logText = simplifyLogText(data.text)
       launchLogTextEl.textContent = logText
       launchLogTextEl.hidden = !logText.trim()
       showLaunchLogEmpty(launchLogRawEmptyEl, logText.trim() ? '' : t('还没有日志'))
-      launchLogTextCache.set(entry.id, logText)
+      launchLogTextCache.set(launchLogCacheKey(entry), logText)
       if (launchLogTextCache.size > 8) launchLogTextCache.delete(launchLogTextCache.keys().next().value)
       setLaunchLogHint(data.text
         ? ''
@@ -382,11 +419,14 @@
   async function openLaunchLog(entry) {
     if (!entry) return
     launchLogEntry = entry
-    const version = resolveLaunchVersion(entry) || ''
+    const version = launchLogVersionOf(entry)
     // 'auto' 只是启动时的占位值，不是日志/耗时记录里能查的版本号。
     const shownVersion = version === 'auto' ? '' : version
-    const cachedText = launchLogTextCache.get(entry.id) || ''
-    launchLogSubtitleEl.textContent = [entry.name, shownVersion, entry.profile || 'web', entry.backend === 'wsl' ? `WSL · ${entry.wslDistro || launchWslDistroOf(entry)}` : entry.dshHome || state.dshHome].filter(Boolean).join(' · ')
+    const cachedText = launchLogTextCache.get(launchLogCacheKey(entry)) || ''
+    const where = isFedLogEntry(entry)
+      ? [t('GitHub 互通'), entry.fedDeviceName || entry.fedDeviceId].filter(Boolean).join(' · ')
+      : (entry.backend === 'wsl' ? `WSL · ${entry.wslDistro || launchWslDistroOf(entry)}` : entry.dshHome || state.dshHome)
+    launchLogSubtitleEl.textContent = [entry.name, shownVersion, entry.profile || 'web', where].filter(Boolean).join(' · ')
     launchLogTextEl.textContent = cachedText
     setLaunchLogHint('')
     launchLogLoadingEl.hidden = Boolean(cachedText)
@@ -428,7 +468,7 @@
     // 日志已经画出来了就收起加载行：后面的耗时/空间是各自面板的事，
     // 不能让它继续占着固定高度里的一大块空白
     launchLogLoadingEl.hidden = true
-    if (version && version !== 'auto') await loadLaunchReport(version, entry.profile || 'web', data?.runs?.[0]?.at || '')
+    if (version && version !== 'auto') await loadLaunchReport(version, entry.profile || 'web', data?.runs?.[0]?.at || '', entry)
     if (openToken !== launchLogOpenSeq || launchLogDialogEl.hidden) return
     if (version) void loadStorageBreakdown(entry, version)
     clearInterval(launchLogTimer)
@@ -464,7 +504,10 @@
     const entry = launchLogEntry
     if (!entry) return
     try {
-      const response = await fetch(`/api/launch-log/export?id=${encodeURIComponent(entry.id)}`)
+      const response = await fetch(`/api/launch-log/export?id=${encodeURIComponent(entry.id)}`, {
+        cache: 'no-store',
+        ...(isFedLogEntry(entry) ? { headers: { 'x-dsh-connection': entry.fedDeviceId } } : {}),
+      })
       if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || t('导出失败。'))
       const url = URL.createObjectURL(await response.blob())
       const link = document.createElement('a')
@@ -484,9 +527,9 @@
     if (!entry) return
     if (!await appConfirm(t('清空这个启动项的日志？'))) return
     try {
-      await post('/api/launch-log/clear', { id: entry.id })
+      await logApi(entry, '/api/launch-log/clear', { method: 'POST', body: { id: entry.id } })
       launchLogTextEl.textContent = ''
-      launchLogTextCache.delete(entry.id)
+      launchLogTextCache.delete(launchLogCacheKey(entry))
       launchLogCardEl.hidden = true
       setLaunchLogHint(t('日志已清空。'))
     } catch (error) {

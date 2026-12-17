@@ -118,11 +118,21 @@
   const REMOTE_LOCAL_ONLY_RE = /^\/api\/packs\/(?:pick-file|reveal)(?:\/|$)/
 
   function fedConnectionsList() {
-    const raw = typeof globalThis.federationUi?.getDevices === 'function'
+    const fromUi = typeof globalThis.federationUi?.getDevices === 'function'
       ? globalThis.federationUi.getDevices()
       : []
-    if (!Array.isArray(raw)) return []
-    return raw.filter((d) => d && d.deviceId).map((d) => ({
+    // 首页启动项脚本也维护着一份互通设备快照；没进过「远程设备」设置页时靠它补齐，否则实例弹窗找不到对端。
+    const fromLaunch = typeof globalThis.federationLaunchDevices === 'function'
+      ? globalThis.federationLaunchDevices()
+      : []
+    const seen = new Set()
+    const raw = [...(Array.isArray(fromUi) ? fromUi : []), ...(Array.isArray(fromLaunch) ? fromLaunch : [])]
+      .filter((d) => {
+        if (!d || !d.deviceId || seen.has(d.deviceId)) return false
+        seen.add(d.deviceId)
+        return true
+      })
+    return raw.map((d) => ({
       id: d.deviceId,
       name: d.name || d.deviceId,
       kind: 'fed',
@@ -151,7 +161,8 @@
 
   function safeConnectionById(id) {
     if (!id) return null
-    if (typeof connectionById === 'function') return connectionById(id)
+    // 合并本机 WSL/SSH 与多端互通设备：只查 connectionById 会漏掉 fdev_* 设备，
+    // 导致远端启动项的实例弹窗、设备作用域和「管理实例」入口都找不到连接。
     return safeConnectionsList().find((item) => item.id === id) || null
   }
 
@@ -215,7 +226,10 @@
 
   function launchDialogConnectionId() {
     const entry = hostedLaunchDialogEntry()
-    if (!entry || (entry.backend !== 'wsl' && entry.backend !== 'ssh')) return ''
+    if (!entry) return ''
+    // 多端互通启动项：作用域设备就是它所属的对端设备；fedDeviceId 与启动项自己的 connectionId 分开存。
+    if (entry.fedDeviceId) return String(entry.fedDeviceId)
+    if (entry.backend !== 'wsl' && entry.backend !== 'ssh') return ''
     const connection = entry.connectionId ? safeConnectionById(entry.connectionId) : null
     return connection && connection.kind === entry.backend ? connection.id : ''
   }

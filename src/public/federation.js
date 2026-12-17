@@ -447,10 +447,36 @@
       const actions = document.createElement('div')
       actions.className = 'ra-device-actions'
       const deviceId = box.dataset.deviceId || ''
+      const peerName = (Array.isArray(state.data?.devices) ? state.data.devices : [])
+        .find((device) => device?.deviceId === deviceId)?.name || ''
       const runningInst = instances.find((inst) => (
         inst && (inst.status === 'running' || inst.status === 'starting')
         && (preset.runningKey ? inst.key === preset.runningKey : inst.profile === preset.profile)
       ))
+      const actionHint = {
+        id: preset.id,
+        name: preset.name || '',
+        version: preset.version || 'auto',
+        profile: preset.profile || 'web',
+        runningKey: runningInst?.key || preset.runningKey || '',
+        autoLaunch: preset.autoLaunch,
+      }
+      const quickButton = (label, iconId, action) => {
+        const btn = document.createElement('button')
+        btn.type = 'button'
+        btn.className = 'ghost ra-btn-sm fed-launch-quick'
+        btn.title = tr(label)
+        btn.setAttribute('aria-label', tr(label))
+        btn.append(makeIcon(iconId))
+        btn.onclick = () => void globalThis.federationLaunchAction?.(deviceId, actionHint, action, btn, peerName)
+        return btn
+      }
+      // 远端设备页展开的启动项与首页行同权：管理实例、看日志、编辑启动项。
+      actions.append(
+        quickButton('管理实例', 'lucide-package', 'manage'),
+        quickButton('日志', 'lucide-file-text', 'logs'),
+        quickButton('编辑', 'lucide-pencil', 'edit'),
+      )
 
       if (running && runningInst?.key) {
         const openBtn = document.createElement('button')

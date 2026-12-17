@@ -5257,6 +5257,14 @@ html.reduce-motion .plugin-market-install.is-installing { animation: none; }
   gap: 6px;
   flex: 0 0 auto;
 }
+.ra-device-actions .fed-launch-quick {
+  width: 30px;
+  height: 28px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
 .ra-device-rename-form {
   display: flex;
   align-items: center;

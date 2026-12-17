@@ -437,7 +437,10 @@ function createHarness({ connections = [], runtime = {}, fetchHandler } = {}) {
 
   const getJson = (path, options = {}) => context.fetch(path, {
     cache: 'no-store',
-    headers: options?.headers || {},
+    headers: {
+      ...(options?.connectionId ? { 'x-dsh-connection': options.connectionId } : {}),
+      ...(options?.headers || {}),
+    },
   }).then(async (res) => {
     const data = await res.json()
     if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`)
@@ -446,7 +449,11 @@ function createHarness({ connections = [], runtime = {}, fetchHandler } = {}) {
 
   const post = (path, body = {}, options = {}) => context.fetch(path, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', ...(options?.headers || {}) },
+    headers: {
+      'content-type': 'application/json',
+      ...(options?.connectionId ? { 'x-dsh-connection': options.connectionId } : {}),
+      ...(options?.headers || {}),
+    },
     body: JSON.stringify(body),
   }).then(async (res) => {
     const data = await res.json()
@@ -1246,4 +1253,123 @@ test('远端启动项配置（guided-launch & env-launch-config）：支持可�
   const clearedConfig = h.fetchLog.find((c) => c.url === '/api/launch-presets')
   assert.ok(clearedConfig, '清空远端实例绑定也应触发保存')
   assert.equal(clearedConfig.body.environmentId, '')
+})
+
+test('多端互通的启动项配置与实例弹窗：按 fedDeviceId 走设备作用域、复用本机弹窗且不污染本机启动项', async () => {
+  const FED_ID = 'fdev_0123456789ab'
+  const FED_DEVICE = { deviceId: FED_ID, name: 'DESKTOP-VVK1FOG', online: true, transport: 'direct', version: '0.3.1', error: '' }
+  const remoteEnvs = [
+    makeEnv('env_fed_1', '对端实例一', { dshVersion: '0.3.0', targetHome: 'C:\\Users\\office\\.dsh' }),
+    makeEnv('env_fed_2', '对端实例二', { dshVersion: '0.3.1', targetHome: 'C:\\Users\\office\\.other-dsh' }),
+  ]
+  const h = createHarness({
+    connections: [],
+    runtime: {},
+    fetchHandler: ({ url, method, headers, body }) => {
+      const conn = headers['x-dsh-connection'] || ''
+      if (url === '/api/environments') {
+        return { json: { environments: conn === FED_ID ? remoteEnvs : [makeEnv('local-1', '本机实例')], builtin: [], limits: { nameMax: 24 }, defaults: {} } }
+      }
+      if (url === '/api/launch-presets' && method === 'POST') {
+        return { json: { entry: { ...body, icon: body.icon || 'terminal', name: body.name || body.id } } }
+      }
+      if (url === '/api/launch-presets/remove') return { json: { ok: true } }
+      return { json: { ok: true } }
+    },
+  })
+  h.context.federationLaunchDevices = () => [FED_DEVICE]
+  vm.runInContext(envPageCode, h.context, { filename: 'environments-page.js' })
+  vm.runInContext(envLaunchConfigCode, h.context, { filename: 'env-launch-config.js' })
+
+  // 故意用和本机默认启动项一样的 id，验证不会被本机 state.launchPresets 的同 id 项顶替
+  const fedEntry = {
+    id: 'default', name: 'Office DSH', icon: 'terminal', version: '0.3.0', profile: 'web',
+    environment: 'env_fed_1', dshHome: 'C:\\Users\\office\\.dsh', autoLaunch: false,
+    proxyMode: 'manual', proxyUrl: 'http://127.0.0.1:7890', backend: 'local',
+    fedDeviceId: FED_ID, fedDeviceName: 'DESKTOP-VVK1FOG',
+  }
+  h.fetchLog.length = 0
+  await h.context.openEnvLaunchConfig(fedEntry)
+  await settle()
+
+  assert.equal(h.doc.getElementById('envLaunchConfigDialog').hidden, false, '对端启动项复用本机编辑启动项弹窗')
+  const envCall = h.fetchLog.find((call) => call.url === '/api/environments')
+  assert.equal(envCall.headers['x-dsh-connection'], FED_ID, '编辑框应带设备作用域读取对端实例列表')
+  const envSelect = h.doc.getElementById('envLaunchEnvironment')
+  assert.equal(envSelect.value, 'env_fed_1')
+  assert.deepEqual(envSelect.options.map((option) => option.value), ['', 'env_fed_1', 'env_fed_2'], '应列出对端实例')
+  assert.equal(h.doc.getElementById('envLaunchName').value, 'Office DSH', '同 id 也必须编辑对端启动项')
+  assert.equal(h.doc.getElementById('envLaunchHomePick').disabled, true, '数据目录由对端决定，不可按本机目录挑')
+  assert.match(h.doc.getElementById('envLaunchHomePickValue').textContent, /DESKTOP-VVK1FOG/)
+  assert.match(h.doc.getElementById('envLaunchHomePickValue').textContent, /C:\\Users\\office\\\.dsh/)
+  assert.equal(h.doc.getElementById('envLaunchDshHomeEnv').disabled, true, '不把对端目录写成宿主环境变量')
+  assert.equal(h.doc.getElementById('envLaunchRecover').hidden, true, '不对对端启动项显示本机修复配置')
+  assert.equal(h.doc.getElementById('envLaunchProxyField').hidden, false, '对端本机启动项自己的代理设置仍可编辑')
+  assert.equal(h.doc.getElementById('envLaunchProxyMode').value, 'manual')
+  assert.equal(h.doc.getElementById('envLaunchProxyUrl').value, 'http://127.0.0.1:7890')
+
+  // 改名字保存：请求带 x-dsh-connection 发到对端，响应不写进本机 state.launchPresets
+  h.fetchLog.length = 0
+  h.doc.getElementById('envLaunchName').value = 'Office DSH 2'
+  await h.context.flushEnvLaunchSave()
+  await settle()
+  const saveCall = h.fetchLog.find((call) => call.url === '/api/launch-presets' && call.method === 'POST')
+  assert.ok(saveCall, '保存应提交到 /api/launch-presets')
+  assert.equal(saveCall.headers['x-dsh-connection'], FED_ID, '保存必须落到对端设备 core')
+  assert.equal(saveCall.body.id, 'default')
+  assert.equal(saveCall.body.name, 'Office DSH 2')
+  assert.equal(saveCall.body.environment, 'env_fed_1')
+  assert.equal(saveCall.body.dshHome, 'C:\\Users\\office\\.dsh')
+  assert.equal(saveCall.body.backend, undefined, '对端本机启动项不能按本机 WSL/SSH 载荷带上 backend')
+  assert.equal(saveCall.body.proxyMode, 'manual')
+  assert.equal(saveCall.body.proxyUrl, 'http://127.0.0.1:7890')
+  assert.equal(h.appState.launchPresets.length, 1, '不能把对端启动项塞进本机列表')
+  assert.equal(h.appState.launchPresets[0].id, 'default')
+  assert.equal(h.appState.launchPresets[0].name, 'DSH')
+
+  // 切到对端另一个实例：版本/环境跟着该实例走
+  h.fetchLog.length = 0
+  envSelect.value = 'env_fed_2'
+  envSelect.onchange()
+  await settle()
+  const switchCall = h.fetchLog.find((call) => call.url === '/api/launch-presets' && call.method === 'POST')
+  assert.ok(switchCall, '切换实例应触发保存')
+  assert.equal(switchCall.headers['x-dsh-connection'], FED_ID)
+  assert.equal(switchCall.body.environment, 'env_fed_2')
+  assert.equal(switchCall.body.version, '0.3.1')
+
+  // 删除对端启动项：删除请求也带作用域，且不动本机启动项
+  const removable = {
+    ...fedEntry, id: 'abcdefabcdefabce', name: '待删除对端项', environment: 'env_fed_1', version: '0.3.0',
+  }
+  await h.context.openEnvLaunchConfig(removable)
+  await settle()
+  h.fetchLog.length = 0
+  await h.doc.getElementById('envLaunchDelete').onclick()
+  await settle()
+  const removeCall = h.fetchLog.find((call) => call.url === '/api/launch-presets/remove')
+  assert.ok(removeCall, '应提交删除请求')
+  assert.equal(removeCall.headers['x-dsh-connection'], FED_ID)
+  assert.deepEqual(removeCall.body, { id: 'abcdefabcdefabce' })
+  assert.equal(h.appState.launchPresets.some((item) => item.id === 'abcdefabcdefabce'), false, '不能在本机启动项里留下幽灵项')
+
+  // 从首页点对端启动项的「管理实例」：实例弹窗作用域取 fedDeviceId，内部请求自动透传
+  const dialog = h.doc.getElementById('launchPluginsDialog')
+  const host = h.doc.getElementById('launchPluginsHost')
+  const panel = h.doc.getElementById('environmentPanel')
+  h.context.pluginLaunchEntry = { ...fedEntry, id: 'abcdefabcdefabcd', environment: 'env_fed_1' }
+  dialog.hidden = false
+  host.appendChild(panel)
+  assert.equal(h.context.environmentState.getActiveConnectionId(), FED_ID, '实例弹窗作用域应取所属互通设备')
+  h.fetchLog.length = 0
+  await h.context.environmentState.reload()
+  await settle()
+  const hostedEnvCall = h.fetchLog.find((call) => call.url === '/api/environments')
+  assert.equal(hostedEnvCall.headers['x-dsh-connection'], FED_ID, '弹窗内拉取实例列表必须带对端设备作用域')
+  assert.ok(h.doc.getElementById('environmentGrid').querySelector('[data-environment="env_fed_1"]'), '应渲染对端实例卡片')
+  h.fetchLog.length = 0
+  await h.context.post('/api/environments/plugins/toggle', { id: 'env_fed_1', name: 'demo-plugin', enabled: false })
+  assert.equal(h.fetchLog.find((call) => call.url === '/api/environments/plugins/toggle').headers['x-dsh-connection'], FED_ID, '弹窗内管理动作应透传到对端设备')
+  dialog.hidden = true
+  h.context.pluginLaunchEntry = null
 })

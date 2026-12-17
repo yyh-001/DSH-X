@@ -729,6 +729,10 @@ test('全功能 core.http 代理、设备路由识别与 UI 布局契约：支�
   assert.equal(isAllowedCoreHttpPath('/api/environments'), true)
   assert.equal(isAllowedCoreHttpPath('/api/environments/env1/plugins'), true)
   assert.equal(isAllowedCoreHttpPath('/api/sessions/remote'), true)
+  assert.equal(isAllowedCoreHttpPath('/api/launch-log'), true)
+  assert.equal(isAllowedCoreHttpPath('/api/launch-log/export'), true)
+  assert.equal(isAllowedCoreHttpPath('/api/launch-log/clear'), true)
+  assert.equal(isAllowedCoreHttpPath('/api/launch-presets'), true)
   assert.equal(isAllowedCoreHttpPath('/api/settings'), false)
   assert.equal(isAllowedCoreHttpPath('/api/federation/identity'), false)
 

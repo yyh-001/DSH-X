@@ -55,6 +55,12 @@
   const autoSave = { timer: null, inFlight: null, queued: false, override: null }
 
   const isRemoteEntry = (entry) => Boolean(entry && (entry.backend === 'wsl' || entry.backend === 'ssh'))
+  // 多端互通对端的启动项：backend 可能是对端自己的 local / wsl / ssh，统一用 fedDeviceId 标记归属。
+  const isFedEntry = (entry) => Boolean(entry?.fedDeviceId)
+  const isExternalEntry = (entry) => isRemoteEntry(entry) || isFedEntry(entry)
+  // 启动项关联的实例 id：本机（含互通对端的本机启动项）存 environment；WSL/SSH 远端启动项存 environmentId。
+  const entryEnvKey = (entry) => String(isRemoteEntry(entry) ? (entry?.environmentId || '') : (entry?.environment || ''))
+  const entryScopeId = (entry) => (isFedEntry(entry) ? String(entry?.fedDeviceId || '') : String(entry?.connectionId || ''))
 
   // 启动项级代理：和主启动项弹窗同一套四档；没设或坏值都当 inherit（和 settings.js 的校验保持一致）。
   const LAUNCH_PROXY_MODES = ['system', 'manual', 'off']
@@ -94,7 +100,7 @@
   function paintDshHomeEnv(entry = liveLaunchEntry()) {
     if (!dshHomeEnvEl) return
     const toggleWrap = dshHomeEnvEl.closest?.('label')
-    const remote = isRemoteEntry(entry)
+    const remote = isExternalEntry(entry)
     if (toggleWrap) toggleWrap.hidden = remote
     if (remote) {
       dshHomeEnvEl.checked = false
@@ -113,20 +119,24 @@
   const liveLaunchEntry = () => {
     const ref = activeLaunchEntry || pluginLaunchEntry
     if (!ref) return null
+    // 互通对端的启动项 id 可能与本机启动项相同（默认启动项都叫 default），绝不能拿本机同 id 项顶替。
+    if (isFedEntry(ref)) return ref
     return launchEntries().find((item) => item.id === ref.id) || ref
   }
 
   const canManageLaunchEntry = (entry) => {
     if (!entry) return false
     if (dialogEl && !dialogEl.hidden) return true
-    return !isRemoteEntry(entry) && Boolean(launchPluginsDialogEl && !launchPluginsDialogEl.hidden)
+    return !isExternalEntry(entry) && Boolean(launchPluginsDialogEl && !launchPluginsDialogEl.hidden)
   }
 
   const resolveEntryEnv = (entry) => {
     if (!entry) return null
-    if (isRemoteEntry(entry)) {
-      const list = remoteEnvState.connectionId === entry.connectionId ? remoteEnvState.list : []
-      return entry.environmentId ? (list.find((item) => item.id === entry.environmentId) || null) : null
+    if (isExternalEntry(entry)) {
+      const scopeId = isFedEntry(entry) ? entry.fedDeviceId : entry.connectionId
+      const list = remoteEnvState.connectionId === scopeId ? remoteEnvState.list : []
+      const id = entryEnvKey(entry)
+      return id ? (list.find((item) => item.id === id) || null) : null
     }
     const list = Array.isArray(environmentState?.list) ? environmentState.list : []
     if (entry.environment) {
@@ -147,7 +157,7 @@
     remoteEnvState.loading = true
     remoteEnvState.error = ''
     const entry = liveLaunchEntry()
-    if (entry && isRemoteEntry(entry)) paintEnvironments(entry.environmentId || '', currentEnvObj)
+    if (entry && isExternalEntry(entry)) paintEnvironments(entryEnvKey(entry), currentEnvObj)
     try {
       let list = []
       if (typeof globalThis.environmentsUi?.fetchForConnection === 'function') {
@@ -170,9 +180,9 @@
       remoteEnvState.loading = false
       remoteEnvState.error = ''
       const latest = liveLaunchEntry()
-      if (latest && isRemoteEntry(latest) && latest.connectionId === connectionId) {
+      if (latest && isExternalEntry(latest) && entryScopeId(latest) === connectionId) {
         currentEnvObj = resolveEntryEnv(latest)
-        paintEnvironments(latest.environmentId || '', currentEnvObj)
+        paintEnvironments(entryEnvKey(latest), currentEnvObj)
       }
     } catch (error) {
       if (seq !== remoteEnvState.seq || remoteEnvState.connectionId !== connectionId) return
@@ -183,8 +193,8 @@
         ? t('远端暂未在线，无法加载实例列表；仍可保存当前设置。')
         : t('远端实例读取失败：{error}', { error: error?.message || String(error) })
       const latest = liveLaunchEntry()
-      if (latest && isRemoteEntry(latest) && latest.connectionId === connectionId) {
-        paintEnvironments(latest.environmentId || '', currentEnvObj)
+      if (latest && isExternalEntry(latest) && entryScopeId(latest) === connectionId) {
+        paintEnvironments(entryEnvKey(latest), currentEnvObj)
       }
     }
   }
@@ -423,12 +433,19 @@
 
   function paintHomes(selectedHome) {
     const entry = liveLaunchEntry()
-    if (isRemoteEntry(entry)) {
-      const conn = typeof connectionById === 'function' ? connectionById(entry.connectionId || '') : null
-      const target = conn
-        ? `${conn.kind === 'ssh' ? 'SSH' : 'WSL'} · ${conn.name || conn.wslDistro || conn.host}`
-        : (entry.backend === 'ssh' ? 'SSH' : 'WSL')
-      const remoteHome = entry.remoteHome || entry.wslHome || '~/.dsh'
+    if (isExternalEntry(entry)) {
+      let target = ''
+      let remoteHome = ''
+      if (isFedEntry(entry)) {
+        target = `GitHub · ${entry.fedDeviceName || entry.fedDeviceId || ''}`
+        remoteHome = entry.dshHome || '~/.dsh'
+      } else {
+        const conn = typeof connectionById === 'function' ? connectionById(entry.connectionId || '') : null
+        target = conn
+          ? `${conn.kind === 'ssh' ? 'SSH' : 'WSL'} · ${conn.name || conn.wslDistro || conn.host}`
+          : (entry.backend === 'ssh' ? 'SSH' : 'WSL')
+        remoteHome = entry.remoteHome || entry.wslHome || '~/.dsh'
+      }
       const text = `${target} · ${remoteHome}`
       if (homePickEl && homePickValueEl) {
         homePickEl.disabled = true
@@ -456,8 +473,8 @@
 
   function envChoices(currentEnvId = envSelectEl?.value || '', envObj = currentEnvObj) {
     const entry = liveLaunchEntry()
-    if (isRemoteEntry(entry)) {
-      const list = remoteEnvState.connectionId === entry.connectionId ? remoteEnvState.list : []
+    if (isExternalEntry(entry)) {
+      const list = remoteEnvState.connectionId === entryScopeId(entry) ? remoteEnvState.list : []
       const hasSelected = Boolean(currentEnvId) && list.some((item) => item.id === currentEnvId)
       const options = [...list]
       if (currentEnvId && !hasSelected && envObj) options.unshift(envObj)
@@ -480,7 +497,7 @@
   function paintEnvTrigger(currentEnvId, envObj = null) {
     if (!envPickEl || !envPickValueEl) return
     const entry = liveLaunchEntry()
-    const remote = isRemoteEntry(entry)
+    const remote = isExternalEntry(entry)
     const options = envChoices(currentEnvId, envObj)
     const selectedId = remote ? String(currentEnvId || '') : (currentEnvId || (envObj?.id || options[0]?.id || ''))
     const found = options.find((item) => item.id === selectedId) || null
@@ -502,7 +519,7 @@
   function paintEnvList(currentEnvId = envSelectEl?.value || '', envObj = currentEnvObj) {
     if (!envListEl) return
     const entry = liveLaunchEntry()
-    const remote = isRemoteEntry(entry)
+    const remote = isExternalEntry(entry)
     const options = envChoices(currentEnvId, envObj)
     const selectedId = remote ? String(currentEnvId || '') : (currentEnvId || (envObj?.id || options[0]?.id || ''))
     const packageIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-package"/></svg>'
@@ -559,6 +576,15 @@
   function selectEnvLaunchEnvironment(nextId) {
     const entry = liveLaunchEntry()
     const clean = String(nextId || '')
+    if (isFedEntry(entry)) {
+      // 对端启动项：本机启动项存 environment，对端的 WSL/SSH 启动项存 environmentId，保存时按类型取用。
+      const prevId = entryEnvKey(entry)
+      const matched = clean ? (envChoices(clean, currentEnvObj).find((item) => item.id === clean) || null) : null
+      currentEnvObj = matched
+      paintEnvironments(clean, matched)
+      if (clean !== prevId) void flushEnvLaunchSave({ environment: clean, environmentId: clean })
+      return
+    }
     if (isRemoteEntry(entry)) {
       // 走原生 select.onchange 时 envSelectEl.value 已更新，必须跟已保存的 entry.environmentId 对比
       const prevId = String(entry.environmentId || '')
@@ -578,7 +604,7 @@
 
   function paintEnvironments(currentEnvId, envObj = null) {
     const entry = liveLaunchEntry()
-    const remote = isRemoteEntry(entry)
+    const remote = isExternalEntry(entry)
     const options = envChoices(currentEnvId, envObj)
     const selectedId = remote ? String(currentEnvId || '') : (currentEnvId || (envObj?.id || options[0]?.id || ''))
     if (envSelectEl) {
@@ -627,7 +653,7 @@
   }
 
   async function loadRecoveryForEntry(entry) {
-    if (!canManageLaunchEntry(entry) || isRemoteEntry(entry)) return
+    if (!canManageLaunchEntry(entry) || isExternalEntry(entry)) return
     const seq = ++recoverySeq
     const profile = entry.profile || 'web'
     const home = entry.dshHome || state.dshHome || ''
@@ -708,8 +734,15 @@
       deleteEl.disabled = true
       try {
         const id = entry.id
-        await post('/api/launch-presets/remove', { id })
-        state.launchPresets = launchEntries().filter((item) => item.id !== id)
+        const fed = isFedEntry(entry)
+        if (fed) await post('/api/launch-presets/remove', { id }, { connectionId: entry.fedDeviceId, launchId: '' })
+        else await post('/api/launch-presets/remove', { id })
+        // 多端互通的启动项属于对端，不能写进本机 state.launchPresets，否则首页会多出幽灵本机项。
+        if (!fed) state.launchPresets = launchEntries().filter((item) => item.id !== id)
+        else {
+          void globalThis.refreshFederationOverview?.({ silent: true, force: true })
+          void globalThis.refreshLaunchHome?.()
+        }
         if (dialogEl && !dialogEl.hidden) await closeEnvLaunchConfig({ afterDelete: true })
         if (launchPluginsDialogEl && !launchPluginsDialogEl.hidden) await closeLaunchPlugins({ afterDelete: true })
         render()
@@ -777,6 +810,104 @@
     const nextProxyUrl = nextProxyMode === 'manual' ? String(proxyUrlEl?.value ?? '').trim() : ''
     const storedProxyMode = launchProxyModeOf(entry)
     const storedProxyUrl = storedProxyMode === 'manual' ? String(entry.proxyUrl || '') : ''
+    if (isFedEntry(entry)) {
+      // 多端互通：启动项存在对端，修改也发回对端 core；响应只更新编辑框自身，不写进本机 state.launchPresets。
+      const scopeId = entry.fedDeviceId
+      const peerRemote = isRemoteEntry(entry)
+      const fedEnvId = String(override.environment !== undefined
+        ? override.environment
+        : (override.environmentId !== undefined ? override.environmentId : (envSelectEl?.value ?? entryEnvKey(entry))))
+      // 对端启动项的数据目录由对端决定（选择器禁用、原生 select 不回填），保存时沿用 entry.dshHome。
+      const fedHome = String(override.dshHome !== undefined ? override.dshHome : (homeEl?.value || entry.dshHome || ''))
+      const unchangedFed = override.icon === undefined
+        && override.environment === undefined
+        && override.environmentId === undefined
+        && override.dshHome === undefined
+        && nextName === (entry.name || '')
+        && nextIcon === prevIcon
+        && nextPort === (Number(entry.port) || 0)
+        && fedEnvId === entryEnvKey(entry)
+        && nextAutoLaunch === (entry.autoLaunch === true)
+        && (peerRemote || (nextProxyMode === storedProxyMode && nextProxyUrl === storedProxyUrl))
+      if (unchangedFed) {
+        paintSaveStatus('idle')
+        return true
+      }
+      paintSaveStatus('saving')
+      const runFedSave = (async () => {
+        try {
+          const linkedEnv = peerRemote
+            ? null
+            : (envChoices(fedEnvId, currentEnvObj).find((item) => item.id === fedEnvId) || currentEnvObj || null)
+          const switchingEnv = Boolean(fedEnvId) && fedEnvId !== entryEnvKey(entry)
+          const body = {
+            id: entry.id,
+            name: nextName,
+            icon: nextIcon,
+            version: linkedEnv?.dshVersion || entry.version || 'auto',
+            profile: (switchingEnv && linkedEnv?.targetProfile) || entry.profile || 'web',
+            port: nextPort ? String(nextPort) : '',
+            autoLaunch: nextAutoLaunch,
+            updateChannel: linkedEnv?.updateChannel || launchChannel(entry),
+          }
+          if (peerRemote) {
+            // 对端自己的启动项就是 WSL/SSH：保留它原来的 backend / connectionId（属于对端本机），只改通用字段和远端实例绑定。
+            Object.assign(body, {
+              backend: entry.backend,
+              ...(entry.connectionId ? { connectionId: entry.connectionId } : {}),
+              remoteHome: entry.remoteHome || entry.wslHome || '~/.dsh',
+              workdir: entry.workdir || entry.wslWorkdir || '',
+              ...(entry.wslDistro ? { wslDistro: entry.wslDistro } : {}),
+              ...(entry.wslHome ? { wslHome: entry.wslHome } : {}),
+              ...(entry.wslWorkdir ? { wslWorkdir: entry.wslWorkdir } : {}),
+              ...(entry.wslUser ? { wslUser: entry.wslUser } : {}),
+              environmentId: fedEnvId,
+            })
+          } else {
+            Object.assign(body, {
+              ...(fedEnvId ? { environment: fedEnvId } : {}),
+              dshHome: fedHome,
+              proxyMode: nextProxyMode,
+              ...(nextProxyMode === 'manual' ? { proxyUrl: nextProxyUrl } : {}),
+            })
+          }
+          // launchId: '' 明确不用残留的 x-dsh-launch-id，避免把本机启动项作用域带进对端。
+          const data = await post('/api/launch-presets', body, { connectionId: scopeId, launchId: '' })
+          const saved = data?.entry
+          if (saved) {
+            const merged = { ...entry, ...saved, fedDeviceId: scopeId, fedDeviceName: entry.fedDeviceName }
+            activeLaunchEntry = merged
+            iconDraft = merged.icon || 'terminal'
+            paintIcons()
+            if (document.activeElement !== nameEl && nameEl) nameEl.value = merged.name || ''
+            if (document.activeElement !== portEl && portEl) portEl.value = merged.port ? String(merged.port) : ''
+            if (autoLaunchEl) autoLaunchEl.checked = merged.autoLaunch === true
+            if (deleteEl) deleteEl.hidden = merged.id === DEFAULT_LAUNCH_ID
+            paintHomes(merged.dshHome || '')
+            paintEnvironments(entryEnvKey(merged), resolveEntryEnv(merged))
+            void globalThis.refreshFederationOverview?.({ silent: true, force: true })
+            void globalThis.refreshLaunchHome?.()
+          }
+          paintSaveStatus('saved')
+          return true
+        } catch (error) {
+          paintHomes(entry.dshHome || '')
+          paintEnvironments(entryEnvKey(entry), currentEnvObj)
+          paintSaveStatus('error', t('保存失败：{error}', { error: error.message }))
+          return false
+        } finally {
+          autoSave.inFlight = null
+          if (autoSave.queued) {
+            const queuedOverride = autoSave.override || {}
+            autoSave.queued = false
+            autoSave.override = null
+            void saveEnvLaunchConfig(queuedOverride)
+          }
+        }
+      })()
+      autoSave.inFlight = runFedSave
+      return runFedSave
+    }
     if (isRemoteEntry(entry)) {
       const nextRemoteEnvId = String(override.environmentId !== undefined ? override.environmentId : (envSelectEl?.value ?? entry.environmentId ?? ''))
       const unchangedRemote = override.icon === undefined
@@ -1070,7 +1201,7 @@
       const reloadRemote = event.target?.closest?.('[data-env-remote-reload]')
       if (reloadRemote) {
         const entry = liveLaunchEntry()
-        if (entry?.connectionId) void loadRemoteEnvsForLaunchConfig(entry.connectionId)
+        if (isExternalEntry(entry) && entryScopeId(entry)) void loadRemoteEnvsForLaunchConfig(entryScopeId(entry))
         return
       }
       const manage = event.target?.closest?.('[data-env-manage]')
@@ -1082,8 +1213,8 @@
           if (typeof launchPluginsDialogEl !== 'undefined' && launchPluginsDialogEl && !launchPluginsDialogEl.hidden && typeof closeLaunchPlugins === 'function') {
             await closeLaunchPlugins()
           }
-          if (isRemoteEntry(entry) && entry.connectionId && typeof globalThis.openEnvironmentsForConnection === 'function') {
-            await globalThis.openEnvironmentsForConnection(entry.connectionId)
+          if (isExternalEntry(entry) && entryScopeId(entry) && typeof globalThis.openEnvironmentsForConnection === 'function') {
+            await globalThis.openEnvironmentsForConnection(entryScopeId(entry))
             return
           }
           if (typeof environmentState !== 'undefined') environmentState?.closeDetail?.()
@@ -1172,6 +1303,8 @@
     }
     cardEl.hidden = false
     const remote = isRemoteEntry(entry)
+    const fed = isFedEntry(entry)
+    const external = remote || fed
     const key = `${entry.id}:${env?.id || ''}:${entry.dshHome || ''}:${entry.environment || ''}:${entry.environmentId || ''}`
     const isFresh = syncedEntryKey !== key
     syncedEntryKey = key
@@ -1180,7 +1313,7 @@
     if (nameEl && (isFresh || document.activeElement !== nameEl)) nameEl.value = entry.name || ''
     if (portEl && (isFresh || document.activeElement !== portEl)) portEl.value = entry.port ? String(entry.port) : ''
     paintHomes(entry.dshHome || '')
-    paintEnvironments(remote ? (entry.environmentId || '') : (entry.environment || env?.id || ''), env)
+    paintEnvironments(external ? entryEnvKey(entry) : (entry.environment || env?.id || ''), env)
     if (autoLaunchEl) autoLaunchEl.checked = entry.autoLaunch === true
     // 本机启动项才有本机代理这一栏；回填只在换条目/首次打开时做，别把正在输入的地址顶掉。
     if (proxyFieldEl) proxyFieldEl.hidden = remote
@@ -1192,14 +1325,14 @@
       if (proxyUrlEl) proxyUrlEl.value = launchProxyModeOf(entry) === 'manual' ? String(entry.proxyUrl || '') : ''
       paintEnvLaunchProxyUrl()
     }
-    if (recoverEl) recoverEl.hidden = remote
+    if (recoverEl) recoverEl.hidden = external
     if (deleteEl) deleteEl.hidden = entry.id === DEFAULT_LAUNCH_ID
     if (iconHintEl) iconHintEl.textContent = ''
     if (isFresh) {
       paintSaveStatus('idle')
-      if (!remote) void loadRecoveryForEntry(entry)
+      if (!external) void loadRecoveryForEntry(entry)
       else if (recoveryHintEl) recoveryHintEl.hidden = true
-    } else if (!remote) {
+    } else if (!external) {
       paintRecovery()
     }
   }
@@ -1231,8 +1364,9 @@
     paintEnvLaunchTab()
     activeLaunchEntry = entry
     syncedEntryKey = ''
-    if (isRemoteEntry(entry)) {
-      remoteEnvState.connectionId = entry.connectionId || ''
+    if (isExternalEntry(entry)) {
+      const scopeId = entryScopeId(entry)
+      remoteEnvState.connectionId = scopeId
       remoteEnvState.list = []
       remoteEnvState.error = ''
       currentEnvObj = null
@@ -1243,7 +1377,7 @@
         else dialogEl.hidden = false
       }
       globalThis.syncEnvLaunchConfig(null)
-      if (entry.connectionId) await loadRemoteEnvsForLaunchConfig(entry.connectionId)
+      if (scopeId) await loadRemoteEnvsForLaunchConfig(scopeId)
       return
     }
     currentEnvObj = resolveEntryEnv(entry)

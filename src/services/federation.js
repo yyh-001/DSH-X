@@ -110,6 +110,7 @@ const FED_HTTP_PREFIXES = Object.freeze([
   '/api/skills',
   '/api/packs',
   '/api/launch-presets',
+  '/api/launch-log',
   '/api/dsh-homes',
   '/api/profiles',
   '/api/recover',
@@ -122,7 +123,6 @@ const FED_HTTP_EXACT = new Set([
   '/api/storage/breakdown',
   '/api/plugin-profile',
   '/api/state',
-  '/api/launch-log',
 ])
 
 export function isAllowedCoreProxyPath(path, method = 'GET') {

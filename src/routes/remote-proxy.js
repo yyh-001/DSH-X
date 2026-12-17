@@ -42,6 +42,8 @@ export const CONNECTION_PROXY_PREFIXES = Object.freeze([
   '/api/skills',
   '/api/packs',
   '/api/launch-presets',
+  // 启动项日志：查看/导出/清空都要落在设置所属的设备上，否则多端互通行打开的是本机同名启动项的日志。
+  '/api/launch-log',
   '/api/dsh-homes',
   '/api/profiles',
   '/api/recover',

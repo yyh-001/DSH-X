@@ -108,6 +108,9 @@ test('remote-proxy 纯函数：路由白名单、连接头解析、转发头脱�
     '/api/packs/toggle',
     '/api/launch-presets',
     '/api/launch-presets/remove',
+    '/api/launch-log',
+    '/api/launch-log/export',
+    '/api/launch-log/clear',
     '/api/dsh-homes/add',
     '/api/profiles/create',
     '/api/storage/breakdown',
@@ -309,6 +312,80 @@ test('createRemoteProxyRouter 独立单测：二进制上传代理、旧版远�
   assert.equal(resWait.statusCode, 503)
   assert.equal(resWait.json().code, REMOTE_PROXY_ERROR.REMOTE_NOT_PREPARED)
   assert.equal(resWait.json().prepareStatus, 'awaiting-install')
+})
+
+test('createRemoteProxyRouter：多端互通设备作用域无损代理实例状态、启动项编辑与日志', async () => {
+  const deviceId = 'fdev_0123456789ab'
+  const calls = []
+  const fed = {
+    id: deviceId,
+    name: 'Office PC',
+    online: true,
+    dshHome: 'C:\\Users\\office\\.dsh',
+    requestPayload: async (path, options) => {
+      calls.push({ path, options })
+      if (path.startsWith('/api/launch-log') && options.method === 'GET') {
+        return { ok: true, status: 200, contentType: 'application/json', headers: {}, body: Buffer.from(JSON.stringify({ id: 'abcdefabcdefabcd', text: '[remote] hello' })), text: '{"id":"abcdefabcdefabcd","text":"[remote] hello"}' }
+      }
+      return { ok: true, status: 200, contentType: 'application/json', headers: {}, body: Buffer.from(JSON.stringify({ ok: true, path })), text: JSON.stringify({ ok: true, path }) }
+    },
+  }
+  const router = createRemoteProxyRouter({
+    send: sendHttp,
+    readJson: async (req) => {
+      const chunks = []
+      for await (const chunk of req) chunks.push(Buffer.from(chunk))
+      return JSON.parse(Buffer.concat(chunks).toString('utf8'))
+    },
+    getConnections: () => [],
+    getFederationDevice: (id) => (id === deviceId ? fed : null),
+    ensureRemoteCore: async () => { throw new Error('互通设备不应走 WSL/SSH 远端 core') },
+  })
+
+  const request = async (path, { method = 'GET', body, headers = {} } = {}) => {
+    const req = Readable.from(body === undefined ? [] : [Buffer.from(JSON.stringify(body))])
+    req.method = method
+    req.headers = { 'x-dsh-connection': deviceId, ...headers }
+    const res = makeMockRes()
+    const handled = await router.handleConnectionScopedRequest({ req, res, url: new URL(`http://127.0.0.1${path}`) })
+    assert.equal(handled, true, `应由设备作用域代理处理：${path}`)
+    return res
+  }
+
+  const stateRes = await request('/api/state')
+  assert.equal(stateRes.statusCode, 200)
+  assert.deepEqual(stateRes.json(), { ok: true, path: '/api/state' })
+  assert.equal(calls.at(-1).options.method, 'GET')
+  assert.equal('x-dsh-connection' in calls.at(-1).options.headers, false, '转发头必须剥离 x-dsh-connection 防自环')
+
+  const saveRes = await request('/api/launch-presets', {
+    method: 'POST',
+    body: { id: 'abcdefabcdefabcd', name: 'Office DSH', environment: 'env_peer' },
+    headers: { 'content-type': 'application/json' },
+  })
+  assert.equal(saveRes.statusCode, 200)
+  const saveCall = calls.at(-1)
+  assert.equal(saveCall.path, '/api/launch-presets')
+  assert.equal(saveCall.options.method, 'POST')
+  assert.equal(saveCall.options.headers['content-type'], 'application/json')
+  assert.deepEqual(JSON.parse(saveCall.options.body.toString('utf8')), { id: 'abcdefabcdefabcd', name: 'Office DSH', environment: 'env_peer' })
+
+  const logRes = await request('/api/launch-log?id=abcdefabcdefabcd')
+  assert.equal(logRes.statusCode, 200)
+  assert.equal(logRes.json().text, '[remote] hello')
+  assert.equal(calls.at(-1).path, '/api/launch-log?id=abcdefabcdefabcd')
+  assert.equal('x-dsh-connection' in calls.at(-1).options.headers, false)
+
+  const clearRes = await request('/api/launch-log/clear', { method: 'POST', body: { id: 'abcdefabcdefabcd' }, headers: { 'content-type': 'application/json' } })
+  assert.equal(clearRes.statusCode, 200)
+  assert.equal(calls.at(-1).path, '/api/launch-log/clear')
+
+  const exportReq = Readable.from([])
+  exportReq.method = 'GET'
+  exportReq.headers = { 'x-dsh-connection': deviceId }
+  const exportRes = makeMockRes()
+  assert.equal(await router.handleConnectionScopedRequest({ req: exportReq, res: exportRes, url: new URL('http://127.0.0.1/api/launch-log/export?id=abcdefabcdefabcd') }), true)
+  assert.equal(calls.at(-1).path, '/api/launch-log/export?id=abcdefabcdefabcd')
 })
 
 test('routes/sessions: POST /api/sessions/open 支持 wsl:// 与 ssh:// 远端目录（聚焦运行中实例 / 启动匹配预设 / 校验护栏）', async () => {
