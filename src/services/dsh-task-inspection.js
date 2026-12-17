@@ -580,7 +580,8 @@ export function createDshTaskInspector({
         controller.abort(error)
         reject(error)
       }, timeoutMs)
-      timer.unref?.()
+      // 检查可能只等这个超时（例如 fetch 永不返回）：不能让 unref 的定时器成为唯一句柄，
+      // 否则事件循环会直接退出，调用方永远拿不到超时结果。
     })
     try {
       const result = await Promise.race([
