@@ -205,16 +205,22 @@ export function wrapWebSocket(socket, {
     close(code, reason)
   }
 
+  // 对端还有任何字节到达就说明链路是活的：PONG 与普通数据帧排在同一条 TCP 流里，
+  // 下载大资源时 PONG 可能被数据帧压后十几秒；只认 PONG 会把正在传输页面资源的连接直接判死。
+  function markInboundActivity() {
+    if (pongTimer) {
+      clearTimeout(pongTimer)
+      pongTimer = null
+    }
+  }
+
   function handleControlFrame(opcode, payload) {
     if (opcode === OPCODE_PING) {
       rawWrite(encodeWsFrame(OPCODE_PONG, payload, { mask: isClient }))
       return
     }
     if (opcode === OPCODE_PONG) {
-      if (pongTimer) {
-        clearTimeout(pongTimer)
-        pongTimer = null
-      }
+      markInboundActivity()
       return
     }
     if (opcode === OPCODE_CLOSE) {
@@ -429,6 +435,7 @@ export function wrapWebSocket(socket, {
     if (closed) return
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
     if (!buf.length) return
+    markInboundActivity()
     rxChunks.push(buf)
     rxBytes += buf.length
     drainFrames()
