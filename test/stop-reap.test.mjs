@@ -34,6 +34,18 @@ if (pidDir) {
   mkdirSync(pidDir, { recursive: true })
   writeFileSync(join(pidDir, version + '.pid'), String(process.pid))
 }
+// 0.2.3：模拟真 dsh 的 profile-boot——SIGTERM 先异步 dispose（这里写清理标记），再退出 0。
+// Windows 上只有 preload 在进程内 emit SIGTERM 才会走到它；taskkill /F 是 TerminateProcess。
+if (version === '0.2.3') {
+  process.on('SIGTERM', () => {
+    setTimeout(() => {
+      writeFileSync(join(pidDir, 'cleaned-' + version + '.marker'), 'cleaned')
+      process.exit(0)
+    }, 120)
+  })
+}
+// 0.2.4：SIGTERM 处理器挂住不退出，用来验证宽限期过后仍会强制结束进程树。
+if (version === '0.2.4') process.on('SIGTERM', () => {})
 // 孙进程：helper 继承我们的 stdout/stderr（也就是启动器那边的管道），再让 helper 起一个
 // sleeper（同样继承这对管道）后立刻退出。于是 sleeper 的父进程没了，taskkill /T 按树
 // 收不到它，可管道写端还攥在它手里。
@@ -60,7 +72,8 @@ srv.listen(portAt >= 0 ? Number(process.argv[portAt + 1]) : 0, '127.0.0.1', () =
 
 const PLAIN = '0.2.0'
 const PIPE = '0.2.1'
-const NO_TASKKILL = '0.2.2'
+const GRACEFUL = '0.2.3'
+const STUBBORN = '0.2.4'
 
 /** 挑一个当前没人用的端口给管理器。 */
 function freePort() {
@@ -113,7 +126,7 @@ process.env.PORT = String(await freePort())
 process.env.DSH_TEST_PID_DIR = PID_DIR
 mkdirSync(APP, { recursive: true })
 mkdirSync(HOME, { recursive: true })
-for (const version of [PLAIN, PIPE, NO_TASKKILL]) {
+for (const version of [PLAIN, PIPE, GRACEFUL, STUBBORN]) {
   const lib = join(DATA, 'versions', version, 'node_modules', '@deepseek-ai', 'dsh', 'lib')
   mkdirSync(lib, { recursive: true })
   writeFileSync(join(lib, 'bin.js'), FAKE_DSH, 'utf8')
@@ -196,15 +209,41 @@ test('孙进程握着 stdout 管道时，停止照样很快返回', async () => 
   }
 })
 
+test('停止前先走进程内 SIGTERM：异步清理跑完才退出（#145）', async () => {
+  const marker = join(PID_DIR, `cleaned-${GRACEFUL}.marker`)
+  rmSync(marker, { force: true })
+  const started = await api('/api/start', { version: GRACEFUL })
+  assert.ok(started.url)
+  const pid = await fakePid(GRACEFUL)
+  assert.ok(alive(pid), '假 dsh 该在跑')
+
+  await stopped(GRACEFUL)
+  assert.equal(readFileSync(marker, 'utf8'), 'cleaned', 'SIGTERM 处理器必须被触发并跑完插件清理')
+  assert.equal((await state()).instances.length, 0, '跟踪表里不该再有它')
+  assert.ok(await waitGone(pid), '进程也必须真的退出')
+})
+
+test('优雅退出超时后仍强制结束进程树', async () => {
+  await api('/api/start', { version: STUBBORN })
+  const pid = await fakePid(STUBBORN)
+  const began = Date.now()
+  await stopped(STUBBORN)
+  const spent = Date.now() - began
+  assert.ok(spent >= 4500, `必须先等优雅退出预算（5 秒）再强杀，实际 ${spent}ms`)
+  assert.equal((await state()).instances.length, 0, '跟踪表里不该再有它')
+  assert.ok(await waitGone(pid), '强杀兜底必须把进程真的杀掉')
+})
+
 test('taskkill 拉不起来时，用 Node 自己的 kill 兜底', async () => {
   // 旧代码的 spawn('taskkill') 没挂 'error'：这里会把管理服务打死；就算没打死，也是静默留个孤儿。
-  await api('/api/start', { version: NO_TASKKILL })
-  const pid = await fakePid(NO_TASKKILL)
+  // 用忽略 SIGTERM 的假 dsh：先等满优雅退出预算，再让 taskkill 因 PATH 为空拉不起来，最后走 Node kill。
+  await api('/api/start', { version: STUBBORN })
+  const pid = await fakePid(STUBBORN)
   const path = process.env.PATH
   let error = ''
   try {
     process.env.PATH = ''
-    await stopped(NO_TASKKILL)
+    await stopped(STUBBORN)
   } catch (caught) {
     error = caught.message
   } finally {
@@ -221,11 +260,15 @@ test('停下没在跑的组合不算错', async () => {
 })
 
 test('stopAll 之后没有活着的实例进程', async () => {
+  const marker = join(PID_DIR, `cleaned-${GRACEFUL}.marker`)
+  rmSync(marker, { force: true })
   await api('/api/start', { version: PLAIN })
   await api('/api/start', { version: PIPE })
-  const pids = [await fakePid(PLAIN), await fakePid(PIPE)]
-  assert.ok(pids.every(alive), '两个都该在跑')
+  await api('/api/start', { version: GRACEFUL })
+  const pids = [await fakePid(PLAIN), await fakePid(PIPE), await fakePid(GRACEFUL)]
+  assert.ok(pids.every(alive), '三个都该在跑')
 
   await stopAll()
   for (const pid of pids) assert.ok(await waitGone(pid), '退出前必须把子进程收掉，不能留孤儿')
+  assert.equal(readFileSync(marker, 'utf8'), 'cleaned', 'stopAll（启动器退出）也要先请实例优雅退出')
 })

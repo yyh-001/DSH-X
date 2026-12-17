@@ -145,6 +145,22 @@ export async function createInstanceLink({ entry, profile, profileArgIndex = 0, 
     server.close()
     for (const socket of sockets.keys()) socket.destroy()
   }
+  /**
+   * 请实例自己优雅退出：在这条已鉴权的管道上发一帧停止指令，由 preload 触发 dsh 进程内的
+   * SIGTERM 监听器（Windows 上外部无法投递可捕获的 SIGTERM）。返回指令是否写进了管道；
+   * 进程到底有没有退出仍由调用方的 waitExit 判断。
+   */
+  const requestShutdown = child => {
+    let sent = false
+    for (const [socket, owner] of sockets) {
+      if (owner?.pid !== child.pid || socket.destroyed || !socket.writable) continue
+      try {
+        socket.write(JSON.stringify({ shutdown: true }) + '\n')
+        sent = true
+      } catch { /* 连接刚断：交给调用方超时后强杀 */ }
+    }
+    return sent
+  }
   return {
     env: { [LINK.env]: JSON.stringify({ port: server.address().port, secret, entry, profile, profileArgIndex }) },
     bind(child) { current = child; nativePid = child.pid },
@@ -156,6 +172,7 @@ export async function createInstanceLink({ entry, profile, profileArgIndex = 0, 
     },
     revokeAdmission,
     disconnect,
+    requestShutdown,
     revoke,
   }
 }

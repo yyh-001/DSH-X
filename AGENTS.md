@@ -137,7 +137,7 @@ dsh 的环境隔离单位。模板名（web / headless / acp / sdk / …）会�
 - 改会话事件词汇表（`SESSION_TYPES`）要**两处同步**：主线程的 `compat/session-events.mjs` 与 worker 的 `compat/worker-events.cjs` 各有一份副本。
 - `perf/plugin-profile.mjs` 是**插件体检**：正常启动时用 V8 采样（CPU 1ms / 堆分配 64KB）按包统计启动期开销，稳定后写到 `<APP_DIR>/plugin-profile/<版本>@<profile>.json`；管理页实例行的「明细」读它。
   它靠 `perf/patch-hooks.mjs` 给 Cordis loader 的两个锚点注入 `enter/imported`（缺一个就整段跳过，启动不受影响）；只给 `bootOnce` 拉起的实例启用，插件命令 / AI 修复不写报告。
-- `perf/compile-cache.mjs` 是 **V8 字节码编译缓存**：`dshEnv` 传内部变量 `DSH_X_COMPILE_CACHE_DIR`（`<DATA>/compile-cache/<版本>`），`register.mjs` 读到后调 `module.enableCompileCache()` 并立刻从 env 删掉。**别改成直接传 `NODE_COMPILE_CACHE`**：它会被 agent shell 里的用户 node 继承，往启动器目录写字节码。Windows 停实例是 `taskkill /F`，不主动 `flushCompileCache()` 时强杀后磁盘上是 0 个缓存文件，所以 `runProfile` 结束 1.5s 后刷一次，另有 15s 兜底。用户自己设了 `NODE_COMPILE_CACHE`，或 `DSH_PERF_COMPILE_CACHE=0` / `NODE_DISABLE_COMPILE_CACHE=1` 时让位；卸载版本、自动清理旧版本时缓存目录一起删。
+- `perf/compile-cache.mjs` 是 **V8 字节码编译缓存**：`dshEnv` 传内部变量 `DSH_X_COMPILE_CACHE_DIR`（`<DATA>/compile-cache/<版本>`），`register.mjs` 读到后调 `module.enableCompileCache()` 并立刻从 env 删掉。**别改成直接传 `NODE_COMPILE_CACHE`**：它会被 agent shell 里的用户 node 继承，往启动器目录写字节码。Windows 停实例先经实例管道请 dsh 进程内触发 SIGTERM 优雅退出（#145），超时/无管道才 `taskkill /F` 强杀；不主动 `flushCompileCache()` 时强杀后磁盘上是 0 个缓存文件，所以 `runProfile` 结束 1.5s 后刷一次，另有 15s 兜底。用户自己设了 `NODE_COMPILE_CACHE`，或 `DSH_PERF_COMPILE_CACHE=0` / `NODE_DISABLE_COMPILE_CACHE=1` 时让位；卸载版本、自动清理旧版本时缓存目录一起删。
 - `dshEnv` 同时给 `UV_THREADPOOL_SIZE`（按核心数取 8–16，`recommendedThreadpoolSize`），用户已设时不覆盖。
 
 ### 桌面端系统开关（设置页「常规 → 系统」）

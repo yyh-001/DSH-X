@@ -8,7 +8,7 @@ import * as nodeModule from 'node:module'
  * 1. dsh 子进程的环境变量会被 agent 在 shell 里拉起的用户 node/pnpm 进程继承；
  *    直接设 `NODE_COMPILE_CACHE` 会让用户项目脚本把字节码写进启动器缓存目录，长期膨胀且互相污染；
  *    这里读取后立即 delete，缓存只作用于当前 dsh 进程本身。
- * 2. dsh 是常驻服务，Windows 停止实例走 `taskkill /T /F`（强杀进程，不触发 Node 退出钩子），
+ * 2. dsh 是常驻服务，Windows 停止实例的兜底是 `taskkill /T /F`（强杀进程，不触发 Node 退出钩子），
  *    实测只开 `enableCompileCache` 不主动刷盘时，强杀后磁盘上会是 0 个缓存文件；
  *    因此提供 `scheduleFlush()`，在 `runProfile` 结束稳定后（以及兜底定时）主动 `flushCompileCache()`，
  *    不拖慢首启就绪，强杀后下次冷启动也能直接命中缓存。

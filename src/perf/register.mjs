@@ -20,7 +20,7 @@ const resolver = createStartupResolver({
       console.error(`[perf] 启动相对路径缓存: 命中 ${hits}，未命中 ${misses}`)
     }
     // runProfile 完成后延迟一小段主动刷盘：等收尾异步模块加载完，又不拖慢启动就绪，
-    // 且避免 Windows taskkill /F 强杀常驻进程时把编译缓存全丢在内存里。
+    // 且避免 Windows 强杀兜底（taskkill /F）时把编译缓存全丢在内存里。
     if (compileCache.enabled) compileCache.scheduleFlush(1500)
   },
 })

@@ -5029,7 +5029,7 @@ async function killTree(pid, child, force = true) {
 }
 
 /**
- * 让一个实例进程真的退出：先终止一次，等；没死就强制再杀一次，再等。
+ * 让一个实例进程真的退出：先请它自己优雅关闭（插件 dispose / 临时目录清理），超时没退再强制结束。
  * @returns {Promise<boolean>} 是否已确认退出（等不到就是没退出，调用方不能当它死了）
  */
 async function terminateProcess(proc) {
@@ -5047,12 +5047,33 @@ async function terminateProcess(proc) {
     }
   }
   if (!proc.child?.pid) return true
-  // Windows 没有「温和终止」这条路：taskkill 不带 /F 只是发 WM_CLOSE，对控制台进程约等于
-  // 不生效，所以一开始就 /F；POSIX 先 SIGTERM，给它体面退出的机会，再升级到 SIGKILL。
+  // Windows 没有能从外面投递的「温和终止」：taskkill 不带 /F 只是发 WM_CLOSE，对控制台进程
+  // 约等于不生效；process.kill(pid, 'SIGTERM') 更是直接 TerminateProcess，dsh 的 SIGTERM
+  // 处理器（profile-boot → fiber.dispose）走不到，插件 dispose 里的临时目录清理不会执行。
+  // 所以先走已鉴权的实例管道请 preload 在进程内触发同一个监听器（#145），等它自己退出；
+  // 管道还没连上、或者超时没退，再退回 taskkill /T /F 强杀进程树。
+  if (process.platform === 'win32') {
+    if (proc.instanceLink?.requestShutdown?.(proc.child)) {
+      if (await waitExit(proc.child, STOP_EXIT_TIMEOUT_MS)) {
+        proc.instanceLink?.disconnect(proc.child)
+        return true
+      }
+      pushLog(`${label}（PID ${proc.child.pid}）收到停止请求后 ${STOP_EXIT_TIMEOUT_MS / 1000} 秒仍未退出，强制终止`)
+    }
+    try {
+      await killTree(proc.child.pid, proc.child, true)
+    } finally {
+      // 必须先让 Windows taskkill /T 找到活根及后代，再允许断管道触发 preload 的退出兜底。
+      proc.instanceLink?.disconnect(proc.child)
+    }
+    if (await waitExit(proc.child, STOP_KILL_GRACE_MS)) return true
+    pushLog(`${label}（PID ${proc.child.pid}）强制终止后仍未退出`)
+    return false
+  }
+  // POSIX 先 SIGTERM，给它体面退出的机会，再升级到 SIGKILL。
   try {
-    await killTree(proc.child.pid, proc.child, process.platform === 'win32')
+    await killTree(proc.child.pid, proc.child, false)
   } finally {
-    // 必须先让 Windows taskkill /T 找到活根及后代，再允许断管道触发 preload 的退出兜底。
     proc.instanceLink?.disconnect(proc.child)
   }
   if (await waitExit(proc.child, STOP_EXIT_TIMEOUT_MS)) return true

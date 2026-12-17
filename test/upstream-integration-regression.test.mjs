@@ -90,31 +90,87 @@ test('退出等待覆盖两次 taskkill 挂起及退出等待，完成前不发�
   await done
 })
 
-test('终止流程先确认退出，再决定是否强杀；最终失败不能冒充成功', async () => {
+function terminationHarness({ platform = 'win32', answers = [], link = true } = {}) {
+  const calls = []
+  const waits = []
+  const disconnects = []
+  let shutdowns = 0
+  const remaining = [...answers]
+  const context = vm.createContext({
+    process: { platform },
+    STOP_EXIT_TIMEOUT_MS: 5000,
+    STOP_KILL_GRACE_MS: 3000,
+    pushLog() {},
+    async killTree(pid, child, force) {
+      calls.push({ pid, force })
+      return false
+    },
+    async waitExit(child, timeoutMs) {
+      waits.push(timeoutMs)
+      return remaining.shift()
+    },
+  })
+  vm.runInContext(`${functionSource('terminateProcess')}\nthis.run = terminateProcess`, context)
+  const proc = {
+    version: '1', profile: 'web', child: { pid: 42 },
+    ...(link ? {
+      instanceLink: {
+        requestShutdown(child) {
+          assert.equal(child.pid, 42)
+          shutdowns += 1
+          return true
+        },
+        disconnect(child) { disconnects.push(child.pid) },
+      },
+    } : {}),
+  }
+  return { context, proc, calls, waits, disconnects, shutdowns: () => shutdowns }
+}
+
+test('Windows 先经实例管道请 dsh 优雅退出，确认退出后不再强杀', async () => {
+  const h = terminationHarness({ answers: [true] })
+  assert.equal(await h.context.run(h.proc), true)
+  assert.equal(h.shutdowns(), 1, '必须先发进程内可捕获的停止请求')
+  assert.deepEqual(h.waits, [5000], '等待优雅退出的预算不变')
+  assert.equal(h.calls.length, 0, '自己退出了就不该再 taskkill /F')
+  assert.deepEqual(h.disconnects, [42], '退出后仍要断掉生命周期管道')
+})
+
+test('Windows 优雅退出超时才强制结束进程树；最终失败不能冒充成功', async () => {
   for (const [answers, expected, attempts] of [
-    [[true], true, 1],
-    [[false, true], true, 2],
-    [[false, false], false, 2],
+    [[false, true], true, 1],
+    [[false, false], false, 1],
   ]) {
-    const calls = []
-    const remaining = [...answers]
-    const context = vm.createContext({
-      process: { platform: 'win32' },
-      STOP_EXIT_TIMEOUT_MS: 5000,
-      STOP_KILL_GRACE_MS: 3000,
-      pushLog() {},
-      async killTree(pid, child, force) {
-        calls.push({ pid, force })
-        return false
-      },
-      async waitExit() {
-        return remaining.shift()
-      },
-    })
-    vm.runInContext(`${functionSource('terminateProcess')}\nthis.run = terminateProcess`, context)
-    assert.equal(await context.run({ version: '1', profile: 'web', child: { pid: 42 } }), expected)
-    assert.equal(calls.length, attempts)
-    assert.ok(calls.every((call) => call.pid === 42 && call.force))
+    const h = terminationHarness({ answers })
+    assert.equal(await h.context.run(h.proc), expected)
+    assert.equal(h.shutdowns(), 1)
+    assert.deepEqual(h.waits, [5000, 3000])
+    assert.equal(h.calls.length, attempts)
+    assert.ok(h.calls.every((call) => call.pid === 42 && call.force === true))
+    assert.deepEqual(h.disconnects, [42], 'taskkill 尝试完成后才允许断管道')
+  }
+})
+
+test('Windows 没有实例管道（尚未连上）时直接强杀进程树', async () => {
+  const h = terminationHarness({ answers: [true], link: false })
+  assert.equal(await h.context.run(h.proc), true)
+  assert.equal(h.shutdowns(), 0)
+  assert.deepEqual(h.waits, [3000], '没有优雅退出通道时直接走强杀后的确认')
+  assert.deepEqual(h.calls, [{ pid: 42, force: true }])
+})
+
+test('POSIX 仍先 SIGTERM，宽限期后再 SIGKILL', async () => {
+  for (const [answers, expected, forces] of [
+    [[true], true, [false]],
+    [[false, true], true, [false, true]],
+    [[false, false], false, [false, true]],
+  ]) {
+    const h = terminationHarness({ platform: 'linux', answers })
+    assert.equal(await h.context.run(h.proc), expected)
+    assert.equal(h.shutdowns(), 0, 'POSIX 不经过实例管道的 Windows 专用通道')
+    assert.deepEqual(h.calls.map((call) => call.force), forces)
+    assert.deepEqual(h.waits, forces.length === 1 ? [5000] : [5000, 3000])
+    assert.deepEqual(h.disconnects, [42])
   }
 })
 
