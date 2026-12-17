@@ -1,3 +1,4 @@
+import { runInNewContext } from 'node:vm'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { showContentMenu } from '../shell/content-menu.mjs'
@@ -95,4 +96,74 @@ test('链接菜单不暴露本地路径或脚本，图片地址仅用于可复�
   find('复制图片地址').click()
   assert.deepEqual(calls, [srcURL])
   assert.equal(open({ mediaType: 'image', hasImageContents: false, srcURL }).items.length, 0)
+})
+
+
+function composer() {
+  const undo = { type: 'UNDO_COMMAND' }
+  const redo = { type: 'REDO_COMMAND' }
+  const history = { undoStack: [], redoStack: ['草稿'] }
+  const editor = {
+    _config: { namespace: 'dsh-composer' }, _key: 'draft',
+    _commands: new Map([[undo, []], [redo, []]]),
+    getRootElement: () => root, isEditable: () => true,
+    dispatchCommand(command) {
+      const { undoStack, redoStack } = history
+      if (command === redo) undoStack.push(redoStack.pop())
+      if (command === undo) redoStack.push(undoStack.pop())
+      return true
+    },
+  }
+  const draftEditor = { editor, history }
+  const root = {
+    __lexicalEditor: editor, __reactFiber$test: { memoizedProps: { keyboard: { draftEditor } } },
+    matches: () => true, contains: node => node === root,
+  }
+  const document = { activeElement: root, elementFromPoint: x => x === 20 ? root : null }
+  const owner = { isDestroyed: () => false }
+  const contents = {
+    mainFrame: {}, isDestroyed: () => false, getOwnerBrowserWindow: () => owner, getURL: () => 'http://localhost/',
+    executeJavaScript: async code => runInNewContext(code, { document, Map }),
+  }
+  async function menu(menuSourceType, x = 0) {
+    let items
+    const Menu = { buildFromTemplate: list => ({ popup() { items = list } }) }
+    const params = { menuSourceType, x, y: 0, frame: contents.mainFrame, isEditable: true,
+      formControlType: 'none', editFlags: { canUndo: false, canRedo: false } }
+    await showContentMenu({ event: { preventDefault() {} }, params, contents, Menu })
+    return label => items?.find(item => item.label === label)
+  }
+  return { menu, editor, history, contents }
+}
+
+test('原生重做为灰时，鼠标和键盘菜单可交替操作聊天框历史', async () => {
+  const { menu, history } = composer()
+  const mouse = await menu('mouse', 20)
+  assert.equal(mouse('重做').enabled, true)
+  mouse('重做').click()
+  const keyboard = await menu('keyboard')
+  assert.equal(keyboard('重做').enabled, false)
+  assert.equal(keyboard('撤销').enabled, true)
+  keyboard('撤销').click()
+  assert.deepEqual(history, { undoStack: [], redoStack: ['草稿'] })
+  assert.equal((await menu('keyboard'))('重做').enabled, true)
+})
+
+test('鼠标未命中或菜单打开后编辑器已切换时，不操作聊天框历史', async () => {
+  const { menu, editor, history } = composer()
+  assert.equal((await menu('mouse'))('重做').enabled, false)
+  const keyboard = await menu('keyboard')
+  assert.equal(keyboard('重做').enabled, true)
+  editor._key = 'other'
+  keyboard('重做').click()
+  assert.deepEqual(history.redoStack, ['草稿'])
+})
+
+test('查询期间切换页面时丢弃菜单，探测失败时保留原生菜单', async () => {
+  const { menu, contents } = composer()
+  const pending = menu('keyboard')
+  contents.mainFrame = {}
+  assert.equal((await pending)('重做'), undefined)
+  contents.executeJavaScript = async () => { throw Error('编辑器不可用') }
+  assert.equal((await menu('keyboard'))('重做').enabled, false)
 })
