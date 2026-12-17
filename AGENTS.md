@@ -40,11 +40,24 @@ Node 服务  src/start.js → src/server.js   管理页后端 + 版本 / 插件 
 ## 硬规矩
 
 - **改完不要自动 commit、不要自动 `npm run dist`、不要发版。** 改动留在工作区，等用户明确指令；用户习惯自己按功能拆提交。
+- **发版前先确认范围**：用户要「只更新核心、外壳别动」时，不要把含薄引导壳改动的提交一起打 tag；先按下面「发版流程」检查 `shell_changed` 的输入，有疑问就问，别顺手 bump 外壳。
 - commit message 用**中文**，格式 `类型: 说明`。类型只有四个，和发版说明的四块一一对应：`feat`（新增功能）/ `perf`（体验优化）/ `fix`（问题修复）/ `chore`（其他变更）。`node scripts/release-notes.mjs` 按前缀拆块生成草稿。
 - README 中英成对改（`README.md` + `README.en.md`）；**改 README 默认是"砍"不是"加"**——用户会周期性说"写得太多"。
 - Release notes 按 `docs/releases/TEMPLATE.md` 写进 `docs/releases/v<版本>.md`（**入库**，中英同篇、四块固定、一行一条、挂 `@贡献者`）；不写根因、验证过程、安装说明。预发布（rc / alpha）在 GitHub 上勾 Pre-release。QQ 群公告压到 400 字符内（只写用户看得见的变化，下载只留落地页一条链接），存一份到 `release/群公告-<版本>.txt`。
 - 注释写**为什么**（这个仓库的风格：每个不显然的决定都带一段解释，很多是踩坑记录），用中文；不写逐行翻译代码的注释。
 - `release/release-key.pem` 是发版签名私钥：不进仓库、别提交、别把内容打印到日志；动相关流程时提醒用户备份。
+
+## 发版流程（先定范围）
+
+发版的第一步是确认范围，不是 bump 版本。`0.3.1-rc.4` 曾因为直接快进到领先的 `origin/Staging` 再打 tag，把 `shell/updater.mjs` 的改动一起发了，结果不得不 bump 外壳并重打三平台安装包，而用户要的是只更核心。
+
+- **先看清楚要发什么**：`git fetch origin` 后看 `git log --oneline <上一个 tag>..<候选提交>` 和 `git diff --name-only <上一个 tag>..<候选提交> -- <薄引导壳路径>`。先确认用户要「只发这次修复」还是「把分支上未发布的都发」；不要默认整条分支一起发。
+- **纯核心发版（外壳尽量不动）**：只 bump 根 `package.json` 与 `package-lock.json`，**不要动 `shell/package.json`**——核心包的 `dshX.shell` 是打包时从它取的（`scripts/pack.mjs`），不改它旧外壳才接受核心热更。同时上一个 tag 到新 tag 之间不能有薄引导壳、安装包图标/打包配置或 Electron 依赖改动。满足时 CI `prepare` 算出 `shell_changed=0`：三个平台只跑测试、不出安装包，只发 npm `dsh-x-core`；正式版核心发版 `publish-release` 标 `--latest=false`，预发布时还会沿用上次 `latest*.yml`。
+- **哪些改动会逼出外壳更新**：`shell/boot-resolve.mjs` 的 `BOOT_SHELL_FILES`（`boot.mjs`、`boot-resolve.mjs`、`env.mjs`、`prefs.mjs`、`relaunch.mjs`、`pages.mjs`、`core-fetch.mjs`、`core-seed.mjs`、`core-bootstrap.mjs`、`core-recovery.mjs`、`updater.mjs`、`shell/package.json`，以及 `CORE_SHELL_EXCLUDED_FILES` 里的同名文件不在核心包里）；另外还有安装包图标（`src/assets/icon.png`、`tray.ico`、`tray.png`、`dsh.ico`）、`electron-builder.config.mjs`、`scripts/pack.mjs`、`scripts/pack-common.mjs`、`scripts/electron-prune.mjs`、根 `package.json` 的 `electron`/`electron-updater` 版本。CI 的 `boot_paths` 就在 `.github/workflows/publish.yml` 的 `prepare` job 里，改动以上任一文件都会 `shell_changed=1`，此时不 bump `shell/package.json` 会直接报错。
+- **可热更、不会触发外壳更新**：`shell/main.mjs`、`preload-browser.cjs`、`file-actions.mjs`、`file-drag.mjs` 等 `BOOT_SHELL_FILES` 之外的桌面模块会随核心包进 `core/shell/`。只想更核心又要改外壳行为时，只能改这些可热更模块，不能碰引导壳。
+- **`dshX.shell` 是门槛不是替代品**：核心包声明的 `dshX.shell` 高于当前外壳时，客户端 `resolveSelfUpdate` 会返回 `reason: 'shell'` 阻止核心更新，必须先更新外壳。不能靠改小这个字段绕过。
+- **按顺序发**：确认范围 → 按范围 bump（纯核心只升根版本）→ 写 `docs/releases/v<版本>.md`（按 `TEMPLATE.md`，中英同篇）→ commit（`chore: 发布 <版本>（更新核心与发版说明）`）→ `git tag v<版本>` → `git push origin Staging` 与 `git push origin v<版本>` → 跟到 `build` 与 `ci` 成功 → 核对 GitHub Release（预发布是 Pre-release）和 npm 通道 `npm view dsh-x-core dist-tags --registry=https://registry.npmjs.org`（npm 发布可能延迟几分钟才可读）；带外壳时再核对安装包与 `latest*.yml` 资产。
+- **发版前发现分支含引导壳改动，而用户只要核心**：不要发，也不要靠先发核心绕过。要么只挑核心提交（或从上一个 tag 起的分支）发，要么回来问用户是否同意这次连外壳一起升。
 
 ## 目录地图
 
@@ -163,8 +176,8 @@ dsh 的环境隔离单位。模板名（web / headless / acp / sdk / …）会�
 ### 核心更新（core-npm.js / apply-update.mjs）
 
 - 发布侧：核心作为一个跨平台 npm 包发版：`dsh-x-core`（Windows / mac / Linux 共用；三套 filemanager 和 node 包装都在包里，运行时按平台选）。`scripts/pack-core.mjs` 把 `release/core-stage` 打成 tarball，包里的 `package.json` 的 `main` 是 `server.js`，并带 `dshX: { electron, shell }`（构建所用的 Electron 与配套外壳版本）；CI 的 `core-package` job（ubuntu，`pack.mjs --stage-only` 只组装核心层并打包上传 artifact）与平台构建并行跑，`publish-core` 在 `publish-release` 公开 GitHub Release 之后再用 OIDC（trusted publishing）按版本通道发到 `latest` / `rc` / `alpha`，消除「npm 已有新核心、GitHub 仍是草稿」的时间差。
-- **版本分两套**：根 `package.json` 是核心版本（npm 核心包 `dsh-x-core`，打安装包时同步内置进 `resources/core`），`shell/package.json` 是外壳版本（electron-builder 的安装包、`latest.yml`、npm CLI 包）。UI/服务端改动只 bump 核心版本，外壳版本不动，所以不会触发 100MB+ 的安装包更新；只有 Electron/主进程/托盘/更新器变化才 bump 外壳版本。
-- **纯核心发版不出安装包**：CI 的 `prepare` 用 `shell_changed` 判断——`shell/`、外壳/安装包图标、Electron 版本、`electron-builder.config.mjs`、打包脚本都没变时，windows/macos/linux 三个 job 只跑测试、不打包（测试仍覆盖 Windows + Linux，mac job 整个跳过）；Release 标 `--latest=false`（发布页的 Latest 和 electron-updater 的 `/releases/latest` 继续指向上一次外壳发版），预发布通道还会把上次的 `latest.yml` 复制过去，免得 electron-updater 在最新 tag 上找不到清单。
+- **版本分两套**：根 `package.json` 是核心版本（npm 核心包 `dsh-x-core`，打安装包时同步内置进 `resources/core`），`shell/package.json` 是外壳版本（electron-builder 的安装包、`latest.yml`、npm CLI 包）。UI/服务端改动只 bump 核心版本，外壳版本不动，所以不会触发 100MB+ 的安装包更新；只有薄引导壳/安装包层（见「发版流程」的 `BOOT_SHELL_FILES` 与打包配置）或 Electron 变化才 bump 外壳版本。
+- **纯核心发版不出安装包**：CI 的 `prepare` 用 `shell_changed` 判断——上一个 tag 到新 tag 之间 `BOOT_SHELL_FILES` 里的薄引导壳文件、安装包图标、`electron-builder.config.mjs`、打包脚本和 Electron 依赖都没变时，windows/macos/linux 三个 job 只跑测试、不打包（测试仍覆盖 Windows + Linux，mac job 整个跳过）；Release 标 `--latest=false`（发布页的 Latest 和 electron-updater 的 `/releases/latest` 继续指向上一次外壳发版），预发布通道还会把上次的 `latest.yml` 复制过去，免得 electron-updater 在最新 tag 上找不到清单。
 - **bump 规则**：只改核心 → 只 bump 根 `package.json`；只改外壳/Electron → 只 bump `shell/package.json`；Electron 升级时两个都 bump（核心包要按新 Electron 重发，npm 不允许覆盖同版本）。外壳层有改动却没 bump 外壳版本时 CI 直接报错（包发给谁都是同一个版本号，等于发不出去）；只改核心时 npm CLI 包版本不变，CI 的 `npm view` 检查会跳过重复发布。
 - **迁移**：旧 0.1.20 外壳只认 `dsh-x-core-win` / `dsh-x-core-mac`，不会看到新的 `dsh-x-core`，所以先发新核心包也不会被旧外壳的 `app-apply` 拿去换 `resources/app`。旧安装要先 bump `shell/package.json` 发一次新外壳（electron-updater 会拉），之后新外壳/CLI 才走 `dsh-x-core`；旧的平台包保持原样，不再发新版本。
 - 客户端：`/api/self` 的 `app` 来自 npm registry 的 dist-tags（按核心版本所在通道选），`/api/self/app-download` 下载 tarball、校验 npm 的 `dist.integrity`（sha512）、解到暂存目录，`/api/self/app-apply` 负责切换。registry 默认官方/镜像跟着设置里的下载源走，`DSH_CORE_REGISTRY` 可以覆盖（本地演示用）。
