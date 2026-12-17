@@ -147,6 +147,7 @@ export function apply(ctx, config = {}) {
       endedAt: event.time,
       notifyOnAborted: settings.notifyOnAborted,
       origin: originOf(),
+      sessionId: session.id,
     }))
   })
 
@@ -162,6 +163,7 @@ export function apply(ctx, config = {}) {
           toolName: request?.toolName,
           reason: request?.reason,
           origin: originOf(),
+          sessionId: session?.id ?? '',
         }))
       }
     } catch {

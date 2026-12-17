@@ -107,3 +107,26 @@ test('审批：没有任务原文时用会话标题，没有工具名和原因�
   )
   assert.equal(approvalNotice({}).body, '会话\n有一个操作需要你确认')
 })
+
+test('带会话 id 的通知地址：点击目标指到具体会话，没有合法 id 时退回实例首页', () => {
+  const payload = turnNotice({
+    reason: { kind: 'completed' },
+    task: '整理发布说明',
+    origin: 'http://127.0.0.1:3799/?token=x',
+    sessionId: 'session-0bdbff18-3721-413a-8c5c-14de1165cc07',
+  })
+  assert.equal(payload.url, 'http://127.0.0.1:3799/#dsh-x-session=session-0bdbff18-3721-413a-8c5c-14de1165cc07')
+  assert.equal(
+    approvalNotice({ origin: 'http://127.0.0.1:3799', sessionId: '18deae21-316e-4068-859d-ec033beee3ef', toolName: 'bash' }).url,
+    'http://127.0.0.1:3799/#dsh-x-session=18deae21-316e-4068-859d-ec033beee3ef',
+  )
+  assert.equal(
+    turnNotice({ reason: { kind: 'completed' }, origin: 'http://127.0.0.1:3799', sessionId: 'bad id<script>' }).url,
+    'http://127.0.0.1:3799',
+    '不合法 id 不能进片段，但通知仍能打开实例首页',
+  )
+  assert.equal(
+    turnNotice({ reason: { kind: 'completed' }, origin: 'file:///tmp/x', sessionId: 's1' }).url,
+    undefined,
+  )
+})

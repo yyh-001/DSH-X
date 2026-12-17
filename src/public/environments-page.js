@@ -1633,7 +1633,7 @@
     syncEnvSaveButton()
   }
   const DEFAULT_DESKTOP_ENHANCE = [
-    { name: 'dsh-x-desktop-notify', spec: '0.1.1', installSpec: 'dsh-x-desktop-notify@0.1.1', title: '原生通知', description: '调用系统原生通知', icon: 'lucide-info', tone: 'blue', officialTag: true },
+    { name: 'dsh-x-desktop-notify', spec: '0.1.2', installSpec: 'dsh-x-desktop-notify@0.1.2', title: '原生通知', description: '调用系统原生通知，点击通知直达对应会话', icon: 'lucide-info', tone: 'blue', officialTag: true },
     { name: 'dsh-x-sidebar-browser', spec: '0.1.3', installSpec: 'dsh-x-sidebar-browser@0.1.3', title: '侧栏浏览器', description: '让智能体查看并操作侧栏网页', icon: 'lucide-globe', tone: 'cyan', officialTag: true },
   ]
   const marketState = {

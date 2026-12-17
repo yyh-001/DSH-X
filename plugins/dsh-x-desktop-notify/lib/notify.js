@@ -5,6 +5,10 @@
  * 「任务通知」「通知声音」两个开关和 500ms 节流把关，这里不重复判断。
  */
 
+/** 通知点击地址里的会话目标：DSH 客户端由 dsh-x-desktop-notify 的浏览器半部消费。 */
+const SESSION_HASH_PREFIX = '#dsh-x-session='
+const SESSION_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
+
 /**
  * 本轮结束原因 → 通知标题。没列出的（interrupted / forked 这类补记事件）不提醒。
  *
@@ -44,13 +48,23 @@ function line(value, max = 240) {
     .slice(0, max)
 }
 
-/** 点击通知要打开的地址：只留 http(s)，其余当没给（点了就回管理页）。 */
-function urlOrEmpty(value) {
+/**
+ * 点击通知要打开的地址：只留 http(s)，其余当没给（点了就回管理页）。
+ *
+ * 带 sessionId 时把目标会话编码进 URL 片段：外壳据此在同源实例里找到那个会话，
+ * 浏览器直接打开时也由客户端插件读取；旧外壳/没装客户端半部时只会落到实例首页。
+ */
+function urlOrEmpty(value, sessionId = '') {
   const text = String(value ?? '').trim()
   if (!text) return ''
   try {
     const url = new URL(text)
-    return url.protocol === 'http:' || url.protocol === 'https:' ? url.origin : ''
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return ''
+    const id = String(sessionId ?? '')
+    if (!SESSION_ID_PATTERN.test(id)) return url.origin
+    const target = new URL(url.origin)
+    target.hash = `${SESSION_HASH_PREFIX.slice(1)}${encodeURIComponent(id)}`
+    return target.href
   } catch {
     return ''
   }
@@ -75,9 +89,10 @@ function urlOrEmpty(value) {
  * @param {number} [input.endedAt] - 本轮结束时间（ms）。
  * @param {boolean} [input.notifyOnAborted] - 用户中止也提醒。
  * @param {string} [input.origin] - dsh 自己的地址，点击通知时进这个实例的标签页。
+ * @param {string} [input.sessionId] - 目标会话；带上后点击通知直达该会话而不是实例首页。
  * @returns {{ title: string, body: string, url?: string } | null} 通知载荷；不提醒时 null。
  */
-export function turnNotice({ reason, sessionTitle = '', task = '', startedAt, endedAt, notifyOnAborted = false, origin = '' } = {}) {
+export function turnNotice({ reason, sessionTitle = '', task = '', startedAt, endedAt, notifyOnAborted = false, origin = '', sessionId = '' } = {}) {
   const kind = String(reason?.kind ?? '')
   if (kind === 'aborted' && notifyOnAborted !== true) return null
   const label = TURN_LABELS[kind]
@@ -100,7 +115,7 @@ export function turnNotice({ reason, sessionTitle = '', task = '', startedAt, en
   }
 
   const payload = { title: label, body: lines.join('\n').slice(0, 800) }
-  const url = urlOrEmpty(origin)
+  const url = urlOrEmpty(origin, sessionId)
   if (url) payload.url = url
   return payload
 }
@@ -120,9 +135,10 @@ export function turnNotice({ reason, sessionTitle = '', task = '', startedAt, en
  * @param {string} [input.toolName] - 要确认的工具名。
  * @param {string} [input.reason] - 工具给的确认原因。
  * @param {string} [input.origin] - dsh 自己的地址。
+ * @param {string} [input.sessionId] - 目标会话；点击通知直达这个会话。
  * @returns {{ title: string, body: string, url?: string }} 通知载荷。
  */
-export function approvalNotice({ sessionTitle = '', task = '', toolName = '', reason = '', origin = '' } = {}) {
+export function approvalNotice({ sessionTitle = '', task = '', toolName = '', reason = '', origin = '', sessionId = '' } = {}) {
   const lines = []
   const taskText = line(task, 120)
   if (taskText) lines.push(`任务：${taskText}`)
@@ -134,7 +150,7 @@ export function approvalNotice({ sessionTitle = '', task = '', toolName = '', re
   lines.push(why ? `${head}：${why}` : head)
 
   const payload = { title: '等你确认', body: lines.join('\n').slice(0, 800) }
-  const url = urlOrEmpty(origin)
+  const url = urlOrEmpty(origin, sessionId)
   if (url) payload.url = url
   return payload
 }

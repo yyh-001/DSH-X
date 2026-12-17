@@ -6,7 +6,7 @@ DSH-X 桌面插件组。**一个包挂全组**：profile 的依赖与层栈里�
 
 | 成员 | 提供什么 |
 |---|---|
-| [`dsh-x-desktop-notify`](../dsh-x-desktop-notify/README.md) | 宿主侧原生通知（一轮结束、等待确认）+ `dshDesktop` 服务（notify / open / reveal / clipboard / dialog） |
+| [`dsh-x-desktop-notify`](../dsh-x-desktop-notify/README.md) | 原生通知（一轮结束、等待确认；点击直达对应会话）+ `dshDesktop` 服务（notify / open / reveal / clipboard / dialog） |
 
 ## 为什么是「组」
 

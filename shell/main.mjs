@@ -30,6 +30,7 @@ import { TRAY_REQUEST_TIMEOUT_MS, createTrayController } from './tray.mjs'
 import { installFileActions } from './file-actions.mjs'
 import { installFileDrag } from './file-drag.mjs'
 import { createGuestShortcutController, createWindowIpc, shortcutAction } from './window-ipc.mjs'
+import { sessionLink, sessionLinkInUrl, withSessionLink } from './desktop.mjs'
 import {
   internalMode,
   isExternalWebUrl,
@@ -969,6 +970,13 @@ function createTabView(id, target = null) {
   contents.on('did-stop-loading', () => {
     const record = instanceViews.views.get(id)
     record?.host?.resample(record.target.id)
+    // Electron 的 did-finish-load 回调里 isLoading() 仍为 true；真正落定在 did-stop-loading，
+    // 通知点击先到、页面后加载完的会话深链在这里交付；已加载页面的后续点击不受影响。
+    instanceViews?.flushSessionLink(id)
+  })
+  // 若某版 Electron 在 did-finish-load 时已不再 loading，也给它一次机会（重复调用无副作用）。
+  contents.on('did-finish-load', () => {
+    instanceViews?.flushSessionLink(id)
   })
   contents.on('before-input-event', (event, input) => {
     if (tabDrag && input.key === 'Escape' && input.type === 'keyDown') { event.preventDefault(); stopTabDrag(); return }
@@ -1036,19 +1044,22 @@ function showManager() {
 }
 
 /** 内部标签页：复用主窗口。主窗口不在（极少见）就退回系统浏览器，至少还能访问已经起来的实例。 */
-function openInternalTab(target) {
+function openInternalTab(target, session = '') {
   // 窗口被销毁后重建：标签页要挂到新的管理页窗口上，不能退回系统浏览器。
   if (!mainWindow || mainWindow.isDestroyed()) showManager()
   if (!mainWindow || mainWindow.isDestroyed() || !tabs?.alive) {
-    shell.openExternal(target.url)
+    shell.openExternal(withSessionLink(target.url, session))
     return
   }
-  instanceViews.presentInstance(target, { presentation: 'internal', explicit: true })
+  const record = instanceViews.presentInstance(target, { presentation: 'internal', explicit: true })
+  if (session) instanceViews.openSession(record, session)
 }
 
 /**
  * 页面里点出来的链接：管理页自己 → 叫回管理页；属于某个 dsh 实例 → 按打开方式进标签 / 独立窗口；
- * 其余 http(s) 交给系统浏览器。data:/blob: 不是能给系统打开的地址，宁可不理。
+ * 其余 http(s) 交给系统浏览器。通知里的 `#dsh-x-session=<id>` 要跟着带到实例页面，
+ * 这样点击后不只切到那个实例，还会由页面内的客户端插件直接打开对应会话。
+ * data:/blob: 不是能给系统打开的地址，宁可不理。
  */
 function openLink(url) {
   try {
@@ -1057,13 +1068,15 @@ function openLink(url) {
       return
     }
     const own = state.instances.find((target) => target.url && sameOrigin(url, target.url))
+    const sessionId = own ? sessionLinkInUrl(url) : ''
+    const session = sessionId ? sessionLink(sessionId) : ''
     if (internalMode(state) && own) {
-      openInternalTab(own)
+      openInternalTab(own, session)
       return
     }
     if (windowMode(state) && own) {
       // 本机链接可能没有 token，使用这个实例自己的完整认证地址
-      openDshWindow(own.url)
+      openDshWindow(withSessionLink(own.url, session))
       return
     }
     if (isWebUrl(url)) shell.openExternal(url)
@@ -1075,7 +1088,9 @@ function openLink(url) {
 
 /** 旧核心的 URL 入口：识别已有身份后与新协议共用登记器。 */
 function openDshWindow(url) {
-  instanceViews.presentInstance(legacyWindowTarget(url, managerUrl(), state.instances), { presentation: 'window', explicit: true })
+  const sessionId = sessionLinkInUrl(url)
+  const record = instanceViews.presentInstance(legacyWindowTarget(url, managerUrl(), state.instances), { presentation: 'window', explicit: true })
+  if (sessionId) instanceViews.openSession(record, sessionLink(sessionId))
 }
 
 function createDshWindow(bounds) {

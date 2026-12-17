@@ -7,7 +7,17 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { NOTIFY_GAP_MS, clickTarget, dialogOptions, notificationDecision, notifyThrottled } from '../shell/desktop.mjs'
+import {
+  NOTIFY_GAP_MS,
+  clickTarget,
+  dialogOptions,
+  notificationDecision,
+  notifyThrottled,
+  sessionLink,
+  sessionLinkInUrl,
+  sessionLinkTarget,
+  withSessionLink,
+} from '../shell/desktop.mjs'
 
 const read = (path) => readFileSync(fileURLToPath(new URL(`../${path}`, import.meta.url)), 'utf8')
 
@@ -45,6 +55,34 @@ test('通知点击地址只认 http(s)，其余退回管理页', () => {
   assert.equal(clickTarget('javascript:alert(1)'), '')
   assert.equal(clickTarget(''), '')
   assert.equal(clickTarget(null), '')
+})
+
+test('会话深链：编解码、从完整地址里取目标、给实例认证地址挂片段', () => {
+  const id = 'session-0bdbff18-3721-413a-8c5c-14de1165cc07'
+  assert.equal(sessionLink(id), `#dsh-x-session=${id}`)
+  assert.equal(sessionLink('bad id'), '')
+  assert.equal(sessionLink(''), '')
+  assert.equal(sessionLinkTarget(`#dsh-x-session=${id}`), id)
+  assert.equal(sessionLinkTarget('#dsh-x-session=bad%20id'), '')
+  assert.equal(sessionLinkTarget('#dsh-x-session=%E0%A4%A'), '')
+  assert.equal(sessionLinkTarget('#section'), '')
+
+  assert.equal(sessionLinkInUrl(`http://127.0.0.1:3799/?token=x#dsh-x-session=${id}`), id)
+  assert.equal(sessionLinkInUrl('http://127.0.0.1:3799/?token=x#section'), '')
+  assert.equal(sessionLinkInUrl('not a url'), '')
+
+  assert.equal(
+    withSessionLink('http://127.0.0.1:3799/?token=x', id),
+    `http://127.0.0.1:3799/?token=x#dsh-x-session=${id}`,
+    '必须保留实例自己的认证参数，深链只挂片段',
+  )
+  assert.equal(
+    withSessionLink('http://127.0.0.1:3799/?token=x', `#dsh-x-session=${id}`),
+    `http://127.0.0.1:3799/?token=x#dsh-x-session=${id}`,
+    '从通知里取出的片段可以原样合入',
+  )
+  assert.equal(withSessionLink('http://127.0.0.1:3799/', ''), 'http://127.0.0.1:3799/')
+  assert.equal(withSessionLink('http://127.0.0.1:3799/', 'bad id'), 'http://127.0.0.1:3799/')
 })
 
 test('插件通知节流：间隔内丢掉，间隔外放行', () => {

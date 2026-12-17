@@ -39,6 +39,61 @@ export function clickTarget(url) {
   return isWebUrl(text) ? text : ''
 }
 
+/**
+ * 通知点击链接里的会话目标。DSH 前端没有 URL 路由，所以约定用 URL 片段
+ * `#dsh-x-session=<id>` 传递：服务端和旧版外壳都会忽略它，新版外壳和浏览器半部的
+ * dsh-x-desktop-notify 据此切换到对应会话。
+ */
+export const SESSION_LINK_PREFIX = '#dsh-x-session='
+const SESSION_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
+
+/** 会话 id → 规范的 URL 片段；非法值返回空串，绝不把任意文本拼进页面脚本。 */
+export function sessionLink(sessionId) {
+  const id = String(sessionId ?? '')
+  return SESSION_ID_PATTERN.test(id) ? `${SESSION_LINK_PREFIX}${encodeURIComponent(id)}` : ''
+}
+
+/** URL 片段 → 会话 id；不是本插件的深链或编码损坏时返回空串。 */
+export function sessionLinkTarget(hash) {
+  const text = String(hash ?? '')
+  if (!text.startsWith(SESSION_LINK_PREFIX)) return ''
+  let id
+  try {
+    id = decodeURIComponent(text.slice(SESSION_LINK_PREFIX.length))
+  } catch {
+    return ''
+  }
+  return SESSION_ID_PATTERN.test(id) ? id : ''
+}
+
+/** 完整 URL 里的会话 id；普通链接（无此片段）返回空串。 */
+export function sessionLinkInUrl(url) {
+  try {
+    return sessionLinkTarget(new URL(String(url)).hash)
+  } catch {
+    return ''
+  }
+}
+
+/**
+ * 给实例地址挂上会话片段。第二个参数既接受裸会话 id，也接受已经编码好的片段
+ * （openLink 从通知 URL 里原样取出来的那种）。无会话目标时原样返回地址。
+ */
+export function withSessionLink(url, session = '') {
+  const base = String(url ?? '')
+  const value = String(session ?? '')
+  const id = sessionLinkTarget(value) ? sessionLinkTarget(value) : value
+  const fragment = id ? sessionLink(id) : ''
+  if (!base || !fragment) return base
+  try {
+    const parsed = new URL(base)
+    parsed.hash = fragment
+    return parsed.href
+  } catch {
+    return base
+  }
+}
+
 /** 距上一条插件通知不足 gap 毫秒就丢掉这一条（lastAt = 0 表示还没发过）。 */
 export function notifyThrottled(lastAt, now, gap = NOTIFY_GAP_MS) {
   return Number(lastAt) > 0 && Number(now) - Number(lastAt) < gap

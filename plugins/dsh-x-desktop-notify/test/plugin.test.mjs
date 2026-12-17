@@ -78,7 +78,7 @@ test('一轮完成：发一条原生通知，正文是用户那句话', (t) => {
   assert.deepEqual(calls[0].body, {
     title: '任务已完成',
     body: '任务：把登录按钮改成蓝色',
-    url: 'http://127.0.0.1:3799',
+    url: 'http://127.0.0.1:3799/#dsh-x-session=s1',
   })
 })
 
@@ -140,7 +140,10 @@ test('子代理的轮次默认不发；includeSubagents 打开才发', (t) => {
 
 test('等审批：提醒一条，正文带任务原文，并原样把裁决交给 next()', (t) => {
   const calls = withDesktop(t)
-  const ctx = fakeContext({ sessionTitle: { get: () => ({ title: '部署脚本' }) } })
+  const ctx = fakeContext({
+    webServer: { getOrigin: () => 'http://127.0.0.1:3799' },
+    sessionTitle: { get: () => ({ title: '部署脚本' }) },
+  })
   apply(ctx, {})
   emit(ctx, 'session/event', session(), { type: 'turn/start', time: 0, data: {} })
   emit(ctx, 'session/event', session(), { type: 'user/message', time: 10, data: humanMessage('把构建产物发布到 CDN') })
@@ -157,6 +160,7 @@ test('等审批：提醒一条，正文带任务原文，并原样把裁决交�
     assert.equal(calls.length, 1)
     assert.equal(calls[0].body.title, '等你确认')
     assert.equal(calls[0].body.body, '任务：把构建产物发布到 CDN\nbash 需要你确认：会执行 rm -rf build')
+    assert.equal(calls[0].body.url, 'http://127.0.0.1:3799/#dsh-x-session=s1')
   })
 })
 

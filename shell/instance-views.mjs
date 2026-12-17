@@ -1,6 +1,7 @@
 // 实例页面由登记器持有；宿主只借用视图，迁移不能触发 WebContents 的销毁。
 import { dataUrl, idlePage, stoppedPage, tabBaseColor } from './pages.mjs'
 import { PAGE_TITLE_MAX, followAction, isBootingUrl, parseTabTarget, sameOrigin } from './model.mjs'
+import { sessionLinkTarget } from './desktop.mjs'
 
 export function cleanTitle(value) {
   return [...String(value || '').replace(/https?:\/\/\S+/gi, '').replace(/[\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, '')]
@@ -66,7 +67,8 @@ export class InstanceViews {
     let record = this.targets.get(target.id)
     if (!record) {
       record = { viewId: `instance-view-${++this.serial}`, target, view: null, host: null,
-        loaded: '', localUrl: '', pageTitle: '', visible: false, surface: '', ink: '', booting: false, epoch: 0 }
+        loaded: '', localUrl: '', pageTitle: '', visible: false, surface: '', ink: '', booting: false, epoch: 0,
+        pendingSessionLink: '' }
       this.views.set(record.viewId, record)
       this.targets.set(target.id, record)
       try {
@@ -96,6 +98,49 @@ export class InstanceViews {
     if (!record || record.pendingClose) return false
     record.host.reveal(record)
     return true
+  }
+
+  /**
+   * 把一条会话深链交给实例页面。DSH 是单页应用，会话选择只在客户端状态里；重载整个页面
+   * 会丢正在编辑的草稿与连接，所以已加载的页面只改 location.hash，让客户端插件切换主视图。
+   * 页面还在等待/加载时先记下目标，等加载落定后的 flushSessionLink 接着交付。
+   */
+  openSession(record, fragment) {
+    if (!record || record.pendingClose || !sessionLinkTarget(fragment)) return false
+    record.pendingSessionLink = fragment
+    return this.flushSessionLink(record)
+  }
+
+  /**
+   * 页面就绪时交付待处理的会话片段。只对真实 DSH 页面（同源且不是本地等待页）执行；
+   * 脚本里用 JSON.stringify 编码，外层还会拒绝校验不通过的片段，页面内容无法注入代码。
+   * @param {string|object} viewIdOrRecord - 视图 id 或登记记录。
+   * @returns {boolean} 是否已发出页面内跳转；false 表示仍在等页面就绪或目标无效。
+   */
+  flushSessionLink(viewIdOrRecord) {
+    const record = typeof viewIdOrRecord === 'string' ? this.views.get(viewIdOrRecord) : viewIdOrRecord
+    if (!record || record.pendingClose || !record.pendingSessionLink) return false
+    if (record.localUrl || record.booting) return false
+    const contents = record.view?.webContents
+    if (!contents || contents.isDestroyed?.() || contents.isLoading?.()) return false
+    if (!sameOrigin(contents.getURL?.() || '', record.target.url)) return false
+    const fragment = record.pendingSessionLink
+    if (!sessionLinkTarget(fragment)) {
+      record.pendingSessionLink = ''
+      return false
+    }
+    record.pendingSessionLink = ''
+    try {
+      const result = contents.executeJavaScript(
+        // 用 replaceState 写入片段而不是直接赋 location.hash：后者会多压一条同样的历史记录，
+        // 用户从会话退回时会像点了一次「没反应」。再手动派发 hashchange 通知已加载的页面。
+        `(() => { const hash = ${JSON.stringify(fragment)}; if (location.hash !== hash) { const url = new URL(location.href); url.hash = hash; history.replaceState(history.state, '', url.href); } window.dispatchEvent(new Event('hashchange')); })()`,
+      )
+      if (typeof result?.catch === 'function') result.catch(() => {})
+      return true
+    } catch {
+      return false
+    }
   }
 
   // 整个移交同步完成，不在摘出与附加之间让出事件循环；失败原样回挂，绝不重建页面。
@@ -207,6 +252,9 @@ export class InstanceViews {
       }
     }
     record.host?.changed?.(record)
+    // 进度页自己跳到实例后 followAction 只做 adopt、不会重新 load，did-finish-load 可能已在
+    // booting 标志清掉之前跑过；更新完状态后再交付一次待处理的会话深链，补上这个空档。
+    this.flushSessionLink(record)
   }
 
   follow(instances, launches = []) {

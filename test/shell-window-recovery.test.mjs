@@ -58,7 +58,7 @@ test('管理页窗口被系统销毁后，托盘 / 二次启动重建窗口而�
   const main = read('shell/main.mjs')
   assert.match(main, /function showManager\(\) \{[\s\S]{0,400}?if \(!mainWindow \|\| mainWindow\.isDestroyed\(\)\) \{[\s\S]{0,160}?if \(managerBase\) createMainWindow\(\)/, '托盘、二次启动、通知都走 showManager：窗口没了先重建')
   assert.match(main, /if \(managerBase\) createMainWindow\(\)[\s\S]{0,40}?return/, '核心还没起来（下载/启动阶段）不能提前建窗口，start() 最后会自己建')
-  assert.match(main, /function openInternalTab\(target\) \{[\s\S]{0,400}?if \(!mainWindow \|\| mainWindow\.isDestroyed\(\)\) showManager\(\)/, '内部标签页也要先重建宿主，别退回系统浏览器')
+  assert.match(main, /function openInternalTab\(target(?:, [^)]*)?\) \{[\s\S]{0,400}?if \(!mainWindow \|\| mainWindow\.isDestroyed\(\)\) showManager\(\)/, '内部标签页也要先重建宿主，别退回系统浏览器')
   assert.match(main, /window\.on\('closed', \(\) => \{[\s\S]{0,600}?instanceViews\?\.dropHost\(host\)[\s\S]{0,40}?\}/, '窗口销毁时清引用，只清它名下的视图登记')
   assert.match(main, /instanceViews \?\?= new InstanceViews\(/, '登记器只建一次：重建窗口不能把独立窗口里的视图丢掉')
   assert.match(main, /shellLog\(`管理页窗口已销毁/, '销毁事件落日志，下次有人报同样问题能对上时间')

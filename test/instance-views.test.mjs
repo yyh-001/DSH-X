@@ -34,10 +34,11 @@ class Window extends EventEmitter {
 }
 
 function view() {
-  const contents = { url: '', loads: [], closed: 0, focuses: 0, mainFrame: {},
+  const contents = { url: '', loads: [], scripts: [], closed: 0, focuses: 0, mainFrame: {},
     getURL() { return this.url }, isDestroyed() { return this.closed > 0 },
     async loadURL(url) { this.url = url; this.mainFrame.url = url; this.loads.push(url) },
-    close() { this.closed++ }, focus() { this.focuses++ }, executeJavaScript: async () => '',
+    close() { this.closed++ }, focus() { this.focuses++ },
+    async executeJavaScript(script) { this.scripts.push(script); return '' },
   }
   return { webContents: contents, setBackgroundColor() {}, setVisible(value) { this.visible = value }, setBounds(value) { this.bounds = value } }
 }
@@ -259,6 +260,46 @@ test('等待页自行跳转后认领，停止撤离旧地址，重启只更新�
   assert.equal(second.view.webContents.loads.length, 1)
   registry.recover(record.viewId)
   assert.equal(record.view.webContents.loads.at(-1), restarted.url)
+})
+
+test('会话深链：已加载的页面只执行片段脚本不重载；加载中/等待页先挂起，就绪后补发一次', () => {
+  const { registry } = setup()
+  const original = target()
+  const record = registry.presentInstance(original, { presentation: 'window' })
+  const contents = record.view.webContents
+  assert.equal(contents.loads.length, 1)
+
+  const link = '#dsh-x-session=session-0bdbff18-3721-413a-8c5c-14de1165cc07'
+  assert.equal(registry.openSession(record, link), true, '已加载的 DSH 页面立即发页面内跳转')
+  assert.equal(contents.loads.length, 1, '不能为了一次会话切换重载整个页面')
+  assert.equal(contents.scripts.length, 1)
+  assert.match(contents.scripts[0], /location\.hash/)
+  assert.ok(contents.scripts[0].includes(JSON.stringify(link)), '片段用 JSON 编码后进脚本')
+  assert.equal(registry.flushSessionLink(record), false, '发出去的目标只交付一次')
+
+  // 页面正在加载：先记下来，不把脚本丢给还没准备好的页面。
+  contents.loading = true
+  contents.isLoading = () => contents.loading
+  assert.equal(registry.openSession(record, '#dsh-x-session=loaded-next'), false)
+  assert.equal(record.pendingSessionLink, '#dsh-x-session=loaded-next')
+  contents.loading = false
+  assert.equal(registry.flushSessionLink(record.viewId), true)
+  assert.equal(contents.scripts.length, 2)
+  assert.ok(contents.scripts[1].includes('#dsh-x-session=loaded-next'))
+
+  // 还停在管理端的进度页时跨源，不能执行；页面随后落到实例地址再补发。
+  const second = target('other')
+  const waiting = { ...second, url: 'http://127.0.0.1:3000/booting?profile=other', status: 'starting' }
+  const pending = registry.presentInstance(waiting, { presentation: 'window' })
+  assert.equal(registry.openSession(pending, '#dsh-x-session=after-boot'), false)
+  assert.equal(pending.view.webContents.scripts.length, 0)
+  registry.follow([original, second])
+  assert.equal(pending.view.webContents.scripts.length, 1, '状态更新认出实例页面后补发一次')
+  assert.equal(pending.pendingSessionLink, '')
+
+  assert.equal(registry.openSession(record, '#section'), false, '非深链或不合法片段不能执行')
+  assert.equal(registry.openSession(record, '#dsh-x-session=bad%20id'), false)
+  assert.equal(contents.scripts.length, 2)
 })
 
 test('WSL 的页面标识与托盘操作标识独立，编辑或删除入口后不能误启动', () => {
