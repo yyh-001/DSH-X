@@ -7935,3 +7935,40 @@ html.reduce-motion .fed-adv-summary .ra-chevron { transition: none; }
   border-color: color-mix(in srgb, var(--accent) 32%, transparent);
   background: color-mix(in srgb, var(--accent) 10%, transparent);
 }
+
+/* 设置 → 关于 → 更新说明：按发布时间展示 GitHub Release 时间线 */
+.about-changelog-card { width: min(760px, 100%); height: min(660px, calc(100dvh - 48px)); }
+.about-changelog-hint { margin: -8px 0 12px; flex: 0 0 auto; }
+.about-changelog-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 2px 8px 2px 2px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+.about-changelog-loading { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; padding: 8px 0; }
+.about-changelog-error, .about-changelog-empty { margin: 0 0 10px; color: var(--muted); font-size: 13px; line-height: 1.6; }
+.about-changelog-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.about-timeline { position: relative; margin: 0; padding: 4px 0 0 22px; }
+.about-timeline::before { content: ""; position: absolute; left: 5px; top: 10px; bottom: 8px; width: 2px; border-radius: 2px; background: var(--line); }
+.about-release { position: relative; padding: 0 0 22px; }
+.about-release:last-child { padding-bottom: 4px; }
+.about-release::before { content: ""; position: absolute; left: -21px; top: 6px; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 3px var(--card); }
+.about-release-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-bottom: 6px; }
+.about-release-title { color: var(--text); font-family: var(--font-display); font-size: calc(15px * var(--font-scale)); font-weight: 650; line-height: 1.4; text-decoration: none; }
+a.about-release-title:hover { color: var(--accent); }
+.about-release-tag { flex: 0 0 auto; padding: 1px 7px; border-radius: 999px; border: 1px solid color-mix(in srgb, var(--accent) 32%, transparent); background: var(--accent-soft); color: var(--accent); font-size: 11px; line-height: 1.6; }
+.about-release-time { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.about-release-notes { color: var(--text); font-size: 13px; line-height: 1.6; }
+.about-release-notes .note-h { margin: 10px 0 5px; font-size: 13px; font-weight: 650; }
+.about-release-notes .note-h:first-child { margin-top: 0; }
+.about-release-notes .note-p { margin: 0 0 6px; }
+.about-release-notes .note-li { position: relative; margin: 0 0 5px; padding-left: 14px; }
+.about-release-notes .note-li::before { content: "•"; position: absolute; left: 2px; color: var(--accent); }
+.about-release-notes .note-li:last-child, .about-release-notes .note-p:last-child { margin-bottom: 0; }
+.about-release-empty { margin: 0; color: var(--muted); font-size: 13px; }
+.about-release-more, .about-changelog-all { display: inline-block; margin-top: 8px; color: var(--accent); font-size: 12.5px; text-decoration: none; }
+.about-release-more:hover, .about-changelog-all:hover { text-decoration: underline; }
+.about-changelog-all { width: 100%; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }

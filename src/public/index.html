@@ -1440,6 +1440,15 @@
                 </div>
                 <div class="set-row">
                   <div class="set-text">
+                    <span class="set-name" data-i18n="更新说明">更新说明</span>
+                    <span class="set-desc" data-i18n="查看每次更新的时间线和内容（点击后从 GitHub 获取）">查看每次更新的时间线和内容（点击后从 GitHub 获取）</span>
+                  </div>
+                  <div class="set-control">
+                    <button class="ghost" id="aboutChangelogBtn" type="button" data-i18n="查看更新说明">查看更新说明</button>
+                  </div>
+                </div>
+                <div class="set-row">
+                  <div class="set-text">
                     <span class="set-name" data-i18n="GitHub">GitHub</span>
                     <span class="set-desc" data-i18n="在 GitHub 上给 DSH-X 点个 Star">在 GitHub 上给 DSH-X 点个 Star</span>
                   </div>
@@ -1465,6 +1474,16 @@
     <button type="button" class="ghost remote-shell-btn" id="remoteReconnectRetryBtn" data-i18n="立即重连">立即重连</button>
     <button type="button" class="ghost remote-shell-btn" id="remoteReconnectSwitchBtn" data-i18n="切换链路">切换链路</button>
     <button type="button" class="primary remote-shell-btn" id="remoteReconnectScanBtn" hidden data-i18n="重新扫码">重新扫码</button>
+  </div>
+  <div class="ask" id="aboutChangelogDialog" hidden>
+    <div class="ask-card about-changelog-card" role="dialog" aria-modal="true" aria-labelledby="aboutChangelogTitle" data-dialog-size="large">
+      <div class="dialog-heading">
+        <h2 class="ask-title" id="aboutChangelogTitle" data-i18n="更新说明">更新说明</h2>
+        <button type="button" class="ghost icon-btn dialog-close" id="aboutChangelogClose" title="关闭" aria-label="关闭" data-i18n-title="关闭" data-i18n-aria-label="关闭"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-x"/></svg></button>
+      </div>
+      <p class="hint about-changelog-hint" data-i18n="按发布时间展示 DSH-X 的 GitHub 发布记录；每次打开时从 GitHub 获取最新内容。">按发布时间展示 DSH-X 的 GitHub 发布记录；每次打开时从 GitHub 获取最新内容。</p>
+      <div class="about-changelog-body" id="aboutChangelogBody" role="status" aria-live="polite"></div>
+    </div>
   </div>
   <div class="ask" id="remoteHostDialog" hidden>
     <div class="ask-card remote-host-card" role="dialog" aria-modal="true" aria-labelledby="remoteHostTitle">
@@ -7051,7 +7070,7 @@
       notesLoading.className = 'ask-notes-loading'
       notesLoading.append(notesSpinner, t('正在读取更新内容…'))
       notes.append(notesLoading)
-      getJson(`/api/changelog?kind=${kind}&version=${encodeURIComponent(to)}`)
+      getJson(`/api/changelog?kind=${kind}&version=${encodeURIComponent(to)}&lang=${lang === 'en' ? 'en' : 'zh'}`)
         .then((data) => renderNotes(notes, data))
         .catch((error) => { notes.textContent = t('读取更新内容失败：{message}', { message: error.message }) })
 
@@ -10180,8 +10199,9 @@
   <script src="/diagnostics-repair.js?v=__APP_ASSET_VERSION__" defer></script>
   <script src="/version-manager.js?v=__APP_ASSET_VERSION__" defer></script>
   <script src="/launch-log-modal.js?v=__APP_ASSET_VERSION__" defer></script>
-<script src="/connections-remote.js?v=__APP_ASSET_VERSION__" defer></script>
+  <script src="/connections-remote.js?v=__APP_ASSET_VERSION__" defer></script>
 <script src="/federation-launch.js?v=__APP_ASSET_VERSION__" defer></script>
+  <script src="/about-updates.js?v=__APP_ASSET_VERSION__" defer></script>
   <script src="/guided-launch.js?v=__APP_ASSET_VERSION__" defer></script>
   <script src="/profile-picker.js?v=__APP_ASSET_VERSION__" defer></script>
   <script src="/env-launch-config.js?v=__APP_ASSET_VERSION__" defer></script>

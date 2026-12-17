@@ -949,11 +949,11 @@ export function createSelfUpdateService(deps = {}) {
     return { skippedUpdate: next }
   }
 
-  async function releaseFeed(kind) {
+  async function releaseFeed(kind, { refresh = false } = {}) {
     const url = RELEASE_FEEDS[kind]
     if (!url) return []
     const hit = feedCache.get(kind)
-    if (hit && now() - hit.at < FEED_TTL_MS) return hit.entries
+    if (!refresh && hit && now() - hit.at < FEED_TTL_MS) return hit.entries
     const res = await fetchFeed(url)
     if (!res.ok) throw new Error(`release feed ${res.status}`)
     const xml = await res.text()
@@ -962,29 +962,57 @@ export function createSelfUpdateService(deps = {}) {
     return entries
   }
 
-  async function releaseNotes(kind, version) {
+  function localizedNotesBlocks(entry, lang = 'zh') {
+    const raw = decodeEntities(entry.content)
+    const englishAt = raw.search(/id="(?:[^"]*-)?en(?:-[^"]*)?"/i)
+    const source = englishAt > 0
+      ? (lang === 'en' ? raw.slice(englishAt) : raw.slice(0, englishAt))
+      : raw
+    return parseNotes(source).filter((block) => !/^(?:中文|English)(?:\s*\|\s*(?:中文|English))?$/i.test(block.text))
+  }
+
+  async function releaseNotes(kind, version, { refresh = false, lang = 'zh' } = {}) {
     const wanted = String(version || '').trim()
     const fallbackUrl = RELEASE_FEEDS[kind] ? RELEASE_FEEDS[kind].replace(/\.atom$/, '') : ''
     if (!RELEASE_FEEDS[kind] || !wanted) return { found: false, url: fallbackUrl }
     let entries = []
     try {
-      entries = await releaseFeed(kind)
+      entries = await releaseFeed(kind, { refresh })
     } catch {
       return { found: false, url: fallbackUrl }
     }
     const entry = entries.find((item) => item.version === wanted)
     if (!entry) return { found: false, url: fallbackUrl }
-    const raw = decodeEntities(entry.content)
-    const englishAt = raw.search(/id="(?:[^"]*-)?en(?:-[^"]*)?"/i)
-    const blocks = parseNotes(englishAt > 0 ? raw.slice(0, englishAt) : raw)
-      .filter((block) => !/^(?:中文|English)(?:\s*\|\s*(?:中文|English))+$/i.test(block.text))
     return {
       found: true,
       version: entry.version,
       title: entry.title,
       url: entry.url,
       updated: entry.updated,
-      blocks,
+      blocks: localizedNotesBlocks(entry, lang),
+    }
+  }
+
+  /** 「关于 → 更新说明」的时间线：按发版时间倒序给出各版本的标题、时间、正文块与 GitHub 链接。 */
+  async function releaseTimeline(kind = 'self', { refresh = false, lang = 'zh' } = {}) {
+    const feed = RELEASE_FEEDS[kind]
+    const pageUrl = feed ? feed.replace(/\.atom$/, '') : ''
+    if (!feed) return { entries: [], url: pageUrl }
+    let entries = []
+    try {
+      entries = await releaseFeed(kind, { refresh })
+    } catch (error) {
+      return { entries: [], url: pageUrl, error: error instanceof Error ? error.message : String(error) }
+    }
+    return {
+      entries: entries.map((entry) => ({
+        version: entry.version,
+        title: entry.title,
+        url: entry.url,
+        updated: entry.updated,
+        blocks: localizedNotesBlocks(entry, lang),
+      })),
+      url: pageUrl,
     }
   }
 
@@ -1130,6 +1158,7 @@ export function createSelfUpdateService(deps = {}) {
     skipPendingUpdate,
     releaseFeed,
     releaseNotes,
+    releaseTimeline,
     statusSummary,
   }
 }

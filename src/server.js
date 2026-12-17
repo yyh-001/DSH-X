@@ -4618,6 +4618,7 @@ const {
   pendingUpdate,
   skipPendingUpdate,
   releaseNotes,
+  releaseTimeline,
   statusSummary: selfUpdateStatusSummary,
 } = createSelfUpdateService({
   root: ROOT,
@@ -7493,7 +7494,13 @@ async function handleApi(req, res, url) {
   }
   if (req.method === 'GET' && url.pathname === '/api/changelog') {
     const kind = url.searchParams.get('kind') === 'self' ? 'self' : 'dsh'
-    send(res, 200, await releaseNotes(kind, url.searchParams.get('version')))
+    const refresh = url.searchParams.get('refresh') === '1'
+    const lang = url.searchParams.get('lang') === 'en' ? 'en' : 'zh'
+    if (url.searchParams.get('list') === '1') {
+      send(res, 200, await releaseTimeline(kind, { refresh, lang }))
+    } else {
+      send(res, 200, await releaseNotes(kind, url.searchParams.get('version'), { refresh, lang }))
+    }
     return
   }
   if (req.method === 'GET' && url.pathname === '/api/settings') {
