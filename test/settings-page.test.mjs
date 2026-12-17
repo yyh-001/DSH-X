@@ -112,21 +112,23 @@ test('改过目录的保存提示说明立即生效和不迁移', () => {
   )
 })
 
-test('自动清理旧版本：开关在 dsh 那组里，改动即保存，读设置时回显', () => {
-  // 装完新版删掉更旧的是默认行为（老设置文件里没这个键也是这个行为），
-  // 开关只是把它变成可选：关掉就一个都不删
+test('自动清理旧版本：唯一编辑入口迁到版本页，改动即保存，读 overview 时回显', () => {
+  // 自动清理的开关与保留个数整组迁到「设置 → 版本」；常规设置里不能再留一份，
+  // 否则两个入口各自回显，会把刚改好的值打回旧值。
+  assert.doesNotMatch(html, /id="autoCleanVersions"/, '常规设置里不再有旧的自动清理开关')
   assert.match(
     html,
-    /<section class="set-section" data-category="general"[\s\S]*?id="autoCleanVersions"[\s\S]*?<section class="set-section" data-category="advanced"[\s\S]*?id="autoDisable"[\s\S]*?id="args"/,
-    '清理留在常规，兼容修复与自由参数移到高级设置',
+    /<section class="pane" id="pane-versions">[\s\S]*?id="versionsAutoClean"[\s\S]*?id="versionsKeepCount"/,
+    '自动清理开关与保留个数在版本页',
   )
-  assert.match(html, /data-i18n="自动清理旧版本"/, '标题走静态文案那条线')
+  const versionsPage = readFileSync(new URL('../src/public/versions-page.js', import.meta.url), 'utf8')
+  assert.match(versionsPage, /post\('\/api\/settings', \{ autoCleanVersions: enabled \}\)/, '开关改动即保存')
+  assert.match(versionsPage, /post\('\/api\/settings', \{ keepVersions: value \}\)/, '保留个数改动即保存')
   assert.match(
-    html,
-    /if \('autoCleanVersions' in data\) autoCleanEl\.checked = data\.autoCleanVersions !== false/,
-    '缺省当开着，只有 false 才显示成关',
+    versionsPage,
+    /els\.versionsAutoClean\.checked = overview \? overview\.autoClean\.enabled !== false : false/,
+    '读 overview 的 autoClean 回显；缺省当开着，只有 false 才显示成关',
   )
-  assert.match(html, /queueSetting\('autoCleanVersions', autoCleanEl\.checked\)/, '改动即保存')
   // 服务端三处都得认这个键：读出来给页面、写回去、默认值
   const server = readFileSync(fileURLToPath(new URL('../src/server.js', import.meta.url)), 'utf8')
   const settings = readFileSync(fileURLToPath(new URL('../src/settings.js', import.meta.url)), 'utf8')
@@ -136,7 +138,7 @@ test('自动清理旧版本：开关在 dsh 那组里，改动即保存，读设
   assert.match(settings, /merged\.autoCleanVersions = merged\.autoCleanVersions !== false/, '存盘时归一成布尔')
   // 英文也要有，否则界面切成英文这里还是中文
   const dict = readEnDict()
-  for (const key of ['自动清理旧版本', '保留最新版和最近安装的一版，运行中的版本不删除。']) {
+  for (const key of ['安装新版本后自动清理旧版本', '保留最近几个版本', '清理未使用版本']) {
     assert.ok(dict[key], `「${key.slice(0, 12)}…」有英文`)
   }
 })

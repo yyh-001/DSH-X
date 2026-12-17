@@ -1,13 +1,13 @@
 import { execFile, spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { accessSync, constants as fsConstants, createWriteStream, existsSync, statSync } from 'node:fs'
+import { accessSync, constants as fsConstants, createWriteStream, existsSync, readFileSync, statSync } from 'node:fs'
 import { cp, mkdir, open, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { fileURLToPath } from 'node:url'
-import { DEFAULTS, DOWNLOAD_SOURCES, loadSettingsSync } from './settings.js'
+import { DEFAULTS, DOWNLOAD_SOURCES, loadSettingsSync, resolveDataDir } from './settings.js'
 import { IN_ELECTRON, IS_WINDOWS, RUNTIME_NODE, RUNTIME_NODE_ENV } from './platform.js'
 // 版本列表、tarball 都走带代理的 fetch（见 proxy.js）；回环地址它自动直连
 import { netFetch, proxyEnv } from './proxy.js'
@@ -383,6 +383,113 @@ function foundNpm() {
   return null
 }
 
+/** 内置 pnpm 的对齐版本（scripts/pack-common.mjs 的 PNPM_VERSION）；只接受 11.x。 */
+export const PNPM_INSTALLER_VERSION = '11.28.5'
+/**
+ * pnpm 11 默认 strictDepBuilds：没被批准的带脚本依赖会让安装直接失败（ERR_PNPM_IGNORED_BUILDS）。
+ * 这四个包是 rc.4 实测需要跑安装/后置脚本的（node-pty 预编译、koffi、protobufjs、dsh-subprocess-local）。
+ */
+export const PNPM_APPROVED_BUILDS = ['node-pty', 'koffi', 'protobufjs', '@deepseek-ai/dsh-subprocess-local']
+/** 版本目录里的安装记录：区分 pnpm 共享 store 安装与 npm 传统安装，也供清理时决定是否回收 store。 */
+export const INSTALL_RECORD_FILE = '.dsh-install.json'
+/** 更早的 dsh 版本脚本/依赖布局没验证过，保守留给 npm。 */
+const PNPM_MIN_DSH_VERSION = '0.3.0-rc.4'
+/** pnpm 11 要求 Node ≥ 22（Electron 44 自带的 Node 24 满足）。 */
+const PNPM_MIN_NODE_MAJOR = 22
+
+/** 版本安装专用 store：和 versions/ 同盘同卷，硬链接才生效；别用用户全局 store。 */
+export function pnpmStoreDir(dataDir) {
+  return join(dataDir, 'pnpm-store')
+}
+
+/**
+ * 找外壳随包/源码目录 node/ 里的 pnpm CLI。复用 bundledNodeDirs()（resources/node、
+ * resources/core/node、<APP_ROOT>/node），读 pnpm/package.json 校验主版本必须是 11.x。
+ */
+export function findBundledPnpm(onLog = () => {}) {
+  for (const home of bundledNodeDirs()) {
+    const cli = join(home, 'node_modules', 'pnpm', 'bin', 'pnpm.cjs')
+    if (!existsSync(cli)) continue
+    const manifest = join(home, 'node_modules', 'pnpm', 'package.json')
+    let version = ''
+    try {
+      version = String(JSON.parse(readFileSync(manifest, 'utf8'))?.version || '')
+    } catch (error) {
+      onLog(`内置 pnpm 的 package.json 读取失败（${manifest}）：${error?.message || error}`)
+      continue
+    }
+    if (!/^11\./.test(version)) {
+      onLog(`跳过版本不匹配的内置 pnpm ${version || '未知版本'}（只接受 11.x）：${cli}`)
+      continue
+    }
+    return { home, cli, version }
+  }
+  return null
+}
+
+/** 读版本安装记录；缺文件、坏 JSON 或不是对象都按「老 npm 版本」处理（null）。 */
+export function readInstallRecord(versionDir) {
+  let text
+  try {
+    text = readFileSync(join(versionDir, INSTALL_RECORD_FILE), 'utf8')
+  } catch {
+    return null
+  }
+  try {
+    const record = JSON.parse(text)
+    if (!record || typeof record !== 'object' || Array.isArray(record)) return null
+    return record
+  } catch {
+    return null
+  }
+}
+
+/** 写版本安装记录（schema / installedAt 缺省自动补）。返回写入的完整记录。 */
+export async function writeInstallRecord(versionDir, record = {}) {
+  const full = { schema: 1, ...record }
+  if (!full.installedAt) full.installedAt = new Date().toISOString()
+  await mkdir(versionDir, { recursive: true })
+  await writeFile(join(versionDir, INSTALL_RECORD_FILE), `${JSON.stringify(full, null, 2)}\n`)
+  return full
+}
+
+/**
+ * 从 pnpm 写的 node_modules/.modules.yaml 里看 pendingBuilds 是否非空。
+ * 不引 YAML 依赖：只认顶层 `pendingBuilds:` 后缩进的 `- item` 列表或内联 `[]`。
+ * 非空说明还有构建脚本没执行（pnpm 11 预存在 workspace 文件时会返回 0 但吞脚本），按失败回退 npm。
+ */
+function pendingBuildsFromModulesYaml(text) {
+  const lines = String(text || '').split(/\r?\n/)
+  const start = lines.findIndex((line) => /^pendingBuilds\s*:/.test(line))
+  if (start < 0) return []
+  const inline = lines[start].replace(/^pendingBuilds\s*:/, '').replace(/#.*$/, '').trim()
+  if (inline) {
+    if (/^\[\s*\]$/.test(inline) || /^(?:null|~)$/i.test(inline)) return []
+    if (inline.startsWith('[') && inline.endsWith(']')) {
+      return inline.slice(1, -1).split(',').map((item) => item.trim().replace(/^['"]|['"]$/g, '')).filter(Boolean)
+    }
+    return [inline]
+  }
+  const items = []
+  for (let i = start + 1; i < lines.length; i += 1) {
+    const line = lines[i]
+    if (!line.trim() || /^\s*#/.test(line)) continue
+    if (!/^\s/.test(line)) break
+    const item = line.match(/^\s*-\s*(.+?)\s*$/)?.[1]?.replace(/#.*$/, '').trim()
+    if (item) items.push(item.replace(/^['"]|['"]$/g, ''))
+  }
+  return items
+}
+
+/** pnpm 失败回退 npm 前要清掉的残留：工作区/锁文件/store 记录，以及会误导 npm 的 .npmrc。 */
+const PNPM_RESIDUE = ['node_modules', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', INSTALL_RECORD_FILE, '.npmrc']
+
+async function removePnpmResidue(root) {
+  for (const name of PNPM_RESIDUE) {
+    await rm(join(root, name), { recursive: true, force: true })
+  }
+}
+
 /** npm 报错里说了等于没说的那几句：收尾语、以及跟着 notarget 一起打印的套话。 */
 const NPM_NOISE = [
   /A complete log of this run can be found in:/i,
@@ -404,6 +511,26 @@ export function describeNpmFailure(text) {
     .filter((line) => line && !/^code \S+$/i.test(line) && !NPM_NOISE.some((noise) => noise.test(line)))
     .slice(0, 2)
     .join('\n')
+}
+
+const ANSI_ESCAPE_RE = /\u001b\[[0-?]*[ -/]*[@-~]/g
+
+/**
+ * pnpm 装包失败时给用户看什么：它的报错不是 npm 的 `npm error` 格式，而是
+ * `[ERR_PNPM_IGNORED_BUILDS] ...` / `ERR_PNPM_FETCH_404 ...`（可能带 ANSI 颜色和不可见空格）。
+ * 优先原样保留这些错误码行（最多三行）；没有错误码行时才退回最后几条非进度行，
+ * 免得把 `Progress:` 当成失败原因。返回空串时调用方仍会用原始最后一行兜底。
+ */
+export function describePnpmFailure(text) {
+  const lines = String(text || '')
+    .replace(ANSI_ESCAPE_RE, '')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+  const errorLines = lines.filter((line) => /^(?:\[?ERR_PNPM_[A-Z0-9_]+\]?|pnpm error\b)/.test(line))
+  if (errorLines.length) return errorLines.slice(0, 3).join('\n')
+  const tail = lines.filter((line) => !/^(?:Progress|Packages)\s*:/i.test(line))
+  return tail.slice(-3).join('\n')
 }
 
 /**
@@ -523,11 +650,35 @@ function terminateNpmChild(child) {
   return () => clearTimeout(timer)
 }
 
-function runNpm(cli, args, { cwd, onLog, env, idleTimeoutMs = 0, abortOnMirrorReset = false } = {}) {
-  return new Promise((resolve, reject) => {
-    const child = spawn(RUNTIME_NODE, ['--require', join(APP_ROOT, 'stdio-unblock.cjs'), cli, ...args], {
-      cwd,
-      env: {
+/**
+ * 起 npm / pnpm 子进程的公共骨架：RUNTIME_NODE + stdio-unblock.cjs、展开运行时环境、
+ * stdout/stderr 合并进 err、无输出看门狗（含整棵进程树终止）、失败时用 describeFailure
+ * 提炼错误行。两者的差别只在环境变量前缀、日志文案和错误提炼，别复制两份看门狗。
+ */
+function runPackageCli(tool, cli, args, {
+  cwd,
+  onLog,
+  env,
+  idleTimeoutMs = 0,
+  abortOnMirrorReset = false,
+  describeFailure = describeNpmFailure,
+  spawn: spawnImpl = spawn,
+} = {}) {
+  const label = tool === 'pnpm' ? 'pnpm' : 'npm'
+  const childEnv = tool === 'pnpm'
+    ? {
+        ...process.env,
+        ...RUNTIME_NODE_ENV,
+        // 生命周期脚本里的裸 `node` 只在 PATH 里找，见 withRuntimeNode
+        PATH: withRuntimeNode(process.env.PATH),
+        // node.cmd 转调 Electron 时认它。外壳早就设过（shell/main.mjs），这里再兜一次：
+        // 核心自更新到用户目录后 node/ 就在 data 下，node.cmd 猜不中 DSH.exe 的位置。
+        ...(IN_ELECTRON ? { DSH_ELECTRON_BIN: process.execPath } : {}),
+        pnpm_config_registry: currentRegistry(),
+        ...proxyEnv(),
+        ...env,
+      }
+    : {
         ...DEFAULT_NPM_FETCH_ENV,
         ...process.env,
         ...RUNTIME_NODE_ENV,
@@ -544,7 +695,11 @@ function runNpm(cli, args, { cwd, onLog, env, idleTimeoutMs = 0, abortOnMirrorRe
         npm_config_progress: 'false',
         npm_config_loglevel: 'http',
         ...env,
-      },
+      }
+  return new Promise((resolve, reject) => {
+    const child = spawnImpl(RUNTIME_NODE, ['--require', join(APP_ROOT, 'stdio-unblock.cjs'), cli, ...args], {
+      cwd,
+      env: childEnv,
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'],
     })
@@ -574,7 +729,7 @@ function runNpm(cli, args, { cwd, onLog, env, idleTimeoutMs = 0, abortOnMirrorRe
       const secText = idleTimeoutMs >= 1000 ? `${Math.round(idleTimeoutMs / 1000)} 秒` : `${idleTimeoutMs}ms`
       const message = abortReason === 'mirror-reset'
         ? '镜像源回源连续失败或连接重置，已中止本次安装'
-        : `npm 超过 ${secText} 无任何输出（可能已在镜像源连接上卡死），已中止进程`
+        : `${label} 超过 ${secText} 无任何输出（可能已在镜像源连接上卡死），已中止进程`
       const error = new Error(message)
       error.code = 'ENPMSTALL'
       error.stalled = true
@@ -606,8 +761,8 @@ function runNpm(cli, args, { cwd, onLog, env, idleTimeoutMs = 0, abortOnMirrorRe
       if (onLog) {
         const secText = idleTimeoutMs >= 1000 ? `${Math.round(idleTimeoutMs / 1000)} 秒` : `${idleTimeoutMs}ms`
         onLog(reason === 'mirror-reset'
-          ? '检测到镜像源回源连续失败或断连，正在中止当前 npm 进程…'
-          : `npm 超过 ${secText} 无任何输出，判定下载卡死，正在中止进程…`)
+          ? `检测到镜像源回源连续失败或断连，正在中止当前 ${label} 进程…`
+          : `${label} 超过 ${secText} 无任何输出，判定下载卡死，正在中止进程…`)
       }
       cancelForceKill = terminateNpmChild(child)
       // 优先等待子进程真正退出释放文件锁（Windows 上立刻删 node_modules 否则会 EBUSY），
@@ -668,13 +823,25 @@ function runNpm(cli, args, { cwd, onLog, env, idleTimeoutMs = 0, abortOnMirrorRe
       }
       if (code === 0) settleResolve()
       else {
-        const error = new Error(describeNpmFailure(err) || err.trim().split(/\r?\n/).filter(Boolean).at(-1) || `npm 退出码 ${code}`)
+        const error = new Error(describeFailure(err) || err.trim().split(/\r?\n/).filter(Boolean).at(-1) || `${label} 退出码 ${code}`)
         // 保留尾部原始输出，供 isMirrorUnsyncedError / isMirrorStallOrNetworkFallbackError 识别原始错误行
         error.tail = err.trim().split(/\r?\n/).filter(Boolean).slice(-40)
         settleReject(error)
       }
     })
   })
+}
+
+function runNpm(cli, args, options = {}) {
+  return runPackageCli('npm', cli, args, options)
+}
+
+/**
+ * 跑内置 pnpm CLI。入口是 pnpm.cjs，同样用 RUNTIME_NODE 起（Electron 本体作为 Node 跑时
+ * RUNTIME_NODE_ENV 带 ELECTRON_RUN_AS_NODE=1）；错误行交给 describePnpmFailure 提炼。
+ */
+export function runPnpm(cli, args, options = {}) {
+  return runPackageCli('pnpm', cli, args, { describeFailure: describePnpmFailure, ...options })
 }
 
 async function npmVersion(cli) {
@@ -978,6 +1145,210 @@ export async function installSpec(root, name, range, onLog = () => {}, options =
       throw wrapped
     }
   }
+}
+
+/**
+ * 安装 dsh 版本的编排器：默认用内置 pnpm 11 + <DATA>/pnpm-store 共享存储，任何失败
+ * （非 0 退出、看门狗超时、缺 bin.js、pendingBuilds 非空、写记录失败等）都先清掉 pnpm
+ * 残留再回退 npm（npm 自己还会做镜像→官方源重试）。老的 installSpec 保持纯 npm 语义不动。
+ */
+export async function installVersionSpec(root, name, range, onLog = () => {}, options = {}) {
+  const log = typeof onLog === 'function' ? onLog : () => {}
+  const npmInstall = typeof options.installNpm === 'function' ? options.installNpm : installSpec
+
+  const runNpmInstall = async () => {
+    await npmInstall(root, name, range, log, options)
+    // npm 成功也记一笔：新代码只看记录判断是否 pnpm 共享 store 安装时不会误认
+    try {
+      await writeInstallRecord(root, {
+        schema: 1,
+        installer: 'npm',
+        package: `${name}@${range}`,
+        installedAt: new Date().toISOString(),
+      })
+    } catch (error) {
+      log(`写入安装记录失败（不影响 npm 安装结果）：${error?.message || error}`)
+    }
+  }
+  const viaNpm = async (reason) => {
+    if (reason) log(reason, { phase: 'resolve' })
+    return runNpmInstall()
+  }
+
+  if (process.env.DSH_X_PNPM_INSTALL === '0') return viaNpm('DSH_X_PNPM_INSTALL=0，改用 npm 安装')
+  if (options.installer === 'npm') return viaNpm('调用方要求使用 npm，跳过 pnpm')
+  // 显式传 cli 的调用方（老测试/离线注入）给的是 npm CLI，不能拿去当 pnpm 用
+  if (options.cli) return viaNpm('已指定 npm CLI，跳过 pnpm')
+
+  const findPnpm = typeof options.findPnpm === 'function' ? options.findPnpm : findBundledPnpm
+  const pnpm = findPnpm(log)
+  if (!pnpm || !pnpm.cli || !/^11\./.test(String(pnpm.version || ''))) {
+    return viaNpm('未找到可用的内置 pnpm 11，改用 npm 安装')
+  }
+  const nodeVersion = String(options.nodeVersion || process.versions.node || '')
+  const node = parseVer(nodeVersion)
+  if (!node || node.major < PNPM_MIN_NODE_MAJOR) {
+    return viaNpm(`当前 Node ${nodeVersion || '未知'} 低于 pnpm 11 要求的 ${PNPM_MIN_NODE_MAJOR}，改用 npm 安装`)
+  }
+  const wanted = parseVer(range)
+  const minimum = parseVer(PNPM_MIN_DSH_VERSION)
+  // 只有验证过构建脚本行为的 dsh 版本才走 pnpm；范围/标签解析不出来时保守走 npm
+  if (!wanted || !minimum || cmpVer(wanted, minimum) < 0) {
+    return viaNpm(`dsh ${range} 低于 ${PNPM_MIN_DSH_VERSION}，暂不走 pnpm，改用 npm 安装`)
+  }
+
+  const dataDir = options.dataDir || resolveDataDir()
+  const storeDir = options.storeDir || pnpmStoreDir(dataDir)
+  const primary = currentRegistry()
+  const fallback = fallbackRegistryFor(primary)
+  const idleTimeoutMs = resolveIdleTimeoutMs(
+    options.idleTimeoutMs,
+    fallback ? DEFAULT_MIRROR_IDLE_TIMEOUT_MS : DEFAULT_OFFICIAL_IDLE_TIMEOUT_MS,
+  )
+  const runPnpmImpl = typeof options.runPnpm === 'function' ? options.runPnpm : runPnpm
+
+  try {
+    await mkdir(root, { recursive: true })
+    // pnpm 11 的 .npmrc 只认 registry/auth；不要预写 pnpm-workspace.yaml——实测预存在会让
+    // pnpm 11.28.5 返回 0 却跳过已批准的构建脚本，必须让 --allow-build 触发 pnpm 自己写
+    await writeFile(join(root, '.npmrc'), `registry=${primary}\n`)
+    log(`使用内置 pnpm ${pnpm.version} 安装 ${name}@${range}（store: ${storeDir}，源: ${primary}）`, { phase: 'resolve' })
+    const args = [
+      'add', `${name}@${range}`,
+      '--dir', root,
+      '--store-dir', storeDir,
+      '--registry', primary,
+      '--save-exact',
+      ...PNPM_APPROVED_BUILDS.map((item) => `--allow-build=${item}`),
+    ]
+    const state = { resolved: 0, reused: 0, downloaded: 0, added: 0, total: 0 }
+    let lastShown = 0
+    let lastResolve = -1
+    const pulseMs = options.pulseMs === undefined ? 2500 : Number(options.pulseMs)
+    const pulse = Number.isFinite(pulseMs) && pulseMs > 0
+      ? setInterval(() => {
+          if (state.added) {
+            const total = state.total || state.resolved || state.added
+            log(`已安装 ${state.added}/${total} 个包`, { phase: 'download', done: state.added, total })
+          } else if (state.resolved) {
+            log(`已解析 ${state.resolved} 个依赖，仍在安装…`, { phase: 'resolve', done: state.resolved })
+          } else {
+            log('正在解析依赖…', { phase: 'resolve', done: 0 })
+          }
+        }, pulseMs)
+      : null
+    pulse?.unref?.()
+    try {
+      await runPnpmImpl(pnpm.cli, args, {
+        cwd: root,
+        env: {
+          ...(options.env && typeof options.env === 'object' ? options.env : {}),
+          pnpm_config_registry: primary,
+        },
+        // pnpm 非 TTY 输出没有 npm 的 http 行，abortOnMirrorReset 对它无效；卡死交给 idle 看门狗
+        idleTimeoutMs,
+        abortOnMirrorReset: false,
+        spawn: options.spawn,
+        onLog: (line) => {
+          const text = String(line).replace(/\s+$/, '')
+          const trimmed = text.trim()
+          const progress = parsePnpmProgress(text, state)
+          const now = Date.now()
+          const important = trimmed && /^(?:\[WARN\]|WARN\b|\[ERR_PNPM_|ERR_PNPM_|pnpm error\b|.*postinstall|.* install\$|Done in )/i.test(trimmed)
+          if (progress?.phase === 'download' && (progress.done === 1 || progress.done === progress.total || progress.done % 10 === 0)) {
+            lastShown = now
+            log(`已安装 ${progress.done}/${progress.total} 个包`, progress)
+          } else if (progress?.phase === 'resolve' && progress.done && progress.done !== lastResolve && (progress.done % 10 === 0 || now - lastShown > 800)) {
+            lastResolve = progress.done
+            lastShown = now
+            log(`已解析 ${progress.done} 个依赖`, progress)
+          } else if (important) {
+            lastShown = now
+            log(text, progress || undefined)
+          } else if (progress) {
+            // 进度行不刷进日志，但每次都要推给页面，否则长安装期间进度条不动
+            log('', progress)
+          }
+        },
+      })
+    } finally {
+      if (pulse) clearInterval(pulse)
+    }
+    if (!existsSync(join(root, 'node_modules', name, 'lib', 'bin.js'))) {
+      throw new Error(`pnpm 安装完成但找不到 node_modules/${name}/lib/bin.js`)
+    }
+    let modulesYaml = ''
+    try {
+      modulesYaml = readFileSync(join(root, 'node_modules', '.modules.yaml'), 'utf8')
+    } catch {
+      modulesYaml = ''
+    }
+    const pending = pendingBuildsFromModulesYaml(modulesYaml)
+    if (pending.length) {
+      const error = new Error(`pnpm 安装后仍有未执行的构建脚本：${pending.join(', ')}`)
+      error.code = 'ERR_PNPM_PENDING_BUILDS'
+      throw error
+    }
+    await writeInstallRecord(root, {
+      schema: 1,
+      installer: 'pnpm',
+      pnpmVersion: pnpm.version,
+      storeDir,
+      package: `${name}@${range}`,
+      installedAt: new Date().toISOString(),
+    })
+    return
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error)
+    log(`pnpm 安装失败：${detail}，清理后改用 npm 安装…`, { phase: 'resolve' })
+    try {
+      await removePnpmResidue(root)
+    } catch (cleanupError) {
+      log(`清理 pnpm 残留失败：${cleanupError instanceof Error ? cleanupError.message : String(cleanupError)}`)
+    }
+    try {
+      await runNpmInstall()
+    } catch (npmError) {
+      // npm 自己还会镜像→官方源重试；两边都失败时把 npm 的错误抛给用户，pnpm 原因留在日志和 cause
+      if (npmError && typeof npmError === 'object' && npmError.cause === undefined) {
+        try { npmError.cause = error } catch { /* 只读属性就算了 */ }
+      }
+      throw npmError
+    }
+  }
+}
+
+/**
+ * 回收 pnpm store 里没有任何版本硬链接引用的内容（pnpm store prune）。只给清理流程
+ * （无安装/优化/启动并发时）调用；本模块不在安装或卸载后自动调用。
+ * 返回 { pruned, reason? }：跳过原因供调用方写日志；pnpm 自身失败仍抛错给调用方处理。
+ */
+export async function prunePnpmStore(storeDir, onLog = () => {}, options = {}) {
+  const log = typeof onLog === 'function' ? onLog : () => {}
+  if (!storeDir) {
+    log('未指定 pnpm store 目录，跳过回收')
+    return { pruned: false, reason: 'no-store-dir' }
+  }
+  const exists = typeof options.exists === 'function' ? options.exists : existsSync
+  if (!exists(storeDir)) {
+    log(`pnpm store 目录不存在，跳过回收：${storeDir}`)
+    return { pruned: false, reason: 'store-missing' }
+  }
+  const findPnpm = typeof options.findPnpm === 'function' ? options.findPnpm : findBundledPnpm
+  const pnpm = findPnpm(log)
+  if (!pnpm || !pnpm.cli || !/^11\./.test(String(pnpm.version || ''))) {
+    log('未找到可用的内置 pnpm 11，无法回收 pnpm store')
+    return { pruned: false, reason: 'pnpm-not-found' }
+  }
+  const runPnpmImpl = typeof options.runPnpm === 'function' ? options.runPnpm : runPnpm
+  log(`回收 pnpm store：${storeDir}`, { phase: 'resolve' })
+  await runPnpmImpl(pnpm.cli, ['store', 'prune', '--store-dir', storeDir], {
+    onLog: (line) => {
+      const text = String(line).trim()
+      if (text) log(text)
+    },
+  })
+  return { pruned: true }
 }
 
 /**

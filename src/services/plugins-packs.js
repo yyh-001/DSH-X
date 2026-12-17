@@ -15,7 +15,7 @@ import {
   currentRegistry,
   describeNpmFailure,
   fallbackRegistryFor,
-  installSpec,
+  installVersionSpec,
   isMirrorStallOrNetworkFallbackError,
   isMirrorUnsyncedError,
   listPackage as defaultListPackage,
@@ -594,7 +594,9 @@ export function createPluginsPacksService(deps) {
     fetchPackCandidate = async (candidate) => netFetch(candidate, { redirect: 'follow' }),
     fetchGithubApi = async (candidate) => netFetch(candidate, { headers: { accept: 'application/vnd.github+json', 'user-agent': 'dsh-x' } }),
     throwMarketLoadError = (detail) => { throw new Error(`读实例市场失败：${detail}`) },
-    installSpecFn = installSpec,
+    installSpecFn,
+    // 版本安装默认走 pnpm 优先 + npm 回退；旧注入名 installSpecFn 仍兼容（老测试/离线替身）
+    installVersionSpecFn = installSpecFn || installVersionSpec,
     resolveGithubPluginSpecFn = resolveGithubPluginSpec,
     currentRegistry: getCurrentRegistry = currentRegistry,
   } = deps
@@ -1296,13 +1298,14 @@ export function createPluginsPacksService(deps) {
     await mkdir(dir, { recursive: true })
     pushLog(`安装 ${pkg}@${ver}`)
     try {
-      await installSpecFn(dir, pkg, ver, (line, progress) => {
+      const dataDir = typeof getDataDir === 'function' ? getDataDir() : ''
+      await installVersionSpecFn(dir, pkg, ver, (line, progress) => {
         if (line && !noisyLogRe.test(line)) pushLog(line)
         if (progress) {
           setInstallProgress(progress)
           emit('progress', progress)
         }
-      })
+      }, dataDir ? { dataDir } : {})
       if (!existsSync(binPath(ver))) throw new Error('安装完成但找不到 lib/bin.js')
       await mkdir(homeDir(), { recursive: true })
       config.versions = [ver, ...listedVersions(config).filter((item) => item !== ver)]

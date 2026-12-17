@@ -7975,3 +7975,224 @@ a.about-release-title:hover { color: var(--accent); }
 .about-release-more, .about-changelog-all { display: inline-block; margin-top: 8px; color: var(--accent); font-size: 12.5px; text-decoration: none; }
 .about-release-more:hover, .about-changelog-all:hover { text-decoration: underline; }
 .about-changelog-all { width: 100%; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+
+/* ==========================================================================
+   设置 → 版本管理（独立 panel，#pane-versions）
+   只用主题变量 / color-mix，亮色与暗色主题都跟随；窄屏断点见下方 @media。
+   ========================================================================== */
+#pane-versions .versions-page { padding-bottom: 12px; }
+.versions-top { margin-bottom: 16px; }
+/* 检测更新：忙碌时图标换成转圈，和旧弹窗的 .version-manage-check 同一套视觉语言 */
+.versions-check-btn .spin { display: none; width: 13px; height: 13px; border-width: 2px; }
+.versions-check-btn.loading .spin { display: inline-block; }
+.versions-check-btn.loading .versions-check-icon { display: none; }
+.versions-check-btn.loading { cursor: wait; opacity: 1; }
+
+/* 顶部错误条：网络失败时保留旧数据，只在上面提示 + 重试 */
+.versions-error { display: flex; align-items: center; gap: 8px; margin: 0 0 14px; padding: 9px 12px; border: 1px solid var(--danger-border); border-radius: 12px; background: var(--danger-soft); color: var(--danger); font-size: 13px; line-height: 1.5; }
+.versions-error[hidden] { display: none; }
+.versions-error > svg { width: 16px; height: 16px; flex: 0 0 auto; }
+.versions-error > span { flex: 1 1 auto; min-width: 0; word-break: break-word; }
+.versions-error .versions-retry { margin: 0; flex: 0 0 auto; }
+
+/* 顶部概览：已装数 / 总占用 / 可回收 / 更新提示 */
+.versions-overview { padding: 18px 20px; border: 1px solid var(--line); border-radius: 18px; background: color-mix(in srgb, var(--accent-soft) 55%, var(--card)); box-shadow: var(--shadow-sm); }
+.versions-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px 16px; }
+.versions-stat { min-width: 0; }
+.versions-stat-label { display: block; color: var(--muted); font-size: calc(12px * var(--font-scale)); line-height: 1.5; }
+.versions-stat-value { display: block; margin-top: 3px; color: var(--text); font-size: calc(18px * var(--font-scale)); font-weight: 700; line-height: 1.35; font-variant-numeric: tabular-nums; }
+.versions-stat-reclaim { color: var(--accent); }
+.versions-update-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; margin-top: 14px; padding-top: 12px; border-top: 1px solid color-mix(in srgb, var(--line) 75%, transparent); }
+.versions-update-hint { display: flex; align-items: center; gap: 7px; flex: 1 1 200px; min-width: 0; margin: 0; color: var(--text); font-size: calc(13px * var(--font-scale)); line-height: 1.55; }
+.versions-update-hint:empty { display: none; }
+.versions-update-hint.is-danger { color: var(--danger); }
+.versions-update-hint.is-busy::before { content: ""; width: 7px; height: 7px; border-radius: 50%; flex: 0 0 auto; background: var(--accent); animation: version-hint-pulse 1.15s ease-in-out infinite; }
+.versions-update-btn { flex: 0 0 auto; width: auto; min-height: 34px; padding: 0 14px; border-radius: 10px; font-size: calc(13px * var(--font-scale)); gap: 6px; }
+.versions-update-btn[hidden] { display: none; }
+.versions-update-btn svg { width: 15px; height: 15px; }
+
+/* 通用区块标题 */
+.versions-block { margin-top: 26px; }
+.versions-block-title { margin: 0 0 10px; color: var(--text); font-size: calc(14px * var(--font-scale)); font-weight: 650; line-height: 1.4; letter-spacing: 0.01em; }
+.versions-block-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
+.versions-block-head .versions-block-title { margin: 0; }
+.versions-refresh-btn { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; border-radius: 9px; font-size: 12px; white-space: nowrap; color: var(--muted); }
+.versions-refresh-btn svg { width: 14px; height: 14px; }
+.versions-refresh-btn .spin { display: none; width: 12px; height: 12px; border-width: 2px; }
+.versions-refresh-btn.loading { cursor: wait; opacity: 1; }
+.versions-refresh-btn.loading .spin { display: inline-block; }
+.versions-refresh-btn.loading svg { display: none; }
+
+/* 可安装版本 */
+.versions-install-form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin: 0; padding: 12px; border: 1px solid var(--line); border-radius: 14px; background: color-mix(in srgb, var(--accent-soft) 55%, var(--card)); }
+.versions-install-row { display: flex; flex: 1 1 320px; align-items: center; gap: 8px; min-width: 0; }
+.versions-install-row .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+.versions-install-row .ui-select { flex: 1 1 auto; width: auto; min-width: 0; }
+.versions-install-btn { flex: 0 0 auto; width: auto; min-width: 84px; height: 38px; padding: 0 14px; border-radius: 10px; font-size: calc(13px * var(--font-scale)); gap: 6px; }
+.versions-install-btn svg { width: 16px; height: 16px; }
+.versions-install-btn .spin { width: 14px; height: 14px; border-width: 2px; }
+.versions-install-btn.loading { opacity: 1; cursor: wait; }
+.versions-install-btn.loading svg { display: none; }
+.versions-search { flex: 1 1 180px; width: auto; min-width: 150px; height: 38px; background: var(--card); }
+.versions-search input { font-size: 12.5px; }
+.versions-install-hint { display: flex; align-items: center; gap: 7px; margin: 10px 0 0; min-height: 0; font-size: 12.5px; line-height: 1.5; }
+.versions-install-hint:empty { display: none; }
+.versions-install-hint.is-danger { color: var(--danger); }
+.versions-install-hint.is-busy::before { content: ""; width: 7px; height: 7px; border-radius: 50%; flex: 0 0 auto; background: var(--accent); animation: version-hint-pulse 1.15s ease-in-out infinite; }
+#versionsInstallProgress.is-danger { background: var(--danger-soft); }
+#versionsInstallProgress.is-danger .progress-bar { background: var(--danger); }
+.versions-install-error-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.versions-inline-error { margin: 8px 0 0; color: var(--danger); font-size: 12.5px; }
+.versions-inline-error[hidden] { display: none; }
+.versions-retry { margin: 8px 0 0; padding: 5px 12px; font-size: 12px; border-radius: 8px; }
+.versions-retry[hidden] { display: none; }
+.versions-install-log { margin-top: 10px; }
+.versions-install-log > summary { width: fit-content; padding: 3px 0; color: var(--muted); font-size: 12.5px; line-height: 1.5; cursor: pointer; border-radius: 4px; }
+.versions-install-log > summary:hover { color: var(--text); }
+.versions-install-log > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.versions-install-log-text { margin: 8px 0 0; max-height: min(30vh, 260px); min-height: 80px; overflow: auto; padding: 10px 12px; border-radius: 10px; background: var(--bg-subtle); color: var(--text); font-family: var(--font-mono); font-size: calc(12px * var(--font-scale)); line-height: 1.5; white-space: pre-wrap; word-break: break-word; }
+.versions-install-log-text:empty { display: none; }
+#versionsInstallLogEmpty { margin: 6px 0 0; min-height: 0; font-size: 12px; }
+#versionsInstallLogEmpty[hidden] { display: none; }
+
+/* 已安装版本列表 */
+.versions-loading { display: flex; align-items: center; gap: 8px; margin: 6px 0 0; }
+.versions-loading[hidden] { display: none; }
+.versions-loading .spin { display: inline-block; width: 13px; height: 13px; border-width: 2px; }
+.versions-installed-list { display: grid; gap: 10px; }
+.versions-installed-list:empty { display: none; }
+.versions-row { position: relative; overflow: hidden; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px 14px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 14px; background: var(--card); box-shadow: var(--shadow-sm); transition: border-color var(--motion-fast) var(--ease-standard), box-shadow var(--motion-fast) var(--ease-standard), background var(--motion-fast) var(--ease-standard); }
+.versions-row:hover { border-color: var(--line-strong); }
+.versions-row.is-running { box-shadow: inset 3px 0 0 var(--status-running, var(--accent)), var(--shadow-sm); }
+.versions-row-main { min-width: 0; }
+.versions-row-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.versions-dot { width: 8px; height: 8px; border-radius: 50%; flex: 0 0 auto; background: var(--line-strong); }
+.versions-row.is-running .versions-dot { background: var(--status-running, var(--accent)); }
+.versions-version { color: var(--text); font-size: calc(15px * var(--font-scale)); font-weight: 650; line-height: 1.4; overflow-wrap: anywhere; }
+.versions-badges { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; }
+.versions-badge { display: inline-flex; align-items: center; padding: 1px 8px; border: 1px solid transparent; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-size: 11px; line-height: 1.65; white-space: nowrap; }
+.versions-badge.is-latest { background: var(--accent); color: var(--accent-fg); }
+.versions-badge.is-running { background: color-mix(in srgb, var(--status-running, var(--accent)) 14%, transparent); color: var(--status-running, var(--accent)); }
+.versions-badge.is-muted { background: transparent; border-color: var(--line); color: var(--muted); }
+.versions-badge.is-danger { background: var(--danger-soft); border-color: var(--danger-border); color: var(--danger); }
+.versions-size { margin-left: auto; flex: 0 0 auto; color: var(--muted); font-size: 12px; line-height: 1.5; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.versions-row-usage, .versions-row-protect { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-top: 6px; color: var(--muted); font-size: calc(12.5px * var(--font-scale)); line-height: 1.6; }
+.versions-row-label { flex: 0 0 auto; color: var(--muted); }
+.versions-usage-item { min-width: 0; overflow-wrap: anywhere; }
+.versions-sep { color: var(--line-strong); }
+.versions-link { padding: 0 1px; border: 0; background: none; color: var(--accent); font: inherit; line-height: inherit; text-align: left; text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 2px; cursor: pointer; border-radius: 4px; overflow-wrap: anywhere; }
+.versions-link:hover { color: var(--accent-hover); }
+.versions-link:focus-visible, .versions-reason-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.versions-reason { display: inline-flex; align-items: center; padding: 1px 8px; border: 1px solid transparent; border-radius: 999px; background: var(--bg-subtle); color: var(--muted); font-size: 11.5px; line-height: 1.65; }
+.versions-reason-link { font: inherit; color: var(--accent); border-color: color-mix(in srgb, var(--accent) 28%, transparent); background: var(--accent-soft); cursor: pointer; }
+.versions-reason-link:hover { border-color: var(--accent); }
+.versions-row-note { margin: 6px 0 0; font-size: 12.5px; line-height: 1.5; color: var(--muted); }
+.versions-row-note.is-error { color: var(--danger); }
+.versions-row-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; }
+.versions-row-actions .ghost { display: inline-flex; align-items: center; gap: 5px; height: 32px; padding: 0 10px; border-radius: 9px; font-size: 12px; line-height: 1; white-space: nowrap; }
+.versions-row-actions .ghost svg { width: 14px; height: 14px; flex: 0 0 auto; }
+.versions-row-actions .spin { width: 12px; height: 12px; border-width: 2px; }
+.versions-row-actions .ghost.loading { opacity: 1; cursor: wait; }
+.versions-row-actions .ghost.loading .spin { display: inline-block; }
+.versions-row-actions .ghost.loading svg { display: none; }
+.versions-row-actions .versions-optimize.loading { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
+.versions-row-actions .versions-remove:hover:not(:disabled) { color: var(--danger); background: var(--danger-soft); border-color: var(--danger-border); }
+/* 正在卸载/优化的目标行：与旧弹窗同一套流光示意，减少动效时关闭 */
+.versions-row.is-uninstalling { background: color-mix(in srgb, var(--danger-soft) 55%, var(--card)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--danger) 30%, transparent); }
+.versions-row.is-optimizing { background: color-mix(in srgb, var(--accent-soft) 80%, var(--card)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 30%, transparent); }
+.versions-row.is-uninstalling::after, .versions-row.is-optimizing::after { content: ""; position: absolute; inset: 0; pointer-events: none; background: linear-gradient(90deg, transparent 0%, color-mix(in srgb, var(--danger) 10%, transparent) 50%, transparent 100%); transform: translateX(-100%); animation: version-row-sheen 1.45s ease-in-out infinite; }
+.versions-row.is-optimizing::after { background: linear-gradient(90deg, transparent 0%, color-mix(in srgb, var(--accent) 12%, transparent) 50%, transparent 100%); }
+.versions-empty { margin: 4px 0 0; }
+.versions-empty[hidden] { display: none; }
+
+/* 空间与清理 */
+.versions-space-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-bottom: 12px; }
+.versions-space-card { padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); }
+.versions-space-label { display: block; color: var(--muted); font-size: calc(12px * var(--font-scale)); line-height: 1.5; }
+.versions-space-value { display: block; margin-top: 3px; color: var(--text); font-size: calc(15px * var(--font-scale)); font-weight: 650; line-height: 1.4; font-variant-numeric: tabular-nums; }
+.versions-auto-clean { overflow: hidden; border: 1px solid var(--line); border-radius: 16px; background: var(--card); box-shadow: var(--shadow-sm); }
+.versions-keep-row { padding-top: 14px; padding-bottom: 14px; }
+.versions-keep-row .set-name { font-weight: 600; }
+#versionsKeepCount { width: 84px; height: 36px; padding: 0 10px; text-align: center; font-variant-numeric: tabular-nums; border-radius: 9px; }
+#versionsSettingsHint { margin: 8px 0 0; min-height: 0; font-size: 12px; line-height: 1.5; }
+#versionsSettingsHint:empty { display: none; }
+#versionsSettingsHint.is-error { color: var(--danger); }
+.versions-cleanup-open-row { margin-top: 14px; }
+.versions-cleanup-open { display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 12px; border-radius: 9px; font-size: 12.5px; }
+.versions-cleanup-open svg { width: 15px; height: 15px; }
+.versions-cleanup-confirm { margin-top: 12px; padding: 14px 16px; border: 1px solid var(--danger-border); border-radius: 14px; background: var(--danger-soft); }
+.versions-cleanup-confirm[hidden] { display: none; }
+.versions-cleanup-confirm-title { margin: 0 0 8px; color: var(--text); font-size: calc(13px * var(--font-scale)); font-weight: 650; line-height: 1.5; }
+.versions-cleanup-confirm-list { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.versions-cleanup-confirm-list li { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; color: var(--text); font-size: 12.5px; line-height: 1.6; }
+.versions-cleanup-name { min-width: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.versions-cleanup-size { flex: 0 0 auto; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.versions-cleanup-confirm .hint { margin: 8px 0 0; min-height: 0; }
+.versions-cleanup-confirm-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+.versions-danger-btn { width: auto; min-width: 96px; height: 34px; padding: 0 14px; border-radius: 9px; background: var(--danger); color: #fff; font-size: 12.5px; gap: 6px; }
+.versions-danger-btn:hover:not(:disabled) { background: color-mix(in srgb, var(--danger) 86%, #000); }
+.versions-danger-btn .spin { display: none; width: 13px; height: 13px; border-width: 2px; }
+.versions-danger-btn.loading .spin { display: inline-block; }
+.versions-danger-btn.loading { opacity: 1; cursor: wait; }
+.versions-cleanup-result { margin: 12px 0 0; padding: 8px 12px; border-radius: 10px; background: var(--bg-subtle); color: var(--text); font-size: 12.5px; line-height: 1.55; }
+.versions-cleanup-result[hidden] { display: none; }
+.versions-cleanup-result.is-error { color: var(--danger); background: var(--danger-soft); border: 1px solid var(--danger-border); }
+.versions-notes { margin-top: 10px; font-size: 12px; line-height: 1.6; }
+
+html.reduce-motion .versions-update-hint.is-busy::before,
+html.reduce-motion .versions-install-hint.is-busy::before,
+html.reduce-motion .versions-row.is-uninstalling::after,
+html.reduce-motion .versions-row.is-optimizing::after { animation: none; }
+@media (prefers-reduced-motion: reduce) {
+  .versions-update-hint.is-busy::before,
+  .versions-install-hint.is-busy::before,
+  .versions-row.is-uninstalling::after,
+  .versions-row.is-optimizing::after { animation: none; }
+}
+@media (max-width: 620px) {
+  .versions-row { grid-template-columns: minmax(0, 1fr); align-items: stretch; }
+  .versions-row-actions { justify-content: flex-start; }
+  .versions-size { margin-left: 0; }
+  .versions-overview { padding: 14px 14px; }
+  .versions-install-form { padding: 10px; }
+  .versions-install-row { flex-basis: 100%; }
+  .versions-search { flex-basis: 100%; }
+}
+@media (max-width: 480px) {
+  .versions-top .pane-actions { width: 100%; }
+  .versions-update-btn { width: 100%; }
+  .versions-cleanup-confirm-actions .ghost, .versions-cleanup-confirm-actions .primary { flex: 1 1 auto; }
+}
+
+/* ---- M2：共享存储（pnpm）徽标 / 独占大小 / 去重口径说明 / 共享存储回收 ---- */
+.versions-badge.is-shared { background: color-mix(in srgb, var(--accent) 13%, transparent); border-color: color-mix(in srgb, var(--accent) 40%, transparent); color: var(--accent); }
+/* 大小一列：上面逻辑大小，下面「独占 X」小字；共享字节只放 title，避免行头被撑宽 */
+.versions-size { display: flex; flex-direction: column; align-items: flex-end; gap: 1px; line-height: 1.35; }
+.versions-size-logical { white-space: nowrap; }
+.versions-size-exclusive { color: var(--muted); font-size: 11px; line-height: 1.4; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.versions-total-detail { margin: 8px 0 0; min-height: 0; color: var(--muted); font-size: 12px; line-height: 1.55; font-variant-numeric: tabular-nums; }
+.versions-total-detail[hidden] { display: none; }
+.versions-store-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px 12px; margin-top: 4px; }
+.versions-store-hint { display: flex; align-items: center; gap: 7px; flex: 1 1 240px; min-width: 0; margin: 0; min-height: 0; font-size: 12px; line-height: 1.5; }
+.versions-store-hint[hidden] { display: none; }
+.versions-store-hint.is-pending { color: var(--accent); }
+.versions-store-hint.is-pending::before { content: ""; width: 7px; height: 7px; border-radius: 50%; flex: 0 0 auto; background: var(--accent); animation: version-hint-pulse 1.15s ease-in-out infinite; }
+.versions-store-prune { display: inline-flex; align-items: center; gap: 6px; flex: 0 0 auto; height: 34px; padding: 0 12px; border-radius: 9px; font-size: 12.5px; white-space: nowrap; }
+.versions-store-prune svg { width: 15px; height: 15px; flex: 0 0 auto; }
+/* 有孤立共享内容挂着（storePrunePending）时按钮提亮一档，提示用户这里可以回收 */
+.versions-store-prune.is-pending:not(:disabled) { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); background: var(--accent-soft); }
+.versions-store-confirm { margin-top: 10px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 14px; background: color-mix(in srgb, var(--accent-soft) 55%, var(--card)); }
+.versions-store-confirm[hidden] { display: none; }
+.versions-store-confirm .hint { margin: 8px 0 0; min-height: 0; }
+.versions-store-confirm-btn { width: auto; min-width: 96px; height: 34px; padding: 0 14px; border-radius: 9px; font-size: 12.5px; gap: 6px; }
+.versions-store-confirm-btn .spin { display: none; width: 13px; height: 13px; border-width: 2px; }
+.versions-store-confirm-btn.loading .spin { display: inline-block; }
+.versions-store-confirm-btn.loading { opacity: 1; cursor: wait; }
+html.reduce-motion .versions-store-hint.is-pending::before { animation: none; }
+@media (prefers-reduced-motion: reduce) {
+  .versions-store-hint.is-pending::before { animation: none; }
+}
+@media (max-width: 620px) {
+  .versions-store-row { justify-content: flex-start; }
+  .versions-store-prune { flex: 1 1 auto; justify-content: center; }
+}

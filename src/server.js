@@ -11,9 +11,10 @@ import { createRequire } from 'node:module'
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
-import { cmpVer, currentRegistry, describeNpmFailure, installSpec, listPackage, optimizeDependencies, packDirectory, parsePnpmProgress, parseVer } from './registry.js'
+import { cmpVer, currentRegistry, describeNpmFailure, installSpec, listPackage, optimizeDependencies, packDirectory, parsePnpmProgress, parseVer, pnpmStoreDir, prunePnpmStore, readInstallRecord } from './registry.js'
 import { VERSION_CHANNEL, VERSION_CHANNELS, effectiveChannel, isExactVersion, leastStableChannel, satisfiesRange, versionChannel, versionInChannel } from './version.js'
 import { CORE_VERSION } from './app-version.js'
+import { explainVersionsToKeep } from './services/version-retention.js'
 import { discoverSiblingNodeModules, hydrateCoreNodeModules } from './core-npm.js'
 import { createLogWriter } from './log-writer.js'
 import { createStartupDiagnosis } from './startup-diagnosis.js'
@@ -1523,6 +1524,23 @@ function instanceKey(version, profile) {
 let installing = null
 let optimizingVersion = null
 let installProgress = null
+/**
+ * 手动清理旧版本的进行中状态（kind/phase/done/total/version）。和 installing 分开记：
+ * 安装进度条只认 installProgress，混用会让页面把清理显示成安装；overview.operation 会优先报它。
+ */
+let cleanupState = null
+/**
+ * 已受理、但 plugins-packs 的 install 还没走到 setInstalling(ver) 的安装占位。
+ * 那里在 await loadConfig() 之后才置 installing；这段窗口里 cleanup / optimize / uninstall / start
+ * 若只看 installing 就会误判空闲而并发删目录或改 config。包装 install 在第一个 await 前同步置位，
+ * 整个安装结束（含失败）在 finally 清除；不能直接提前写 installing，否则 plugins-packs 会误报「正在安装」。
+ */
+let pendingVersionInstall = null
+/**
+ * 手动卸载 pnpm 共享存储版本后，store 里可能留下不再被任何版本硬链接引用的内容；
+ * 不立刻 prune（见 M2 设计），先置位提示页面/CLI 调用一次手动回收，回收成功或 store 不存在时清掉。
+ */
+let storePrunePending = false
 // 插件安装/升级的进度（走 dsh 内部的 pnpm，解析方式和 npm 不同，页面按 kind 分给不同的进度条）
 let pluginProgress = null
 let pluginProgressName = ''
@@ -1911,6 +1929,7 @@ function scanInstalled() {
 /** 磁盘占用统计与指纹缓存实现收拢在 storage-stats.js。 */
 const {
   forgetNodeModulesStats,
+  forgetStoreStats,
   storageBreakdown,
   versionSizes,
 } = createStorageStats({
@@ -1944,23 +1963,14 @@ function safeVersion(version) {
 const KEEP_VERSIONS = 2
 
 /**
- * 装完新版后该留哪几个：刚装的那个 + 版本号最高的，正在跑的一定留。
+ * 对外保留的旧入口：只返回要留下的版本集合，语义由 services/version-retention.js 统一实现
+ * （overview / 手动清理 / 自动清理 / 卸载拦截共用同一份规则与原因）。
  * `versions[0]` 是 install() 刚插到最前面的那个，**不是**「版本号最高的那个」——
  * 用户可以挑一个旧版本装。只按位置取前两个的话，装旧版就会把最新版删掉。
- * `running` 收多开的全部实例（历史调用传单个版本号，一起认）。
- * `pinned` 收启动项需要的版本：钉住的版本（删了那张卡下次启动就得整个重装一遍）
- * 和每个启动项「当前用/上一次用」的版本（删了回退就没了）——都算「在用」。
+ * `running` 收多开的全部实例（历史调用传单个版本号，一起认）；`pinned` 收扁平钉住列表。
  */
 export function versionsToKeep(versions, running, limit = KEEP_VERSIONS, pinned = []) {
-  if (!versions.length) return new Set()
-  const [installed, ...rest] = versions
-  const ranked = [...rest].sort((a, b) =>
-    cmpVer(parseVer(b) ?? parseVer('0'), parseVer(a) ?? parseVer('0')))
-  const keep = new Set([installed, ...ranked.slice(0, Math.max(0, limit - 1))])
-  for (const version of [...[running ?? []].flat(), ...[pinned ?? []].flat()]) {
-    if (version) keep.add(version)
-  }
-  return keep
+  return explainVersionsToKeep(versions, { running, pinned, limit }).keep
 }
 
 /**
@@ -1972,11 +1982,103 @@ export function autoCleanEnabled(settings) {
 }
 
 /**
+ * 把「谁在用这个版本」折算成保留规则认识的信号。自动清理、overview、手动清理、卸载保护都走这里，
+ * 免得某一条路径漏看启动项或环境（之前规则只写在 pruneVersions 的 pinned 数组里）。
+ */
+function versionRetentionSignals(settings) {
+  return {
+    // 实例不止 running：starting / stopping 的进程同样占着版本目录或正被拉起，不能当空闲删。
+    running: instanceList().map((proc) => ({
+      version: proc.version,
+      id: `${proc.version}@${proc.profile}`,
+      profile: proc.profile,
+      status: proc.status,
+    })),
+    launchPresets: safeLaunchPresets(settings?.launchPresets),
+    environments: environmentStore().list().map((env) => {
+      const effective = effectivePlugins(env)
+      return { id: env.id, name: env.name, version: effective.dshVersion }
+    }),
+    limit: safeKeepVersions(settings?.keepVersions),
+  }
+}
+
+/** 当前有没有挡住版本写操作（安装 / 优化 / 插件 / 启动准备 / 清理）的任务；返回中文原因，空闲为空串。 */
+function versionOperationConflict() {
+  if (cleanupState) return '正在清理旧版本'
+  if (optimizingVersion) return `正在优化 ${optimizingVersion} 的依赖`
+  if (installing) return `正在安装 ${installing}`
+  // plugins-packs.install 在 await loadConfig() 之后才置 installing；预留占位要在这段窗口里也挡住清理等写操作。
+  if (pendingVersionInstall) return `正在安装 ${pendingVersionInstall}`
+  if (pluginBusy) return '正在安装插件或整合包'
+  // npm 整理、启动准备期间会读写 node_modules / 版本目录；与 optimizeVersion 同一套护栏。
+  if (startChains.size || startingProfiles.size) return '正在启动实例'
+  return ''
+}
+
+/** 构造给路由抛的业务错误：外层 HTTP handler 按 error.statusCode 回包。 */
+function versionHttpError(statusCode, message) {
+  const error = new Error(message)
+  error.statusCode = statusCode
+  return error
+}
+
+/** overview.operation：只暴露契约里的字段，不把安装器内部的进度对象整块漏出去。 */
+function compactVersionOperation(source = {}) {
+  const operation = { kind: source.kind }
+  if (typeof source.version === 'string' && source.version) operation.version = source.version
+  if (typeof source.phase === 'string' && source.phase) operation.phase = source.phase
+  if (Number.isFinite(source.done)) operation.done = source.done
+  if (Number.isFinite(source.total)) operation.total = source.total
+  return operation
+}
+
+/** 当前唯一的版本运行操作：cleanup 优先（它只在没有别的操作时才会置位）。 */
+function currentVersionOperation() {
+  if (cleanupState) return compactVersionOperation(cleanupState)
+  if (optimizingVersion) {
+    return compactVersionOperation({ ...(installProgress || {}), kind: 'optimize', version: optimizingVersion, phase: installProgress?.phase || 'optimize' })
+  }
+  if (installing) return compactVersionOperation({ ...(installProgress || {}), kind: 'install', version: installing })
+  if (pendingVersionInstall) {
+    return compactVersionOperation({ kind: 'install', version: pendingVersionInstall, phase: installProgress?.phase || 'resolve' })
+  }
+  return null
+}
+
+/**
+ * 对当前数据目录的专用 pnpm store 做一次无引用内容回收（pnpm store prune）。
+ * 只认 `pnpmStoreDir(DATA)`：安装记录里的 storeDir 可能是切换数据目录前留下的旧路径，
+ * 绝不能按记录去 prune 用户全局 store 或旧 DATA；失败只写日志并把原因交给调用方。
+ * options.pruneStore 仅供单测注入，生产走 registry.prunePnpmStore。
+ */
+async function pruneCurrentVersionStore(options = {}) {
+  const pruneStore = typeof options.pruneStore === 'function' ? options.pruneStore : prunePnpmStore
+  const storeDir = pnpmStoreDir(DATA)
+  let pruned = false
+  let reason = ''
+  try {
+    const result = await pruneStore(storeDir, (line) => { if (line) pushLog(line) })
+    pruned = result?.pruned === true
+    if (!pruned) reason = String(result?.reason || 'skipped')
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    reason = `error: ${message}`
+    pushLog(`回收 pnpm store 失败：${message}`)
+  }
+  // store 目录本来就不存在 = 没有什么可回收的，不把 pending 永远挂给页面；其它跳过 / 失败保留 pending。
+  if (pruned || reason === 'store-missing') storePrunePending = false
+  // 成功、跳过或失败都作废物理占用缓存：pnpm 失败前也可能已经动过一部分 store，下次按真实磁盘重算。
+  if (typeof forgetStoreStats === 'function') forgetStoreStats()
+  return { pruned, reason }
+}
+
+/**
  * 装完新版后按设置保留指定数量；正在运行的版本、启动项钉住的版本额外保留。
  * 设置里关掉「自动清理旧版本」后一个都不删。
  * @returns 被清理掉的版本号
  */
-async function pruneVersions(config) {
+async function pruneVersions(config, options = {}) {
   // 系统全局安装不归启动器清理，也不能占用受管版本的回退名额。
   const versions = listedVersions(config).filter(isManaged)
   const settings = await loadSettings()
@@ -1986,24 +2088,23 @@ async function pruneVersions(config) {
     pushLog(`自动清理旧版本已关闭，${versions.length} 个已装版本全部保留`)
     return []
   }
-  const keep = versionsToKeep(versions, instanceList().map((proc) => proc.version), limit,
-    // 钉住（version ≠ auto）的启动项哪怕没在跑，它要的版本也不能清；
-    // 每个启动项再各自保留「当前用 + 上一次用」两个版本——回退跟着启动项走，不是全局只留两个。
-    // 环境钉的版本也不能清：导入环境时自动装上的 DSH，在还没有启动项用它之前就会被清掉。
-    [
-      ...(settings.launchPresets ?? []).flatMap((preset) =>
-        [preset.version !== 'auto' ? preset.version : '', preset.usedVersion, preset.prevVersion]),
-      ...environmentStore().list().map((env) => effectivePlugins(env).dshVersion).filter((version) => version !== ENVIRONMENT.AUTO_VERSION),
-    ].filter(Boolean))
+  // 保留规则与原因只写在 version-retention.js：钉住的启动项（version ≠ auto）、每个启动项的
+  // 「当前用 + 上一次用」（回退跟着启动项走，不是全局只留两个）、环境钉住的版本都在那里算。
+  const retention = explainVersionsToKeep(versions, { ...versionRetentionSignals(settings), limit })
+  const keep = retention.keep
   const removed = []
+  let removedPnpm = false
   for (const version of versions) {
     if (keep.has(version)) continue
     if (!isManaged(version)) continue // 系统装的 dsh 不归启动器管
     try {
+      // 删前读安装记录：pnpm 共享存储版本删掉后，store 里可能多出无引用的孤立内容，需要回收一次。
+      const wasPnpm = readInstallRecord(versionDir(version))?.installer === 'pnpm'
       await rm(versionDir(version), { recursive: true, force: true })
       const cache = compileCacheDir(DATA, version)
       if (cache) await rm(cache, { recursive: true, force: true }).catch(() => {})
       removed.push(version)
+      if (wasPnpm) removedPnpm = true
       pushLog(`清理旧版本 ${version}（保留 ${[...keep].join('、')}）`)
     } catch (error) {
       pushLog(`清理 ${version} 失败：${error instanceof Error ? error.message : error}`)
@@ -2014,7 +2115,267 @@ async function pruneVersions(config) {
     await saveConfig(config)
     for (const version of removed) await dropInstancePorts(version)
   }
+  // 一次自动清理最多回收一次 store（pnpm prune 会全量扫 store，逐版调用太贵）；
+  // 仍被其它版本硬链接引用的内容 nlink>1，pnpm 只清孤立内容，不会伤到已装版本。
+  // 回收失败不能影响安装结果，只写日志并留给下次手动回收。
+  if (removedPnpm) {
+    const prune = await pruneCurrentVersionStore({ pruneStore: options.pruneStore })
+    if (!prune.pruned && prune.reason !== 'store-missing') storePrunePending = true
+  }
   return removed
+}
+
+/**
+ * GET /api/versions/overview：版本管理页一次拿齐已装列表、占用、引用、保留原因、可清理集合与当前操作。
+ * 规则 / 原因全部来自 explainVersionsToKeep；这里只负责把信号、磁盘占用与操作状态拼起来。
+ */
+async function versionOverview() {
+  const [config, stored] = await Promise.all([loadConfig(), loadSettings()])
+  const installed = listedVersions(config)
+  const managed = installed.filter(isManaged)
+  const signals = versionRetentionSignals(stored)
+  const managedRetention = explainVersionsToKeep(managed, signals)
+  const hasSystem = installed.some((version) => !isManaged(version))
+  // 系统全局安装不占受管版本保留名额，但仍可能被启动项 / 环境 / 实例引用；单独按「只看保护、不排名额」再算一份，
+  // 否则只装了系统版本的机器上，钉住它的启动项保护会因受管列表为空而漏掉。
+  const protection = hasSystem ? explainVersionsToKeep(installed, { ...signals, quota: false }) : null
+  const conflict = versionOperationConflict()
+  // 占用统计失败不能拖垮整个概览：页面仍要能看列表、原因并做清理。
+  // sizeResult 同时带 pnpm 共享存储口径（logical / exclusive / shared 与全局去重合计）。
+  let sizeResult = null
+  try { sizeResult = await versionSizes() } catch { sizeResult = null }
+  const sizes = sizeResult?.versions || null
+  const details = sizeResult?.details || null
+  const statNumber = (value) => (Number.isFinite(value) ? value : 0)
+  const procs = instanceList()
+  const entries = installed.map((version) => {
+    const managedVersion = isManaged(version)
+    // 安装器只认版本自己的记录（缺失/坏记录按 npm，与 storage-stats 一致）；系统安装不归启动器管，给空串。
+    const installer = managedVersion
+      ? (readInstallRecord(versionDir(version))?.installer === 'pnpm' ? 'pnpm' : 'npm')
+      : ''
+    const detail = managedVersion ? (details?.[version] || null) : null
+    const detailBytes = (key) => (detail && Number.isFinite(detail[key]) ? detail[key] : null)
+    const reasons = managedVersion
+      ? (managedRetention.reasons.get(version) || [])
+      : (protection?.reasons.get(version) || [])
+    const usage = ((protection ?? managedRetention).usage.get(version) || []).map((item) => ({ ...item }))
+    // keep-quota 只说明自动清理为什么留下它，不该挡住用户明确点「卸载」。
+    const blocking = reasons.filter((reason) => reason.code !== 'keep-quota')
+    const versionProcs = procs.filter((proc) => proc.version === version)
+    const running = versionProcs.some((proc) => proc.status === 'running' || proc.status === 'starting')
+    // 共享存储（pnpm）版本的顶层 node_modules 是符号链接，npm dedupe 会破坏 .pnpm 布局与硬链接，直接禁用。
+    const canOptimize = managedVersion && installer !== 'pnpm' && existsSync(binPath(version)) && versionProcs.length === 0 && !conflict
+    // 清理要求完全不在保留集合里（含 retain 名额），所以只要还有任何一条原因就不行。
+    const canCleanup = managedVersion && reasons.length === 0 && !conflict
+    const canUninstall = versionProcs.length === 0 && blocking.length === 0 && !conflict
+    let sizeBytes = null
+    let sizeState = 'fresh'
+    if (managedVersion) {
+      const value = sizes?.[version]
+      if (Number.isFinite(value)) sizeBytes = value
+      else { sizeBytes = null; sizeState = 'error' }
+    }
+    return {
+      version,
+      managed: managedVersion,
+      installKind: managedVersion ? 'managed' : 'system',
+      installer,
+      shared: installer === 'pnpm',
+      sizeBytes,
+      sizeState,
+      sizeLogicalBytes: detailBytes('logicalBytes'),
+      sizeExclusiveBytes: detailBytes('exclusiveBytes'),
+      sizeSharedBytes: detailBytes('sharedBytes'),
+      usage,
+      protectReasons: reasons.map((reason) => ({ ...reason })),
+      canUninstall,
+      canOptimize,
+      canCleanup,
+      running,
+    }
+  })
+  const totalBytes = entries.reduce((sum, item) => sum + (Number.isFinite(item.sizeBytes) ? item.sizeBytes : 0), 0)
+  const reclaimable = entries
+    .filter((item) => item.canCleanup)
+    .map((item) => ({ version: item.version, sizeBytes: item.sizeBytes }))
+  return {
+    installed: entries,
+    totalBytes,
+    // 统计失败时这三个去重口径未知（null），不能用 0 假装「没有占用」；成功但旧字段缺失按 0。
+    dedupedTotalBytes: sizeResult ? statNumber(sizeResult.dedupedTotalBytes) : null,
+    storeBytes: sizeResult ? statNumber(sizeResult.storeBytes) : null,
+    sharedSavedBytes: sizeResult ? statNumber(sizeResult.sharedSavedBytes) : null,
+    storePrunePending,
+    reclaimable,
+    reclaimableBytes: reclaimable.reduce((sum, item) => sum + (Number.isFinite(item.sizeBytes) ? item.sizeBytes : 0), 0),
+    autoClean: { enabled: autoCleanEnabled(stored), keep: signals.limit },
+    operation: currentVersionOperation(),
+  }
+}
+
+/**
+ * POST /api/versions/cleanup：删掉未使用、不在保留集合里的受管旧版本。
+ * 前端传来的 versions 只当「想删哪些」的意愿：服务端重新算保留规则，任何一个不在可清理集合里就整单拒绝（不做半截删除）。
+ * 不传 versions 时只清当前可安全清理的全部；传空数组则什么都不做。
+ */
+async function cleanupVersions(requested, options = {}) {
+  if (cleanupState) throw versionHttpError(409, '正在清理旧版本，请稍后再试')
+  const conflict = versionOperationConflict()
+  if (conflict) throw versionHttpError(409, `${conflict}，请稍后再清理旧版本`)
+  let wanted = null
+  if (requested !== undefined) {
+    if (!Array.isArray(requested)) throw versionHttpError(400, '要清理的版本列表必须是版本号数组')
+    const seen = new Set()
+    for (const item of requested) {
+      if (typeof item !== 'string' || !VERSION_RE.test(item)) throw versionHttpError(400, `非法版本号：${String(item)}`)
+      seen.add(item)
+    }
+    wanted = [...seen]
+  }
+  // 入参校验后、第一次 await 前就先占住清理态：下面读设置 / 统计占用期间不能让安装、优化或另一次清理插进来
+  // （install 包装、optimizeVersion、uninstall 都认 cleanupState）。
+  cleanupState = { kind: 'cleanup', phase: 'prepare', done: 0, total: 0 }
+  const removed = []
+  const failed = []
+  let removedPnpm = false
+  try {
+    const [config, settings] = await Promise.all([loadConfig(), loadSettings()])
+    const installed = listedVersions(config)
+    const managed = installed.filter(isManaged)
+    const retention = explainVersionsToKeep(managed, versionRetentionSignals(settings))
+    const reasonsFor = (version) => retention.reasons.get(version) || []
+    let targets
+    if (wanted) {
+      for (const version of wanted) {
+        if (!installed.includes(version)) throw versionHttpError(409, `不能清理 ${version}：未安装或已不存在`)
+        if (!isManaged(version)) throw versionHttpError(409, `不能清理 ${version}：这是系统全局安装，不由启动器管理`)
+        const labels = reasonsFor(version).map((reason) => reason.label)
+        if (labels.length) throw versionHttpError(409, `不能清理 ${version}：${labels.join('；')}`)
+      }
+      targets = wanted
+    } else {
+      targets = managed.filter((version) => reasonsFor(version).length === 0)
+    }
+    // 释放字节数用删除前的占用快照（versionSizes 有指纹缓存，刚在 overview 算过时不再重扫）。
+    // 同时记下 storeBytes 基线，后面回收 store 才能量出这次实际释放了多少。
+    let sizeResult = null
+    try { sizeResult = await versionSizes() } catch { sizeResult = null }
+    const sizes = sizeResult?.versions || {}
+    const beforeStoreBytes = Number.isFinite(sizeResult?.storeBytes) ? sizeResult.storeBytes : null
+    cleanupState = { kind: 'cleanup', phase: 'remove', version: '', done: 0, total: targets.length }
+    emit('progress', { ...cleanupState })
+    if (targets.length) await emitState()
+    for (const version of targets) {
+      const bytes = Number.isFinite(sizes?.[version]) ? sizes[version] : 0
+      cleanupState = { ...cleanupState, version, done: removed.length + failed.length }
+      emit('progress', { ...cleanupState })
+      // 删前读安装记录：只有真的删掉了 pnpm 共享存储版本，才需要在循环后回收一次 store。
+      const wasPnpm = readInstallRecord(versionDir(version))?.installer === 'pnpm'
+      try {
+        await rm(versionDir(version), { recursive: true, force: true })
+        const cache = compileCacheDir(DATA, version)
+        if (cache) await rm(cache, { recursive: true, force: true }).catch(() => {})
+        removed.push({ version, bytes })
+        if (wasPnpm) removedPnpm = true
+        pushLog(`手动清理旧版本 ${version}（释放 ${bytes} 字节）`)
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        failed.push({ version, error: message })
+        pushLog(`清理 ${version} 失败：${message}`)
+      }
+      cleanupState = { ...cleanupState, done: removed.length + failed.length }
+      emit('progress', { ...cleanupState })
+    }
+    if (removed.length) {
+      config.versions = listedVersions(config)
+      await saveConfig(config)
+      for (const { version } of removed) await dropInstancePorts(version)
+    }
+    let storePruned = false
+    let storeFreedBytes = 0
+    let storePruneReason = ''
+    // 一次清理只回收一次 store；仍被保留版本硬链接引用的内容 nlink>1，pnpm prune 不会动它们。
+    // 回收失败 / 跳过不能把已经删掉的版本说成失败：写日志并在结果里说明原因，留给手动回收重试。
+    if (removedPnpm) {
+      cleanupState = { kind: 'cleanup', phase: 'prune-store', version: '', done: targets.length, total: targets.length }
+      emit('progress', { ...cleanupState })
+      const prune = await pruneCurrentVersionStore({ pruneStore: options.pruneStore })
+      storePruned = prune.pruned
+      storePruneReason = prune.reason
+      if (!prune.pruned && prune.reason !== 'store-missing') storePrunePending = true
+    }
+    cleanupState = { kind: 'cleanup', phase: 'refresh', version: '', done: targets.length, total: targets.length }
+    emit('progress', { ...cleanupState })
+    // 删掉的版本不能还留在 size 缓存里：先作废各自条目，再重算一次（剩余版本命中指纹缓存，很快）。
+    for (const { version } of removed) forgetNodeModulesStats(versionDir(version))
+    const refreshed = await versionSizes().catch(() => null)
+    if (removedPnpm && storePruned) {
+      const afterStoreBytes = Number.isFinite(refreshed?.storeBytes) ? refreshed.storeBytes : null
+      storeFreedBytes = beforeStoreBytes !== null && afterStoreBytes !== null
+        ? Math.max(0, beforeStoreBytes - afterStoreBytes)
+        : null
+    }
+    return {
+      ok: true,
+      removed,
+      failed,
+      freedBytes: removed.reduce((sum, item) => sum + item.bytes, 0),
+      storePruned,
+      storeFreedBytes,
+      storePruneReason,
+    }
+  } finally {
+    cleanupState = null
+    emit('progress', { phase: 'idle' })
+    await emitState()
+  }
+}
+
+/** 手动回收节流间隔：pnpm store prune 会全量扫 store，短时间连点只放行一次。 */
+const STORE_PRUNE_MIN_INTERVAL_MS = 2000
+let lastStorePruneAt = 0
+
+/**
+ * 手动回收当前 DATA 的专用 pnpm store（只收孤立内容，被版本硬链接引用的文件 nlink>1 不受影响）。
+ * 场景：用户用 uninstall 删掉了 pnpm 版本，但没有剩余可清理版本触发 cleanup 的 store 回收。
+ * 与 cleanupVersions 共用 cleanupState 互斥锁，并复用 versionOperationConflict 挡住安装/优化/插件/启动准备/清理。
+ */
+async function pruneVersionStore(options = {}) {
+  if (cleanupState) throw versionHttpError(409, '正在清理旧版本或回收共享存储，请稍后再试')
+  const conflict = versionOperationConflict()
+  if (conflict) throw versionHttpError(409, `${conflict}，请稍后再回收共享存储`)
+  // 先占锁再 await：量占用和 prune 期间不能让安装 / 清理 / 优化插进来。
+  cleanupState = { kind: 'cleanup', phase: 'prune-store', version: '', done: 0, total: 1 }
+  try {
+    emit('progress', { ...cleanupState })
+    await emitState()
+    const before = await versionSizes().catch(() => null)
+    const beforeStoreBytes = Number.isFinite(before?.storeBytes) ? before.storeBytes : null
+    const prune = await pruneCurrentVersionStore({ pruneStore: options.pruneStore })
+    cleanupState = { ...cleanupState, phase: 'refresh' }
+    emit('progress', { ...cleanupState })
+    const refreshed = await versionSizes().catch(() => null)
+    const afterStoreBytes = Number.isFinite(refreshed?.storeBytes) ? refreshed.storeBytes : null
+    let storeFreedBytes = 0
+    if (prune.pruned) {
+      storeFreedBytes = beforeStoreBytes !== null && afterStoreBytes !== null ? Math.max(0, beforeStoreBytes - afterStoreBytes) : null
+      storePrunePending = false
+    } else if (prune.reason !== 'store-missing') {
+      storePrunePending = true
+    }
+    return {
+      ok: true,
+      storePruned: prune.pruned,
+      storeFreedBytes,
+      storePruneReason: prune.reason,
+      storeBytes: afterStoreBytes,
+    }
+  } finally {
+    cleanupState = null
+    emit('progress', { phase: 'idle' })
+    await emitState()
+  }
 }
 
 function safeSpec(spec) {
@@ -3038,7 +3399,7 @@ function reorderLaunchPresets(ids) {
 function recordLaunchUse(id, version) { return withLaunchPresetWrite(() => recordLaunchUseNow(id, version)) }
 
 async function saveLaunchPresetNow(body) {
-  if (installing) throw new Error('正在安装，稍后再编辑启动项')
+  if (installing || pendingVersionInstall) throw new Error('正在安装，稍后再编辑启动项')
   const orphansBefore = new Set(unmatchedInstances())
   const name = String(body.name ?? '').trim()
   if (!name || name.length > 32) throw new Error('启动项名称请填 1-32 个字符')
@@ -3309,10 +3670,10 @@ function copyAppliedRecord(fromHome, fromProfile, toHome, toProfile) {
 }
 
 async function removeLaunchPresetNow(id) {
-  if (installing) throw new Error('正在安装，稍后再编辑启动项')
+  if (installing || pendingVersionInstall) throw new Error('正在安装，稍后再编辑启动项')
   if (id === DEFAULT_LAUNCH_ID) throw new Error('默认启动项不能删除，可以编辑它')
   const stored = await loadSettings()
-  if (installing) throw new Error('正在安装，稍后再编辑启动项')
+  if (installing || pendingVersionInstall) throw new Error('正在安装，稍后再编辑启动项')
   const presets = safeLaunchPresets(stored.launchPresets)
   const entry = presets.find((item) => item.id === id)
   const next = presets.filter((item) => item.id !== id)
@@ -3589,7 +3950,7 @@ async function saveManagerSettings(body) {
   if (body.dataDir) {
     const dir = safeDataDir(body.dataDir)
     if (dir !== DATA && (instances.size || startingProfiles.size)) throw new Error('请先停止再改版本目录')
-    if (installing) throw new Error('正在安装，稍后再改版本目录')
+    if (installing || (typeof pendingVersionInstall !== 'undefined' && pendingVersionInstall)) throw new Error('正在安装，稍后再改版本目录')
     if (dir !== DATA) revokeIdleInstanceLinks()
     await applyDataDir(dir)
   }
@@ -4053,7 +4414,7 @@ function emitSync(state) {
  */
 async function runSyncJob(mode, options = {}) {
   if (syncRunning) throw new Error('上一次同步还没结束')
-  if (pluginBusy || installing) throw new Error('正在装插件或版本，等它结束再同步')
+  if (pluginBusy || installing || (typeof pendingVersionInstall !== 'undefined' && pendingVersionInstall)) throw new Error('正在装插件或版本，等它结束再同步')
   const store = storeConfig()
   if (!storeConfigured(store)) throw new Error(`远端还没填完：${storeMissing(store).join('、')}`)
   const scopes = safeSyncSettings({
@@ -4720,7 +5081,7 @@ const {
   marketEntries,
   openPackSource,
   prunePackInbox,
-  install,
+  install: installDshVersion,
 } = createPluginsPacksService({
   root: ROOT,
   pkg: PKG,
@@ -4805,6 +5166,30 @@ const {
   fetchGithubApi: async (candidate) => await netFetch(candidate, { headers: { accept: 'application/vnd.github+json', 'user-agent': 'dsh-x' } }),
   throwMarketLoadError: (detail) => { throw new Error(`读实例市场失败：${detail}`) },
 })
+
+/**
+ * 安装 dsh 版本的唯一入口（HTTP /api/install 与远程 core 回调都走这里；inner 仅供单测注入）。
+ * - plugins-packs 的 install 只认它自己的 installing 锁，而且它在 await loadConfig() 之后才 setInstalling(ver)；
+ *   这里在第一个 await 前同步置 pendingVersionInstall，让 cleanup / prune-store / optimize / uninstall / start
+ *   在整个安装期间都能看到「正在安装 ver」，不会穿过那段窗口并发删目录或改 config.versions。
+ * - 不能提前写 installing：plugins-packs 开头 `if (getInstalling()) throw` 会误报「正在安装」自己。
+ * - 重复安装（pending、正在优化/安装占用 installing）直接拒绝；结束（成功/失败）在 finally 清掉自己的占位。
+ */
+export async function runVersionInstall(version, inner = installDshVersion) {
+  if (pendingVersionInstall) throw new Error(`正在安装 ${pendingVersionInstall}`)
+  if (installing) throw new Error(`正在安装 ${installing}`)
+  if (cleanupState) throw new Error('正在清理旧版本，请稍后再试')
+  const ver = safeVersion(version)
+  pendingVersionInstall = ver
+  try {
+    return await inner(ver)
+  } finally {
+    if (pendingVersionInstall === ver) pendingVersionInstall = null
+  }
+}
+async function install(version) {
+  return runVersionInstall(version)
+}
 
 /** 把缺的桌面增强插件装进 profile：单个失败不拦住其他几个。 */
 async function installDesktopEnhance(profile = PROFILE_NAME, version = '') {
@@ -4916,7 +5301,17 @@ async function updateAllPlugins(profile = PROFILE_NAME) {
 /** npm 整理时会移动文件，启动准备和插件命令也必须纳入互斥，不能只看已启动的进程。 */
 async function optimizeVersion(version) {
   const ver = safeVersion(version)
-  if (installing || pluginBusy || startChains.size || startingProfiles.size) throw new Error('正在安装或启动，请稍后再优化依赖')
+  // 共享存储（pnpm）版本不能跑 npm dedupe：顶层 node_modules 是符号链接，npm 会改坏 .pnpm 布局与硬链接。
+  // typeof 兜底：optimize-version.test.mjs 会把本函数切片进没有 readInstallRecord 的沙箱。
+  if (typeof readInstallRecord === 'function' && readInstallRecord(versionDir(ver))?.installer === 'pnpm') {
+    throw new Error(`此版本（${ver}）使用共享存储（pnpm）安装，不需要也不能整理依赖`)
+  }
+  // pendingVersionInstall 是安装进入 plugins-packs 的 installing 锁之前的占位；typeof 兜底同 sandbox 切片。
+  if (installing || (typeof pendingVersionInstall !== 'undefined' && pendingVersionInstall)
+    || pluginBusy || startChains.size || startingProfiles.size) throw new Error('正在安装或启动，请稍后再优化依赖')
+  // cleanupState 是本文件新加的模块级状态；用 typeof 兜底是因为 optimize-version.test.mjs 会把这段函数
+  // 切片进沙箱单独执行，沙箱里没有这个变量。
+  if (typeof cleanupState !== 'undefined' && cleanupState) throw new Error('正在清理旧版本，请稍后再优化依赖')
   if (instanceList().some(proc => proc.version === ver)) throw new Error('请先停止此版本的所有实例再优化依赖')
   revokeIdleInstanceLinks(link => link.version === ver)
   if (!isManaged(ver) || !existsSync(binPath(ver))) throw new Error('只能优化启动器管理的已安装版本')
@@ -6403,6 +6798,10 @@ async function start(version, profile) {
   const run = previous.then(async () => {
     assertStartupActive()
     if (optimizingVersion === version) throw new Error('正在优化此版本的依赖，请稍后再启动')
+    // 清理旧版本期间不能拉起新实例（版本目录随时会被删）。typeof 兜底同 optimizeVersion：这段函数会被切片进单测沙箱。
+    if (typeof cleanupState !== 'undefined' && cleanupState) throw new Error('正在清理旧版本，请稍后再启动')
+    // 安装占用窗口（含 plugins-packs 还没置 installing 的预留占位）同样不能拉起实例。
+    if (typeof pendingVersionInstall !== 'undefined' && pendingVersionInstall) throw new Error(`正在安装 ${pendingVersionInstall}，请稍后再启动`)
     if (maintainingProfiles.has(key)) throw new Error(`配置「${name}」正在修改，稍后再启动`)
     startingProfiles.add(key)
     try {
@@ -6801,7 +7200,7 @@ function isLocalHostHeader(host) {
   return !match[2] || Number(match[2]) === PORT
 }
 
-export { pruneDanglingLinks, pruneVersions, recordLaunchUse, snapshot, stop }
+export { cleanupVersions, pruneDanglingLinks, pruneVersionStore, pruneVersions, recordLaunchUse, snapshot, stop }
 
 /**
  * 停止实例：版本 + profile + 目录都给就停那一个组合；只给版本就停那个版本的全部
@@ -6884,11 +7283,27 @@ async function uninstall(version) {
   if (optimizingVersion === ver) throw new Error('正在优化此版本的依赖，请稍后再移除')
   // 这个版本可能有多个 profile 的实例在跑，任何一个在都不能卸
   if (instanceList().some((proc) => proc.version === ver)) throw new Error('请先停止再移除')
+  if (cleanupState) throw new Error('正在清理旧版本，请稍后再移除')
+  if (installing) throw new Error(optimizingVersion ? `正在优化 ${optimizingVersion} 的依赖，请稍后再移除` : `正在安装 ${installing}，请稍后再移除`)
+  if (pendingVersionInstall) throw new Error(`正在安装 ${pendingVersionInstall}，请稍后再移除`)
+  if (pluginBusy) throw new Error('正在安装插件或整合包，请稍后再移除')
+  if (startChains.size || startingProfiles.size) throw new Error('正在启动实例，请稍后再移除')
   revokeIdleInstanceLinks(link => link.version === ver)
-  const config = await loadConfig()
+  const [config, settings] = await Promise.all([loadConfig(), loadSettings()])
   const versions = listedVersions(config)
   if (!versions.includes(ver)) throw new Error(`${ver} 未安装`)
+  // 卸载保护与概述 / 清理同源：越过「保留名额」可以显式卸载，但被启动项钉住、留作回退、
+  // 环境固定或系统安装被引用时不能删——删了启动项下次启动得重装，回退也会断。原因里点名具体启动项 / 环境。
+  const protection = explainVersionsToKeep(versions, { ...versionRetentionSignals(settings), quota: false })
+  const blocking = protection.reasons.get(ver) || []
+  if (blocking.length) {
+    throw new Error(`不能卸载 ${ver}：${blocking.map((reason) => reason.label).join('；')}（请先修改或删除对应的启动项/环境）`)
+  }
+  let wasPnpm = false
   if (isManaged(ver)) {
+    // 删前读记录：pnpm 共享存储版本卸载后 store 可能留下孤立内容。卸载本身不立刻 prune（全量扫 store 太贵），
+    // 只置 pending 让页面/CLI 可以手动回收；下一次清理删掉 pnpm 版本时也会顺带回收。
+    wasPnpm = readInstallRecord(versionDir(ver))?.installer === 'pnpm'
     pushLog(`移除 ${ver}`)
     await rm(versionDir(ver), { recursive: true, force: true })
   }
@@ -6899,6 +7314,7 @@ async function uninstall(version) {
   config.versions = versions.filter((item) => item !== ver)
   await saveConfig(config)
   await dropInstancePorts(ver)
+  if (wasPnpm) storePrunePending = true
   await emitState()
 }
 
@@ -7486,6 +7902,16 @@ async function handleApi(req, res, url) {
   }
   if (req.method === 'GET' && url.pathname === '/api/pending') {
     send(res, 200, { update: await pendingUpdate() })
+    return
+  }
+  if (req.method === 'GET' && url.pathname === '/api/versions/overview') {
+    // 版本管理页的聚合读接口：只读本机版本目录与设置，不启动/停止任何东西。
+    // 放在 /api/versions 前缀下：WSL / SSH 启动作用域请求会照现有规则原样转给远端 core，本地设置页则直接读本机。
+    try {
+      send(res, 200, await versionOverview())
+    } catch (error) {
+      send(res, 500, { error: `读取版本概览失败：${error instanceof Error ? error.message : String(error)}` })
+    }
     return
   }
   if (req.method === 'GET' && url.pathname === '/api/versions/check') {
@@ -8259,6 +8685,36 @@ async function handleApi(req, res, url) {
       if (dir) forgetNodeModulesStats(dir)
     }
     send(res, 200, result)
+    return
+  }
+  if (req.method === 'POST' && url.pathname === '/api/versions/cleanup') {
+    // 服务端在 cleanupVersions 里重新校验可清理集合；整单拒绝时用 409（契约冲突）或 400（入参不对）。
+    try {
+      send(res, 200, await cleanupVersions(body?.versions))
+    } catch (error) {
+      const status = Number.isInteger(error?.statusCode) && error.statusCode >= 400 && error.statusCode < 600 ? error.statusCode : 500
+      if (status >= 500) pushLog(`清理旧版本失败：${error instanceof Error ? error.message : String(error)}`)
+      send(res, status, { error: error instanceof Error ? error.message : String(error) })
+    }
+    return
+  }
+  if (req.method === 'POST' && url.pathname === '/api/versions/store/prune') {
+    // 手动回收当前 DATA 的 pnpm store：卸载 pnpm 版本后即使没有可清理版本，孤立内容也有地方回收。
+    // 只收孤立（nlink=1）内容，已装版本硬链接引用的文件不受影响；并发/忙碌由 pruneVersionStore 校验。
+    // 节流放在路由层：pnpm store prune 全量扫 store，短时间连点只放行一次（函数本身供测试/内部直接调用）。
+    const now = Date.now()
+    if (now - lastStorePruneAt < STORE_PRUNE_MIN_INTERVAL_MS) {
+      send(res, 429, { error: '共享存储刚回收过，请稍后再试' })
+      return
+    }
+    lastStorePruneAt = now
+    try {
+      send(res, 200, await pruneVersionStore())
+    } catch (error) {
+      const status = Number.isInteger(error?.statusCode) && error.statusCode >= 400 && error.statusCode < 600 ? error.statusCode : 500
+      if (status >= 500) pushLog(`回收 pnpm store 失败：${error instanceof Error ? error.message : String(error)}`)
+      send(res, status, { error: error instanceof Error ? error.message : String(error) })
+    }
     return
   }
   if (req.method === 'POST' && url.pathname === '/api/start') {

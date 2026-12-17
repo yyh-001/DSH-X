@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, renameSync, rmSync } from 'node:fs'
-import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 
 /** 有限并发地跑一组异步任务，防止宽目录/大批文件瞬间堆出海量 Promise。 */
@@ -29,11 +29,31 @@ const SIZE_PROBES = [
 ]
 const SIZE_CACHE_MAX = 40
 
-/** .pnpm 目录名 → 包名：`pkg@1.2.3`、`@scope+pkg@1.2.3(peer@x)`。 */
+/**
+ * .pnpm 目录名 → 包名兜底：`pkg@1.2.3_peer@x`、`@scope+pkg@1.2.3(peer@x)`。
+ * pnpm 11 会截断过长的 virtual store 名（`<name>_<hash>`），peer 后缀也不一定是括号，
+ * 所以真正的包名优先读 entry 内真实包目录的 package.json，这里只在读不到名单时兜底。
+ */
 function pnpmPackageName(entry) {
-  const raw = String(entry).replace(/\(.*$/, '')
-  const at = raw.lastIndexOf('@')
-  return (at > 0 ? raw.slice(0, at) : raw).replace(/\+/g, '/')
+  const raw = String(entry || '').replace(/\(.*$/, '')
+  if (!raw) return ''
+  if (raw.startsWith('@')) {
+    const plus = raw.indexOf('+')
+    const sep = plus > 0 ? plus : raw.indexOf('/')
+    if (sep > 0) {
+      const scope = raw.slice(0, sep)
+      const rest = raw.slice(sep + 1)
+      let end = rest.indexOf('@')
+      if (end < 0) end = rest.indexOf('_')
+      if (end < 0) end = rest.length
+      const name = rest.slice(0, end)
+      return name ? `${scope}/${name}` : ''
+    }
+  }
+  let end = raw.indexOf('@')
+  if (end <= 0) end = raw.indexOf('_')
+  if (end < 0) end = raw.length
+  return raw.slice(0, end).replace(/\+/g, '/')
 }
 
 /** 每个直接插件能到达哪些包；共用包按引用它的插件数量均摊。 */
@@ -127,6 +147,59 @@ export function createStorageStats({
     return total
   }
 
+  /**
+   * 物理占用：lstat bigint 拿 (dev, ino, nlink)，符号链接/junction 一律跳过，
+   * 跨目录按 (dev, ino) 去重，只把唯一 inode 的大小算进 deduped 总量。
+   * 每个根另记逻辑字节（每个路径都算）与 nlink>1 的共享字节，供版本详情使用。
+   */
+  async function physicalUsage(roots) {
+    const seen = new Map()
+    const rootStats = new Map()
+    const statFile = async (rootStat, file) => {
+      let info
+      try { info = await withFsSlot(() => lstat(file, { bigint: true })) } catch { return }
+      if (info.isSymbolicLink() || !info.isFile()) return
+      const size = Number(info.size)
+      if (!Number.isFinite(size)) return
+      rootStat.logicalBytes += size
+      if (info.nlink > 1n) {
+        rootStat.sharedBytes += size
+        rootStat.sharedFiles += 1
+      } else {
+        rootStat.exclusiveBytes += size
+      }
+      rootStat.files += 1
+      // 个别文件系统 ino 为 0：不能把所有文件去重成同一个 inode，退回按路径唯一
+      const key = info.ino !== 0n ? `${info.dev}:${info.ino}` : `path:${file}`
+      if (!seen.has(key)) seen.set(key, size)
+    }
+    const walk = async (rootStat, dir) => {
+      let info
+      try { info = await withFsSlot(() => lstat(dir, { bigint: true })) } catch { return }
+      if (info.isSymbolicLink() || !info.isDirectory()) return
+      let entries
+      try { entries = await withFsSlot(() => readdir(dir, { withFileTypes: true })) } catch { return }
+      const dirs = []
+      const files = []
+      for (const entry of entries) {
+        if (entry.isSymbolicLink()) continue
+        const full = join(dir, entry.name)
+        if (entry.isDirectory()) dirs.push(full)
+        else files.push(full)
+      }
+      await mapLimit(files, 32, (file) => statFile(rootStat, file))
+      await mapLimit(dirs, 8, (sub) => walk(rootStat, sub))
+    }
+    for (const root of roots) {
+      const rootStat = { logicalBytes: 0, sharedBytes: 0, exclusiveBytes: 0, files: 0, sharedFiles: 0 }
+      rootStats.set(root, rootStat)
+      await walk(rootStat, root)
+    }
+    let uniqueBytes = 0
+    for (const size of seen.values()) uniqueBytes += size
+    return { uniqueBytes, roots: rootStats }
+  }
+
   async function scanNodeModules(nodeModules) {
     const sizes = new Map()
     const graph = new Map()
@@ -153,19 +226,45 @@ export function createStorageStats({
       addGraph(pkg)
     }
     const virtual = async (dir, entry) => {
-      const name = pnpmPackageName(entry)
-      const [size, inner] = await Promise.all([directoryBytes(dir), children(join(dir, 'node_modules'))])
-      if (name) addSize(name, size)
-      else bytes += size
-      const manifests = []
+      const modulesDir = join(dir, 'node_modules')
+      const [size, inner] = await Promise.all([directoryBytes(dir), children(modulesDir)])
+      const candidates = []
       for (const sub of inner) {
-        if (!sub.isDirectory()) continue
-        const subDir = join(dir, 'node_modules', sub.name)
+        if (!sub.isDirectory() || sub.name.startsWith('.')) continue
+        const subDir = join(modulesDir, sub.name)
         if (sub.name.startsWith('@')) {
-          for (const child of await children(subDir)) if (child.isDirectory()) manifests.push(manifestOf(join(subDir, child.name)))
-        } else manifests.push(manifestOf(subDir))
+          for (const child of await children(subDir)) {
+            if (child.isDirectory()) candidates.push({ dir: join(subDir, child.name), rel: `${sub.name}/${child.name}` })
+          }
+        } else {
+          candidates.push({ dir: subDir, rel: sub.name })
+        }
       }
-      for (const pkg of await Promise.all(manifests)) addGraph(pkg)
+      // pnpm 每个 virtual entry 只有一个真实包目录；包名以它的 package.json 为准，
+      // 不再从截断/带 peer 后缀的目录名猜（否则 sizes 的键和 graph 的真名对不上，归因漏算）。
+      const found = await Promise.all(candidates.map(async (item) => ({ ...item, pkg: await manifestOf(item.dir) })))
+      const named = []
+      for (const item of found) {
+        if (!item.pkg) continue
+        addGraph(item.pkg)
+        if (typeof item.pkg.name === 'string' && item.pkg.name) named.push({ name: item.pkg.name, dir: item.dir })
+      }
+      if (named.length === 1) {
+        addSize(named[0].name, size)
+      } else if (named.length > 1) {
+        // 当前 pnpm 不会出现；真出现时按各自包目录分摊，.bin 等公共残留只留在总字节里
+        let assigned = 0
+        for (const item of named) {
+          const part = await directoryBytes(item.dir)
+          addSize(item.name, part)
+          assigned += part
+        }
+        if (size > assigned) bytes += size - assigned
+      } else {
+        const fallback = pnpmPackageName(entry)
+        if (fallback) addSize(fallback, size)
+        else bytes += size
+      }
     }
     const jobs = []
     const later = (job) => jobs.push(job)
@@ -178,7 +277,11 @@ export function createStorageStats({
       } else if (entry.name === '.pnpm') {
         for (const item of await children(path)) {
           const itemPath = join(path, item.name)
-          if (item.isDirectory()) later(() => virtual(itemPath, item.name))
+          // .pnpm/node_modules 是 pnpm 的 hoisted 符号链接农场，不是包；真实文件仍计入字节
+          if (item.isDirectory()) {
+            if (item.name === 'node_modules') later(() => directoryBytes(itemPath).then((size) => { bytes += size }))
+            else later(() => virtual(itemPath, item.name))
+          }
           else if (item.isFile()) later(() => withFsSlot(() => stat(itemPath)).then((info) => { bytes += info.size }, () => {}))
         }
       } else if (entry.name.startsWith('.')) {
@@ -201,11 +304,41 @@ export function createStorageStats({
     return parts.join('|')
   }
 
+  /** store 指纹：根/顶层目录、各 store 版本目录的 index.db、files 目录清单，prune/安装后都会变。 */
+  async function storeFingerprint(dir) {
+    const probe = (path) => withFsSlot(() => stat(path)).then((info) => `${info.mtimeMs}:${info.size}`, () => '-')
+    const parts = [await probe(dir)]
+    let entries
+    try { entries = await withFsSlot(() => readdir(dir, { withFileTypes: true })) } catch { return parts.join('|') }
+    entries.sort((left, right) => left.name.localeCompare(right.name))
+    for (const entry of entries) {
+      if (entry.isSymbolicLink()) continue
+      const path = join(dir, entry.name)
+      if (entry.isDirectory()) {
+        parts.push(`${entry.name}/${await probe(path)}`)
+        parts.push(`${entry.name}/index.db=${await probe(join(path, 'index.db'))}`)
+        if (entry.name === 'files') {
+          let names = []
+          try { names = await withFsSlot(() => readdir(path)) } catch { /* store 可能刚被删 */ }
+          names.sort()
+          parts.push(`files:${names.length}:${names.join(',')}`)
+        }
+      } else {
+        parts.push(`${entry.name}=${await probe(path)}`)
+      }
+    }
+    return parts.join('|')
+  }
+
   const sizeCacheFile = join(appDir, 'size-cache.json')
   let sizeCache = null
   const sizeScans = new Map()
   let sizeCacheWrite = null
   const sizeGenerations = new Map()
+  const PHYSICAL_CACHE_MAX = 6
+  const physicalCache = new Map()
+  const physicalScans = new Map()
+  let physicalGeneration = 0
 
   function loadSizeCache() {
     if (sizeCache) return sizeCache
@@ -271,6 +404,13 @@ export function createStorageStats({
     const nodeModules = join(root, 'node_modules')
     sizeGenerations.set(nodeModules, (sizeGenerations.get(nodeModules) || 0) + 1)
     if (loadSizeCache().delete(nodeModules)) scheduleSizeCacheWrite()
+    // optimize/prune 后的改动不一定碰到 sizeFingerprint 的 8 个探针；显式清掉物理统计缓存才能下次重算
+    forgetPhysicalStats()
+  }
+
+  function forgetPhysicalStats() {
+    physicalGeneration += 1
+    physicalCache.clear()
   }
 
   function pruneVersionSizeStats(installed) {
@@ -280,8 +420,15 @@ export function createStorageStats({
     for (const dir of [...loadSizeCache().keys()]) {
       if (dirname(dirname(dir)) === root && !keep.has(dir)) changed = loadSizeCache().delete(dir) || changed
     }
-    for (const dir of [...sizeGenerations.keys()]) if (dirname(dirname(dir)) === root && !keep.has(dir)) sizeGenerations.delete(dir)
+    let dropped = false
+    for (const dir of [...sizeGenerations.keys()]) {
+      if (dirname(dirname(dir)) === root && !keep.has(dir)) {
+        sizeGenerations.delete(dir)
+        dropped = true
+      }
+    }
     if (changed) scheduleSizeCacheWrite()
+    if (changed || dropped) physicalCache.clear()
   }
 
   async function storageBreakdown(version, profile) {
@@ -327,24 +474,84 @@ export function createStorageStats({
     return { version, profile, total, segments, plugins, items }
   }
 
+  async function physicalStats(key, roots) {
+    const cached = physicalCache.get(key)
+    if (cached) return cached
+    const pending = physicalScans.get(key)
+    if (pending) return pending
+    const generation = physicalGeneration
+    const scan = physicalUsage(roots).then((result) => {
+      if (physicalGeneration === generation) {
+        physicalCache.set(key, result)
+        while (physicalCache.size > PHYSICAL_CACHE_MAX) physicalCache.delete(physicalCache.keys().next().value)
+      }
+      return result
+    }).finally(() => {
+      if (physicalScans.get(key) === scan) physicalScans.delete(key)
+    })
+    physicalScans.set(key, scan)
+    return scan
+  }
+
+  /** 版本安装器记录缺失/损坏按 npm（旧版本没有 .dsh-install.json）。 */
+  function readInstaller(dir) {
+    return withFsSlot(() => readFile(join(dir, '.dsh-install.json'), 'utf8')).then((raw) => {
+      try {
+        return JSON.parse(raw)?.installer === 'pnpm' ? 'pnpm' : 'npm'
+      } catch {
+        return 'npm'
+      }
+    }, () => 'npm')
+  }
+
   async function versionSizes() {
     const versions = scanInstalled().filter(isManaged)
     pruneVersionSizeStats(versions)
-    const entries = []
+    const storeDir = join(getDataDir(), 'pnpm-store')
+    const byVersion = new Map()
     await mapLimit(versions, 3, async (version) => {
       const dir = versionDir(version)
-      const [modules, rest] = await Promise.all([nodeModulesStats(dir), directoryBytes(dir, { skip: ['node_modules'] })])
-      entries.push([version, modules.bytes + rest])
+      const [modules, rest, installer] = await Promise.all([
+        nodeModulesStats(dir),
+        directoryBytes(dir, { skip: ['node_modules'] }),
+        readInstaller(dir),
+      ])
+      byVersion.set(version, { dir, fp: modules.fp, logicalBytes: modules.bytes + rest, installer })
     })
-    const sizes = Object.fromEntries(entries)
-    const total = entries.reduce((sum, [, bytes]) => sum + bytes, 0)
-    return { versions: sizes, total }
+    const entries = versions.map((version) => ({ version, ...byVersion.get(version) }))
+    // 物理统计依赖 store 与每个版本目录；键里带全部指纹，任一目录变化（含 prune store）都会重算。
+    const storeFp = await storeFingerprint(storeDir)
+    const key = JSON.stringify([physicalGeneration, storeDir, storeFp, ...entries.map((item) => [item.dir, item.fp])])
+    const physical = await physicalStats(key, [storeDir, ...entries.map((item) => item.dir)])
+    const sizes = {}
+    const details = {}
+    let total = 0
+    for (const item of entries) {
+      const root = physical.roots.get(item.dir) || { logicalBytes: 0, sharedBytes: 0, exclusiveBytes: 0 }
+      sizes[item.version] = item.logicalBytes
+      total += item.logicalBytes
+      details[item.version] = {
+        installer: item.installer,
+        shared: item.installer === 'pnpm',
+        logicalBytes: item.logicalBytes,
+        exclusiveBytes: root.exclusiveBytes,
+        sharedBytes: root.sharedBytes,
+        storeDir,
+      }
+    }
+    const storeBytes = physical.roots.get(storeDir)?.logicalBytes || 0
+    const dedupedTotalBytes = physical.uniqueBytes
+    // 逻辑合计把 store 也算一份：各目录独立累加 - 跨目录/版本按唯一 inode 实际占用 = 硬链接省下的字节。
+    // 只减版本逻辑和可能为负（单版本时 store 独占字节也在实际占用里），所以口径必须带 store。
+    const sharedSavedBytes = Math.max(0, total + storeBytes - dedupedTotalBytes)
+    return { versions: sizes, total, dedupedTotalBytes, storeBytes, sharedSavedBytes, details }
   }
 
   return {
     directoryBytes,
     nodeModulesStats,
     forgetNodeModulesStats,
+    forgetStoreStats: forgetPhysicalStats,
     storageBreakdown,
     versionSizes,
   }

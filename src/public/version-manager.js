@@ -7,6 +7,9 @@
   // 版本目录大小：打开版本管理时按需向服务端要（服务端有缓存），不跟着状态推送反复扫盘
   let versionSizes = null
   let versionSizesTotal = 0
+  // M2：/api/versions/sizes 的 details[ver] = { installer, shared, logicalBytes, exclusiveBytes, sharedBytes }；
+  // 旧服务没有这个字段时保持 null，弹窗按原先逻辑显示（不因为有新代码就改变旧行为）
+  let versionSizeDetails = null
   let versionSizesLoading = false
   let versionInstallOptions = ''
 
@@ -144,7 +147,9 @@
    * 「检测版本」的状态：busy 时按钮转圈；message/error 画在提示行里。
    * 页面只在打开时读一次 /api/remote，不点这个长开着的标签页永远看不到新版本。
    */
-  let versionCheck = { busy: false, message: '', error: '' }
+  // 检测结果除了给弹窗的那句提示，还留着结构化字段：版本页要画「有新版本 / 已是最新 + 上次检测时间」，
+  // 不再为了一个百分比条再发一回 /api/versions/check。
+  let versionCheck = { busy: false, message: '', error: '', checkedAt: '', update: false, updateLatest: '', latest: '', current: '', channel: '' }
   // 打开弹窗的静默刷新和按钮的强制检测可能先后脚发出：只认最后发起那一次的结果，
   // 避免先发的旧结果把强制刷新拉回来的新版本又盖回去。
   let versionCheckSeq = 0
@@ -152,7 +157,7 @@
   /** 安装状态改变后，旧请求的版本结论已经过期，连同启动器检查一起作废。 */
   function resetVersionCheck() {
     ++versionCheckSeq
-    versionCheck = { busy: false, message: '', error: '' }
+    versionCheck = { busy: false, message: '', error: '', checkedAt: '', update: false, updateLatest: '', latest: '', current: '', channel: '' }
   }
 
   /** 检测结果说人话：新版本 / 已是最新 / 还没装过，外加启动器自己有没有新版。 */
@@ -190,7 +195,17 @@
       // 新列表直接换给 remote：安装下拉、「最新」标记和首页启动项的「新版本」提示一起跟上
       remote = { ...remote, tags: data.tags || {}, versions: data.versions || [], latest: data.latest || '' }
       const quietMessage = quiet && !data.update && !data.self?.update ? '' : describeVersionCheck(data)
-      versionCheck = { busy: false, message: quietMessage, error: '' }
+      versionCheck = {
+        busy: false,
+        message: quietMessage,
+        error: '',
+        checkedAt: String(data.checkedAt || ''),
+        update: data.update === true,
+        updateLatest: String(data.updateLatest || data.latest || ''),
+        latest: String(data.latest || ''),
+        current: String(data.current || ''),
+        channel: String(data.channel || ''),
+      }
       // 启动器那侧查不到时不要抹掉首页已有的更新按钮，只在拿到版本号时同步
       if (data.self && data.self.latest) applySelfUpdate(data.self)
       // 启动器检查单独返回：GitHub 的超时不能锁住 dsh 安装；静默打开只用服务端已有缓存。
@@ -202,18 +217,24 @@
       }).catch(() => {})
     } catch (error) {
       if (seq !== versionCheckSeq) return
-      versionCheck = { busy: false, message: '', error: quiet ? '' : t('检测版本失败：{message}', { message: error.message }) }
+      // 检测失败保留上一次成功的时间/版本结论，只把错误（主动检测时）或转圈状态改掉。
+      versionCheck = { ...versionCheck, busy: false, message: '', error: quiet ? '' : t('检测版本失败：{message}', { message: error.message }) }
     }
     render()
   }
 
-  async function manualInstallVersion(version) {
-    if (!version || action || state.installing || installedList().includes(version)) return
+  /**
+   * options 只给版本页这种调用方挂 UI 反馈用（onStart/onError）；不传时行为与原先弹窗完全一致。
+   * 返回值表示这次动作是否真的完成，调用方据此决定要不要刷新自己的列表。
+   */
+  async function manualInstallVersion(version, options = {}) {
+    if (!version || action || state.installing || installedList().includes(version)) return false
     // 手动安装只增添运行时，不停实例、不启动页面，也不改启动项版本或编辑器草稿。
     action = 'install'
     globalThis.__versionActionTarget = version
     // 安装开始后「发现新版本」那行就过期了：进度优先，别两者叠着显示
     resetVersionCheck()
+    if (typeof options.onStart === 'function') options.onStart()
     render()
     try {
       await post('/api/install', { version }, versionScopeOptions())
@@ -225,15 +246,21 @@
         applyState(await getJson('/api/state'))
         void loadVersionSizes()
       }
-    } catch (error) { notify(error.message) }
+      return true
+    } catch (error) {
+      if (typeof options.onError === 'function') options.onError(error)
+      else notify(error.message)
+      return false
+    }
     finally { action = ''; globalThis.__versionActionTarget = ''; render() }
   }
 
-  async function optimizeVersion(version) {
-    if (!version || action || state.installing || runningInfo(version)) return
+  async function optimizeVersion(version, options = {}) {
+    if (!version || action || state.installing || runningInfo(version)) return false
     action = 'optimize'
     globalThis.__versionActionTarget = version
     resetVersionCheck()
+    if (typeof options.onStart === 'function') options.onStart()
     render()
     try {
       await post('/api/versions/optimize', { version }, versionScopeOptions())
@@ -245,8 +272,13 @@
         applyState(await getJson('/api/state'))
         void loadVersionSizes()
       }
-      notify(t('依赖优化完成'), t('优化依赖'))
-    } catch (error) { notify(error.message) }
+      if (options.toast !== false) notify(t('依赖优化完成'), t('优化依赖'))
+      return true
+    } catch (error) {
+      if (typeof options.onError === 'function') options.onError(error)
+      else notify(error.message)
+      return false
+    }
     finally { action = ''; globalThis.__versionActionTarget = ''; render() }
   }
 
@@ -268,6 +300,7 @@
       const data = await getJson('/api/versions/sizes', versionScopeOptions())
       versionSizes = data?.versions && typeof data.versions === 'object' ? data.versions : null
       versionSizesTotal = Number(data?.total) || 0
+      versionSizeDetails = data?.details && typeof data.details === 'object' ? data.details : null
     } catch { /* 算不出来不影响版本管理 */ }
     finally {
       versionSizesLoading = false
@@ -328,6 +361,8 @@
     // 卸载没有下载百分比，传 null 强制进入平滑不定进度滑动条，避免沿用上次安装的残留百分比
     paintProgress(progressEl, document.getElementById('versionManageProgressBar'), uninstalling ? null : installProgress, progressBusy)
     const list = document.getElementById('versionManageList')
+    // 单测会切片这段代码在缺少 versionSizeDetails 的 vm 里跑：typeof 保护让旧测试不抛 ReferenceError
+    const sizeDetails = typeof versionSizeDetails === 'object' && versionSizeDetails ? versionSizeDetails : null
     const markup = installed.map((version) => {
       const live = (state.instances || []).find((item) => item.version === version && ['running', 'starting', 'stopping'].includes(item.status)) || runningInfo(version)
       const status = live ? live.status === 'starting' ? t('启动中') : live.status === 'stopping' ? t('停止中')
@@ -337,12 +372,16 @@
       const label = t('卸载版本')
       const optimize = t('优化依赖')
       const size = versionSizes?.[version] ? formatBytes(versionSizes[version]) : ''
+      // pnpm 共享存储版本顶层 node_modules 是符号链接，npm dedupe 会破坏 .pnpm 布局与硬链接：禁用「优化依赖」并说明原因
+      const detail = sizeDetails?.[version] || null
+      const sharedStorage = detail?.installer === 'pnpm' || detail?.shared === true
       const rowStatus = isRemoving ? t('正在卸载…') : isOptimizing ? t('正在优化依赖…') : (live ? status : '')
       const rowStatusClass = isRemoving ? 'version-manage-status is-danger' : isOptimizing ? 'version-manage-status is-accent' : ''
       const rowClass = `version-manage-row${isRemoving ? ' is-uninstalling' : ''}${isOptimizing ? ' is-optimizing' : ''}`
       const optimizeClass = `ghost version-optimize${isOptimizing ? ' loading' : ''}`
       const removeClass = `ghost icon-btn version-remove${isRemoving ? ' loading' : ''}`
-      return `<div class="${rowClass}" role="listitem"><div class="version-manage-info"><strong>${escapeHtml(version)}</strong>${size ? `<span class="version-manage-size">${escapeHtml(size)}</span>` : ''}${rowStatus ? `<span${rowStatusClass ? ` class="${rowStatusClass}"` : ''} title="${escapeHtml(rowStatus)}">${escapeHtml(rowStatus)}</span>` : ''}</div><button class="${optimizeClass}" type="button" data-optimize-version="${escapeHtml(version)}" title="${escapeHtml(t('整理重复依赖，减少内存和磁盘占用'))}" aria-busy="${isOptimizing ? 'true' : 'false'}" ${busy || live ? 'disabled' : ''}><span class="spin" aria-hidden="true"></span><span>${escapeHtml(optimize)}</span></button><button class="${removeClass}" type="button" data-remove-version="${escapeHtml(version)}" title="${escapeHtml(label)}" aria-label="${escapeHtml(label)}" aria-busy="${isRemoving ? 'true' : 'false'}" ${busy || live ? 'disabled' : ''}><span class="spin" aria-hidden="true"></span><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-trash-2"/></svg></button></div>`
+      const optimizeTitle = sharedStorage ? t('共享存储版本无需优化依赖') : t('整理重复依赖，减少内存和磁盘占用')
+      return `<div class="${rowClass}" role="listitem"><div class="version-manage-info"><strong>${escapeHtml(version)}</strong>${size ? `<span class="version-manage-size">${escapeHtml(size)}</span>` : ''}${rowStatus ? `<span${rowStatusClass ? ` class="${rowStatusClass}"` : ''} title="${escapeHtml(rowStatus)}">${escapeHtml(rowStatus)}</span>` : ''}</div><button class="${optimizeClass}" type="button" data-optimize-version="${escapeHtml(version)}" title="${escapeHtml(optimizeTitle)}" aria-busy="${isOptimizing ? 'true' : 'false'}" ${busy || live || sharedStorage ? 'disabled' : ''}><span class="spin" aria-hidden="true"></span><span>${escapeHtml(optimize)}</span></button><button class="${removeClass}" type="button" data-remove-version="${escapeHtml(version)}" title="${escapeHtml(label)}" aria-label="${escapeHtml(label)}" aria-busy="${isRemoving ? 'true' : 'false'}" ${busy || live ? 'disabled' : ''}><span class="spin" aria-hidden="true"></span><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-trash-2"/></svg></button></div>`
     }).join('') || `<p class="hint version-manage-empty">${escapeHtml(t('尚未安装任何版本'))}</p>`
     // 状态推送和安装进度频繁变化，保留相同的行以免键盘焦点被重建打断。
     if (versionManageMarkup !== markup) {
@@ -508,18 +547,19 @@
     control.addEventListener('change', resetLaunchCompatibility)
   }
 
-  async function uninstallVersion(version) {
-    if (!version || action || state.installing || runningInfo(version)) return
+  async function uninstallVersion(version, options = {}) {
+    if (!version || action || state.installing || runningInfo(version)) return false
     const system = !isManagedVersion(version)
     const ok = await appConfirm(versionTargetIsWsl()
       ? t('卸载 WSL 里的 {version}？插件和数据会保留。', { version })
       : system
         ? t('卸载 {version}？这是系统里的 DSH，会从本机移除。插件和数据会保留。', { version })
         : t('卸载 {version}？插件和数据会保留。', { version }))
-    if (!ok) return
+    if (!ok) return false
     action = 'uninstall'
     globalThis.__versionActionTarget = version
     resetVersionCheck()
+    if (typeof options.onStart === 'function') options.onStart()
     render()
     try {
       await post('/api/uninstall', { version }, versionScopeOptions())
@@ -531,8 +571,13 @@
         applyState(await getJson('/api/state'))
         void loadVersionSizes()
       }
+      return true
     }
-    catch (error) { notify(error.message) }
+    catch (error) {
+      if (typeof options.onError === 'function') options.onError(error)
+      else notify(error.message)
+      return false
+    }
     finally { action = ''; globalThis.__versionActionTarget = ''; render() }
   }
 
@@ -767,6 +812,11 @@
     versionTargetIsWsl,
     versionScopeOptions,
     loadVersionScopeState,
+    checkVersions,
+    describeVersionCheck,
+    resetVersionCheck,
+    manualInstallVersion,
+    optimizeVersion,
     openVersionManager,
     closeVersionManager,
     formatBytes,

@@ -81,6 +81,7 @@ test('全部桌面端前端脚本中的静态中文 t()/tr() 调用均已收录�
     ['../src/public/diagnostics-repair.js', 't'],
     ['../src/public/launch-log-modal.js', 't'],
     ['../src/public/version-manager.js', 't'],
+    ['../src/public/versions-page.js', 't'],
     ['../src/public/connections-remote.js', 't'],
     ['../src/public/guided-launch.js', 't'],
     ['../src/public/profile-picker.js', 't'],
