@@ -5,6 +5,7 @@ import { appendFileSync, existsSync, readFileSync, rmSync, statSync } from 'node
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { BrowserTabs } from './tabs.mjs'
+import { showContentMenu } from './content-menu.mjs'
 import { InstanceViews, instanceWindowTitle, legacyWindowTarget } from './instance-views.mjs'
 import { InstanceWindow } from './instance-window.mjs'
 import { TabDetacher, TabDragFeedback, detachedBounds, draggedBounds, tabDragSupported, tabDropTarget, tabMigrationSupported, outsideTabStrip } from './tab-detach.mjs'
@@ -889,9 +890,10 @@ function remotePreferences(target = null) {
  */
 function guardManager(contents, getHost = () => tabs) {
   // 旧核心没有菜单按钮：在顶栏右键仍能移动当前标签；新核心会 preventDefault 并传准确 id。
-  contents.on('context-menu', (_event, params) => {
+  contents.on('context-menu', (event, params) => {
     const host = getHost()
     if (params.y < host?.headerHeight && !params.isEditable) windowIpc.showTabMenu({ id: host.selected }, true, host)
+    else showContentMenu({ event, params, contents, Menu, clipboard, lang: state.lang })
   })
   contents.setWindowOpenHandler(({ url }) => {
     openLink(url)
@@ -922,6 +924,9 @@ function guardManager(contents, getHost = () => tabs) {
 function createTabView(id, target = null) {
   const view = new WebContentsView({ webPreferences: remotePreferences(target) })
   const contents = view.webContents
+  contents.on('context-menu', (event, params) => {
+    showContentMenu({ event, params, contents, Menu, clipboard, lang: state.lang })
+  })
   const canForwardShortcut = () => {
     const record = instanceViews.views.get(id)
     return Boolean(record && !record.pendingClose && !record.host?.overlay)
