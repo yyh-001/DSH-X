@@ -2116,8 +2116,9 @@ html.reduce-motion .connection-import-caret { transition: none; }
 .remote-device-search:focus-within { border-color: var(--accent); }
 .remote-device-search svg { flex: none; width: 15px; height: 15px; }
 .remote-device-search input::placeholder { color: var(--muted); }
-.remote-device-list { display: grid; gap: 8px; }
-.remote-device-card { overflow: visible; border: 1px solid var(--line); border-radius: 11px; background: var(--card); }
+/* 列轨道必须锁在容器宽度内：默认 auto 列会被卡片的 min-content 撑宽，GitHub 互通卡的元信息一长就整张探出右边界 */
+.remote-device-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.remote-device-card { min-width: 0; overflow: visible; border: 1px solid var(--line); border-radius: 11px; background: var(--card); }
 .remote-device-row { display: flex; align-items: center; gap: 4px; }
 .remote-device-hit { display: flex; align-items: center; gap: 10px; flex: 1 1 auto; min-width: 0; padding: 10px 12px; border: 0; background: transparent; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
 .remote-device-icon { display: inline-grid; place-items: center; flex: 0 0 30px; width: 30px; height: 30px; border-radius: 8px; background: var(--accent-soft); color: var(--accent); }
@@ -2125,7 +2126,8 @@ html.reduce-motion .connection-import-caret { transition: none; }
 .remote-device-identity { display: flex; align-items: baseline; gap: 9px; min-width: 0; flex: 1 1 auto; }
 .remote-device-identity strong, .remote-device-identity small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .remote-device-identity strong { flex: 0 1 auto; min-width: 0; font-size: 14px; font-weight: 600; }
-.remote-device-identity small { flex: 1 1 auto; min-width: 0; color: var(--muted); font-family: var(--font-mono); font-size: calc(11.5px * var(--font-scale)); }
+/* 小字以 0 为基准占用剩余空间：长元信息只压缩自己，不再和设备名按比例分摊后被一起截短 */
+.remote-device-identity small { flex: 1 1 0; min-width: 0; color: var(--muted); font-family: var(--font-mono); font-size: calc(11.5px * var(--font-scale)); }
 .remote-device-projects { flex: none; color: var(--muted); font-size: 11.5px; }
 .remote-device-connect { display: inline-grid; place-items: center; flex: none; width: 28px; height: 28px; padding: 0; border: 1px solid var(--line); border-radius: 7px; background: var(--card); color: var(--accent); cursor: pointer; transition: background-color var(--motion-fast) var(--ease-standard), border-color var(--motion-fast) var(--ease-standard), color var(--motion-fast) var(--ease-standard); }
 .remote-device-connect svg { width: 14px; height: 14px; }
@@ -5714,7 +5716,8 @@ html[data-color-scheme="dark"] .sess-ana-card { background: color-mix(in srgb, v
 
 /* ---- 数据目录总览卡片精修 ---- */
 .sess-home-card {
-  height: calc(126px * var(--font-scale, 1));
+  /* 固定高度会把换行后的标签裁掉：用最小高度保持单行卡片齐整，标签多时随内容长高 */
+  min-height: calc(126px * var(--font-scale, 1));
 }
 .sess-home-card-btn {
   align-items: center;
@@ -5740,8 +5743,8 @@ html[data-color-scheme="dark"] .sess-ana-card { background: color-mix(in srgb, v
   font-size: calc(11.5px * var(--font-scale)); color: var(--muted); opacity: .72;
 }
 .sess-home-card-tags {
-  display: flex; flex-wrap: nowrap; align-items: center; gap: 5px; margin-top: 6px;
-  overflow: hidden;
+  /* 标签多（启动项 + 空白告警）或卡片窄时必须换行，不能再 nowrap + hidden 把末尾徽章切掉一半 */
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 5px; margin-top: 6px;
 }
 .sess-card-tag {
   display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto;
