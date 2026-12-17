@@ -1259,12 +1259,11 @@
     }
   }
 
-  /** 装 / 卸 / 升插件后的反馈：运行中的实例有没有当场热加载，或是不是还得重启。 */
+  /** 装 / 卸 / 升插件后只提示需要重启的情况；已热加载是预期行为，不再弹窗打扰。 */
   function notifyLiveChange(result) {
     const applied = result?.live?.applied?.length || 0
     const restart = result?.live?.restartRequired?.length || 0
-    if (applied && !restart) notify(t('已生效，运行中的实例已立刻热加载。'))
-    else if (applied && restart) notify(t('已热加载到部分运行中的实例；其余实例重启后生效。'))
+    if (applied && restart) notify(t('已热加载到部分运行中的实例；其余实例重启后生效。'))
     else if (restart) notify(t('已保存；运行中的实例需重启后才能加载改动。'))
   }
 
@@ -3007,10 +3006,9 @@
         // 这里也要能在测试里单独抠出来跑，直接写判断，别调外面新加的 helper
         const liveApplied = result?.live?.applied?.length || 0
         const liveRestart = result?.live?.restartRequired?.length || 0
-        if (liveApplied && !liveRestart) notify(t('已生效，运行中的实例已立刻热加载。'))
-        else if (liveApplied && liveRestart) notify(t('已热加载到部分运行中的实例；其余实例重启后生效。'))
+        if (liveApplied && liveRestart) notify(t('已热加载到部分运行中的实例；其余实例重启后生效。'))
         else if (liveRestart) notify(t('已保存；运行中的实例需重启后才能加载改动。'))
-        else notify(t('实例「{name}」已更新到 {version}，下次用它启动时生效。', { name: check.environment.name, version: releaseLabel(check.latest) }))
+        else if (!liveApplied) notify(t('实例「{name}」已更新到 {version}，下次用它启动时生效。', { name: check.environment.name, version: releaseLabel(check.latest) }))
       },
       onError: (error) => { el.updateHint.textContent = error.message },
     })

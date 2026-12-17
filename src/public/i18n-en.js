@@ -1076,7 +1076,6 @@ const EN = {
   "改动在下次用这个实例启动时生效。": "Changes apply the next time something launches with this instance.",
   "改动会立刻加载到正在运行的实例。": "Changes load into running instances immediately.",
   "改动会立刻加载到支持热加载的运行中实例；其余实例仍在下次启动时生效。": "Changes load immediately into running instances that support hot reload; the rest apply at their next launch.",
-  "已生效，运行中的实例已立刻热加载。": "Applied. Running instances loaded the change immediately.",
   "已热加载到部分运行中的实例；其余实例重启后生效。": "Hot-loaded into some running instances; restart the rest to apply it.",
   "已保存；运行中的实例需重启后才能加载改动。": "Saved. Running instances must be restarted to load the change.",
   "还有启动项在用，先给它们换一个实例": "Launch entries still use it. Move them to another instance first.",
