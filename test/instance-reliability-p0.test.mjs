@@ -613,7 +613,13 @@ test('P0-4: 自动复用端口冲突时清除过期记忆并回退 --port 0 重�
   // 先占用一个端口并把它写进 autoPorts（但通过假占用：dsh 启动时接到这个端口就故意打 EADDRINUSE 退出，
   // 接到 --port 0 时绑真端口并打印就绪行）
   const stalePort = await freePort()
-  const settingsFile = join(box.appdata, 'settings.json')
+  // 设置文件跟随各平台的应用目录（Windows 在 APPDATA\DSH，macOS 在 Application Support，Linux 在 XDG_CONFIG_HOME），
+  // 不能一律写 box.appdata，否则 Linux/macOS 上服务端读不到预置的 autoPorts。
+  const settingsFile = process.platform === 'win32'
+    ? join(box.appdata, 'settings.json')
+    : process.platform === 'darwin'
+      ? join(box.home, 'Library', 'Application Support', 'DSH', 'settings.json')
+      : join(box.home, '.config', 'DSH', 'settings.json')
   writeFileSync(settingsFile, JSON.stringify({
     dataDir: box.data,
     dshHome: box.dshHome,
