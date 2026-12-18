@@ -11,6 +11,7 @@
  * 3. 内置 IP 建连频率限制 + 单设备每分钟帧数/流量硬限速，防止死循环脚本或被当成大流量隧道。
  */
 import http from 'node:http'
+import { randomBytes } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { acceptWebSocket } from '../src/services/fed-ws.js'
 import { verifyRelayToken } from './issue-token.mjs'
@@ -55,7 +56,9 @@ export function startRelayServer({
   const revokedSet = revokedUids instanceof Set ? revokedUids : parseRevoked(revokedUids)
   /** @type {Map<string, Map<string, object>>} roomId -> (deviceId -> ws) */
   const rooms = new Map()
-  const memberMeta = new Map() // `${roomId}|${deviceId}` -> { ready, name }
+  const memberMeta = new Map() // `${roomId}|${deviceId}` -> { ready, name, cid }
+  /** 每条 WS 连接的唯一 cid：重连替换后旧连接迟到的 left 会带着旧 cid，客户端据此忽略 */
+  const socketCids = new WeakMap()
   /** @type {Map<string, { start: number, count: number }>} */
   const ipBuckets = new Map()
 
@@ -90,7 +93,8 @@ export function startRelayServer({
     if (!room || room.get(deviceId) !== ws) return
     room.delete(deviceId)
     memberMeta.delete(`${roomId}|${deviceId}`)
-    const leftMsg = JSON.stringify({ r: 'left', from: deviceId })
+    const cid = socketCids.get(ws) || ''
+    const leftMsg = JSON.stringify({ r: 'left', from: deviceId, ...(cid ? { cid } : {}) })
     for (const peerWs of room.values()) {
       peerWs.sendText(leftMsg)
     }
@@ -149,6 +153,8 @@ export function startRelayServer({
       return
     }
 
+    const connCid = randomBytes(8).toString('hex')
+    socketCids.set(ws, connCid)
     let joinedId = ''
     let winStart = Date.now()
     let winMsgs = 0
@@ -203,21 +209,32 @@ export function startRelayServer({
           return
         }
         const prev = room.get(devId)
-        if (prev && prev !== ws) prev.close(1000, 'replaced')
         joinedId = devId
+        // 替换旧连接时先按旧 cid 广播一次 left，再广播新连接的 joined：顺序固定成 left -> joined，
+        // 旧版本客户端（不认识 cid）也能把旧虚通道拆掉并给新连接重新握手；新客户端则凭 cid 区分迟到的 left。
+        if (prev && prev !== ws) {
+          const prevCid = socketCids.get(prev) || ''
+          const leftForReplace = JSON.stringify({ r: 'left', from: devId, ...(prevCid ? { cid: prevCid } : {}) })
+          for (const [id, peerWs] of room) {
+            if (id !== devId && peerWs !== ws) peerWs.sendText(leftForReplace)
+          }
+        }
+        // 先登记新连接再关旧连接：wrapWebSocket.close() 会同步触发旧连接的 onClose，
+        // 若顺序反过来，旧连接 removeMember 时 room 里还是它自己，会误以为设备离开并向全房间广播 left。
         room.set(devId, ws)
         const readyFlag = msg.ready !== false
         const nameText = String(msg.name || '').slice(0, 64)
-        memberMeta.set(`${roomId}|${devId}`, { ready: readyFlag, name: nameText })
+        memberMeta.set(`${roomId}|${devId}`, { ready: readyFlag, name: nameText, cid: connCid })
+        if (prev && prev !== ws) prev.close(1000, 'replaced')
 
         const details = [...room.keys()]
           .filter((id) => id !== devId)
           .map((id) => {
-            const m = memberMeta.get(`${roomId}|${id}`) || { ready: true, name: '' }
-            return { id, ready: m.ready, name: m.name }
+            const m = memberMeta.get(`${roomId}|${id}`) || { ready: true, name: '', cid: '' }
+            return { id, ready: m.ready, name: m.name, ...(m.cid ? { cid: m.cid } : {}) }
           })
         ws.sendText(JSON.stringify({ r: 'peers', bin: 1, peers: details.map((d) => d.id), details }))
-        const joinedMsg = JSON.stringify({ r: 'joined', from: devId, ready: readyFlag, name: nameText })
+        const joinedMsg = JSON.stringify({ r: 'joined', from: devId, ready: readyFlag, name: nameText, cid: connCid })
         for (const [id, peerWs] of room) {
           if (id !== devId) peerWs.sendText(joinedMsg)
         }

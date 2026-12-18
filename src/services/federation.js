@@ -29,7 +29,7 @@ import { gunzip, gunzipSync, gzip, gzipSync } from 'node:zlib'
 import { writeJsonAtomicSync } from '../fs-utils.js'
 import { createSecretStore, isSecretEnvelope } from '../secret-store.js'
 import { createLocalBridgeManager, createUpstreamAuthCache, handleInstanceBridgeStream } from './fed-bridge.js'
-import { createFedChannel } from './fed-channel.js'
+import { FED_WIRE_HELLO, createFedChannel } from './fed-channel.js'
 import { acceptWebSocket, connectWebSocket } from './fed-ws.js'
 
 export const FEDERATION_FILE = 'federation.json'
@@ -1290,16 +1290,30 @@ export function createFederationController({
     relayStatus = { connected: false, error: '', url: identity?.relayUrl || '' }
   }
 
-  function ensureRelayVirtualChannel(peerId) {
+  function dropRelayVirtualChannel(pid, link, reason) {
+    if (relayVirtualLinks.get(pid) === link) relayVirtualLinks.delete(pid)
+    link.channel?._notifyRawClosed(reason)
+  }
+
+  function ensureRelayVirtualChannel(peerId, { cid = '', replace = false } = {}) {
     const id = String(peerId || '').toLowerCase()
     if (!DEVICE_ID_RE.test(id) || !identity?.enabled || !isSecretUnlocked() || id === identity.deviceId || revokedSet().has(id)) return null
     const live = liveSessions.get(id)
     if (live && live.transport !== 'relay' && live.channel.isReady()) return null
     const existing = relayVirtualLinks.get(id)
-    if (existing) return existing
+    if (existing) {
+      // Relay 返回的 cid 是“当前这条中转 WS 连接”的标识：对端重连后 cid 变化，旧虚通道已不可能再通，
+      // 必须换掉；同时旧连接迟到的 left 因为 cid 不匹配会被忽略，不会再误杀新通道。
+      const stale = replace || Boolean(cid && existing.peerCid && existing.peerCid !== cid)
+      if (!stale) {
+        if (cid && !existing.peerCid) existing.peerCid = cid
+        return existing
+      }
+      dropRelayVirtualChannel(id, existing, 'relay_peer_reconnected')
+    }
 
     const listeners = new Set()
-    const link = { onRaw: listeners, channel: null }
+    const link = { onRaw: listeners, channel: null, peerCid: String(cid || ''), leaveVerify: false }
     relayVirtualLinks.set(id, link)
 
     const channel = createFedChannel({
@@ -1320,7 +1334,7 @@ export function createFederationController({
         return () => listeners.delete(fn)
       },
       closeRaw: () => {
-        relayVirtualLinks.delete(id)
+        if (relayVirtualLinks.get(id) === link) relayVirtualLinks.delete(id)
       },
       secret: secretPlain,
       getSelfInfo: () => ({
@@ -1340,6 +1354,10 @@ export function createFederationController({
       if (relayVirtualLinks.get(id) === link) relayVirtualLinks.delete(id)
     })
     void channel.ready.then((peerInfo) => {
+      if (relayVirtualLinks.get(id) !== link) {
+        channel.close('superseded')
+        return
+      }
       if (peerInfo.deviceId !== id) {
         channel.close('relay_peer_mismatch')
         return
@@ -1349,6 +1367,47 @@ export function createFederationController({
       if (relayVirtualLinks.get(id) === link) relayVirtualLinks.delete(id)
     })
     return link
+  }
+
+  function dispatchRelayPayload(pid, buf, cid = '') {
+    if (!Buffer.isBuffer(buf) || !buf.length) return
+    let link = ensureRelayVirtualChannel(pid, { cid })
+    if (!link) return
+    // 对端重连时会在新连接上重发明文 hello；如果旧虚通道还活着（relay 的 joined/left 还在路上），
+    // 把新 hello 喂给旧通道只会被当成「重复的握手帧」把两边都拆掉，这里直接换新通道再喂。
+    if (buf[0] === FED_WIRE_HELLO && link.channel?.isReady()) {
+      link = ensureRelayVirtualChannel(pid, { cid, replace: true })
+      if (!link) return
+    }
+    for (const fn of [...link.onRaw]) {
+      try { fn(buf) } catch { /* 忽略 */ }
+    }
+  }
+
+  function handleRelayPeerLeft(pid, cid = '') {
+    const link = relayVirtualLinks.get(pid)
+    if (!link) return
+    if (cid && link.peerCid) {
+      // 旧连接被新连接替换后迟到的 left 带的是旧 cid，直接忽略；只有当前连接真正离开才拆。
+      if (link.peerCid !== cid) return
+      dropRelayVirtualChannel(pid, link, 'relay_peer_left')
+      return
+    }
+    if (link.leaveVerify) return
+    // 兼容旧版中转（不带 cid）：先用一次轻量 RPC 确认通道真的断了，避免把替换瞬间的迟到 left 当成下线。
+    link.leaveVerify = true
+    const channel = link.channel
+    const finish = (alive) => {
+      link.leaveVerify = false
+      if (relayVirtualLinks.get(pid) !== link) return
+      if (alive && channel?.isReady()) return
+      dropRelayVirtualChannel(pid, link, 'relay_peer_left')
+    }
+    if (!channel?.isReady()) {
+      setTimeout(() => finish(Boolean(channel?.isReady())), 500).unref?.()
+      return
+    }
+    channel.call('state.get', {}, { timeoutMs: 1500 }).then(() => finish(true)).catch(() => finish(false))
   }
 
   /** 实际连接的中转地址：自定义地址留空且已登录 GitHub 时自动走官方默认中转，不把默认域名暴露到 UI。 */
@@ -1395,11 +1454,7 @@ export function createFederationController({
         if (Buffer.isBuffer(raw)) {
           const decoded = decodeRelayBinForward(raw)
           if (!decoded) return
-          const link = ensureRelayVirtualChannel(decoded.from)
-          if (!link) return
-          for (const fn of [...link.onRaw]) {
-            try { fn(decoded.payload) } catch { /* 忽略 */ }
-          }
+          dispatchRelayPayload(decoded.from, decoded.payload)
           return
         }
         let msg
@@ -1409,31 +1464,32 @@ export function createFederationController({
         if (msg.r === 'peers') {
           if (msg.bin === 1) relaySupportsBinary = true
           const list = Array.isArray(msg.peers) ? msg.peers : []
-          for (const pid of list) ensureRelayVirtualChannel(pid)
+          const cidByPeer = new Map()
+          if (Array.isArray(msg.details)) {
+            for (const item of msg.details) {
+              if (item && typeof item.id === 'string' && typeof item.cid === 'string' && item.cid) {
+                cidByPeer.set(item.id.toLowerCase(), item.cid)
+              }
+            }
+          }
+          for (const pid of list) {
+            ensureRelayVirtualChannel(pid, { cid: cidByPeer.get(String(pid).toLowerCase()) || '' })
+          }
           return
         }
         if (msg.r === 'joined' && typeof msg.from === 'string') {
-          ensureRelayVirtualChannel(msg.from)
+          ensureRelayVirtualChannel(msg.from, { cid: typeof msg.cid === 'string' ? msg.cid : '' })
           return
         }
         if (msg.r === 'left' && typeof msg.from === 'string') {
-          const pid = msg.from.toLowerCase()
-          const link = relayVirtualLinks.get(pid)
-          if (link) {
-            relayVirtualLinks.delete(pid)
-            link.channel?._notifyRawClosed('relay_peer_left')
-          }
+          handleRelayPeerLeft(msg.from.toLowerCase(), typeof msg.cid === 'string' ? msg.cid : '')
           return
         }
         if (msg.r === 'fwd' && typeof msg.from === 'string' && typeof msg.d === 'string') {
           const pid = msg.from.toLowerCase()
-          const link = ensureRelayVirtualChannel(pid)
-          if (!link) return
           let buf
           try { buf = Buffer.from(msg.d, 'base64') } catch { return }
-          for (const fn of [...link.onRaw]) {
-            try { fn(buf) } catch { /* 忽略 */ }
-          }
+          dispatchRelayPayload(pid, buf)
         }
       })
 

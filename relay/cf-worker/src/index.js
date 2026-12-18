@@ -346,7 +346,9 @@ export class FedRoom {
     const pair = new WebSocketPair()
     const [client, server] = Object.values(pair)
     this.ctx.acceptWebSocket(server)
-    const meta = { deviceId: '', ready: false, name: '', maxPeers }
+    // cid 标记这一条 WebSocket 连接；同设备重连替换旧连接后，旧连接迟到关闭触发的 left 带着旧 cid，
+    // 客户端可以据此忽略，避免把刚刚在线的新连接误判为离线。
+    const meta = { deviceId: '', ready: false, name: '', maxPeers, cid: bytesToHex(crypto.getRandomValues(new Uint8Array(8))) }
     server.serializeAttachment(meta)
     this.metaCache.set(server, meta)
     return new Response(null, { status: 101, webSocket: client })
@@ -403,16 +405,18 @@ export class FedRoom {
       }
       const index = this.ensureDeviceIndex()
       const activePeers = []
+      const replacedSockets = []
       for (const sock of allSockets) {
         if (sock === ws) continue
         const peerAtt = this.getMeta(sock)
         if (peerAtt?.deviceId === devId) {
-          try { sock.close(1000, 'replaced') } catch { /* ignore */ }
+          replacedSockets.push(sock)
         } else if (peerAtt?.deviceId) {
           activePeers.push({
             id: peerAtt.deviceId,
             ready: Boolean(peerAtt.ready),
             name: String(peerAtt.name || ''),
+            ...(peerAtt.cid ? { cid: peerAtt.cid } : {}),
           })
         }
       }
@@ -423,9 +427,28 @@ export class FedRoom {
       att.deviceId = devId
       att.ready = msg.ready !== false
       att.name = String(msg.name || '').slice(0, 64)
+      if (!att.cid) att.cid = bytesToHex(crypto.getRandomValues(new Uint8Array(8)))
       ws.serializeAttachment(att)
       this.metaCache.set(ws, att)
+      // 替换旧连接时先按旧 cid 广播 left，再广播新连接的 joined：顺序固定成 left -> joined，
+      // 旧版本客户端也能拆掉旧虚通道重新握手；新客户端用 cid 忽略任何迟到/乱序的旧 left。
+      for (const oldSock of replacedSockets) {
+        const oldAtt = this.getMeta(oldSock)
+        if (!oldAtt?.cid) continue
+        const leftOld = JSON.stringify({ r: 'left', from: devId, cid: oldAtt.cid })
+        for (const sock of allSockets) {
+          if (sock === ws || replacedSockets.includes(sock)) continue
+          if (this.getMeta(sock)?.deviceId) {
+            try { sock.send(leftOld) } catch { /* ignore */ }
+          }
+        }
+      }
+      // 先登记当前连接，再关闭同设备的旧连接：旧连接 close 触发 webSocketClose 时会发现
+      // 自己已不是当前连接，于是不会重复广播误导性的 left。
       index.set(devId, ws)
+      for (const sock of replacedSockets) {
+        try { sock.close(1000, 'replaced') } catch { /* ignore */ }
+      }
 
       ws.send(JSON.stringify({
         r: 'peers',
@@ -438,9 +461,10 @@ export class FedRoom {
         from: devId,
         ready: att.ready,
         name: att.name,
+        cid: att.cid,
       })
       for (const sock of allSockets) {
-        if (sock === ws) continue
+        if (sock === ws || replacedSockets.includes(sock)) continue
         const peerAtt = this.getMeta(sock)
         if (peerAtt?.deviceId) {
           try { sock.send(joined) } catch { /* ignore */ }
@@ -475,11 +499,16 @@ export class FedRoom {
     this.rates.delete(ws)
     this.metaCache.delete(ws)
     if (!att?.deviceId) return
+    const sockets = this.ctx.getWebSockets()
     if (this.byDevice?.get(att.deviceId) === ws) {
       this.byDevice.delete(att.deviceId)
     }
-    const left = JSON.stringify({ r: 'left', from: att.deviceId })
-    for (const sock of this.ctx.getWebSockets()) {
+    // 同一设备已有新连接在线（例如旧连接刚被替换关闭）时，这条 close 是迟到的：
+    // 不能广播 left，否则对端会把仍在线的新连接直接拆线并一直显示离线。
+    const replaced = sockets.some((sock) => sock !== ws && this.getMeta(sock)?.deviceId === att.deviceId)
+    if (replaced) return
+    const left = JSON.stringify({ r: 'left', from: att.deviceId, ...(att.cid ? { cid: att.cid } : {}) })
+    for (const sock of sockets) {
       if (sock === ws) continue
       const peerAtt = this.getMeta(sock)
       if (peerAtt?.deviceId) {

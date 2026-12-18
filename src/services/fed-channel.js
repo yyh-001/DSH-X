@@ -23,7 +23,8 @@ const MAX_FRAG_REASSEMBLE_BYTES = 8 * 1024 * 1024
 const MAX_PENDING_FRAGS = 32
 
 // 帧类型前缀字节：0x01 = 明文 hello 握手（仅握手阶段允许），0x02 = AES-256-GCM 密文业务帧
-const WIRE_HELLO = 0x01
+export const FED_WIRE_HELLO = 0x01
+const WIRE_HELLO = FED_WIRE_HELLO
 const WIRE_CIPHER = 0x02
 
 function hmacBuffer(key, text) {
