@@ -767,19 +767,20 @@ function runPackageCli(tool, cli, args, {
       cancelForceKill = terminateNpmChild(child)
       // 优先等待子进程真正退出释放文件锁（Windows 上立刻删 node_modules 否则会 EBUSY），
       // 若超时仍未 close 则销毁管道并兜底拒绝，绝不永久挂起。
+      // 不能 unref：它是「强杀后仍不 close」时唯一能让 Promise 落定的保证，
+      // 否则等待方（尤其是用假子进程的测试）会因事件循环空闲提前退出。
       postKillTimer = setTimeout(() => {
         try { child.stdout?.destroy() } catch { /* ignore */ }
         try { child.stderr?.destroy() } catch { /* ignore */ }
         settleReject(buildStallError())
       }, POST_KILL_WAIT_MS)
-      postKillTimer.unref?.()
     }
 
     const resetIdleTimer = () => {
       if (!idleTimeoutMs || idleTimeoutMs <= 0 || settled || abortReason) return
       if (idleTimer) clearTimeout(idleTimer)
+      // 不能 unref：子进程无输出时它是唯一能触发超时的句柄。
       idleTimer = setTimeout(() => triggerAbort('idle-timeout'), idleTimeoutMs)
-      idleTimer.unref?.()
     }
 
     resetIdleTimer()
