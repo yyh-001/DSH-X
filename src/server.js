@@ -57,6 +57,7 @@ import {
   createSkill,
   ensureProfileSkillsDir,
   exportSkillsEntries,
+  hasSkillNamed,
   importSkillsFromPack,
   installSkillPackages,
   listBuiltinSkillMarketItems,
@@ -266,6 +267,7 @@ import { createProfileBackups } from './profile-backups.js'
 import { readJson as readHttpJson, send as sendHttpResponse } from './routes/http.js'
 import { createSessionsRouter, executeSessionBatch, parseSshHomeKey, partitionSessionItemsByTarget, sshHomeKey } from './routes/sessions.js'
 import { createMcpSkillsRouter } from './routes/mcp-skills.js'
+import { createOnboardingRouter } from './routes/onboarding.js'
 import { createPluginsRouter } from './routes/plugins.js'
 import { createFederationRouter } from './routes/federation.js'
 import { createFederationController } from './services/federation.js'
@@ -1674,6 +1676,7 @@ const REMOTE_LOCAL_API_PREFIXES = [
   '/api/desktop-enhance',
   '/api/mcp',
   '/api/skills',
+  '/api/onboarding',
   '/api/sync',
 ]
 const REMOTE_LOCAL_API_EXACT = new Set([
@@ -2839,6 +2842,8 @@ async function snapshotDefault() {
   const wslSnapshot = { ...safeWslSettings(stored.wsl), available: wslAvailable() }
   // 启动项编辑器只提供「起网页」的 profile；sdk/headless/acp 这类 stdio 应用拉不起来
   const webProfiles = profiles.filter((name) => profileBootsWebIn(defaultHome(), name))
+  // 只读检测，不替还没启动过的 profile 建技能目录；引导是否展示由页面再结合「还没有已装版本」判断
+  const onboardingDshxSkillInstalled = hasSkillNamed(skillRoots(homeDir(), PROFILE_NAME, { create: false }), 'dshx-cli')
   return {
     installing,
     installed,
@@ -2852,6 +2857,15 @@ async function snapshotDefault() {
     webProfiles,
     profilesByHome: { [defaultHome()]: profiles },
     webProfilesByHome: { [defaultHome()]: webProfiles },
+    onboarding: {
+      dshxSkill: {
+        skillId: 'dshx-cli',
+        profile: PROFILE_NAME,
+        installed: onboardingDshxSkillInstalled,
+        dismissed: stored.onboarding?.dshxSkillDismissed === true,
+        available: Boolean(resolveBuiltinSkillDir('dshx-cli', ROOT)),
+      },
+    },
     // 手工钉死端口的实例（键 `版本@profile` → 端口）：控制页那个端口输入框回显它
     instancePorts: INSTANCE_PORTS,
     wslPorts: WSL_PORTS,
@@ -7567,6 +7581,24 @@ const mcpSkillsRouter = createMcpSkillsRouter({
   openDirectory,
 })
 
+const onboardingRouter = createOnboardingRouter({
+  send,
+  getProfileName: () => PROFILE_NAME,
+  homeDir,
+  skillRoots,
+  hasSkillNamed,
+  rootDirOf,
+  resolveBuiltinSkillDir,
+  prepareBuiltinSkillImport,
+  installSkillPackages,
+  syncActiveProfileSkills,
+  rootDir: ROOT,
+  loadSettings,
+  saveSettings,
+  pushLog,
+  emitState,
+})
+
 const pluginsRouter = createPluginsRouter({
   send,
   readJson,
@@ -8368,6 +8400,9 @@ async function handleApi(req, res, url) {
   }
 
   const body = req.method === 'POST' ? await readJson(req) : {}
+  if (url.pathname === '/api/onboarding' || url.pathname.startsWith('/api/onboarding/')) {
+    if (await onboardingRouter.handle({ req, res, url, body })) return
+  }
   if (req.method === 'POST' && url.pathname === '/api/wsl/hide') {
     // 从选择窗里移除一个 WSL 发行版：只记忽略名单，不碰发行版和文件。
     try {

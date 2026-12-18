@@ -1619,6 +1619,84 @@
     <button type="button" class="ghost remote-shell-btn" id="remoteReconnectSwitchBtn" data-i18n="切换链路">切换链路</button>
     <button type="button" class="primary remote-shell-btn" id="remoteReconnectScanBtn" hidden data-i18n="重新扫码">重新扫码</button>
   </div>
+  <!-- 新用户引导：内置 dshx CLI 技能离线安装。预览里的终端与任务卡是静态示意，不执行任何命令。 -->
+  <div class="ask dshx-skill-onboarding" id="dshxSkillOnboardingDialog" hidden>
+    <div class="ask-card dshx-onboarding-card" id="dshxOnboardingCard" role="dialog" aria-modal="true" aria-labelledby="dshxSkillOnboardingTitle" aria-describedby="dshxSkillOnboardingSubtitle" data-state="idle">
+      <button type="button" class="ghost icon-btn dialog-close dshx-onboarding-close" id="dshxSkillOnboardingClose" title="关闭" aria-label="关闭" data-i18n-title="关闭" data-i18n-aria-label="关闭"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-x"/></svg></button>
+      <div class="dshx-onboarding-copy">
+        <div class="dshx-onboarding-main">
+          <div class="dshx-onboarding-kicker">
+            <span class="dshx-onboarding-live" aria-hidden="true"></span>
+            <span>dshx CLI</span>
+            <span class="dshx-onboarding-kicker-sep" aria-hidden="true">/</span>
+            <span data-i18n="内置技能">内置技能</span>
+          </div>
+          <h2 class="dshx-onboarding-title" id="dshxSkillOnboardingTitle" data-i18n="让智能体通过 dshx CLI 操控 DSH-X">让智能体通过 dshx CLI 操控 DSH-X</h2>
+          <p class="dshx-onboarding-subtitle" id="dshxSkillOnboardingSubtitle" data-i18n="装上这个技能，直接用自然语言管理实例、插件与会话，让智能体帮你排查启动问题。">装上这个技能，直接用自然语言管理实例、插件与会话，让智能体帮你排查启动问题。</p>
+          <div class="dshx-onboarding-prompts">
+            <div class="dshx-onboarding-prompts-label" data-i18n="试试这样问：">试试这样问：</div>
+            <p class="dshx-onboarding-prompt" data-i18n="“帮我看看哪些实例正在运行，用了哪些端口。”">“帮我看看哪些实例正在运行，用了哪些端口。”</p>
+            <p class="dshx-onboarding-prompt" data-i18n="“诊断一下最近的启动失败，告诉我怎么修。”">“诊断一下最近的启动失败，告诉我怎么修。”</p>
+          </div>
+        </div>
+        <div class="dshx-onboarding-action">
+          <p class="dshx-onboarding-note" id="dshxSkillOnboardingNote" aria-live="polite"></p>
+          <button type="button" class="primary dshx-onboarding-install" id="dshxSkillOnboardingInstall" aria-describedby="dshxSkillOnboardingNote">
+            <span class="spin" aria-hidden="true"></span>
+            <svg class="dshx-onboarding-install-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-sparkles"/></svg>
+            <svg class="dshx-onboarding-check-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-check"/></svg>
+            <span id="dshxSkillOnboardingInstallLabel" data-i18n="安装 dshx CLI 技能">安装 dshx CLI 技能</span>
+            <svg class="dshx-onboarding-arrow-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-arrow-right"/></svg>
+          </button>
+          <button type="button" class="dshx-onboarding-skip" id="dshxSkillOnboardingSkip" data-i18n="暂不安装">暂不安装</button>
+          <p class="dshx-onboarding-error" id="dshxSkillOnboardingError" role="alert" hidden></p>
+        </div>
+      </div>
+      <div class="dshx-onboarding-preview" aria-hidden="true">
+        <div class="dshx-onboarding-window">
+          <div class="dshx-onboarding-window-head">
+            <span class="dshx-onboarding-window-dots"><i></i><i></i><i></i></span>
+            <span class="dshx-onboarding-window-title"><span class="dshx-onboarding-window-dot"></span><span data-i18n="智能体 · 会话已开始">智能体 · 会话已开始</span></span>
+          </div>
+          <div class="dshx-onboarding-terminal">
+            <div><span class="dshx-onboarding-prompt-mark">›</span><span class="dshx-onboarding-command">dshx status</span></div>
+            <div><span class="dshx-onboarding-prompt-mark">›</span><span class="dshx-onboarding-command">dshx launch list</span></div>
+            <div><span class="dshx-onboarding-prompt-mark">›</span><span class="dshx-onboarding-command">dshx instance list</span></div>
+            <div><span class="dshx-onboarding-prompt-mark">›</span><span class="dshx-onboarding-command">dshx doctor</span></div>
+          </div>
+        </div>
+        <div class="dshx-onboarding-board">
+          <div class="dshx-onboarding-task">
+            <div class="dshx-onboarding-task-title"><span class="dshx-onboarding-status-dot"></span><span data-i18n="检查我的 DSH-X">检查我的 DSH-X</span></div>
+            <div class="dshx-onboarding-task-line"><svg class="dshx-onboarding-spark" viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-sparkles"/></svg><span data-i18n="正在读取实例与启动项…">正在读取实例与启动项…</span></div>
+          </div>
+          <div class="dshx-onboarding-subtasks-label">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-layout-list"/></svg>
+            <span data-i18n="2 个子任务">2 个子任务</span>
+            <svg class="dshx-onboarding-caret" viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-chevron-down"/></svg>
+          </div>
+          <div class="dshx-onboarding-branch">
+            <svg class="dshx-onboarding-connectors" viewBox="0 0 44 140" aria-hidden="true">
+              <path d="M 26 2 C 37 2 42 12 42 30 L 42 48 C 42 61 37 68 26 68" />
+              <path d="M 26 2 C 37 2 42 12 42 30 L 42 110 C 42 121 37 126 26 126" />
+              <circle cx="26" cy="68" r="2.4" />
+              <circle cx="26" cy="126" r="2.4" />
+            </svg>
+            <div class="dshx-onboarding-subtasks">
+              <div class="dshx-onboarding-subtask">
+                <div class="dshx-onboarding-task-title"><span class="dshx-onboarding-status-dot"></span><span data-i18n="查看运行中的实例">查看运行中的实例</span></div>
+                <div class="dshx-onboarding-task-line"><svg class="dshx-onboarding-spark" viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-sparkles"/></svg><span data-i18n="正在核对端口与状态…">正在核对端口与状态…</span></div>
+              </div>
+              <div class="dshx-onboarding-subtask">
+                <div class="dshx-onboarding-task-title"><span class="dshx-onboarding-status-dot"></span><span data-i18n="诊断最近的启动问题">诊断最近的启动问题</span></div>
+                <div class="dshx-onboarding-task-line"><svg class="dshx-onboarding-spark" viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-sparkles"/></svg><span data-i18n="正在分析日志与配置…">正在分析日志与配置…</span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
   <div class="ask" id="aboutChangelogDialog" hidden>
     <div class="ask-card about-changelog-card" role="dialog" aria-modal="true" aria-labelledby="aboutChangelogTitle" data-dialog-size="large">
       <div class="dialog-heading">
@@ -2982,6 +3060,7 @@
       const painters = [
         () => paintLaunchHome(),
         () => render(),
+        () => paintDshxSkillOnboarding(),
         () => { if (!versionManageDialogEl.hidden) paintVersionManager() },
         () => globalThis.versionsPage?.repaint?.(),
         () => globalThis.renderMcp?.(),
@@ -6269,6 +6348,161 @@
       })
     }
 
+    // ---- 新用户引导：dshx CLI 技能 ----
+    const dshxSkillOnboarding = { status: null, busy: false, done: false, error: '', shown: false, closing: false, timer: 0 }
+    const dshxSkillOnboardingDialogEl = document.getElementById('dshxSkillOnboardingDialog')
+    const dshxSkillOnboardingCardEl = document.getElementById('dshxOnboardingCard')
+    const dshxSkillOnboardingCloseEl = document.getElementById('dshxSkillOnboardingClose')
+    const dshxSkillOnboardingSkipEl = document.getElementById('dshxSkillOnboardingSkip')
+    const dshxSkillOnboardingInstallEl = document.getElementById('dshxSkillOnboardingInstall')
+    const dshxSkillOnboardingInstallLabelEl = document.getElementById('dshxSkillOnboardingInstallLabel')
+    const dshxSkillOnboardingNoteEl = document.getElementById('dshxSkillOnboardingNote')
+    const dshxSkillOnboardingErrorEl = document.getElementById('dshxSkillOnboardingError')
+
+    function dshxSkillOnboardingProfile() {
+      return dshxSkillOnboarding.status?.profile || state.profile || 'web'
+    }
+
+    /** 只对还没装 DSH 本体的本机新用户展示；已有版本、已装技能、已关闭或远端页面都不打扰。 */
+    function dshxSkillOnboardingEligible() {
+      const status = dshxSkillOnboarding.status
+      if (!status || !status.available || status.installed || status.dismissed) return false
+      if (!state.loaded || state.installing || (state.installed || []).length > 0) return false
+      if (isRemoteDesktopMode() || isRemoteAwaitingAuth()) return false
+      return true
+    }
+
+    function paintDshxSkillOnboarding() {
+      if (!dshxSkillOnboardingCardEl) return
+      const profile = dshxSkillOnboardingProfile()
+      const phase = dshxSkillOnboarding.busy ? 'installing' : dshxSkillOnboarding.done ? 'done' : 'idle'
+      dshxSkillOnboardingCardEl.dataset.state = phase
+      if (dshxSkillOnboardingDialogEl) dshxSkillOnboardingDialogEl.dataset.state = phase
+      if (dshxSkillOnboardingInstallEl) {
+        dshxSkillOnboardingInstallEl.disabled = phase === 'installing'
+        dshxSkillOnboardingInstallEl.classList.toggle('loading', phase === 'installing')
+        dshxSkillOnboardingInstallEl.setAttribute('aria-busy', phase === 'installing' ? 'true' : 'false')
+      }
+      if (dshxSkillOnboardingInstallLabelEl) {
+        dshxSkillOnboardingInstallLabelEl.textContent = phase === 'installing' ? t('正在安装…')
+          : phase === 'done' ? t('开始使用')
+            : dshxSkillOnboarding.error ? t('重新安装') : t('安装 dshx CLI 技能')
+      }
+      if (dshxSkillOnboardingNoteEl) {
+        dshxSkillOnboardingNoteEl.textContent = phase === 'done'
+          ? t('已安装到默认配置「{profile}」，可在「实例 → 技能」中管理。', { profile })
+          : t('内置技能，离线安装到默认配置「{profile}」。', { profile })
+      }
+      if (dshxSkillOnboardingSkipEl) dshxSkillOnboardingSkipEl.hidden = phase !== 'idle'
+      if (dshxSkillOnboardingErrorEl) {
+        const showError = phase === 'idle' && Boolean(dshxSkillOnboarding.error)
+        dshxSkillOnboardingErrorEl.hidden = !showError
+        dshxSkillOnboardingErrorEl.textContent = showError ? t('安装失败：{error}', { error: dshxSkillOnboarding.error }) : ''
+      }
+    }
+
+    function cancelDshxSkillOnboardingTimer() {
+      if (!dshxSkillOnboarding.timer) return
+      clearTimeout(dshxSkillOnboarding.timer)
+      dshxSkillOnboarding.timer = 0
+    }
+
+    function scheduleDshxSkillOnboardingCheck(delay = 650) {
+      if (dshxSkillOnboarding.timer || dshxSkillOnboarding.shown || dshxSkillOnboarding.closing) return
+      if (!dshxSkillOnboardingEligible()) return
+      dshxSkillOnboarding.timer = setTimeout(() => {
+        dshxSkillOnboarding.timer = 0
+        maybeShowDshxSkillOnboarding()
+      }, Math.max(0, Number(delay) || 0))
+    }
+
+    function maybeShowDshxSkillOnboarding() {
+      if (!dshxSkillOnboardingEligible() || dshxSkillOnboarding.shown || dshxSkillOnboarding.closing) return
+      if (isStateRenderHidden()) return
+      // 更新提示、确认框等正在用时先等它结束，别把新用户刚到手的第一个弹窗叠成两层。
+      const anotherDialog = typeof document.querySelector === 'function' ? document.querySelector('.ask:not([hidden])') : null
+      if (anotherDialog && anotherDialog !== dshxSkillOnboardingDialogEl) {
+        scheduleDshxSkillOnboardingCheck(900)
+        return
+      }
+      dshxSkillOnboarding.shown = true
+      dshxSkillOnboarding.error = ''
+      paintDshxSkillOnboarding()
+      void showDialog(dshxSkillOnboardingDialogEl)
+      // 入场后把焦点交给主按钮，键盘用户不用 Tab 过整页才找到安装入口。
+      setTimeout(() => {
+        if (!dshxSkillOnboardingDialogEl.hidden && !dshxSkillOnboardingDialogEl.dataset.dialogClosing) {
+          dshxSkillOnboardingInstallEl?.focus({ preventScroll: true })
+        }
+      }, 60)
+    }
+
+    function applyDshxSkillOnboardingState(data) {
+      const next = data?.onboarding?.dshxSkill
+      if (!next || typeof next !== 'object') return
+      dshxSkillOnboarding.status = { ...(dshxSkillOnboarding.status || {}), ...next }
+      if (!dshxSkillOnboardingEligible()) {
+        if (!dshxSkillOnboarding.busy && !dshxSkillOnboarding.done) cancelDshxSkillOnboardingTimer()
+        // 另一个标签页已经安装或关闭：本页开着的话直接收掉，不再重复 POST。
+        if (dshxSkillOnboarding.shown && !dshxSkillOnboarding.busy && !dshxSkillOnboarding.done && !dshxSkillOnboarding.closing && dshxSkillOnboardingDialogEl && !dshxSkillOnboardingDialogEl.hidden) {
+          dshxSkillOnboarding.closing = true
+          void hideDialog(dshxSkillOnboardingDialogEl)
+        }
+        return
+      }
+      if (!dshxSkillOnboarding.shown) scheduleDshxSkillOnboardingCheck()
+    }
+
+    function closeDshxSkillOnboarding() {
+      if (!dshxSkillOnboardingDialogEl || dshxSkillOnboardingDialogEl.hidden || dshxSkillOnboardingDialogEl.dataset.dialogClosing) return
+      if (dshxSkillOnboarding.closing) return
+      dshxSkillOnboarding.closing = true
+      if (!dshxSkillOnboarding.done) {
+        dshxSkillOnboarding.status = { ...(dshxSkillOnboarding.status || {}), dismissed: true }
+        void post('/api/onboarding/dshx-skill/dismiss', {}).catch(() => {})
+      }
+      void hideDialog(dshxSkillOnboardingDialogEl).finally(() => {
+        const back = document.getElementById('main') || document.getElementById('brandHome')
+        back?.focus?.({ preventScroll: true })
+      })
+    }
+
+    async function runDshxSkillOnboardingInstall() {
+      if (dshxSkillOnboarding.busy) return
+      if (dshxSkillOnboarding.done) {
+        closeDshxSkillOnboarding()
+        return
+      }
+      dshxSkillOnboarding.busy = true
+      dshxSkillOnboarding.error = ''
+      paintDshxSkillOnboarding()
+      try {
+        const data = await post('/api/onboarding/dshx-skill/install', {})
+        const next = data?.dshxSkill
+        if (!next?.installed) throw new Error(t('安装没有完成，请重试。'))
+        dshxSkillOnboarding.status = { ...(dshxSkillOnboarding.status || {}), ...next }
+        dshxSkillOnboarding.done = true
+        dshxSkillOnboarding.busy = false
+        paintDshxSkillOnboarding()
+        dshxSkillOnboardingInstallEl?.focus({ preventScroll: true })
+      } catch (error) {
+        dshxSkillOnboarding.busy = false
+        dshxSkillOnboarding.done = false
+        dshxSkillOnboarding.error = error?.message || String(error || t('安装没有完成，请重试。'))
+        paintDshxSkillOnboarding()
+        dshxSkillOnboardingInstallEl?.focus({ preventScroll: true })
+      }
+    }
+
+    if (dshxSkillOnboardingInstallEl) dshxSkillOnboardingInstallEl.onclick = () => runDshxSkillOnboardingInstall()
+    if (dshxSkillOnboardingCloseEl) dshxSkillOnboardingCloseEl.onclick = () => closeDshxSkillOnboarding()
+    if (dshxSkillOnboardingSkipEl) dshxSkillOnboardingSkipEl.onclick = () => closeDshxSkillOnboarding()
+    if (dshxSkillOnboardingDialogEl) trapPackDialog(dshxSkillOnboardingDialogEl, closeDshxSkillOnboarding)
+    document.addEventListener?.('visibilitychange', () => {
+      if (!document.hidden && !dshxSkillOnboarding.shown && !dshxSkillOnboarding.closing) scheduleDshxSkillOnboardingCheck(180)
+    })
+    // ---- 新用户引导结束 ----
+
     function applyState(data) {
       if (!data || typeof data !== 'object') return
       const previousPluginHome = pluginTargetHome()
@@ -6357,6 +6591,7 @@
       if (currentPane === 'plugins') { renderPackGrid(); renderPackView() }
       // 版本页只订阅状态：overview 仍由它自己拉（单一事实来源），这里只通知「安装/版本列表可能变了」。
       globalThis.versionsPage?.onState?.(data)
+      applyDshxSkillOnboardingState(data)
       maybeLaunch()
     }
 

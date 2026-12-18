@@ -826,6 +826,14 @@ export function safeRemoteAccess(value, { strict = false } = {}) {
   }
 }
 
+/** 新用户引导的保存状态：目前只有 dshx CLI 技能这一项，只收明确的 true，脏值一律当没关过。 */
+export function safeOnboarding(value) {
+  const source = value && typeof value === 'object' && !Array.isArray(value) ? value : {}
+  return {
+    dshxSkillDismissed: source.dshxSkillDismissed === true,
+  }
+}
+
 export const DEFAULTS = {
   dataDir: '',
   port: DEFAULT_PORT,
@@ -867,6 +875,8 @@ export const DEFAULTS = {
   hideBigFish: false,
   // 多端同步入口开关：默认关闭，在「设置 → 常规」打开后左下角才显示 GitHub 登录
   multiDeviceSync: false,
+  // 新用户引导：关掉或安装过 dshx CLI 技能后不再自动弹（跨浏览器、重启都记住）
+  onboarding: { dshxSkillDismissed: false },
   // ---- 桌面端系统开关（Electron 外壳直接读 settings.json，见 shell/prefs.mjs）----
   // Chromium 硬件加速：关闭能规避显卡/驱动导致的白屏与闪退，代价是动画更吃 CPU，重启生效
   hardwareAcceleration: true,
@@ -1409,6 +1419,7 @@ function mergeStoredSettings(stored) {
   merged.fontPreset = safeFontPreset(merged.fontPreset)
   merged.fontScale = safeFontScale(merged.fontScale)
   merged.mascotStyle = safeMascotStyle(merged.mascotStyle)
+  merged.onboarding = safeOnboarding(merged.onboarding)
   merged.remoteAccess = safeRemoteAccess(merged.remoteAccess)
   return merged
 }
@@ -1549,6 +1560,7 @@ async function saveSettingsNow(patch) {
   merged.fontPreset = safeFontPreset('fontPreset' in patch ? patch.fontPreset : merged.fontPreset)
   merged.fontScale = safeFontScale('fontScale' in patch ? patch.fontScale : merged.fontScale)
   merged.mascotStyle = safeMascotStyle('mascotStyle' in patch ? patch.mascotStyle : merged.mascotStyle)
+  merged.onboarding = safeOnboarding('onboarding' in patch ? patch.onboarding : merged.onboarding)
   merged.nodeRuntime = 'nodeRuntime' in patch ? safeNodeRuntime(patch.nodeRuntime) : safeNodeRuntime(merged.nodeRuntime)
   merged.systemNodePath = 'systemNodePath' in patch ? safeSystemNodePath(patch.systemNodePath) : safeSystemNodePath(merged.systemNodePath)
   merged.launchIsolation = safeLaunchIsolation(merged.launchIsolation)
@@ -1671,4 +1683,3 @@ export async function ensureSettings() {
   if (!Object.keys(patch).length) return stored
   return saveSettings(patch)
 }
-

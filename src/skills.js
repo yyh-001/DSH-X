@@ -149,11 +149,19 @@ export function importSkillsFromPack(skillsDir, pack) {
   return count
 }
 
-/** 技能根目录（受管的两层，项目根不归启动器管；传 profile 时 dsh 层使用该实例独立技能子目录）。 */
-export function skillRoots(dshHome, profile = '') {
+/**
+ * 技能根目录（受管的两层，项目根不归启动器管；传 profile 时 dsh 层使用该实例独立技能子目录）。
+ * create=false 只读路径、不建目录也不从全局镜像拷贝，供状态快照 / 只读检测使用。
+ */
+export function skillRoots(dshHome, profile = '', { create = true } = {}) {
   const agentsHome = process.env.DSH_AGENTS_HOME || join(homedir(), '.agents')
   return [
-    { key: 'dsh', dir: profile ? ensureProfileSkillsDir(dshHome, profile) : join(dshHome, 'skills') },
+    {
+      key: 'dsh',
+      dir: profile
+        ? (create ? ensureProfileSkillsDir(dshHome, profile) : profileSkillsDir(dshHome, profile))
+        : join(dshHome, 'skills'),
+    },
     { key: 'agents', dir: join(agentsHome, 'skills') },
   ]
 }
@@ -320,6 +328,34 @@ export function listSkills(roots) {
   }
   skills.sort((a, b) => (a.root + a.dirName).localeCompare(b.root + b.dirName))
   return skills
+}
+
+/**
+ * 快速判断受管技能根里有没有某个技能。
+ * 只扫一层目录项、不读 SKILL.md 正文，供每次 /api/state 快照判断新用户引导是否还需要出现。
+ */
+export function hasSkillNamed(roots, name) {
+  const wanted = String(name || '').trim().toLowerCase()
+  if (!wanted) return false
+  for (const root of roots) {
+    let entries = []
+    try {
+      entries = readdirSync(root.dir, { withFileTypes: true })
+    } catch {
+      continue
+    }
+    for (const entry of entries) {
+      if (entry.name === '.system' && root.key === 'dsh') continue
+      const full = join(root.dir, entry.name)
+      const followed = entry.isSymbolicLink() ? statOrNull(full) : null
+      if (entry.isDirectory() || followed?.isDirectory() === true) {
+        if (entry.name.toLowerCase() === wanted && existsSync(join(full, 'SKILL.md'))) return true
+      } else if ((entry.isFile() || followed?.isFile() === true) && /\.md$/i.test(entry.name)) {
+        if (entry.name.replace(/\.md$/i, '').toLowerCase() === wanted) return true
+      }
+    }
+  }
+  return false
 }
 
 /**
