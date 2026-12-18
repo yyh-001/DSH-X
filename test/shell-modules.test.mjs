@@ -642,10 +642,10 @@ test('shell/permissions.mjs：权限门控、下载通知、浏览器 IPC 与分
 /* shell/updater.mjs                                                  */
 /* ------------------------------------------------------------------ */
 
-function loadUpdaterInSandbox({ platform = 'win32', env = {}, isPackaged = true, appVersion = '1.0.0' } = {}) {
+function loadUpdaterInSandbox({ platform = 'win32', arch = 'x64', env = {}, isPackaged = true, appVersion = '1.0.0' } = {}) {
   const raw = read('shell/updater.mjs')
   const transformed = raw
-    .replace(/import\s+\{\s*app\s*\}\s+from\s+['"]electron['"]/, '')
+    .replace(/import\s+\{[^}]*\}\s+from\s+['"]electron['"]/, '')
     .replace(/import\s+electronUpdater\s+from\s+['"]electron-updater['"]/, '')
     .replace(/export\s+function\s+createUpdater/, 'function createUpdater')
     + '\nglobalThis.createUpdater = createUpdater\n'
@@ -664,7 +664,7 @@ function loadUpdaterInSandbox({ platform = 'win32', env = {}, isPackaged = true,
   autoUpdater.quitAndInstall = (silent, forceRunAfter) => { autoUpdater.quitAndInstallCalls.push([silent, forceRunAfter]) }
 
   const sandbox = {
-    process: { platform, env: { ...env } },
+    process: { platform, arch, env: { ...env } },
     app: { isPackaged, getVersion: () => appVersion },
     electronUpdater: { autoUpdater },
     setTimeout,
@@ -710,6 +710,99 @@ test('shell/updater.mjs：不支持的平台与未打包态禁用更新，受支
     feed.autoUpdater.feedCalls.map((item) => ({ ...item })),
     [{ provider: 'generic', url: 'https://feed.example.test' }],
   )
+})
+
+test('shell/updater.mjs：预发布外壳跳过纯核心 tag，改从最近带清单的外壳 Release 读 generic feed', async () => {
+  const { createUpdater, autoUpdater } = loadUpdaterInSandbox({ platform: 'win32', isPackaged: true })
+  const calls = []
+  const tags = ['v0.3.1', 'v0.3.1-rc.8', 'v0.3.1-rc.7', 'v0.3.1-rc.6']
+  const entry = (tag) => `<entry><link rel="alternate" type="text/html" href="https://github.com/yyh-001/DSH-X/releases/tag/${tag}"/><content type="html">&lt;a href=&quot;https://github.com/yyh-001/DSH-X/releases/tag/v0.3.0&quot;&gt;old&lt;/a&gt;</content></entry>`
+  const atom = `<feed>${tags.map(entry).join('')}</feed>`
+  const fetchImpl = async (url, init = {}) => {
+    calls.push({ url, method: init.method || 'GET' })
+    if (url === 'https://github.com/yyh-001/DSH-X/releases.atom') {
+      return { ok: true, status: 200, text: async () => atom }
+    }
+    if (init.method === 'HEAD' && url === 'https://github.com/yyh-001/DSH-X/releases/download/v0.3.1-rc.6/latest.yml') {
+      return { ok: true, status: 200 }
+    }
+    if (init.method === 'HEAD') return { ok: false, status: 404 }
+    throw new Error(`unexpected ${init.method || 'GET'} ${url}`)
+  }
+  const updater = createUpdater({ version: '0.3.1-rc.4', fetchImpl })
+  const snap = await updater.check()
+  assert.equal(snap.status, 'checking')
+  assert.deepEqual(autoUpdater.feedCalls.map((item) => ({ ...item })), [{
+    provider: 'generic',
+    url: 'https://github.com/yyh-001/DSH-X/releases/download/v0.3.1-rc.6/',
+  }], '要固定到真正带本平台清单的外壳 tag，而不是最新的纯核心 tag')
+  assert.equal(autoUpdater.checkCalls, 1)
+  assert.deepEqual(calls.filter((call) => call.method === 'HEAD').map((call) => call.url), [
+    'https://github.com/yyh-001/DSH-X/releases/download/v0.3.1-rc.8/latest.yml',
+    'https://github.com/yyh-001/DSH-X/releases/download/v0.3.1-rc.7/latest.yml',
+    'https://github.com/yyh-001/DSH-X/releases/download/v0.3.1-rc.6/latest.yml',
+  ], '同通道纯核心 tag 探测 404 后继续往前找；stable tag 不探测')
+})
+
+test('shell/updater.mjs：Linux 按架构找 latest-linux*.yml，Atom 最近 10 条没有时翻 Releases API', async () => {
+  const { createUpdater, autoUpdater } = loadUpdaterInSandbox({
+    platform: 'linux', arch: 'arm64', env: { APPIMAGE: '/opt/DSH-X.AppImage' }, isPackaged: true,
+  })
+  const calls = []
+  const atom = `<feed>${['v0.3.1-rc.12', 'v0.3.1-rc.11'].map((tag) => `<entry><link rel="alternate" href="https://github.com/yyh-001/DSH-X/releases/tag/${tag}"/></entry>`).join('')}</feed>`
+  let apiCalls = 0
+  const fetchImpl = async (url, init = {}) => {
+    calls.push({ url, method: init.method || 'GET' })
+    if (url === 'https://github.com/yyh-001/DSH-X/releases.atom') return { ok: true, status: 200, text: async () => atom }
+    if (init.method === 'HEAD') return { ok: false, status: 404 }
+    if (url === 'https://api.github.com/repos/yyh-001/DSH-X/releases?per_page=100&page=1') {
+      apiCalls += 1
+      return {
+        ok: true,
+        status: 200,
+        json: async () => [
+          { tag_name: 'v0.3.1-rc.10', draft: false, assets: [{ name: 'DSH-X-0.3.1-rc.9-linux-arm64.AppImage' }] },
+          { tag_name: 'v0.3.1-rc.9', draft: false, assets: [
+            { name: 'DSH-X-0.3.1-rc.9-linux-arm64.AppImage' },
+            { name: 'latest-linux-arm64.yml' },
+          ] },
+        ],
+      }
+    }
+    throw new Error(`unexpected ${url}`)
+  }
+  const updater = createUpdater({ version: '0.3.1-rc.8', fetchImpl })
+  await updater.check()
+  assert.equal(apiCalls, 1)
+  assert.ok(calls.filter((call) => call.method === 'HEAD').every((call) => call.url.endsWith('/latest-linux-arm64.yml')), 'arm64 必须找 latest-linux-arm64.yml')
+  assert.deepEqual(autoUpdater.feedCalls.map((item) => ({ ...item })), [{
+    provider: 'generic',
+    url: 'https://github.com/yyh-001/DSH-X/releases/download/v0.3.1-rc.9/',
+  }])
+})
+
+test('shell/updater.mjs：没有可用外壳清单时给出错误；正式版与 DSH_UPDATE_FEED 不做预发布探测', async () => {
+  const { createUpdater } = loadUpdaterInSandbox({ platform: 'win32', isPackaged: true })
+  const noFeed = async (url) => {
+    if (url === 'https://github.com/yyh-001/DSH-X/releases.atom') return { ok: true, status: 200, text: async () => '<feed></feed>' }
+    if (url.startsWith('https://api.github.com/')) return { ok: true, status: 200, json: async () => [] }
+    throw new Error(`unexpected ${url}`)
+  }
+  const missing = createUpdater({ version: '0.3.1-rc.4', fetchImpl: noFeed })
+  const snap = await missing.check()
+  assert.equal(snap.status, 'error')
+  assert.match(snap.error, /没有找到带更新清单的外壳发布版本/)
+
+  const boom = async () => { throw new Error('不应访问发布记录') }
+  const stable = loadUpdaterInSandbox({ platform: 'win32', isPackaged: true })
+  await stable.createUpdater({ version: '1.0.0', fetchImpl: boom }).check()
+  assert.equal(stable.autoUpdater.checkCalls, 1)
+  assert.equal(stable.autoUpdater.feedCalls.length, 0)
+
+  const custom = loadUpdaterInSandbox({ platform: 'win32', env: { DSH_UPDATE_FEED: 'https://feed.example.test' }, isPackaged: true })
+  await custom.createUpdater({ version: '0.3.1-rc.4', fetchImpl: boom }).check()
+  assert.equal(custom.autoUpdater.checkCalls, 1)
+  assert.deepEqual(custom.autoUpdater.feedCalls.map((item) => ({ ...item })), [{ provider: 'generic', url: 'https://feed.example.test' }])
 })
 
 test('shell/updater.mjs：事件状态流转、重复下载/未就绪安装护栏与错误文案清洗', async () => {

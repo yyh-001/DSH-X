@@ -296,63 +296,15 @@ test('状态：纯核心发版（shell_changed=0）两台 runner 仍跑测试，
   assert.doesNotMatch(stepIf(testStep), /shell_changed/, '测试 step 不受 shell_changed 影响')
 })
 
-// ---------- shell-feed job：纯核心预发布 tag 上补上一次外壳发版的更新清单与安装包 ----------
-
-// 预发布通道的 electron-updater 不看 /releases/latest，而是在最新的 rc/alpha tag 上找自己那份清单；
-// 纯核心的 rc tag 没有安装包，清单得从上一次外壳发版抄过来。三份清单各对应一种架构/平台，
-// 少抄一份，那个平台的用户在这个 tag 上就会报「找不到 latest*.yml」。
-const COPIED_FEEDS = ['latest.yml', FEED.x64, FEED.arm64]
-
-const SHELL_FEED = jobBlock('shell-feed')
-const jobIf = (block) => stripComments(block.split(/^\s*steps:\s*$/m)[0]).match(/^\s{4}if:\s*(.+)$/m)?.[1] ?? ''
-
-/** 抄清单的那段：`for <变量> in <列表>; do` 所在行到 step 结尾。 */
-function feedCopyBlock() {
-  const step = stepsOf(SHELL_FEED).find((s) => /gh release upload/.test(s))
-  assert.ok(step, 'shell-feed job 里找不到上传清单的 step')
-  const lines = stripComments(step).split('\n')
-  const at = lines.findIndex((line) => /^\s*for\s+\w+\s+in\s+[^;]*latest[^;]*\.yml/.test(line))
-  assert.ok(at >= 0, '找不到遍历更新清单的 for 循环')
-  const [, variable, list] = lines[at].match(/^\s*for\s+(\w+)\s+in\s+([^;]+);/) ?? []
-  assert.ok(variable, `for 循环写法认不出来：${lines[at].trim()}`)
-  return { variable, feeds: list.trim().split(/\s+/).map(unquote), body: lines.slice(at).join('\n') }
-}
-
-test('纯核心预发布 tag 抄的清单齐三份：latest.yml + latest-linux.yml + latest-linux-arm64.yml', () => {
-  const { feeds } = feedCopyBlock()
-  for (const feed of COPIED_FEEDS) assert.ok(feeds.includes(feed), `抄清单的列表缺 ${feed}，实际：${feeds.join(' ')}`)
-  assert.equal(new Set(feeds).size, feeds.length, `清单列表有重复：${feeds.join(' ')}`)
-})
-
-test('抄清单的循环真的按每份清单去 download / upload（列表不是摆设）', () => {
-  const { variable, body } = feedCopyBlock()
-  const ref = `"?\\$\\{?${variable}\\}?"?`
-  assert.match(body, new RegExp(`gh release download[^\\n]*--pattern\\s+${ref}`), 'download 要按循环变量取对应那份清单')
-  assert.match(body, new RegExp(`gh release upload[^\\n]*${ref}`), 'upload 要把循环变量对应的那份清单传上去')
-  // 写死 latest.yml 会让三轮都在抄 Windows 那份，Linux 两份照样缺
-  assert.doesNotMatch(body, /--pattern\s+["']?latest\.yml/, 'download 不能写死 latest.yml')
-})
-
-test('清单引用的安装包（和 blockmap）一起抄过来，并且先于清单上传', () => {
-  // 只抄清单时，比上次外壳更旧的用户按清单去当前 tag 下载安装包会 404
-  const { variable, body } = feedCopyBlock()
-  assert.match(body, /\(url\|path\)/, '要从清单里取 files[].url 与顶层 path 引用的文件名')
-  assert.match(body, /\.blockmap/, '差分更新要的 .blockmap 一起抄')
-  const lines = body.split('\n')
-  const assetUpload = lines.findIndex((line) => /gh release upload/.test(line) && !line.includes(variable))
-  const feedUpload = lines.findIndex((line) => /gh release upload/.test(line) && line.includes(variable))
-  assert.ok(assetUpload >= 0, '没有上传安装包的那一行')
-  assert.ok(feedUpload > assetUpload, '清单要最后传：客户端看到清单时，它指的文件已经在了')
-})
-
-test('抄清单只在「预发布 tag 且 shell_changed == 0」时做，且在 prepare 建好 Release 之后', () => {
-  const guard = jobIf(SHELL_FEED)
-  // 正式版有 /releases/latest 兜底，外壳发版有自己的新清单：这两种情况再抄旧清单会把新版本号盖回去
-  assert.match(guard, /refs\/tags\/v/, `只在 tag 构建时做，实际：${guard}`)
-  assert.match(guard, /contains\(github\.ref_name,\s*'-'\)/, `门控要判断 tag 带连字符（预发布），实际：${guard}`)
-  assert.match(guard, /shell_changed\s*==\s*'0'/, `门控要判断 shell_changed 为 0，实际：${guard}`)
-  assert.doesNotMatch(guard, /\|\|/, `不能用 || 放宽门控，实际：${guard}`)
-  assert.match(stripComments(SHELL_FEED), /^\s{4}needs:\s*\[?\s*prepare/m, 'prepare 建好 Release 之后才往上抄')
+// ---------- 纯核心预发布不再往新 Release 复制旧外壳清单与安装包 ----------
+// 预发布客户端现在自己从 Releases 记录找最近一个带本平台 latest*.yml 的外壳 tag（见 shell/updater.mjs 的测试）；
+// 发布链路不往纯核心 Release 上传旧资产，否则又会把上一版外壳安装包挂到新 tag 下。
+test('publish.yml 不再有 shell-feed job，也不下载/复制旧 Release 的清单和安装包', () => {
+  const workflow = stripComments(read('.github/workflows/publish.yml'))
+  assert.doesNotMatch(workflow, /^\s{2}shell-feed:\s*$/m, 'shell-feed job 应已删除')
+  assert.doesNotMatch(workflow, /\bgh release download\b/, '发布流程不应该再把旧 Release 的资产搬到新 tag')
+  const publishRelease = stripComments(jobBlock('publish-release'))
+  assert.doesNotMatch(publishRelease, /shell-feed/, 'publish-release 不再依赖 shell-feed')
 })
 
 test('核心打包与各平台测试并行（不等 windows / linux 矩阵），由 publish-release 汇总门禁后再发 npm', () => {

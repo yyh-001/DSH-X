@@ -14,8 +14,10 @@
 # 只有「薄引导壳 / 安装包层」变了（或手动触发）才出安装包（薄引导壳文件、安装包图标、Electron / electron-updater 版本、
 # electron-builder 配置、打包脚本）。修改 shell/main.mjs、shell/tabs.mjs、shell/tray.mjs 等桌面功能属于纯核心热更
 # （shell_changed == '0'），跳过三个平台的 dist 打包（测试照跑），只发布 dsh-x-core npm 包；
-# Release 标 --latest=false、安装包资产沿用上一次；预发布通道会在新 release 里放一份上次的 latest*.yml 和它引用的安装包，
-# 否则 electron-updater 在最新 tag 上找不到清单（或按清单去下包时 404）会直接报错。
+# Release 标 --latest=false、不挂任何旧安装包资产；预发布客户端自己按通道找最近一个带 latest*.yml 的外壳 Release
+# （见 shell/updater.mjs），纯核心 tag 直接跳过，发布流程不再把旧外壳清单和安装包复制到新 tag。
+# 注意兼容：旧版外壳（0.3.1-rc.4 及更早）仍只会读最新 rc tag；首次改 updater.mjs 后必须先发带新外壳的版本
+# （CI 会算出 shell_changed=1，要求 bump shell/package.json），旧外壳才能借那个版本的清单完成过渡更新。
 name: build
 
 on:
@@ -178,74 +180,9 @@ jobs:
           esac
           gh release create "$tag" "${args[@]}"
 
-  # 预发布通道不看 /releases/latest，而是按通道在 release 列表里挑最新的 rc/alpha tag。
-  # 纯核心的预发布 tag 上没有安装包，要把上一次外壳发版的 latest.yml / latest-linux.yml 放一份过来，
-  # electron-updater 读到旧外壳版本号 → 已是这个版本的用户正常判「已是最新」，不会报「找不到 latest.yml」。
-  # 几个文件各找各的：Linux 的 AppImage 通道读 latest-linux.yml（arm64 读 latest-linux-arm64.yml），
-  # 只补 Windows 那份 Linux 会照样报错。还没出过 arm64 外壳的旧 tag 上没有那份，找不到就跳过。
-  #
-  # 只复制 yml 不够：比上次外壳还旧的用户会判「有更新」，按清单里的文件名去**当前 tag** 下载，
-  # 那里没有安装包 → 404。清单里写上一次 release 的绝对地址也不行：electron-updater 的
-  # GitHubProvider 会把 files[].url 无条件拼到 `/releases/download/<当前 tag>/` 后面
-  # （6.x 的 resolveFiles + getBaseDownloadPath），绝对地址会被拼成一串坏路径。
-  # 所以把清单引用的安装包和 .blockmap 一起复制过来：多占一份 release 空间，但不依赖
-  # electron-updater 的内部实现，换 provider 或升级它也照样成立。
-  # 单独一个 job：要搬上百 MB 的安装包，别拖住后面三个平台的测试。
-  shell-feed:
-    needs: prepare
-    if: startsWith(github.ref, 'refs/tags/v') && contains(github.ref_name, '-') && needs.prepare.outputs.shell_changed == '0'
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0 # 要按版本号列出之前的 tag
-          filter: blob:none # 只需要 tag 列表，不拉历史大文件
-
-      - name: 复制上一次外壳发版的更新清单与安装包
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          tag="${GITHUB_REF_NAME}"
-          cache_dir="$RUNNER_TEMP/shell-feed-meta"
-          mkdir -p "$cache_dir"
-          tags="$(git tag --sort=-v:refname | head -20)"
-          for yml in latest.yml latest-linux.yml latest-linux-arm64.yml; do
-            for t in $tags; do
-              [ "$t" = "$tag" ] && continue
-              meta="$cache_dir/$t.assets"
-              if [ ! -f "$meta" ]; then
-                gh release view "$t" --json isDraft,assets --jq 'if .isDraft then empty else .assets[].name end' 2>/dev/null > "$meta" || : > "$meta"
-              fi
-              grep -qxF "$yml" "$meta" || continue
-              dir="$RUNNER_TEMP/shell-feed/$t"
-              mkdir -p "$dir"
-              gh release download "$t" --pattern "$yml" --dir "$dir" --clobber
-              # 清单里引用的文件：files[].url 与（旧格式的）顶层 path，去重；值可能带引号
-              refs="$(sed -nE 's/^[[:space:]]*(-[[:space:]]+)?(url|path):[[:space:]]*["'"'"']?([^"'"'"'[:space:]]+)["'"'"']?[[:space:]]*$/\3/p' "$dir/$yml" | sort -u)"
-              # 先传安装包、最后传清单：客户端看到清单时，它指的文件已经在了
-              upload_files=()
-              for ref in $refs; do
-                for name in "$ref" "$ref.blockmap"; do
-                  if grep -qxF "$name" "$meta"; then
-                    if [ ! -f "$dir/$name" ]; then
-                      gh release download "$t" --pattern "$name" --dir "$dir" --clobber
-                    fi
-                    upload_files+=("$dir/$name")
-                  elif [ "$name" = "$ref" ]; then
-                    echo "::warning::$t 上没有 $yml 引用的 $name，比它更旧的外壳从 $tag 更新会 404"
-                  fi
-                done
-              done
-              if [ "${#upload_files[@]}" -gt 0 ]; then
-                gh release upload "$tag" "${upload_files[@]}" --clobber
-              fi
-              gh release upload "$tag" "$dir/$yml" --clobber
-              echo "已把 $t 的 $yml 及其安装包复制到 $tag（外壳版本没变，预发布通道照旧）"
-              break
-            done
-          done
+  # 纯核心预发布不往新 tag 复制旧外壳的 latest*.yml 与安装包：新版外壳（shell/updater.mjs）发现自己是
+  # 预发布版时，会从 Releases Atom feed 往前找最近一个带本平台清单的同通道外壳 tag，把 generic feed
+  # 指过去；纯核心 tag 没有清单就直接跳过。不要在发布流程里再把旧安装包传回纯核心 Release。
 
   windows:
     needs: prepare
@@ -559,10 +496,10 @@ jobs:
           if-no-files-found: error
 
   # 所有测试与构建都通过后再把 prepare 建好的 draft Release 正式发布，避免失败构建把半成品推给用户。
-  # macos（纯核心发版）与 shell-feed（正式版 / 有外壳改动）会按条件跳过，GitHub Actions 默认 success()
-  # 会把 skipped 拦掉，所以这里显式放行 skipped，只要有任何 job 失败或取消就不发布。
+  # macos（纯核心发版）会按条件跳过，GitHub Actions 默认 success() 会把 skipped 拦掉，
+  # 所以这里显式放行 skipped，只要有任何 job 失败或取消就不发布。
   publish-release:
-    needs: [prepare, shell-feed, windows, macos, linux, core-package]
+    needs: [prepare, windows, macos, linux, core-package]
     if: >-
       always() &&
       startsWith(github.ref, 'refs/tags/v') &&
@@ -570,8 +507,7 @@ jobs:
       needs.windows.result == 'success' &&
       needs.linux.result == 'success' &&
       needs.core-package.result == 'success' &&
-      (needs.macos.result == 'success' || needs.macos.result == 'skipped') &&
-      (needs.shell-feed.result == 'success' || needs.shell-feed.result == 'skipped')
+      (needs.macos.result == 'success' || needs.macos.result == 'skipped')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -608,7 +544,7 @@ jobs:
 
   # 在 GitHub Release 正式公开之后再发 dsh-x-core 到 npm，确保 electron-updater 能先看到新外壳（含最新 latest*.yml），
   # 避免出现「npm 已有新核心、GitHub 尚未转正」的竞态窗口。
-  # 必须显式写 always()：publish-release 的间接上游（shell-feed 或 macos）在每次发版中必有一个被 skipped，
+  # 必须显式写 always()：publish-release 的间接上游 macos 在纯核心发版会被 skipped，
   # GitHub Actions 隐式追加的 success() 会校验整条传递依赖链，缺 always() 会导致 publish-core 恒被跳过。
   # 同时支持手动 workflow_dispatch 补发：仅当对应 v<版本> Release 已正式公开（isDraft=false）且 npm 尚未发布时才执行。
   publish-core:
