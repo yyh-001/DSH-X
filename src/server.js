@@ -4,17 +4,17 @@ import { createHash, randomBytes } from 'node:crypto'
 import { createServer } from 'node:http'
 import { createServer as createNetServer } from 'node:net'
 import { createInterface } from 'node:readline'
-import { cp, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import { cp, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { accessSync, chmodSync, closeSync, constants as fsConstants, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir, hostname, tmpdir } from 'node:os'
 import { createRequire } from 'node:module'
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
-import { cmpVer, currentRegistry, describeNpmFailure, installSpec, listPackage, optimizeDependencies, packDirectory, parsePnpmProgress, parseVer, pnpmStoreDir, prunePnpmStore, readInstallRecord } from './registry.js'
+import { checkPnpmInstallSupport, cmpVer, currentRegistry, describeNpmFailure, installSpec, installVersionSpec, listPackage, npmCacheDir, optimizeDependencies, packDirectory, parsePnpmProgress, parseVer, pnpmCacheDir, pnpmStoreDir, prunePnpmStore, readInstallRecord } from './registry.js'
 import { VERSION_CHANNEL, VERSION_CHANNELS, effectiveChannel, isExactVersion, leastStableChannel, satisfiesRange, versionChannel, versionInChannel } from './version.js'
 import { CORE_VERSION } from './app-version.js'
-import { explainVersionsToKeep } from './services/version-retention.js'
+import { explainVersionsToKeep, isLocalVersionInstance, isLocalVersionLaunchPreset } from './services/version-retention.js'
 import { discoverSiblingNodeModules, hydrateCoreNodeModules } from './core-npm.js'
 import { createLogWriter } from './log-writer.js'
 import { createStartupDiagnosis } from './startup-diagnosis.js'
@@ -237,8 +237,11 @@ import {
   safeLaunchProxyMode,
   safeLaunchProxyUrl,
   safeNodeRuntime,
+  safeVersionInstallMethod,
   safeSystemNodePath,
   safeArgs,
+  safeIdleMinutes,
+  safeMaxOldSpaceSize,
   safeUpdateChannel,
   safeWebBind,
   safeWslDistro,
@@ -247,6 +250,7 @@ import {
   safeWslSettings,
   safeWslUser,
   safeWslHiddenDistros,
+  DEFAULTS,
   DEFAULT_WSL_SERVICE_MODE,
   saveSettings,
   VERSION_RE,
@@ -298,6 +302,7 @@ import {
   setShortcutIcon,
 } from './services/self-update.js'
 import { createProfilesService, initializedProfiles, rebaseLocalDeps, TEMPLATE_PROFILES } from './services/profiles.js'
+import { createPeripheralCacheService, pruneCoreBackups, reconcileNpmBackups, removePluginProfilesForVersion } from './services/peripheral-cache.js'
 import { createConnectionsPrepareService } from './services/connections-prepare.js'
 import { createEnvironmentsOrchestrator, errorText, withEnvironmentVersions } from './services/environments-orchestrator.js'
 import {
@@ -1343,9 +1348,116 @@ function appendLaunchLogLine(id, text) {
  * 路由只保留「这条远端实例属于哪个启动项」，同一组合再次启动时覆盖。
  */
 const REMOTE_LOG_ROUTES = new WeakMap()
+const REMOTE_SYNC_SUBS = new WeakMap()
+
+function sameRemoteShadowTarget(item, proc) {
+  if (!item || !proc) return false
+  if (item.version !== proc.version || item.profile !== proc.profile) return false
+  const shadowHome = proc.wslHomePath || proc.remoteHomePath || ''
+  if (!item.home || !shadowHome) return true
+  return item.home === shadowHome
+}
+
+function syncRemoteCoreState(core, remoteState) {
+  if (!core || !remoteState || !Array.isArray(remoteState.instances)) return
+  let changed = false
+  const remoteInstances = remoteState.instances
+  const remoteFailures = [
+    ...(Array.isArray(remoteState.failures) ? remoteState.failures : []),
+    ...(remoteState.failure ? [remoteState.failure] : []),
+  ]
+  for (const proc of [...instances.values()]) {
+    if (proc.remoteCore !== core || proc.status === 'stopping') continue
+    const matched = remoteInstances.find((item) => sameRemoteShadowTarget(item, proc))
+    if (matched && ['running', 'starting', 'stopping'].includes(matched.status)) {
+      if (proc.status === 'disconnected') {
+        if (proc.backend === 'ssh' && proc.tunnel?.closed && proc.connectionId) {
+          void restoreRemoteInstanceTunnels(proc.connectionId)
+        } else {
+          proc.status = matched.status
+          proc.disconnected = false
+          proc.disconnectReason = ''
+          proc.stopError = ''
+          changed = true
+        }
+      } else if (proc.status !== matched.status) {
+        proc.status = matched.status
+        changed = true
+      }
+      continue
+    }
+    // 远端核心明确回报该实例已不存在或已退出：撤掉本机影子，避免断链假在线。
+    try { proc.tunnel?.close() } catch { /* 已关闭 */ }
+    instances.delete(proc.key)
+    lastHealth = null
+    changed = true
+    if (!proc.stoppingByUser) {
+      const matchedFailure = remoteFailures.find((item) => item && item.version === proc.version && item.profile === proc.profile)
+      const failure = matchedFailure
+        ? {
+            ...matchedFailure,
+            home: proc.home,
+            message: matchedFailure.message || `${proc.version}/${proc.profile} 远端实例意外退出`,
+          }
+        : {
+            at: Date.now(),
+            version: proc.version,
+            profile: proc.profile,
+            home: proc.home,
+            message: `${proc.version}/${proc.profile} 远端实例已退出`,
+            exit: null,
+            tail: [],
+          }
+      recordFailure(failure)
+      notifyInstance('exited', proc, { code: failure.exit?.code ?? null, signal: failure.exit?.signal ?? null })
+    }
+  }
+  if (changed) void emitState()
+}
+
+function handleRemoteCoreStatus(core, event) {
+  if (!core || !event?.status) return
+  let changed = false
+  if (event.status === 'disconnected') {
+    for (const proc of instances.values()) {
+      if (proc.remoteCore !== core || proc.status === 'stopping' || proc.status === 'disconnected') continue
+      proc.status = 'disconnected'
+      proc.disconnected = true
+      proc.disconnectReason = event.reason || 'connection-lost'
+      proc.disconnectedAt = Date.now()
+      changed = true
+    }
+  } else if (event.status === 'connected') {
+    for (const proc of instances.values()) {
+      if (proc.remoteCore !== core || proc.status !== 'disconnected') continue
+      if (proc.backend === 'ssh' && proc.tunnel?.closed && proc.connectionId) {
+        void restoreRemoteInstanceTunnels(proc.connectionId)
+      } else {
+        proc.status = 'running'
+        proc.disconnected = false
+        proc.disconnectReason = ''
+        proc.stopError = ''
+        changed = true
+      }
+    }
+  }
+  if (changed) void emitState()
+}
+
+function attachRemoteCoreSync(core) {
+  if (!core || REMOTE_SYNC_SUBS.has(core)) return
+  const unsubState = typeof core.followState === 'function'
+    ? core.followState((remoteState) => syncRemoteCoreState(core, remoteState))
+    : null
+  const unsubStatus = typeof core.onStatus === 'function'
+    ? core.onStatus((event) => handleRemoteCoreStatus(core, event))
+    : null
+  REMOTE_SYNC_SUBS.set(core, { unsubState, unsubStatus })
+}
 
 function attachRemoteLogRoute(core, route) {
   if (!core || typeof core.followLogs !== 'function' || !route?.launchId || !route?.version) return
+  attachRemoteCoreSync(core)
   let state = REMOTE_LOG_ROUTES.get(core)
   if (!state) {
     state = { routes: new Map(), unsubscribe: null }
@@ -1436,7 +1548,36 @@ const instanceLinks = new Map()
 let shuttingDown = false
 // 删除环境与启动不能穿插：启动准备期间还没 child，也要算作占用这份 profile。
 const startingProfiles = new Set()
+const startingVersions = new Map()
+const profileStopGen = new Map()
 const maintainingProfiles = new Set()
+
+function currentProfileStopGen(key) {
+  return profileStopGen.get(key) || 0
+}
+
+function bumpProfileStopGen(key) {
+  if (!key) return
+  profileStopGen.set(key, (profileStopGen.get(key) || 0) + 1)
+}
+
+function bumpAllProfileStopGens(homeFilter = '') {
+  const match = (key) => !homeFilter || String(key).startsWith(`${homeFilter}\0`)
+  for (const key of startingProfiles) if (match(key)) bumpProfileStopGen(key)
+  for (const key of startChains.keys()) if (match(key)) bumpProfileStopGen(key)
+  for (const key of startingVersions.keys()) if (match(key)) bumpProfileStopGen(key)
+  for (const proc of instances.values()) {
+    if (!homeFilter || proc.home === homeFilter) bumpProfileStopGen(`${proc.home}\0${proc.profile}`)
+  }
+}
+
+function assertProfileStartActive(key, stopGen) {
+  if (stopGen !== undefined && currentProfileStopGen(key) !== stopGen) {
+    const error = new Error('实例已请求停止，取消启动')
+    error.code = 'STARTUP_CANCELLED'
+    throw error
+  }
+}
 let trayInstalledCache = null
 const trayActions = new Map()
 
@@ -1525,6 +1666,9 @@ function instanceKey(version, profile) {
 }
 let installing = null
 let optimizingVersion = null
+let uninstallingVersion = null
+// 正在进行的依赖操作类型：'' / 'optimize'（npm dedupe）/ 'share'（重新安装到 pnpm 共享存储）
+let optimizingMode = ''
 let installProgress = null
 /**
  * 手动清理旧版本的进行中状态（kind/phase/done/total/version）。和 installing 分开记：
@@ -1542,6 +1686,8 @@ let pendingVersionInstall = null
  * 手动卸载 pnpm 共享存储版本后，store 里可能留下不再被任何版本硬链接引用的内容；
  * 不立刻 prune（见 M2 设计），先置位提示页面/CLI 调用一次手动回收，回收成功或 store 不存在时清掉。
  */
+const STORE_ORPHAN_BYTES_THRESHOLD = 4 * 1024 * 1024
+const STORE_ORPHAN_FILES_THRESHOLD = 50
 let storePrunePending = false
 // 插件安装/升级的进度（走 dsh 内部的 pnpm，解析方式和 npm 不同，页面按 kind 分给不同的进度条）
 let pluginProgress = null
@@ -1551,8 +1697,39 @@ let pluginBusy = false
 let remoteCache = { at: 0, data: null }
 let selfCache = { at: 0, data: null }
 let server = null
-/** 最近一次启动失败的上下文（错误 + 子进程输出尾巴）。 */
+/** 最近一次启动失败的上下文（错误 + 子进程输出尾巴），以及按实例键隔离的失败缓存。 */
 let lastFailure = null
+const MAX_FAILURE_ENTRIES = 64
+const lastFailureByKey = new Map()
+
+function failureMapKey(version, profile, home = homeDir()) {
+  if (!version || !profile) return ''
+  return `${home ?? ''}\0${version}@${profile}`
+}
+
+function recordFailure(failure) {
+  if (!failure) return null
+  lastFailure = failure
+  const key = failureMapKey(failure.version, failure.profile, failure.home ?? homeDir())
+  if (key) {
+    lastFailureByKey.delete(key)
+    lastFailureByKey.set(key, failure)
+    while (lastFailureByKey.size > MAX_FAILURE_ENTRIES) {
+      const oldest = lastFailureByKey.keys().next().value
+      if (oldest === undefined) break
+      lastFailureByKey.delete(oldest)
+    }
+  }
+  return failure
+}
+
+function clearFailureFor(version, profile, home = homeDir()) {
+  const key = failureMapKey(version, profile, home)
+  if (key) lastFailureByKey.delete(key)
+  if (lastFailure && lastFailure.version === version && lastFailure.profile === profile && (lastFailure.home ?? '') === (home ?? '')) {
+    lastFailure = null
+  }
+}
 /** 最近一次启动后的页面自检结果（客户端插件包是否都拉得动）。 */
 let lastHealth = null
 /** 需要在日志里打码的敏感串（如 API key）。 */
@@ -1632,8 +1809,8 @@ export function publicFailure(failure, secrets = secretValues) {
 }
 
 /** 记着的那次失败是不是这个「版本 × profile」在当前 dsh 目录下的。 */
-function failureIsFor(version, profile) {
-  return Boolean(lastFailure) && lastFailure.version === version && lastFailure.profile === profile && lastFailure.home === homeDir()
+function failureIsFor(version, profile, home = homeDir()) {
+  return Boolean(lastFailure) && lastFailure.version === version && lastFailure.profile === profile && (lastFailure.home ?? '') === (home ?? '')
 }
 
 function versionDir(version) {
@@ -1933,6 +2110,7 @@ function scanInstalled() {
 const {
   forgetNodeModulesStats,
   forgetStoreStats,
+  reclaimablePhysicalBytes,
   storageBreakdown,
   versionSizes,
 } = createStorageStats({
@@ -1945,6 +2123,38 @@ const {
   scanInstalled,
   isManaged,
 })
+
+const peripheralCache = createPeripheralCacheService({
+  appDir: APP_DIR,
+  getDataDir: () => DATA,
+  inElectron: IN_ELECTRON,
+  runningVersions: () => instanceList()
+    .filter(isLocalVersionInstance)
+    .map((proc) => proc.version)
+    .filter(Boolean),
+  isBusy: () => versionOperationConflict(),
+  compileCacheDir,
+  pnpmCacheDir,
+  npmCacheDir,
+  activeCoreDir: ROOT,
+  pushLog,
+})
+
+function reconcileStartupNpmBackups(options = {}) {
+  return reconcileNpmBackups({
+    dataDir: options.dataDir || DATA,
+    versionDir: options.versionDir || versionDir,
+    listedVersions,
+    loadConfig,
+    saveConfig,
+    isBusyVersion: (ver) => installing === ver || pendingVersionInstall === ver || optimizingVersion === ver || Boolean(cleanupState),
+    forgetNodeModulesStats,
+    forgetStoreStats,
+    onStoreOrphaned: () => { storePrunePending = true },
+    pushLog,
+    ...options,
+  })
+}
 
 function listedVersions(config) {
   const onDisk = new Set(scanInstalled())
@@ -1991,13 +2201,16 @@ export function autoCleanEnabled(settings) {
 function versionRetentionSignals(settings) {
   return {
     // 实例不止 running：starting / stopping 的进程同样占着版本目录或正被拉起，不能当空闲删。
-    running: instanceList().map((proc) => ({
+    // 但 SSH/WSL 远端实例和远端 core 实例用的是远端版本，不是本地引用，不能保护/阻止本地同名版本。
+    running: instanceList().filter(isLocalVersionInstance).map((proc) => ({
       version: proc.version,
       id: `${proc.version}@${proc.profile}`,
       profile: proc.profile,
       status: proc.status,
     })),
-    launchPresets: safeLaunchPresets(settings?.launchPresets),
+    // 只把本机启动项算进本地保留规则；远端启动项的 version/usedVersion/prevVersion 仍照旧保存在设置里
+    // 供远端启动回退使用，但记的是远端版本，不该锁住本地同名版本。
+    launchPresets: safeLaunchPresets(settings?.launchPresets).filter(isLocalVersionLaunchPreset),
     environments: environmentStore().list().map((env) => {
       const effective = effectivePlugins(env)
       return { id: env.id, name: env.name, version: effective.dshVersion }
@@ -2009,13 +2222,14 @@ function versionRetentionSignals(settings) {
 /** 当前有没有挡住版本写操作（安装 / 优化 / 插件 / 启动准备 / 清理）的任务；返回中文原因，空闲为空串。 */
 function versionOperationConflict() {
   if (cleanupState) return '正在清理旧版本'
-  if (optimizingVersion) return `正在优化 ${optimizingVersion} 的依赖`
+  if (optimizingVersion) return optimizingMode === 'share' ? `正在将 ${optimizingVersion} 转为共享存储` : `正在优化 ${optimizingVersion} 的依赖`
   if (installing) return `正在安装 ${installing}`
   // plugins-packs.install 在 await loadConfig() 之后才置 installing；预留占位要在这段窗口里也挡住清理等写操作。
   if (pendingVersionInstall) return `正在安装 ${pendingVersionInstall}`
   if (pluginBusy) return '正在安装插件或整合包'
   // npm 整理、启动准备期间会读写 node_modules / 版本目录；与 optimizeVersion 同一套护栏。
-  if (startChains.size || startingProfiles.size) return '正在启动实例'
+  if (startChains.size || startingProfiles.size || startingVersions.size) return '正在启动实例'
+  if (uninstallingVersion) return `正在卸载 ${uninstallingVersion}`
   return ''
 }
 
@@ -2040,7 +2254,7 @@ function compactVersionOperation(source = {}) {
 function currentVersionOperation() {
   if (cleanupState) return compactVersionOperation(cleanupState)
   if (optimizingVersion) {
-    return compactVersionOperation({ ...(installProgress || {}), kind: 'optimize', version: optimizingVersion, phase: installProgress?.phase || 'optimize' })
+    return compactVersionOperation({ ...(installProgress || {}), kind: optimizingMode === 'share' ? 'share' : 'optimize', version: optimizingVersion, phase: installProgress?.phase || 'optimize' })
   }
   if (installing) return compactVersionOperation({ ...(installProgress || {}), kind: 'install', version: installing })
   if (pendingVersionInstall) {
@@ -2106,6 +2320,7 @@ async function pruneVersions(config, options = {}) {
       await rm(versionDir(version), { recursive: true, force: true })
       const cache = compileCacheDir(DATA, version)
       if (cache) await rm(cache, { recursive: true, force: true }).catch(() => {})
+      await removePluginProfilesForVersion(version, APP_DIR)
       removed.push(version)
       if (wasPnpm) removedPnpm = true
       pushLog(`清理旧版本 ${version}（保留 ${[...keep].join('、')}）`)
@@ -2128,11 +2343,16 @@ async function pruneVersions(config, options = {}) {
   return removed
 }
 
+/** 渐进概览最多等大小统计这么久：缓存命中几毫秒直接给全量，冷扫描超时就先返回结构数据+后台刷新。 */
+const VERSION_OVERVIEW_FAST_WAIT_MS = 80
+
 /**
  * GET /api/versions/overview：版本管理页一次拿齐已装列表、占用、引用、保留原因、可清理集合与当前操作。
  * 规则 / 原因全部来自 explainVersionsToKeep；这里只负责把信号、磁盘占用与操作状态拼起来。
+ * fast=true 给页面首屏用：缓存命中时直接返回完整大小；冷扫描超过 80ms 先返回列表骨架（sizesPending），
+ * 后台扫完再通过 SSE versionsSizes 通知页面重新拉一次，避免页面长时间卡在「正在读取版本信息…」。
  */
-async function versionOverview() {
+async function versionOverview({ fast = false } = {}) {
   const [config, stored] = await Promise.all([loadConfig(), loadSettings()])
   const installed = listedVersions(config)
   const managed = installed.filter(isManaged)
@@ -2146,16 +2366,45 @@ async function versionOverview() {
   // 占用统计失败不能拖垮整个概览：页面仍要能看列表、原因并做清理。
   // sizeResult 同时带 pnpm 共享存储口径（logical / exclusive / shared 与全局去重合计）。
   let sizeResult = null
-  try { sizeResult = await versionSizes() } catch { sizeResult = null }
+  let sizesPending = false
+  if (fast) {
+    const pending = versionSizes().catch(() => null)
+    let timer = null
+    const timeout = new Promise((resolve) => {
+      timer = setTimeout(() => resolve({ timedOut: true }), VERSION_OVERVIEW_FAST_WAIT_MS)
+      timer.unref?.()
+    })
+    const outcome = await Promise.race([
+      pending.then((value) => ({ timedOut: false, value })),
+      timeout,
+    ])
+    clearTimeout(timer)
+    if (outcome.timedOut) {
+      sizesPending = true
+      // 后台扫完发一次通知，页面收到后不带 fast 重新拉 overview（那时已命中持久化缓存）。
+      void pending.then((value) => {
+        emit('versionsSizes', { ready: true, ok: Boolean(value) })
+      })
+    } else {
+      sizeResult = outcome.value
+    }
+  } else {
+    try { sizeResult = await versionSizes() } catch { sizeResult = null }
+  }
   const sizes = sizeResult?.versions || null
   const details = sizeResult?.details || null
   const statNumber = (value) => (Number.isFinite(value) ? value : 0)
-  const procs = instanceList()
+  // 本地版本列表的 running / canOptimize / canShare / canUninstall 只看本地实例，远端同名实例不算占用。
+  const procs = instanceList().filter(isLocalVersionInstance)
   const entries = installed.map((version) => {
     const managedVersion = isManaged(version)
     // 安装器只认版本自己的记录（缺失/坏记录按 npm，与 storage-stats 一致）；系统安装不归启动器管，给空串。
+    const installRecord = managedVersion ? readInstallRecord(versionDir(version)) : null
     const installer = managedVersion
-      ? (readInstallRecord(versionDir(version))?.installer === 'pnpm' ? 'pnpm' : 'npm')
+      ? (installRecord?.installer === 'pnpm' ? 'pnpm' : 'npm')
+      : ''
+    const importMethod = managedVersion && installer === 'pnpm' && typeof installRecord?.importMethod === 'string'
+      ? installRecord.importMethod.trim().toLowerCase()
       : ''
     const detail = managedVersion ? (details?.[version] || null) : null
     const detailBytes = (key) => (detail && Number.isFinite(detail[key]) ? detail[key] : null)
@@ -2169,22 +2418,34 @@ async function versionOverview() {
     const running = versionProcs.some((proc) => proc.status === 'running' || proc.status === 'starting')
     // 共享存储（pnpm）版本的顶层 node_modules 是符号链接，npm dedupe 会破坏 .pnpm 布局与硬链接，直接禁用。
     const canOptimize = managedVersion && installer !== 'pnpm' && existsSync(binPath(version)) && versionProcs.length === 0 && !conflict
+    // 老 npm 版本可以重新安装到 pnpm 共享存储（>=0.3.0-rc.1 且内置 pnpm 11 + Node>=22 可用）；
+    // pnpmEligible 是静态能力（按钮文案据此切换），canShareOptimize 再扣掉运行中/忙碌。
+    const shareSupport = managedVersion && installer !== 'pnpm' && existsSync(binPath(version))
+      ? checkPnpmInstallSupport(version, { dataDir: DATA })
+      : null
+    const pnpmEligible = Boolean(shareSupport && shareSupport.ok)
+    const canShareOptimize = pnpmEligible && versionProcs.length === 0 && !conflict
     // 清理要求完全不在保留集合里（含 retain 名额），所以只要还有任何一条原因就不行。
     const canCleanup = managedVersion && reasons.length === 0 && !conflict
     const canUninstall = versionProcs.length === 0 && blocking.length === 0 && !conflict
     let sizeBytes = null
     let sizeState = 'fresh'
     if (managedVersion) {
-      const value = sizes?.[version]
-      if (Number.isFinite(value)) sizeBytes = value
-      else { sizeBytes = null; sizeState = 'error' }
+      if (sizesPending) {
+        sizeState = 'calculating'
+      } else {
+        const value = sizes?.[version]
+        if (Number.isFinite(value)) sizeBytes = value
+        else { sizeBytes = null; sizeState = 'error' }
+      }
     }
     return {
       version,
       managed: managedVersion,
       installKind: managedVersion ? 'managed' : 'system',
       installer,
-      shared: installer === 'pnpm',
+      shared: installer === 'pnpm' && importMethod !== 'copy',
+      ...(importMethod ? { importMethod } : {}),
       sizeBytes,
       sizeState,
       sizeLogicalBytes: detailBytes('logicalBytes'),
@@ -2194,6 +2455,8 @@ async function versionOverview() {
       protectReasons: reasons.map((reason) => ({ ...reason })),
       canUninstall,
       canOptimize,
+      pnpmEligible,
+      canShareOptimize,
       canCleanup,
       running,
     }
@@ -2202,6 +2465,24 @@ async function versionOverview() {
   const reclaimable = entries
     .filter((item) => item.canCleanup)
     .map((item) => ({ version: item.version, sizeBytes: item.sizeBytes }))
+  let reclaimablePhysical = null
+  if (sizeResult) {
+    if (!reclaimable.length) {
+      reclaimablePhysical = 0
+    } else {
+      try {
+        reclaimablePhysical = await reclaimablePhysicalBytes(reclaimable.map((item) => item.version))
+      } catch {
+        reclaimablePhysical = null
+      }
+    }
+  }
+  const storeOrphanBytes = sizeResult ? statNumber(sizeResult.storeOrphanBytes) : null
+  const storeOrphanFiles = sizeResult ? statNumber(sizeResult.storeOrphanFiles) : null
+  const diskOrphanPending = sizeResult !== null
+    && ((storeOrphanBytes !== null && storeOrphanBytes > STORE_ORPHAN_BYTES_THRESHOLD)
+      || (storeOrphanFiles !== null && storeOrphanFiles > STORE_ORPHAN_FILES_THRESHOLD))
+  const effectiveStorePrunePending = Boolean(storePrunePending || diskOrphanPending)
   return {
     installed: entries,
     totalBytes,
@@ -2209,11 +2490,16 @@ async function versionOverview() {
     dedupedTotalBytes: sizeResult ? statNumber(sizeResult.dedupedTotalBytes) : null,
     storeBytes: sizeResult ? statNumber(sizeResult.storeBytes) : null,
     sharedSavedBytes: sizeResult ? statNumber(sizeResult.sharedSavedBytes) : null,
-    storePrunePending,
+    storeOrphanBytes,
+    storeOrphanFiles,
+    storePrunePending: effectiveStorePrunePending,
     reclaimable,
     reclaimableBytes: reclaimable.reduce((sum, item) => sum + (Number.isFinite(item.sizeBytes) ? item.sizeBytes : 0), 0),
+    reclaimablePhysicalBytes: reclaimablePhysical,
     autoClean: { enabled: autoCleanEnabled(stored), keep: signals.limit },
+    versionInstallMethod: safeVersionInstallMethod(stored.versionInstallMethod),
     operation: currentVersionOperation(),
+    ...(sizesPending ? { sizesPending: true } : {}),
   }
 }
 
@@ -2266,6 +2552,7 @@ async function cleanupVersions(requested, options = {}) {
     try { sizeResult = await versionSizes() } catch { sizeResult = null }
     const sizes = sizeResult?.versions || {}
     const beforeStoreBytes = Number.isFinite(sizeResult?.storeBytes) ? sizeResult.storeBytes : null
+    const beforeDedupedBytes = Number.isFinite(sizeResult?.dedupedTotalBytes) ? sizeResult.dedupedTotalBytes : null
     cleanupState = { kind: 'cleanup', phase: 'remove', version: '', done: 0, total: targets.length }
     emit('progress', { ...cleanupState })
     if (targets.length) await emitState()
@@ -2279,6 +2566,7 @@ async function cleanupVersions(requested, options = {}) {
         await rm(versionDir(version), { recursive: true, force: true })
         const cache = compileCacheDir(DATA, version)
         if (cache) await rm(cache, { recursive: true, force: true }).catch(() => {})
+        await removePluginProfilesForVersion(version, APP_DIR)
         removed.push({ version, bytes })
         if (wasPnpm) removedPnpm = true
         pushLog(`手动清理旧版本 ${version}（释放 ${bytes} 字节）`)
@@ -2319,11 +2607,18 @@ async function cleanupVersions(requested, options = {}) {
         ? Math.max(0, beforeStoreBytes - afterStoreBytes)
         : null
     }
+    const afterDedupedBytes = Number.isFinite(refreshed?.dedupedTotalBytes) ? refreshed.dedupedTotalBytes : null
+    const freedPhysicalBytes = removed.length === 0
+      ? 0
+      : (beforeDedupedBytes !== null && afterDedupedBytes !== null
+          ? Math.max(0, beforeDedupedBytes - afterDedupedBytes)
+          : null)
     return {
       ok: true,
       removed,
       failed,
       freedBytes: removed.reduce((sum, item) => sum + item.bytes, 0),
+      freedPhysicalBytes,
       storePruned,
       storeFreedBytes,
       storePruneReason,
@@ -2657,6 +2952,9 @@ function instanceInfo(proc) {
     startedAt: proc.startedAt,
     startupMs: proc.startupMs ?? null,
     startupPhase: proc.status === 'starting' ? (proc.startupPhase || 'launching') : '',
+    ...(proc.disconnected ? { disconnected: true } : {}),
+    ...(proc.disconnectReason ? { disconnectReason: proc.disconnectReason } : {}),
+    ...(proc.stopError ? { stopError: proc.stopError } : {}),
     diagnosticWarning: publicFailure(proc.diagnosticWarning),
     backend: proc.backend || 'local',
     ...(proc.connectionId ? { connectionId: proc.connectionId } : {}),
@@ -2704,7 +3002,10 @@ function diagnosticForAttempt(attemptId) {
   if (running && running.status !== 'running') {
     return null
   }
-  const diagnostic = running?.diagnosticWarning || (lastFailure?.binding?.attemptId === attemptId ? lastFailure : null)
+  const diagnostic = running?.diagnosticWarning
+    || (lastFailure?.binding?.attemptId === attemptId ? lastFailure : null)
+    || [...lastFailureByKey.values()].find((item) => item?.binding?.attemptId === attemptId)
+    || null
   if (!diagnostic || startingProfiles.has(`${diagnostic.home}\0${diagnostic.profile}`)) {
     return null
   }
@@ -2914,6 +3215,12 @@ async function snapshotDefault() {
     },
     health: lastHealth,
     failure: publicFailure(lastFailure),
+    failures: [...lastFailureByKey.values()].reverse().map((item) => publicFailure(item)).filter(Boolean),
+    failuresByKey: Object.fromEntries(
+      [...lastFailureByKey.entries()]
+        .map(([k, item]) => [k, publicFailure(item)])
+        .filter(([, item]) => Boolean(item)),
+    ),
     // 安全启动移走配置层之后，首页提示行也要能给出还原入口（#88）
     recovery: recoveryPayload(),
     diagnosticRepairs: publicFailure({ message: '', diagnosis: diagnosticRepairs.history().map(record => ({ ...record, recorded: recordedChanges(record) })) }).diagnosis,
@@ -2973,6 +3280,7 @@ async function publicSettings() {
     autoDisablePlugins: stored.autoDisablePlugins !== false,
     autoCleanVersions: autoCleanEnabled(stored),
     keepVersions: safeKeepVersions(stored.keepVersions),
+    versionInstallMethod: safeVersionInstallMethod(stored.versionInstallMethod),
     downloadSource: safeDownloadSource(stored.downloadSource),
     downloadSources: [
       { id: 'mirror', label: '镜像源' },
@@ -3050,6 +3358,11 @@ async function publicSettings() {
     // 内置浏览器（右侧栏浏览器）：开关与证书策略。browserHost 表明当前外壳能否清理浏览数据
     // （只有 Electron 外壳拿得到 guest 分区；浏览器里打开管理页 / 旧外壳没有这层能力）。
     browserIgnoreCertificate: stored.browserIgnoreCertificate === true,
+    tabDiscardMinutes: safeIdleMinutes(stored.tabDiscardMinutes, DEFAULTS.tabDiscardMinutes, '后台标签卸载超时'),
+    windowDiscardMinutes: safeIdleMinutes(stored.windowDiscardMinutes, DEFAULTS.windowDiscardMinutes, '隐藏独立窗口释放超时'),
+    mainWindowIdleMinutes: safeIdleMinutes(stored.mainWindowIdleMinutes, DEFAULTS.mainWindowIdleMinutes, '托盘空闲释放主窗口超时'),
+    guestIdleMinutes: safeIdleMinutes(stored.guestIdleMinutes, DEFAULTS.guestIdleMinutes, '侧栏浏览器空闲释放超时'),
+    maxOldSpaceSize: safeMaxOldSpaceSize(stored.maxOldSpaceSize, DEFAULTS.maxOldSpaceSize),
     // 能力检测统一走 capabilities.js：web 模式下这些都是 false，页面据此禁用整组开关
     browserHost: capabilities().browser,
     shellPrefs: capabilities().shellPrefs,
@@ -3350,9 +3663,17 @@ async function trayAction(body, startup = {}) {
 let startupGeneration = 0
 
 function assertStartupActive() {
-  const generation = launchScope.getStore()?.startupGeneration
+  const store = launchScope.getStore()
+  const generation = store?.startupGeneration
   if (generation !== undefined && generation !== startupGeneration) {
     const error = new Error('启动器已退出，取消自动启动')
+    error.code = 'STARTUP_CANCELLED'
+    throw error
+  }
+  const stopKey = store?.profileStopKey
+  const stopGen = store?.profileStopGen
+  if (stopKey !== undefined && stopGen !== undefined && currentProfileStopGen(stopKey) !== stopGen) {
+    const error = new Error('实例已请求停止，取消启动')
     error.code = 'STARTUP_CANCELLED'
     throw error
   }
@@ -4001,12 +4322,18 @@ async function saveManagerSettings(body) {
     ...('closeToTray' in body ? { closeToTray: body.closeToTray !== false } : {}),
     ...('keepAwake' in body ? { keepAwake: body.keepAwake === true } : {}),
     ...('browserIgnoreCertificate' in body ? { browserIgnoreCertificate: body.browserIgnoreCertificate === true } : {}),
+    ...('tabDiscardMinutes' in body ? { tabDiscardMinutes: safeIdleMinutes(body.tabDiscardMinutes, DEFAULTS.tabDiscardMinutes, '后台标签卸载超时') } : {}),
+    ...('windowDiscardMinutes' in body ? { windowDiscardMinutes: safeIdleMinutes(body.windowDiscardMinutes, DEFAULTS.windowDiscardMinutes, '隐藏独立窗口释放超时') } : {}),
+    ...('mainWindowIdleMinutes' in body ? { mainWindowIdleMinutes: safeIdleMinutes(body.mainWindowIdleMinutes, DEFAULTS.mainWindowIdleMinutes, '托盘空闲释放主窗口超时') } : {}),
+    ...('guestIdleMinutes' in body ? { guestIdleMinutes: safeIdleMinutes(body.guestIdleMinutes, DEFAULTS.guestIdleMinutes, '侧栏浏览器空闲释放超时') } : {}),
+    ...('maxOldSpaceSize' in body ? { maxOldSpaceSize: safeMaxOldSpaceSize(body.maxOldSpaceSize, DEFAULTS.maxOldSpaceSize) } : {}),
     ...('autoStart' in body ? { autoStart: Boolean(body.autoStart) } : {}),
     ...('multiDeviceSync' in body ? { multiDeviceSync: body.multiDeviceSync === true } : {}),
     ...('pluginMarketSources' in body ? { pluginMarketSources: safePluginMarketSources(body.pluginMarketSources) } : {}),
     ...('autoDisablePlugins' in body ? { autoDisablePlugins: body.autoDisablePlugins !== false } : {}),
     ...('autoCleanVersions' in body ? { autoCleanVersions: body.autoCleanVersions !== false } : {}),
     ...('keepVersions' in body ? { keepVersions: safeKeepVersions(body.keepVersions) } : {}),
+    ...('versionInstallMethod' in body ? { versionInstallMethod: safeVersionInstallMethod(body.versionInstallMethod) } : {}),
     ...('wsl' in body ? { wsl: safeWslSettings(body.wsl) } : {}),
     ...('wslPorts' in body ? { wslPorts: safeWslPorts(body.wslPorts) } : {}),
   })
@@ -4087,6 +4414,13 @@ async function saveManagerSettings(body) {
     pushLog(stored.autoCleanVersions
       ? '装新版本后自动清理旧版本'
       : '不再自动清理旧版本（已装版本全部保留）')
+  }
+  if ('versionInstallMethod' in body) {
+    pushLog(stored.versionInstallMethod === 'npm'
+      ? '版本安装方式改为 npm'
+      : stored.versionInstallMethod === 'pnpm-only'
+        ? '版本安装方式改为仅 pnpm 共享存储（失败不回退）'
+        : '版本安装方式改为 pnpm 共享存储优先（失败回退 npm）')
   }
   if ('taskNotifications' in body) {
     // 任务通知只管外壳自己的提醒（实例启动失败 / 意外退出）；插件自己的通知由 dsh
@@ -4748,13 +5082,44 @@ async function rememberAutoPort(version, profile, url) {
   if (!port) return
   const home = homeDir(), key = `${version}@${profile}`
   try {
+    const currentSettings = typeof loadSettings === 'function' ? await loadSettings() : loadSettingsSync()
+    const currentPorts = safeEnvironmentPorts(currentSettings?.autoPorts)
+    if (currentPorts[home]?.[key] === port) return
     // 不同目录可以同时启动，读改写必须在设置写队列里合并，不能覆盖另一项刚记下的端口。
     await saveSettings((current) => {
       const autoPorts = safeEnvironmentPorts(current.autoPorts)
+      if (autoPorts[home]?.[key] === port) return null
       return { autoPorts: { ...autoPorts, [home]: { ...autoPorts[home], [key]: port } } }
     })
   } catch (error) {
     pushLog(`记忆自动端口失败：${error instanceof Error ? error.message : error}`)
+  }
+}
+
+async function forgetAutoPort(version, profile, port = 0, reusedKey = '') {
+  const home = homeDir()
+  const own = `${version}@${profile}`
+  try {
+    await saveSettings((current) => {
+      const autoPorts = safeEnvironmentPorts(current.autoPorts)
+      const scoped = { ...(autoPorts[home] || {}) }
+      let changed = false
+      for (const candidateKey of Object.keys(scoped)) {
+        if (candidateKey === own || candidateKey === reusedKey || (port && candidateKey.endsWith(`@${profile}`) && scoped[candidateKey] === port)) {
+          if (!port || scoped[candidateKey] === port || candidateKey === own) {
+            delete scoped[candidateKey]
+            changed = true
+          }
+        }
+      }
+      if (!changed) return null
+      const next = { ...autoPorts }
+      if (Object.keys(scoped).length) next[home] = scoped
+      else delete next[home]
+      return { autoPorts: next }
+    })
+  } catch (error) {
+    pushLog(`清除失效自动端口失败：${error instanceof Error ? error.message : error}`)
   }
 }
 
@@ -4882,18 +5247,56 @@ export function ensureProfileAlias(profile, root = join(homeDir(), 'profiles')) 
 }
 
 /**
+ * 计算给 dsh 子进程注入的 V8 老生代堆软上限（MB）：
+ * - 用户已在 NODE_OPTIONS / nodeArgs / extra 中自行指定 `--max-old-space-size` 时绝不覆盖；
+ * - 环境变量 `DSH_MAX_OLD_SPACE_SIZE` 优先（`0` / `off` 关闭），其次读 settings.json 的 `maxOldSpaceSize`（默认 1024 MB）。
+ */
+export function resolveMaxOldSpaceSize({ settings = null, env = process.env, nodeArgs = [], extra = [] } = {}) {
+  const userFlags = [
+    env?.NODE_OPTIONS,
+    ...(Array.isArray(nodeArgs) ? nodeArgs : []),
+    ...(Array.isArray(extra) ? extra : []),
+  ]
+  if (userFlags.some((item) => /(?:^|\s)--max[-_]old[-_]space[-_]size(?:=|\s|$)/i.test(String(item || '')))) {
+    return 0
+  }
+  const rawEnv = String(env?.DSH_MAX_OLD_SPACE_SIZE ?? '').trim()
+  if (rawEnv) {
+    if (/^(?:0|off|false|none)$/i.test(rawEnv)) return 0
+    try {
+      return safeMaxOldSpaceSize(rawEnv, DEFAULTS.maxOldSpaceSize)
+    } catch {
+      return DEFAULTS.maxOldSpaceSize
+    }
+  }
+  const stored = settings ?? loadSettingsSync()
+  try {
+    return safeMaxOldSpaceSize(stored?.maxOldSpaceSize, DEFAULTS.maxOldSpaceSize)
+  } catch {
+    return DEFAULTS.maxOldSpaceSize
+  }
+}
+
+/**
  * 拉起 dsh 时的命令行参数。
  *
- * dsh 自己的开关（系统证书库、请求头上限、两个 ESM 补丁钩子）放这里而不是 NODE_OPTIONS：
+ * dsh 自己的开关（系统证书库、请求头上限、V8 堆软上限、两个 ESM 补丁钩子）放这里而不是 NODE_OPTIONS：
  * NODE_OPTIONS 会被 dsh 的所有子进程继承，agent 在 shell 里跑的 node 万一是老版本，
  * 撞上 --use-system-ca 这类新开关就直接 bad option 退出。worker 线程那份 CJS 补丁仍在
  * NODE_OPTIONS 里（worker 的 execArgv 是空的，命令行传不进去），见 dshEnv。
  */
-export function dshArgs(version, extra = [], profile = '') {
+export function dshArgs(version, extra = [], profile = '', options = {}) {
   const entry = bootEntry(version, profile)
+  const maxOldSpace = resolveMaxOldSpaceSize({
+    settings: options.settings,
+    env: options.env,
+    nodeArgs: options.nodeArgs,
+    extra,
+  })
   return [
     '--use-system-ca',
     '--max-http-header-size=131072',
+    ...(maxOldSpace > 0 ? [`--max-old-space-size=${maxOldSpace}`] : []),
     ...HOOKS.flatMap((file) => ['--import', pathToFileURL(file).href]),
     entry,
     // 换成绕行入口之后版本目录就不在 argv 里了，而它要靠 bin.js 当锚点解析出 dsh 包，
@@ -4912,7 +5315,13 @@ function spawnDsh(version, extra, profile = '', options = {}) {
   if (SYSTEM_PATH) writeDshShims(version, { dir: systemBinDir() })
   // 统一用 RUNTIME_NODE 拉起 dsh（打包后就是 Electron 自带的 Node，见 platform.js）；#61 的诊断
   // 上下文仍要在这之前建好 env。
-  const env = { ...dshEnv(version, options), ...options.instanceLink?.env, ...(options.env || {}) }
+  // 多开非默认 profile（或插件命令传入 options.profile）时，把实际 profile 透传给 dshEnv，
+  // 确保 DSH_PROFILE 与 DSH_X_INSTANCE_KEY 不会串回全局默认 PROFILE_NAME。
+  const effectiveProfile = (typeof profile === 'string' && profile.trim())
+    ? profile.trim()
+    : (typeof options.profile === 'string' && options.profile.trim() ? options.profile.trim() : '')
+  const envOptions = effectiveProfile ? { ...options, profile: effectiveProfile } : options
+  const env = { ...dshEnv(version, envOptions), ...options.instanceLink?.env, ...(options.env || {}) }
   // 启动项自己设了代理（四档里的非 inherit）就盖掉 dshEnv 里按全局设置注入的那份：
   // 「不走代理」必须能删掉父进程或全局带进来的地址，所以 launchProxyEnv 同时给要清的键名。
   // 没带 launchId（诊断修复等非启动项入口）就当 inherit，不动现行行为。
@@ -4927,7 +5336,7 @@ function spawnDsh(version, extra, profile = '', options = {}) {
   // 启动 CPU 账本：只有真正拉起实例（bootOnce）时才写报告，插件命令 / 修复命令不写，
   // 否则会用一次半截运行覆盖掉上一次正常启动的样本。报告按「版本@profile」落盘。
   if (options.pluginProfile) {
-    env.DSH_X_PLUGIN_PROFILE = `${version}@${profile || PROFILE_NAME}`
+    env.DSH_X_PLUGIN_PROFILE = `${version}@${effectiveProfile || PROFILE_NAME}`
     env.DSH_X_PLUGIN_PROFILE_DIR = join(APP_DIR, 'plugin-profile')
   }
   if (options.diagnosticContext) {
@@ -5179,6 +5588,14 @@ const {
   fetchPackCandidate: async (candidate) => await netFetch(candidate, { redirect: 'follow' }),
   fetchGithubApi: async (candidate) => await netFetch(candidate, { headers: { accept: 'application/vnd.github+json', 'user-agent': 'dsh-x' } }),
   throwMarketLoadError: (detail) => { throw new Error(`读实例市场失败：${detail}`) },
+  onPnpmStoreOrphaned: () => {
+    storePrunePending = true
+    forgetStoreStats()
+  },
+  forgetVersionStats: (dir) => {
+    if (dir) forgetNodeModulesStats(dir)
+    forgetStoreStats()
+  },
 })
 
 /**
@@ -5192,6 +5609,7 @@ const {
 export async function runVersionInstall(version, inner = installDshVersion) {
   if (pendingVersionInstall) throw new Error(`正在安装 ${pendingVersionInstall}`)
   if (installing) throw new Error(`正在安装 ${installing}`)
+  if (optimizingVersion) throw new Error(optimizingMode === 'share' ? `正在将 ${optimizingVersion} 转为共享存储，请稍后再试` : `正在优化 ${optimizingVersion} 的依赖，请稍后再试`)
   if (cleanupState) throw new Error('正在清理旧版本，请稍后再试')
   const ver = safeVersion(version)
   pendingVersionInstall = ver
@@ -5322,15 +5740,18 @@ async function optimizeVersion(version) {
   }
   // pendingVersionInstall 是安装进入 plugins-packs 的 installing 锁之前的占位；typeof 兜底同 sandbox 切片。
   if (installing || (typeof pendingVersionInstall !== 'undefined' && pendingVersionInstall)
-    || pluginBusy || startChains.size || startingProfiles.size) throw new Error('正在安装或启动，请稍后再优化依赖')
+    || pluginBusy || startChains.size || startingProfiles.size
+    || (typeof startingVersions !== 'undefined' && startingVersions.size)) throw new Error('正在安装或启动，请稍后再优化依赖')
+  if (typeof uninstallingVersion !== 'undefined' && uninstallingVersion) throw new Error(`正在移除 ${uninstallingVersion}，请稍后再优化依赖`)
   // cleanupState 是本文件新加的模块级状态；用 typeof 兜底是因为 optimize-version.test.mjs 会把这段函数
   // 切片进沙箱单独执行，沙箱里没有这个变量。
   if (typeof cleanupState !== 'undefined' && cleanupState) throw new Error('正在清理旧版本，请稍后再优化依赖')
-  if (instanceList().some(proc => proc.version === ver)) throw new Error('请先停止此版本的所有实例再优化依赖')
+  if (instanceList().some(proc => proc.version === ver && proc.backend !== 'ssh' && proc.backend !== 'wsl' && !proc.remoteCore)) throw new Error('请先停止此版本的所有实例再优化依赖')
   revokeIdleInstanceLinks(link => link.version === ver)
   if (!isManaged(ver) || !existsSync(binPath(ver))) throw new Error('只能优化启动器管理的已安装版本')
   // 在第一次 await 前占住操作，避免其他窗口同时启动、卸载或切换版本目录。
   installing = optimizingVersion = ver
+  optimizingMode = 'optimize'
   installProgress = { phase: 'optimize' }
   try {
     await emitState()
@@ -5341,7 +5762,105 @@ async function optimizeVersion(version) {
     pushLog(`${ver} 依赖优化完成`)
     return { ok: true }
   } finally {
+    if (typeof forgetNodeModulesStats === 'function') forgetNodeModulesStats(versionDir(ver))
+    if (typeof forgetStoreStats === 'function') forgetStoreStats()
     installing = optimizingVersion = null
+    optimizingMode = ''
+    installProgress = null
+    emit('progress', { phase: 'idle' })
+    await emitState()
+  }
+}
+
+/**
+ * 把已安装的 npm 版本重新安装到 pnpm 共享存储。
+ *
+ * 不能先在 DATA/tmp 的暂存目录里装完再 rename 过来：pnpm 在 Windows 上创建的目录
+ * 链接（node_modules 里的包与 .pnpm 之间）指向的是安装根目录的绝对路径，rename 之后
+ * 还指向已不存在的暂存路径，最终整个版本的 lib/bin.js 都解析不到，版本会从列表里消失。
+ * 所以必须把原目录先挪到备份，直接在最终版本目录里安装；失败时清掉装了一半的新目录，
+ * 再把原 npm 目录原样搬回来，保证任何网络 / 构建脚本 / pnpm 错误都不让已有版本消失。
+ */
+async function defaultShareVersionInstall(ver, install = installVersionSpec) {
+  const dir = versionDir(ver)
+  const backup = join(DATA, 'tmp', `npm-backup-${ver}-${process.pid}-${Date.now()}`)
+  await mkdir(dirname(backup), { recursive: true })
+  await rename(dir, backup)
+  try {
+    await mkdir(dir, { recursive: true })
+    await install(dir, PKG, ver, (line, progress) => {
+      if (line && !NOISY_LOG_RE.test(line)) pushLog(line)
+      if (progress) {
+        installProgress = progress
+        emit('progress', progress)
+      }
+    }, {
+      dataDir: DATA,
+      installer: 'pnpm',
+      onPnpmStoreTouched: () => {
+        storePrunePending = true
+        forgetStoreStats()
+      },
+    })
+    // 校验必须在删除备份之前：哪怕安装器报成功，只要入口或记录不对就还能回滚。
+    const installedBin = join(dir, 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js')
+    if (!existsSync(installedBin)) throw new Error('转换安装完成但找不到 node_modules/@deepseek-ai/dsh/lib/bin.js')
+    if (readInstallRecord(dir)?.installer !== 'pnpm') throw new Error('转换安装后安装记录不是 pnpm')
+  } catch (error) {
+    storePrunePending = true
+    forgetNodeModulesStats(dir)
+    forgetStoreStats()
+    await rm(dir, { recursive: true, force: true }).catch(() => {})
+    try {
+      await rename(backup, dir)
+      pushLog(`转换失败，已恢复原版本 ${ver}`)
+    } catch (restoreError) {
+      const reason = restoreError instanceof Error ? restoreError.message : String(restoreError)
+      throw new Error(`${error instanceof Error ? error.message : String(error)}（恢复原版本失败：${reason}；原版本备份在 ${backup}）`)
+    }
+    throw error
+  }
+  // 新版本已校验通过，再清掉旧 npm 目录与旧的编译缓存（路径相同但目录布局变了）。
+  await rm(backup, { recursive: true, force: true }).catch(() => {})
+  const cache = compileCacheDir(DATA, ver)
+  if (cache) await rm(cache, { recursive: true, force: true }).catch(() => {})
+}
+
+/**
+ * 把已有 npm 版本转为 pnpm 共享存储。与 optimizeVersion 共用同一把写操作锁与护栏，
+ * 但需要联网重新安装依赖（原 npm tree 无法原地变成 pnpm store 硬链接）。
+ */
+async function convertVersionToPnpm(version, inner = defaultShareVersionInstall) {
+  const ver = safeVersion(version)
+  const record = readInstallRecord(versionDir(ver))
+  if (record?.installer === 'pnpm') throw new Error(`此版本（${ver}）已经使用 pnpm 共享存储`)
+  if (installing || pendingVersionInstall || pluginBusy || startChains.size || startingProfiles.size || startingVersions.size) {
+    throw new Error('正在安装或启动，请稍后再转为共享存储')
+  }
+  if (uninstallingVersion) throw new Error(`正在移除 ${uninstallingVersion}，请稍后再转为共享存储`)
+  if (cleanupState) throw new Error('正在清理旧版本，请稍后再转为共享存储')
+  if (optimizingVersion) throw new Error(`正在处理 ${optimizingVersion} 的依赖，请稍后再试`)
+  if (instanceList().some(proc => proc.version === ver && proc.backend !== 'ssh' && proc.backend !== 'wsl' && !proc.remoteCore)) throw new Error('请先停止此版本的所有实例再转为共享存储')
+  revokeIdleInstanceLinks(link => link.version === ver)
+  if (!isManaged(ver) || !existsSync(binPath(ver))) throw new Error('只能将启动器管理的已安装版本转为共享存储')
+  const support = checkPnpmInstallSupport(ver, { dataDir: DATA })
+  if (!support.ok) throw new Error(`不能转为共享存储：${support.reason.replace(/，改用 npm 安装$|，暂不走 pnpm，改用 npm 安装$/, '')}`)
+  installing = optimizingVersion = ver
+  optimizingMode = 'share'
+  installProgress = { phase: 'resolve' }
+  try {
+    await emitState()
+    emit('progress', installProgress)
+    pushLog(`将 ${ver} 重新安装到 pnpm 共享存储`)
+    await inner(ver)
+    if (!existsSync(binPath(ver))) throw new Error('转换后找不到官方入口 lib/bin.js')
+    pushLog(`${ver} 已转为 pnpm 共享存储`)
+    return { ok: true, version: ver, installer: 'pnpm' }
+  } finally {
+    if (typeof forgetNodeModulesStats === 'function') forgetNodeModulesStats(versionDir(ver))
+    if (typeof forgetStoreStats === 'function') forgetStoreStats()
+    installing = optimizingVersion = null
+    optimizingMode = ''
     installProgress = null
     emit('progress', { phase: 'idle' })
     await emitState()
@@ -5575,6 +6094,7 @@ function attachProcess(version, profile, child, diagnosticContext, instanceLink,
     if (match && instances.get(key) === proc && proc.status !== 'stopping' && proc.url !== match[1]) {
       proc.url = match[1]
       proc.status = 'running'
+      if (typeof clearFailureFor === 'function') clearFailureFor(version, profile, proc.home)
       scheduleDiagnosis()
       proc.readyAt = performance.now()
       ready()
@@ -5622,6 +6142,23 @@ function attachProcess(version, profile, child, diagnosticContext, instanceLink,
     // 没拿到就绪地址 = 启动失败；用户主动停止（stopping）不打扰
     if (proc.status !== 'stopping') {
       notifyInstance(proc.url ? 'exited' : 'failed', proc, { code, signal })
+      if (!proc.url || (code !== 0 && code !== null) || Boolean(signal)) {
+        const report = proc.diagnosis?.report ? proc.diagnosis.report() : undefined
+        const exitReason = signal ? `信号 ${signal}` : (code !== null && code !== undefined ? `退出码 ${code}` : '意外退出')
+        const crashFailure = {
+          at: Date.now(),
+          version,
+          profile,
+          home: proc.home,
+          message: proc.url ? `${version}/${profile} 意外退出（${exitReason}）` : `${version}/${profile} 启动失败`,
+          exit: proc.exit,
+          tail: (proc.tail || []).slice(-120),
+          ...(report ? { diagnosis: report } : {}),
+          ...(report && typeof bindDiagnosis === 'function' ? { binding: bindDiagnosis(diagnosticContext, report) } : {}),
+        }
+        if (typeof recordFailure === 'function') recordFailure(crashFailure)
+        else if (typeof lastFailure !== 'undefined') lastFailure = crashFailure
+      }
     }
     if (instances.get(key)?.child === child) {
       instances.delete(key)
@@ -5712,14 +6249,15 @@ async function waitUntilReady(proc, version) {
 }
 
 /**
- * 页面自检：按浏览器的方式抓一次 app 页面（token 换 cookie），把页面引用的所有
- * 客户端插件包请求一遍。dsh 进程活着不等于页面打得开——实例切换后浏览器里的旧
- * 页面会一直报「bundle script failed to load」，这一步用来区分"实例有问题"和
- * "你看的是旧页面"。
- * @returns {{origin: string, total: number, ok: number, failed: Array<{url: string, status: number, error?: string}>}}
+ * 页面自检：按浏览器的方式抓一次 app 页面（token 换 cookie），校验页面入口可达并按需探测
+ * 客户端插件包。日常启动默认走轻量入口探测（`bundles: false`），避免同时拉取 105+ 个
+ * 20MB+ 客户端 bundle 抢占首屏带宽或把后台实例内存提前撑大；诊断/全量自检时开启有限并发（≤6）。
+ * @returns {{origin: string, total: number, ok: number, failed: Array<{url: string, status: number, error?: string}>, entryOk?: boolean, entryStatus?: number, lightweight?: boolean}}
  */
-export async function checkWebPage(origin, token) {
+export async function checkWebPage(origin, token, options = {}) {
   const base = String(origin).replace(/\/+$/, '')
+  const bundles = options.bundles !== false
+  const concurrency = Math.max(1, Math.min(6, Math.floor(Number(options.concurrency) || 6)))
   const first = await fetch(`${base}/?token=${encodeURIComponent(token)}`, {
     redirect: 'manual',
     signal: AbortSignal.timeout(30000), // 刚就绪时 dsh 还在合成客户端插件包，8 秒经常回不来
@@ -5729,26 +6267,82 @@ export async function checkWebPage(origin, token) {
   const page = await fetch(`${base}/`, { headers, signal: AbortSignal.timeout(15000) })
   const html = await page.text()
   const urls = pageBundleUrls(html)
-  const failed = []
-  let ok = 0
-  for (const url of urls) {
-    try {
-      const res = await fetch(`${base}${url}`, { headers, signal: AbortSignal.timeout(30000) })
-      // 自检只需要确认完整下载成功，不解析脚本；大 bundle 逐块丢弃，避免每个实例都再攒一份。
-      if (res.body) for await (const _chunk of res.body) { /* 读完仍能发现中途断开的响应 */ }
-      if (res.status === 200) ok += 1
-      else failed.push({ url, status: res.status })
-    } catch (error) {
-      failed.push({ url, status: 0, error: error instanceof Error ? error.message : String(error) })
+  if (!bundles) {
+    return {
+      origin: base,
+      total: urls.length,
+      ok: page.ok ? urls.length : 0,
+      failed: page.ok ? [] : [{ url: '/', status: page.status }],
+      entryOk: page.ok,
+      entryStatus: page.status,
+      lightweight: true,
     }
   }
-  return { origin: base, total: urls.length, ok, failed }
+  const failedSlots = new Array(urls.length)
+  let ok = 0
+  let cursor = 0
+  const workers = Array.from({ length: Math.min(concurrency, urls.length) }, async () => {
+    while (cursor < urls.length) {
+      const index = cursor
+      cursor += 1
+      const url = urls[index]
+      try {
+        const res = await fetch(`${base}${url}`, { headers, signal: AbortSignal.timeout(30000) })
+        // 自检只需要确认完整下载成功，不解析脚本；大 bundle 逐块丢弃，避免每个实例都再攒一份。
+        if (res.body) for await (const _chunk of res.body) { /* 读完仍能发现中途断开的响应 */ }
+        if (res.status === 200) ok += 1
+        else failedSlots[index] = { url, status: res.status }
+      } catch (error) {
+        failedSlots[index] = { url, status: 0, error: error instanceof Error ? error.message : String(error) }
+      }
+    }
+  })
+  await Promise.all(workers)
+  return { origin: base, total: urls.length, ok, failed: failedSlots.filter(Boolean) }
 }
 
 /**
  * 启动 CPU 账本：正常启动时由 perf/plugin-profile.mjs 在启动窗口内采样写入，这里只读。
  * 记录不存在时返回 missing，页面据此显示「重启一次后再看」。
  */
+/** 体检报告有效期（7 天）：常规启动无报告或过期/插件清单更新时才启用采样，平时免除 Profiler 与 ESM 钩子开销。 */
+const PLUGIN_PROFILE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000
+const pendingPluginProfileRefresh = new Set()
+
+export function requestPluginProfileRefresh(version, profile = PROFILE_NAME) {
+  pendingPluginProfileRefresh.add(`${version}@${profile}`)
+}
+
+/** 判断本次启动是否需要启用 perf/plugin-profile.mjs（按需采集，日常多开不常驻采样）。 */
+export function shouldEnablePluginProfile(version, profile = PROFILE_NAME, options = {}) {
+  const env = options.env || process.env
+  if (options.force === true) return true
+  const flag = String(env?.DSH_PLUGIN_PROFILE ?? '').trim()
+  if (flag === '0') return false
+  if (flag === '1') return true
+  const key = `${version}@${profile}`
+  if (pendingPluginProfileRefresh.has(key)) return true
+  const reportFile = options.reportFile || pluginProfileFile(version, profile)
+  let reportStat
+  try {
+    reportStat = statSync(reportFile)
+  } catch {
+    return true
+  }
+  if (!reportStat.isFile() || reportStat.size <= 0) return true
+  const now = typeof options.now === 'function' ? options.now() : Date.now()
+  const maxAgeMs = options.maxAgeMs ?? PLUGIN_PROFILE_MAX_AGE_MS
+  if (now - reportStat.mtimeMs >= maxAgeMs) return true
+  const dir = options.profileDir || profileDirOf(profile)
+  for (const name of ['package.json', 'cordis.patch.yml']) {
+    try {
+      const cfgStat = statSync(join(dir, name))
+      if (cfgStat.mtimeMs > reportStat.mtimeMs) return true
+    } catch { /* 文件不存在说明无此配置 */ }
+  }
+  return false
+}
+
 /** 和 perf/plugin-profile.mjs 的 reportFileName 同一套规则（那边被注入 dsh，不从这里 import）。 */
 function pluginProfileFile(version, profile) {
   const name = `${version}@${profile}`.replace(/[^0-9A-Za-z@._-]/gu, (char) =>
@@ -5783,12 +6377,44 @@ export function pageBundleUrls(html) {
   return [...urls]
 }
 
+const pendingSelfCheckTimers = new Set()
+
+function clearPendingSelfChecks() {
+  for (const timer of pendingSelfCheckTimers) clearTimeout(timer)
+  pendingSelfCheckTimers.clear()
+}
+
+/** 延迟执行轻量入口页探测（默认 3s，不与首屏抢带宽；诊断或显式开关才拉全量 bundle）。 */
+function scheduleSelfCheckPage(url, version, proc = null, options = {}) {
+  const delayMs = options.delayMs ?? Math.max(0, Number(process.env.DSH_SELFCHECK_DELAY_MS ?? 3000) || 0)
+  const run = () => {
+    if (shuttingDown) return
+    if (proc && (instances.get(proc.key) !== proc || proc.status !== 'running')) return
+    void selfCheckPage(url, version, options)
+  }
+  if (delayMs === 0) {
+    run()
+    return null
+  }
+  const timer = setTimeout(() => {
+    pendingSelfCheckTimers.delete(timer)
+    run()
+  }, delayMs)
+  timer.unref?.()
+  pendingSelfCheckTimers.add(timer)
+  return timer
+}
+
 /** 启动成功后异步自检并把结论写进状态（失败不影响运行中的实例）。 */
-async function selfCheckPage(url, version) {
+async function selfCheckPage(url, version, options = {}) {
   const match = /^http:\/\/127\.0\.0\.1:(\d+)\/\?token=(\S+)/.exec(String(url || ''))
   if (!match) return
+  const bundles = options.bundles ?? (process.env.DSH_SELFCHECK_BUNDLES === '1')
   try {
-    const result = await checkWebPage(`http://127.0.0.1:${match[1]}`, match[2])
+    const result = await checkWebPage(`http://127.0.0.1:${match[1]}`, match[2], {
+      bundles,
+      concurrency: options.concurrency ?? 6,
+    })
     lastHealth = {
       at: Date.now(),
       version,
@@ -5796,8 +6422,17 @@ async function selfCheckPage(url, version) {
       total: result.total,
       ok: result.ok,
       failed: result.failed.slice(0, 8),
+      ...(result.lightweight ? { lightweight: true } : {}),
     }
-    if (result.total === 0) {
+    if (result.lightweight) {
+      if (!result.entryOk) {
+        pushLog(`页面自检：入口页 HTTP ${result.entryStatus || '-'}`)
+      } else if (result.total === 0) {
+        pushLog('页面自检：没在页面里找到客户端插件包引用（dsh 可能换了引用方式），这次没得出结论')
+      } else {
+        pushLog(`页面自检：入口页可达（发现 ${result.total} 个客户端插件包引用，已跳过全量拉取）`)
+      }
+    } else if (result.total === 0) {
       // 一条都没抓到＝这次自检没得出结论，别写成「0 个全部正常」骗自己（dsh 换过引用方式）
       pushLog('页面自检：没在页面里找到客户端插件包引用（dsh 可能换了引用方式），这次没得出结论')
     } else if (result.failed.length) {
@@ -5829,129 +6464,148 @@ async function bootOnce(ver, prof, onStarted) {
       pushLog(`技能同步失败，继续用上一份副本启动：${error instanceof Error ? error.message : error}`)
     }
   }
-  const alongside = instances.size > 0
-  const pinned = pinnedPort(ver, prof)
-  const automatic = remembersAutoPort(prof, pinned)
-  const remembered = automatic ? await rememberedPort(ver, prof) : { port: 0, key: '' }
-  const reused = remembered.port
-  // 从认领自动端口起全程包进 try/finally，防止 waitUntilReady 之前的任何早退泄漏 claimedAutoPorts
-  try {
-    if (pinned && !(await portAvailable(pinned))) {
-      // 只说问题、不拦着：占着它的可能是用户马上要关掉的东西，也可能只是 Windows 的
-      // TIME_WAIT。真起不来时下面那条 catch 会把话说清楚。
-      pushLog(`固定端口 ${pinned} 现在被占用，这次启动多半会失败`)
-    }
-    pushLog(`启动 ${ver} · 配置 ${prof}${lanBindActive() ? ' · Web 绑定 局域网（dsh 仍绑 127.0.0.1，局域网经启动器代理）' : ''}${pinned ? ` · 固定端口 ${pinned}` : ''}${alongside ? '（与已在跑的实例并存）' : ''}`)
-    if (reused) {
-      pushLog(remembered.key === `${ver}@${prof}`
-        ? `复用自动端口：${ver}@${prof} → ${reused}`
-        : `复用自动端口：${remembered.key} → ${reused}（沿用换版本前的端口，页面里的本地状态才留得住）`)
-    }
-    assertStartupActive()
-    const diagnosticContext = {
-      attemptId: randomBytes(16).toString('hex'),
-      version: ver,
-      profile: prof,
-      home: homeDir(),
-      fingerprint: profileFingerprint(homeDir(), prof),
-    }
-    const key = instanceKey(ver, prof)
-    if (instanceLinks.get(key)?.pending().length) throw new Error('仍有重启中的实例，请先停止这个配置的实例')
-    instanceLinks.get(key)?.revoke()
-    const home = homeDir()
-    const instanceLink = await createInstanceLink({
-      entry: bootEntry(ver, prof), profile: prof, profileArgIndex: bootEntry(ver, prof) === RESERVED_BOOT ? 1 : 0, timeoutMs: START_TIMEOUT_MS,
-      onDispose: () => { if (instanceLinks.get(key) === instanceLink) instanceLinks.delete(key) },
-      onSuccessor: child => launchScope.run({ home }, () => {
-        if (instanceLinks.get(key) !== instanceLink || shuttingDown) { child.kill('SIGKILL'); return }
-        const successor = attachProcess(ver, prof, child, diagnosticContext, instanceLink)
-        void emitState()
-        void waitUntilReady(successor, ver).then(async ({ url }) => {
-          if (automatic) await rememberAutoPort(ver, prof, url)
-          lastHealth = null
-          await emitState()
-        }).catch(error => pushLog(error.message))
-      }),
-    })
-    Object.assign(instanceLink, { home, version: ver, profile: prof })
-    instanceLinks.set(key, instanceLink)
-    let child
+  let disableReusedPort = false
+  for (let reuseAttempt = 0; reuseAttempt < 2; reuseAttempt += 1) {
+    const alongside = instances.size > 0
+    const pinned = pinnedPort(ver, prof)
+    const automatic = remembersAutoPort(prof, pinned)
+    const remembered = automatic && !disableReusedPort ? await rememberedPort(ver, prof) : { port: 0, key: '' }
+    const reused = remembered.port
+    // 从认领自动端口起全程包进 try/finally，防止 waitUntilReady 之前的任何早退泄漏 claimedAutoPorts
     try {
+      if (pinned && !(await portAvailable(pinned))) {
+        // 只说问题、不拦着：占着它的可能是用户马上要关掉的东西，也可能只是 Windows 的
+        // TIME_WAIT。真起不来时下面那条 catch 会把话说清楚。
+        pushLog(`固定端口 ${pinned} 现在被占用，这次启动多半会失败`)
+      }
+      pushLog(`启动 ${ver} · 配置 ${prof}${lanBindActive() ? ' · Web 绑定 局域网（dsh 仍绑 127.0.0.1，局域网经启动器代理）' : ''}${pinned ? ` · 固定端口 ${pinned}` : ''}${alongside ? '（与已在跑的实例并存）' : ''}`)
+      if (reused) {
+        pushLog(remembered.key === `${ver}@${prof}`
+          ? `复用自动端口：${ver}@${prof} → ${reused}`
+          : `复用自动端口：${remembered.key} → ${reused}（沿用换版本前的端口，页面里的本地状态才留得住）`)
+      }
       assertStartupActive()
-      child = spawnDsh(ver, bootArgs(prof, pinned || reused), prof, { diagnosticContext, pluginProfile: true, instanceLink })
-    } catch (error) { instanceLink.revoke(); throw error }
-    instanceLink.bind(child)
-    const spawnAt = performance.now()
-    const proc = attachProcess(ver, prof, child, diagnosticContext, instanceLink)
-    onStarted?.(proc)
-    await emitState()
-    try {
-      const result = await waitUntilReady(proc, ver)
-      if (automatic) await rememberAutoPort(ver, prof, result.url)
-      // 分清启动器准备、子进程输出就绪地址、管理器确认三段，避免把地址可用误当成会话首屏。
-      const readyAt = proc.readyAt || performance.now()
-      proc.startupMs = Math.round(readyAt - spawnAt)
-      const confirmedAt = performance.now()
-      const prepareMs = Math.round(spawnAt - startedAt)
-      const readyMs = Math.round(readyAt - spawnAt)
-      const confirmMs = Math.round(confirmedAt - readyAt)
-      const launchId = launchScope.getStore()?.launchId
-      const runAt = Date.now()
-      recordLaunchRun(launchId, {
-        at: runAt,
-        version: ver,
-        profile: prof,
-        totalMs: Math.round(confirmedAt - startedAt),
-        prepareMs,
-        readyMs,
-        confirmMs,
-        firstOutputMs: proc.firstOutputAt ? Math.round(proc.firstOutputAt - spawnAt) : null,
-        // RSS 异步采样后回填，不让同步 tasklist 把每次启动的返回拖慢 500ms
-        startupRssMB: null,
-      })
-      if (launchId && proc.child?.pid) {
-        void readProcessRssMB(proc.child.pid).then((rss) => patchLaunchRunRss(launchId, runAt, rss))
-      }
-      pushLog(`启动耗时 ${ver}/${prof}：准备 ${prepareMs}ms，子进程就绪地址 ${readyMs}ms，确认 ${confirmMs}ms，总计 ${Math.round(confirmedAt - startedAt)}ms`)
-      // 钉了端口却没落到上面（额外参数里另有 --port，或 dsh 自己顺延了）：如实说一句，
-      // 否则用户以为存下来的地址还有效
-      if (pinned && urlPortOf(result.url) !== pinned) {
-        pushLog(`固定端口 ${pinned} 没拿到，这次落在 ${String(result.url).replace(/([?&]token=)[^\s&]+/g, '$1***')}`)
-      }
-      lastHealth = null
-      if (failureIsFor(ver, prof)) lastFailure = null
-      await emitState()
-      void selfCheckPage(result.url, ver)
-      return result
-    } catch (error) {
-      const conflict = pinned ? describePortConflict(pinned, proc) : ''
-      const failure = {
-        at: Date.now(),
+      const diagnosticContext = {
+        attemptId: randomBytes(16).toString('hex'),
         version: ver,
         profile: prof,
         home: homeDir(),
-        message: conflict || (error instanceof Error ? error.message : String(error)),
-        exit: proc.exit,
-        tail: (proc.tail || []).slice(-120),
-        diagnosis: proc.diagnosis.report(),
+        fingerprint: profileFingerprint(homeDir(), prof),
       }
-      failure.binding = bindDiagnosis(diagnosticContext, failure.diagnosis)
-      lastFailure = failure
-      if (conflict) {
-        // 端口冲突时说清是哪个端口、谁占着——这正是固定端口最可能出的岔子
-        const wrapped = new Error(conflict)
-        wrapped.failure = failure
-        throw wrapped
-      }
+      const key = instanceKey(ver, prof)
+      if (instanceLinks.get(key)?.pending().length) throw new Error('仍有重启中的实例，请先停止这个配置的实例')
+      instanceLinks.get(key)?.revoke()
+      const home = homeDir()
+      const instanceLink = await createInstanceLink({
+        entry: bootEntry(ver, prof), profile: prof, profileArgIndex: bootEntry(ver, prof) === RESERVED_BOOT ? 1 : 0, timeoutMs: START_TIMEOUT_MS,
+        onDispose: () => { if (instanceLinks.get(key) === instanceLink) instanceLinks.delete(key) },
+        onSuccessor: child => launchScope.run({ home }, () => {
+          if (instanceLinks.get(key) !== instanceLink || shuttingDown) { child.kill('SIGKILL'); return }
+          const successor = attachProcess(ver, prof, child, diagnosticContext, instanceLink)
+          void emitState()
+          void waitUntilReady(successor, ver).then(async ({ url }) => {
+            if (automatic) await rememberAutoPort(ver, prof, url)
+            lastHealth = null
+            await emitState()
+          }).catch(error => pushLog(error.message))
+        }),
+      })
+      Object.assign(instanceLink, { home, version: ver, profile: prof })
+      instanceLinks.set(key, instanceLink)
+      let child
       try {
-        error.failure = failure
-      } catch {
-        // 非 Error 对象就算了
+        assertStartupActive()
+        const enableProfile = typeof shouldEnablePluginProfile === 'function' ? shouldEnablePluginProfile(ver, prof) : true
+        if (enableProfile && typeof pendingPluginProfileRefresh !== 'undefined') pendingPluginProfileRefresh.delete(`${ver}@${prof}`)
+        child = spawnDsh(ver, bootArgs(prof, pinned || reused), prof, { diagnosticContext, pluginProfile: enableProfile, instanceLink })
+      } catch (error) { instanceLink.revoke(); throw error }
+      instanceLink.bind(child)
+      const spawnAt = performance.now()
+      const proc = attachProcess(ver, prof, child, diagnosticContext, instanceLink)
+      onStarted?.(proc)
+      await emitState()
+      try {
+        const result = await waitUntilReady(proc, ver)
+        if (automatic) await rememberAutoPort(ver, prof, result.url)
+        // 分清启动器准备、子进程输出就绪地址、管理器确认三段，避免把地址可用误当成会话首屏。
+        const readyAt = proc.readyAt || performance.now()
+        proc.startupMs = Math.round(readyAt - spawnAt)
+        const confirmedAt = performance.now()
+        const prepareMs = Math.round(spawnAt - startedAt)
+        const readyMs = Math.round(readyAt - spawnAt)
+        const confirmMs = Math.round(confirmedAt - readyAt)
+        const launchId = launchScope.getStore()?.launchId
+        const runAt = Date.now()
+        recordLaunchRun(launchId, {
+          at: runAt,
+          version: ver,
+          profile: prof,
+          totalMs: Math.round(confirmedAt - startedAt),
+          prepareMs,
+          readyMs,
+          confirmMs,
+          firstOutputMs: proc.firstOutputAt ? Math.round(proc.firstOutputAt - spawnAt) : null,
+          // RSS 异步采样后回填，不让同步 tasklist 把每次启动的返回拖慢 500ms
+          startupRssMB: null,
+        })
+        if (launchId && proc.child?.pid) {
+          void readProcessRssMB(proc.child.pid).then((rss) => patchLaunchRunRss(launchId, runAt, rss))
+        }
+        pushLog(`启动耗时 ${ver}/${prof}：准备 ${prepareMs}ms，子进程就绪地址 ${readyMs}ms，确认 ${confirmMs}ms，总计 ${Math.round(confirmedAt - startedAt)}ms`)
+        // 钉了端口却没落到上面（额外参数里另有 --port，或 dsh 自己顺延了）：如实说一句，
+        // 否则用户以为存下来的地址还有效
+        if (pinned && urlPortOf(result.url) !== pinned) {
+          pushLog(`固定端口 ${pinned} 没拿到，这次落在 ${String(result.url).replace(/([?&]token=)[^\s&]+/g, '$1***')}`)
+        }
+        lastHealth = null
+        if (typeof clearFailureFor === 'function') clearFailureFor(ver, prof, homeDir())
+        else if (failureIsFor(ver, prof)) lastFailure = null
+        await emitState()
+        if (typeof scheduleSelfCheckPage === 'function') scheduleSelfCheckPage(result.url, ver, proc)
+        else void selfCheckPage(result.url, ver)
+        return result
+      } catch (error) {
+        const conflict = (pinned || reused) && typeof describePortConflict === 'function'
+          ? describePortConflict(pinned || reused, proc)
+          : ''
+        if (conflict && !pinned && reused && reuseAttempt === 0) {
+          if (!proc.exit && proc.child && typeof terminateProcess === 'function') {
+            await terminateProcess(proc).catch(() => {})
+          }
+          if (typeof forgetAutoPort === 'function') await forgetAutoPort(ver, prof, reused, remembered.key)
+          pushLog(`自动复用端口 ${reused} 发生冲突（${conflict}），已清除失效端口记忆并回退 --port 0 重试`)
+          disableReusedPort = true
+          continue
+        }
+        const failure = {
+          at: Date.now(),
+          version: ver,
+          profile: prof,
+          home: homeDir(),
+          message: conflict || (error instanceof Error ? error.message : String(error)),
+          exit: proc.exit,
+          tail: (proc.tail || []).slice(-120),
+          diagnosis: proc.diagnosis.report(),
+        }
+        failure.binding = bindDiagnosis(diagnosticContext, failure.diagnosis)
+        if (typeof recordFailure === 'function') recordFailure(failure)
+        else lastFailure = failure
+        if (conflict) {
+          // 端口冲突时说清是哪个端口、谁占着——这正是固定端口最可能出的岔子
+          const wrapped = new Error(conflict)
+          wrapped.failure = failure
+          throw wrapped
+        }
+        try {
+          error.failure = failure
+        } catch {
+          // 非 Error 对象就算了
+        }
+        throw error
       }
-      throw error
+    } finally {
+      if (reused) claimedAutoPorts.delete(reused)
     }
-  } finally {
-    if (reused) claimedAutoPorts.delete(reused)
   }
 }
 
@@ -6033,7 +6687,7 @@ async function bootWslOnce(ver, prof, context, onStarted) {
       })
     } catch (error) {
       if (error?.code === 'STARTUP_CANCELLED') throw error
-      lastFailure = {
+      recordFailure({
         at: Date.now(),
         version: ver,
         profile: prof,
@@ -6042,7 +6696,7 @@ async function bootWslOnce(ver, prof, context, onStarted) {
         exit: null,
         tail: [],
         ...remoteErrorFields(error),
-      }
+      })
       await emitState().catch(() => {})
       throw error
     }
@@ -6095,9 +6749,10 @@ async function bootWslOnce(ver, prof, context, onStarted) {
       }
       if (!pinned) await rememberAutoPort(ver, prof, result.url)
       lastHealth = null
-      if (failureIsFor(ver, prof)) lastFailure = null
+      clearFailureFor(ver, prof, homeDir())
       await emitState()
-      void selfCheckPage(result.url, ver)
+      if (typeof scheduleSelfCheckPage === 'function') scheduleSelfCheckPage(result.url, ver, proc)
+      else void selfCheckPage(result.url, ver)
       return result
     } catch (error) {
       const failure = {
@@ -6112,7 +6767,7 @@ async function bootWslOnce(ver, prof, context, onStarted) {
         ...remoteErrorFields(error),
       }
       failure.binding = bindDiagnosis(diagnosticContext, failure.diagnosis)
-      lastFailure = failure
+      recordFailure(failure)
       try { error.failure = failure } catch { /* 非 Error 对象仍保留状态里的记录 */ }
       throw error
     }
@@ -6135,7 +6790,7 @@ async function startRemoteNow(version, profile = PROFILE_NAME, onStarted) {
     // 退出启动器取消的自动启动不是「启动失败」，别给页面留一条失败记录。
     if (error?.code === 'STARTUP_CANCELLED') throw error
     if (!error?.failure) {
-      lastFailure = {
+      const failure = recordFailure({
         at: Date.now(),
         version: String(version ?? ''),
         profile,
@@ -6144,8 +6799,8 @@ async function startRemoteNow(version, profile = PROFILE_NAME, onStarted) {
         exit: null,
         tail: [],
         ...remoteErrorFields(error),
-      }
-      try { error.failure = lastFailure } catch { /* 非 Error 对象仍保留状态里的记录 */ }
+      })
+      try { error.failure = failure } catch { /* 非 Error 对象仍保留状态里的记录 */ }
       await emitState().catch(() => {})
     }
     throw error
@@ -6235,9 +6890,24 @@ async function restoreRemoteInstanceTunnels(connectionId) {
     try {
       const tunnel = await proc.remoteCore.backend.openTunnel(Number(remote.port))
       proc.tunnel = tunnel
+      tunnel.onClose?.(({ unexpected }) => {
+        if (unexpected && instances.get(proc.key) === proc && proc.status !== 'stopping') {
+          proc.status = 'disconnected'
+          proc.disconnected = true
+          proc.disconnectReason = 'tunnel-closed'
+          proc.disconnectedAt = Date.now()
+          void emitState()
+        }
+      })
       const local = new URL(proc.remoteUrl)
       local.port = String(tunnel.port)
       proc.url = local.toString()
+      if (proc.status === 'disconnected') {
+        proc.status = 'running'
+        proc.disconnected = false
+        proc.disconnectReason = ''
+        proc.stopError = ''
+      }
       changed = true
       pushLog(`重连后已重建 ${proc.version}/${proc.profile} 的实例隧道`)
     } catch { /* 下一次请求再试 */ } finally {
@@ -6480,7 +7150,7 @@ async function startRemoteViaCore({ requested, profile, channel = DEFAULT_UPDATE
   const version = remote?.version || effective
   const key = instanceKey(version, profile)
   const existing = instances.get(key)
-  if (existing?.url) return { url: existing.url }
+  if (existing?.status === 'running' && existing?.url) return { url: existing.url }
   // SSH 上的 dsh 只监听远端回环，页面在本机打开要走一条新的端口转发；
   // token/路径原样保留，只把 host 换成这条隧道的本地端口。
   let localUrl = started.url
@@ -6504,6 +7174,9 @@ async function startRemoteViaCore({ requested, profile, channel = DEFAULT_UPDATE
     remoteUrl: kind === 'ssh' ? started.url : '',
     tunnel: instanceTunnel,
     status: 'running',
+    disconnected: false,
+    disconnectReason: '',
+    stopError: '',
     backend: kind,
     ...(kind === 'wsl' ? {
       distro: launchDistro(),
@@ -6528,7 +7201,18 @@ async function startRemoteViaCore({ requested, profile, channel = DEFAULT_UPDATE
     startupMs: 0,
     diagnosis: { report: () => ({}) },
   }
+  instanceTunnel?.onClose?.(({ unexpected }) => {
+    if (unexpected && instances.get(key) === proc && proc.status !== 'stopping') {
+      proc.status = 'disconnected'
+      proc.disconnected = true
+      proc.disconnectReason = 'tunnel-closed'
+      proc.disconnectedAt = Date.now()
+      void emitState()
+    }
+  })
   instances.set(key, proc)
+  attachRemoteCoreSync(core)
+  clearFailureFor(version, profile, homeDir())
   if (typeof accountLoginWatcher !== 'undefined') accountLoginWatcher.watch(proc)
   pushLog(kind === 'ssh'
     ? `远端 core 已启动 dsh ${version}/${profile}（SSH ${connection?.name || connection?.host || ''}）`
@@ -6541,18 +7225,113 @@ async function startRemoteViaCore({ requested, profile, channel = DEFAULT_UPDATE
 
 async function stopRemoteCoreInstance(proc) {
   pushLog(`停止远端 dsh ${proc.version}/${proc.profile}`)
-  try {
-    await proc.remoteCore?.json('/api/stop', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ version: proc.version, profile: proc.profile, home: proc.wslHomePath || proc.remoteHomePath || proc.remoteHome || '' }),
-    })
-  } catch (error) {
-    pushLog(`远端 core 停止 ${proc.version}/${proc.profile} 失败：${error instanceof Error ? error.message : error}`)
+  proc.stoppingByUser = true
+  const stopBody = JSON.stringify({
+    version: proc.version,
+    profile: proc.profile,
+    home: proc.wslHomePath || proc.remoteHomePath || proc.remoteHome || '',
+  })
+  const sendCoreStop = () => proc.remoteCore.json('/api/stop', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: stopBody,
+  })
+  let lastError = null
+  if (proc.remoteCore && typeof proc.remoteCore.json === 'function') {
+    try {
+      await sendCoreStop()
+      lastError = null
+    } catch (error) {
+      lastError = error
+      const canReconnect = typeof proc.remoteCore.reconnect === 'function' || typeof proc.remoteCore.attachSaved === 'function'
+      if (canReconnect) {
+        try {
+          const reconnected = proc.remoteCore.port && typeof proc.remoteCore.reconnect === 'function'
+            ? await proc.remoteCore.reconnect()
+            : (typeof proc.remoteCore.attachSaved === 'function' ? await proc.remoteCore.attachSaved() : false)
+          if (reconnected) {
+            await sendCoreStop()
+            lastError = null
+          }
+        } catch (retryError) {
+          lastError = retryError
+        }
+      }
+    }
+  } else {
+    lastError = new Error('远端 core 句柄不可用')
   }
+  if (lastError && proc.remoteCore?.backend && typeof proc.remoteCore.backend.exec === 'function') {
+    try {
+      const fallback = await proc.remoteCore.backend.exec(buildRemoteFallbackStopScript(proc), { timeoutMs: 15000 })
+      if (fallback?.ok) {
+        lastError = null
+        pushLog(`远端 core HTTP 停止失败后，已通过远端兜底命令停止 ${proc.version}/${proc.profile}`)
+      } else {
+        const detail = String(fallback?.stderr || fallback?.stdout || '').trim()
+        if (detail) lastError = new Error(detail)
+      }
+    } catch (execError) {
+      lastError = execError
+    }
+  }
+  if (lastError) {
+    const reason = lastError instanceof Error ? lastError.message : String(lastError)
+    proc.stoppingByUser = false
+    proc.stopError = reason
+    proc.disconnected = true
+    proc.disconnectReason = 'stop-failed'
+    proc.status = 'disconnected'
+    pushLog(`远端 core 停止 ${proc.version}/${proc.profile} 失败：${reason}`)
+    void emitState()
+    throw new Error(`停止远端实例 ${proc.version}/${proc.profile} 失败（远端不可达或停止未确认）：${reason}`)
+  }
+  proc.stopError = ''
   try { proc.tunnel?.close() } catch { /* 已关闭 */ }
   instances.delete(proc.key)
   return true
+}
+
+function buildRemoteFallbackStopScript(proc) {
+  const instanceKeyValue = `${proc.version}@${proc.profile}`
+  const remoteHome = proc.wslHomePath || proc.remoteHomePath || ''
+  const matchHome = remoteHome.startsWith('/') ? remoteHome : ''
+  return [
+    `target_key=${shellQuote(instanceKeyValue)}`,
+    `target_home=${shellQuote(matchHome)}`,
+    'pids=""',
+    'for envfile in /proc/[0-9]*/environ; do',
+    '  [ -r "$envfile" ] || continue',
+    '  pid=${envfile#/proc/}; pid=${pid%/environ}',
+    '  [ "$pid" = "$$" ] && continue',
+    '  if tr "\\0" "\\n" < "$envfile" 2>/dev/null | grep -Fxq "DSH_X_INSTANCE_KEY=$target_key"; then',
+    '    if [ -z "$target_home" ] || tr "\\0" "\\n" < "$envfile" 2>/dev/null | grep -Fxq "DSH_HOME=$target_home"; then',
+    '      pids="$pids $pid"',
+    '    fi',
+    '  fi',
+    'done',
+    'if [ -n "$pids" ]; then',
+    '  kill -TERM $pids 2>/dev/null || true',
+    '  i=0',
+    '  while [ "$i" -lt 10 ]; do',
+    '    alive=""',
+    '    for pid in $pids; do',
+    '      if kill -0 "$pid" 2>/dev/null; then alive="$alive $pid"; fi',
+    '    done',
+    '    [ -z "$alive" ] && break',
+    '    sleep 0.2',
+    '    i=$((i + 1))',
+    '  done',
+    '  for pid in $pids; do',
+    '    if kill -0 "$pid" 2>/dev/null; then kill -KILL "$pid" 2>/dev/null || true; fi',
+    '  done',
+    '  sleep 0.1',
+    '  for pid in $pids; do',
+    '    if kill -0 "$pid" 2>/dev/null; then exit 1; fi',
+    '  done',
+    'fi',
+    "printf '__DSHX_REMOTE_STOPPED__\\n'",
+  ].join('\n')
 }
 
 /**
@@ -6725,10 +7504,11 @@ async function autoDisableFailedPlugins(error, already, profile = PROFILE_NAME) 
 async function startWithRepair(version, profile = PROFILE_NAME) {
   // 远端实例不碰 Windows 侧 profile：没有 .npmrc / 补丁层可修，也不该在本地建目录。
   if (launchIsRemote()) return startRemoteNow(version, profile)
+  assertStartupActive()
   lastAutoFix = null
   // 同一个组合上一次的失败到此作废，页面上那条「启动失败」跟着收掉
   if (failureIsFor(version, profile)) {
-    lastFailure = null
+    clearFailureFor(version, profile, homeDir())
     await emitState()
   }
   const autoDisabled = new Set()
@@ -6754,6 +7534,7 @@ async function startWithRepair(version, profile = PROFILE_NAME) {
     pushLog(`[备份] 配置 ${profile} 快照失败：${error instanceof Error ? error.message : error}`)
   })
   for (;;) {
+    assertStartupActive()
     try {
       return await startNow(version, profile)
     } catch (error) {
@@ -6771,15 +7552,18 @@ async function startWithRepair(version, profile = PROFILE_NAME) {
             ? '0 字节空锁'
             : `失效进程锁（PID ${recovered.pid}）`
           pushLog(`[恢复] 检测到凭据写锁超时，已清理残留的${desc}（${recovered.lockPath}），重试启动…`)
+          assertStartupActive()
           continue
         }
         pushLog(`[诊断] 凭据写锁超时（${recovered.lockPath}，状态：${recovered.state}）；若确认无其他 dsh 实例在运行，可移走该 .lock 文件后重试`)
       }
       if (autoDisabled.size < MAX_AUTO_DISABLE && await autoDisableFailedPlugins(error, autoDisabled, profile)) {
+        assertStartupActive()
         continue
       }
       if (!depsRepaired && await repairProfileDeps(version, error, profile)) {
         depsRepaired = true
+        assertStartupActive()
         continue
       }
       break
@@ -6787,7 +7571,7 @@ async function startWithRepair(version, profile = PROFILE_NAME) {
   }
   // 没走到拉起子进程那一步的失败（未安装、找不到入口）也记下来；托盘里点的启动没有
   // 页面在等这个请求的结果，只能靠状态把原因带过去
-  lastFailure = lastError?.failure || {
+  const failure = recordFailure(lastError?.failure || {
     at: Date.now(),
     version: String(version ?? ''),
     profile,
@@ -6795,9 +7579,9 @@ async function startWithRepair(version, profile = PROFILE_NAME) {
     message: lastError instanceof Error ? lastError.message : String(lastError),
     exit: null,
     tail: [],
-  }
+  })
   // 这些失败没经过 bootOnce；同样挂回请求的 Error，让当前页面立即收到自己的失败信息。
-  try { lastError.failure = lastFailure } catch { /* 非 Error 对象仍保留状态里的记录 */ }
+  try { lastError.failure = failure } catch { /* 非 Error 对象仍保留状态里的记录 */ }
   await emitState().catch(() => {})
   throw lastError
 }
@@ -6808,10 +7592,14 @@ const startChains = new Map()
 async function start(version, profile) {
   const name = safeProfile(profile || PROFILE_NAME)
   const key = profileKey(name)
+  const stopGen = typeof currentProfileStopGen === 'function' ? currentProfileStopGen(key) : 0
+  if (typeof startingVersions !== 'undefined') startingVersions.set(key, version)
   const previous = startChains.get(key) || Promise.resolve()
   const run = previous.then(async () => {
     assertStartupActive()
+    if (typeof assertProfileStartActive === 'function') assertProfileStartActive(key, stopGen)
     if (optimizingVersion === version) throw new Error('正在优化此版本的依赖，请稍后再启动')
+    if (typeof uninstallingVersion !== 'undefined' && uninstallingVersion === version) throw new Error('正在移除此版本，请稍后再启动')
     // 清理旧版本期间不能拉起新实例（版本目录随时会被删）。typeof 兜底同 optimizeVersion：这段函数会被切片进单测沙箱。
     if (typeof cleanupState !== 'undefined' && cleanupState) throw new Error('正在清理旧版本，请稍后再启动')
     // 安装占用窗口（含 plugins-packs 还没置 installing 的预留占位）同样不能拉起实例。
@@ -6819,17 +7607,26 @@ async function start(version, profile) {
     if (maintainingProfiles.has(key)) throw new Error(`配置「${name}」正在修改，稍后再启动`)
     startingProfiles.add(key)
     try {
-      // 在同一条按 profile 串行的链里套用环境：两个启动项不会同时往一个目录写清单。
-      const applied = await applyLaunchEnvironment(version, name)
-      const result = await startWithRepair(version, name)
-      if (applied?.baseline) await recordBaseline(homeDir(), name, applied.baseline)
-      return result
+      const executeStart = async () => {
+        // 在同一条按 profile 串行的链里套用环境：两个启动项不会同时往一个目录写清单。
+        const applied = await applyLaunchEnvironment(version, name)
+        if (typeof assertProfileStartActive === 'function') assertProfileStartActive(key, stopGen)
+        const result = await startWithRepair(version, name)
+        if (applied?.baseline) await recordBaseline(homeDir(), name, applied.baseline)
+        return result
+      }
+      return typeof launchScope !== 'undefined' && launchScope?.run
+        ? await launchScope.run({ ...(launchScope.getStore() || {}), profileStopKey: key, profileStopGen: stopGen }, executeStart)
+        : await executeStart()
     } finally {
       startingProfiles.delete(key)
     }
   })
   const settled = run.then(() => {}, () => {}).finally(() => {
-    if (startChains.get(key) === settled) startChains.delete(key)
+    if (startChains.get(key) === settled) {
+      startChains.delete(key)
+      if (typeof startingVersions !== 'undefined') startingVersions.delete(key)
+    }
   })
   startChains.set(key, settled)
   return run
@@ -7214,7 +8011,7 @@ function isLocalHostHeader(host) {
   return !match[2] || Number(match[2]) === PORT
 }
 
-export { cleanupVersions, pruneDanglingLinks, pruneVersionStore, pruneVersions, recordLaunchUse, snapshot, stop }
+export { attachRemoteCoreSync, cleanupVersions, convertVersionToPnpm, defaultShareVersionInstall, handleRemoteCoreStatus, pruneDanglingLinks, pruneVersionStore, pruneVersions, reconcileStartupNpmBackups, recordLaunchUse, snapshot, stop, stopRemoteCoreInstance, syncRemoteCoreState }
 
 /**
  * 停止实例：版本 + profile + 目录都给就停那一个组合；只给版本就停那个版本的全部
@@ -7228,6 +8025,28 @@ async function stop(version, profile = '', targetHome = '') {
   const remoteKey = (typeof parseWslHomeKey === 'function' ? parseWslHomeKey(targetHome) : null)
     || (typeof parseSshHomeKey === 'function' ? parseSshHomeKey(targetHome) : null)
   const home = remoteKey ? targetHome : targetHome ? safeDshHome(targetHome) : homeDir()
+  // 停止动作先递增受影响 profile 的启停取消代次令牌，拦截还在准备阶段（尚未 spawn）的启动流程。
+  if (!wantedVersion) {
+    if (typeof bumpAllProfileStopGens === 'function') bumpAllProfileStopGens(targetHome ? home : '')
+  } else if (wantedProfile) {
+    if (typeof bumpProfileStopGen === 'function') bumpProfileStopGen(`${home}\0${wantedProfile}`)
+  } else {
+    if (typeof startingVersions !== 'undefined' && typeof bumpProfileStopGen === 'function') {
+      for (const [key, ver] of startingVersions) {
+        if ((ver === wantedVersion || ver === 'auto') && (!targetHome || key.startsWith(`${home}\0`))) {
+          bumpProfileStopGen(key)
+        }
+      }
+    }
+    if (typeof startChains !== 'undefined' && typeof bumpProfileStopGen === 'function') {
+      for (const key of startChains.keys()) {
+        if (!targetHome || key.startsWith(`${home}\0`)) {
+          const ver = typeof startingVersions !== 'undefined' ? startingVersions.get(key) : ''
+          if (!ver || ver === wantedVersion || ver === 'auto') bumpProfileStopGen(key)
+        }
+      }
+    }
+  }
   const targets = !wantedVersion
     ? instanceList().filter((proc) => !targetHome || proc.home === home)
     : wantedProfile
@@ -7243,24 +8062,34 @@ async function stop(version, profile = '', targetHome = '') {
     }
   }
   if (!targets.length) return
-  for (const proc of targets) proc.status = 'stopping'
+  for (const proc of targets) {
+    if (typeof bumpProfileStopGen === 'function') bumpProfileStopGen(`${proc.home}\0${proc.profile}`)
+    proc.status = 'stopping'
+  }
   await emitState()
   const stuck = []
   await Promise.all(targets.map(async (proc) => {
     const label = `${proc.version}/${proc.profile}`
-    if (await terminateProcess(proc)) {
-      if (typeof remoteAccess !== 'undefined' && remoteAccess && typeof remoteInstanceKey === 'function') {
-        remoteAccess.clearInstanceCookies(remoteInstanceKey(proc))
+    try {
+      if (await terminateProcess(proc)) {
+        if (typeof remoteAccess !== 'undefined' && remoteAccess && typeof remoteInstanceKey === 'function') {
+          remoteAccess.clearInstanceCookies(remoteInstanceKey(proc))
+        }
+        // 'exit' 处理器会删记录，这里兜底：事件已经错过时别留下幽灵条目
+        if (instances.get(proc.key)?.child === proc.child) instances.delete(proc.key)
+        return
       }
-      // 'exit' 处理器会删记录，这里兜底：事件已经错过时别留下幽灵条目
-      if (instances.get(proc.key)?.child === proc.child) instances.delete(proc.key)
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error)
+      stuck.push(`${label}（${msg}）`)
+      if (proc.status === 'stopping') proc.status = proc.disconnected ? 'disconnected' : (proc.url ? 'running' : 'starting')
       return
     }
     // 进程还活着就不能当真停掉了。原来这里超时后一删了之，等于把孤儿丢给系统：重启会在
     // 同一份 profile / 端口上再起一份，就是「文件被占用」的来源。现在保留跟踪记录、把状态
     // 退回去（页面上的停止/重启按钮还能再点一次），并把错误抛给用户。
-    stuck.push(`${label}（PID ${proc.child.pid}）`)
-    proc.status = proc.url ? 'running' : 'starting'
+    stuck.push(proc.child?.pid ? `${label}（PID ${proc.child.pid}）` : `${label}（${proc.stopError || '未退出'}）`)
+    proc.status = proc.disconnected ? 'disconnected' : (proc.url ? 'running' : 'starting')
   }))
   await emitState()
   if (stuck.length) {
@@ -7295,41 +8124,53 @@ async function uninstallSystem(ver) {
 async function uninstall(version) {
   const ver = safeVersion(version)
   if (optimizingVersion === ver) throw new Error('正在优化此版本的依赖，请稍后再移除')
-  // 这个版本可能有多个 profile 的实例在跑，任何一个在都不能卸
-  if (instanceList().some((proc) => proc.version === ver)) throw new Error('请先停止再移除')
+  // 这个版本可能有多个 profile 的本地实例在跑，任何一个在都不能卸；远端同名实例不阻挡本地版本卸载。
+  if (instanceList().some((proc) => proc.version === ver && isLocalVersionInstance(proc))) throw new Error('请先停止再移除')
   if (cleanupState) throw new Error('正在清理旧版本，请稍后再移除')
+  if (uninstallingVersion) throw new Error(`正在移除 ${uninstallingVersion}，请稍后再移除`)
   if (installing) throw new Error(optimizingVersion ? `正在优化 ${optimizingVersion} 的依赖，请稍后再移除` : `正在安装 ${installing}，请稍后再移除`)
   if (pendingVersionInstall) throw new Error(`正在安装 ${pendingVersionInstall}，请稍后再移除`)
   if (pluginBusy) throw new Error('正在安装插件或整合包，请稍后再移除')
-  if (startChains.size || startingProfiles.size) throw new Error('正在启动实例，请稍后再移除')
-  revokeIdleInstanceLinks(link => link.version === ver)
-  const [config, settings] = await Promise.all([loadConfig(), loadSettings()])
-  const versions = listedVersions(config)
-  if (!versions.includes(ver)) throw new Error(`${ver} 未安装`)
-  // 卸载保护与概述 / 清理同源：越过「保留名额」可以显式卸载，但被启动项钉住、留作回退、
-  // 环境固定或系统安装被引用时不能删——删了启动项下次启动得重装，回退也会断。原因里点名具体启动项 / 环境。
-  const protection = explainVersionsToKeep(versions, { ...versionRetentionSignals(settings), quota: false })
-  const blocking = protection.reasons.get(ver) || []
-  if (blocking.length) {
-    throw new Error(`不能卸载 ${ver}：${blocking.map((reason) => reason.label).join('；')}（请先修改或删除对应的启动项/环境）`)
+  if (startChains.size || startingProfiles.size || startingVersions.size) throw new Error('正在启动实例，请稍后再移除')
+  uninstallingVersion = ver
+  try {
+    revokeIdleInstanceLinks(link => link.version === ver)
+    const [config, settings] = await Promise.all([loadConfig(), loadSettings()])
+    if (startChains.size || startingProfiles.size || startingVersions.size || instanceList().some((proc) => proc.version === ver && isLocalVersionInstance(proc))) {
+      throw new Error('正在启动实例，请稍后再移除')
+    }
+    const versions = listedVersions(config)
+    if (!versions.includes(ver)) throw new Error(`${ver} 未安装`)
+    // 卸载保护与概述 / 清理同源：越过「保留名额」可以显式卸载，但被启动项钉住、留作回退、
+    // 环境固定或系统安装被引用时不能删——删了启动项下次启动得重装，回退也会断。原因里点名具体启动项 / 环境。
+    const protection = explainVersionsToKeep(versions, { ...versionRetentionSignals(settings), quota: false })
+    const blocking = protection.reasons.get(ver) || []
+    if (blocking.length) {
+      throw new Error(`不能卸载 ${ver}：${blocking.map((reason) => reason.label).join('；')}（请先修改或删除对应的启动项/环境）`)
+    }
+    let wasPnpm = false
+    if (isManaged(ver)) {
+      // 删前读记录：pnpm 共享存储版本卸载后 store 可能留下孤立内容。卸载本身不立刻 prune（全量扫 store 太贵），
+      // 只置 pending 让页面/CLI 可以手动回收；下一次清理删掉 pnpm 版本时也会顺带回收。
+      wasPnpm = readInstallRecord(versionDir(ver))?.installer === 'pnpm'
+      pushLog(`移除 ${ver}`)
+      await rm(versionDir(ver), { recursive: true, force: true })
+    }
+    const cache = compileCacheDir(DATA, ver)
+    if (cache) await rm(cache, { recursive: true, force: true }).catch(() => {})
+    await removePluginProfilesForVersion(ver, APP_DIR)
+    forgetNodeModulesStats(versionDir(ver))
+    forgetStoreStats()
+    const system = detectSystemDsh()
+    if (system?.version === ver) await uninstallSystem(ver)
+    config.versions = versions.filter((item) => item !== ver)
+    await saveConfig(config)
+    await dropInstancePorts(ver)
+    if (wasPnpm) storePrunePending = true
+    await emitState()
+  } finally {
+    if (uninstallingVersion === ver) uninstallingVersion = null
   }
-  let wasPnpm = false
-  if (isManaged(ver)) {
-    // 删前读记录：pnpm 共享存储版本卸载后 store 可能留下孤立内容。卸载本身不立刻 prune（全量扫 store 太贵），
-    // 只置 pending 让页面/CLI 可以手动回收；下一次清理删掉 pnpm 版本时也会顺带回收。
-    wasPnpm = readInstallRecord(versionDir(ver))?.installer === 'pnpm'
-    pushLog(`移除 ${ver}`)
-    await rm(versionDir(ver), { recursive: true, force: true })
-  }
-  const cache = compileCacheDir(DATA, ver)
-  if (cache) await rm(cache, { recursive: true, force: true }).catch(() => {})
-  const system = detectSystemDsh()
-  if (system?.version === ver) await uninstallSystem(ver)
-  config.versions = versions.filter((item) => item !== ver)
-  await saveConfig(config)
-  await dropInstancePorts(ver)
-  if (wasPnpm) storePrunePending = true
-  await emitState()
 }
 
 function readJson(req) {
@@ -7612,6 +8453,7 @@ const pluginsRouter = createPluginsRouter({
   setPluginBusy: (value) => { pluginBusy = value },
   invalidatePluginUpdateCache: () => { pluginUpdateCache.at = 0 },
   pluginProfileReport,
+  requestPluginProfileRefresh,
   scanInstalled,
   binPath,
   loadPreUpdateModule,
@@ -7940,7 +8782,8 @@ async function handleApi(req, res, url) {
     // 版本管理页的聚合读接口：只读本机版本目录与设置，不启动/停止任何东西。
     // 放在 /api/versions 前缀下：WSL / SSH 启动作用域请求会照现有规则原样转给远端 core，本地设置页则直接读本机。
     try {
-      send(res, 200, await versionOverview())
+      const fast = req.headers['x-dshx-versions-fast'] === '1'
+      send(res, 200, await versionOverview({ fast }))
     } catch (error) {
       send(res, 500, { error: `读取版本概览失败：${error instanceof Error ? error.message : String(error)}` })
     }
@@ -8294,11 +9137,25 @@ async function handleApi(req, res, url) {
   }
   if (
     url.pathname === '/api/plugin-profile'
+    || url.pathname === '/api/plugin-profile/refresh'
     || url.pathname === '/api/plugin-market'
     || url.pathname === '/api/plugins'
     || url.pathname.startsWith('/api/plugins/')
   ) {
     if (await pluginsRouter.handle({ req, res, url })) return
+  }
+  if (req.method === 'POST' && url.pathname === '/api/selfcheck') {
+    const body = await readJson(req)
+    const ver = safeVersion(body.version || '')
+    const prof = safeProfile(body.profile || PROFILE_NAME)
+    const proc = instances.get(instanceKey(ver, prof))
+    if (!proc || proc.status !== 'running' || !proc.url) {
+      send(res, 404, { error: '实例未运行或尚未就绪' })
+      return
+    }
+    await selfCheckPage(proc.url, ver, { bundles: body.bundles !== false, concurrency: 6 })
+    send(res, 200, { ok: true, health: lastHealth })
+    return
   }
   if (req.method === 'GET' && url.pathname === '/api/launch-home/profiles') {
     const home = safeDshHome(url.searchParams.get('home')) || defaultHome()
@@ -8708,6 +9565,18 @@ async function handleApi(req, res, url) {
     send(res, 200, { ok: true })
     return
   }
+  if (req.method === 'POST' && url.pathname === '/api/versions/share') {
+    let dir = ''
+    try { dir = versionDir(safeVersion(body.version)) } catch { /* 非法版本号：convertVersionToPnpm 自己会报 */ }
+    try {
+      send(res, 200, await convertVersionToPnpm(body.version))
+    } finally {
+      // 转换前 npm 依赖统计与 store 物理占用缓存都失效：失败也可能已经往 store 写了新文件
+      if (dir) forgetNodeModulesStats(dir)
+      forgetStoreStats()
+    }
+    return
+  }
   if (req.method === 'POST' && url.pathname === '/api/versions/optimize') {
     let dir = ''
     try { dir = versionDir(safeVersion(body.version)) } catch { /* 非法版本号：optimizeVersion 自己会报 */ }
@@ -8748,6 +9617,24 @@ async function handleApi(req, res, url) {
     } catch (error) {
       const status = Number.isInteger(error?.statusCode) && error.statusCode >= 400 && error.statusCode < 600 ? error.statusCode : 500
       if (status >= 500) pushLog(`回收 pnpm store 失败：${error instanceof Error ? error.message : String(error)}`)
+      send(res, status, { error: error instanceof Error ? error.message : String(error) })
+    }
+    return
+  }
+  if (req.method === 'GET' && url.pathname === '/api/versions/peripheral-cache') {
+    try {
+      send(res, 200, await peripheralCache.inspect())
+    } catch (error) {
+      send(res, 500, { error: error instanceof Error ? error.message : String(error) })
+    }
+    return
+  }
+  if (req.method === 'POST' && url.pathname === '/api/versions/peripheral-cache/cleanup') {
+    try {
+      send(res, 200, await peripheralCache.cleanup({ keys: body?.keys }))
+    } catch (error) {
+      const status = Number.isInteger(error?.statusCode) && error.statusCode >= 400 && error.statusCode < 600 ? error.statusCode : 500
+      if (status >= 500) pushLog(`清理外围缓存失败：${error instanceof Error ? error.message : String(error)}`)
       send(res, status, { error: error instanceof Error ? error.message : String(error) })
     }
     return
@@ -9807,6 +10694,9 @@ export async function startServer() {
     } catch { /* 补齐失败不影响管理页启动，registry/runtime-env 仍有回退路径 */ }
     // 给应用层增量更新的替换助手留一个「新版本启动成功」的标记
     try { writeFileSync(join(APP_DIR, 'update-ok'), String(Date.now())) } catch { /* 标记写不了不影响启动 */ }
+    // 非阻塞巡检：自愈/清理崩溃残留的转换备份（npm-backup-*）与多余的历史核心备份（保留最新 1 份）
+    void reconcileStartupNpmBackups().catch((error) => pushLog(`巡检转换备份失败：${error instanceof Error ? error.message : error}`))
+    void pruneCoreBackups(join(APP_DIR, 'core'), { keep: 1, activeCoreDir: ROOT, pushLog }).catch(() => {})
     // 版本更新后刷新快捷方式图标（图标文件名带版本号，快捷方式还指着旧文件）。
     // 拆包后核心在用户目录里，安装根目录的快捷方式由外壳安装包负责，核心不再碰。
     if (process.env.DSH_CORE !== '1') void refreshShortcuts().catch(() => {})
@@ -9836,9 +10726,11 @@ export async function startServer() {
 
 export async function stopAll() {
   shuttingDown = true
+  if (typeof clearPendingSelfChecks === 'function') clearPendingSelfChecks()
   if (typeof accountLoginWatcher !== 'undefined') accountLoginWatcher.stopAll()
   // 退出可能发生在端口探测或设置落盘期间；禁止尚未 spawn 的后台启动在收尾后复活。
   startupGeneration++
+  if (typeof bumpAllProfileStopGens === 'function') bumpAllProfileStopGens()
   // 退出前也要确认子进程真没了：原来杀完就 clear，taskkill 没生效时 dsh 就成了没有父进程的
   // 孤儿 node.exe——用户看到的就是「进程脱离了启动器」，再打开启动器时它还占着插件文件。
   const procs = instanceList()
@@ -9849,7 +10741,7 @@ export async function stopAll() {
   instanceLinks.clear()
   for (const proc of procs) proc.status = 'stopping'
   await Promise.allSettled(procs.map(async (proc) => {
-    if (!(await terminateProcess(proc))) pushLog(`[退出] ${proc.version}/${proc.profile}（PID ${proc.child.pid}）没有退出`)
+    if (!(await terminateProcess(proc))) pushLog(`[退出] ${proc.version}/${proc.profile}（PID ${proc.child?.pid ?? '-'}）没有退出`)
     if (instances.get(proc.key)?.child === proc.child) instances.delete(proc.key)
   }))
   instances.clear()

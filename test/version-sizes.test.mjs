@@ -65,18 +65,19 @@ test('版本管理返回每个版本的目录占用和总计', async (t) => {
   const later = new Date(Date.now() + 5000)
   utimesSync(join(modules, '.modules.yaml'), later, later)
   assert.equal(await sizes(), unit + 1024 + 4096 + 'layoutVersion: 5\n'.length, '标记变了：重新走一遍')
-  await new Promise((resolve) => setTimeout(resolve, 700))
-  assert.ok(existsSync(join(app, 'size-cache.json')), '结果落盘，管理器重启后照样命中')
-  const cachedDirs = () => Object.keys(JSON.parse(readFileSync(join(app, 'size-cache.json'), 'utf8')).entries)
-  assert.ok(cachedDirs().some((dir) => dir.includes('0.2.0')))
+  await new Promise((resolve) => setTimeout(resolve, 200))
+  assert.ok(existsSync(join(app, 'physical-cache.json')), '结果落盘，管理器重启后照样命中')
+  const cachedRoots = () => Object.values(JSON.parse(readFileSync(join(app, 'physical-cache.json'), 'utf8')).entries)
+    .flatMap((entry) => Object.keys(entry.roots || {}))
+  assert.ok(cachedRoots().some((dir) => dir.includes('0.2.0')))
 
   // 删掉的版本：下一次统计就把它的缓存条目清掉，内存和落盘都不再留着
   rmSync(join(data, 'versions', '0.2.0'), { recursive: true, force: true })
   const after = await (await fetch(base + '/api/versions/sizes', { headers: { origin: base } })).json()
   assert.equal(after.versions['0.2.0'], undefined)
-  await new Promise((resolve) => setTimeout(resolve, 700))
-  assert.ok(!cachedDirs().some((dir) => dir.includes('0.2.0')), '已卸载版本的条目被清掉')
-  assert.ok(cachedDirs().some((dir) => dir.includes('0.1.0')), '还在的版本照旧缓存')
+  await new Promise((resolve) => setTimeout(resolve, 200))
+  assert.ok(!cachedRoots().some((dir) => dir.includes('0.2.0')), '已卸载版本的条目被清掉')
+  assert.ok(cachedRoots().some((dir) => dir.includes('0.1.0')), '还在的版本照旧缓存')
 })
 
 test('优化依赖：成功失败都在 finally 里作废这个版本的统计缓存', () => {

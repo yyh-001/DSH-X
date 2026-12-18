@@ -182,6 +182,10 @@ export class SshRemoteCore {
     this.starting = null
     this._installed = false
     this.logListeners = new Set()
+    this.stateListeners = new Set()
+    this.statusListeners = new Set()
+    this.stopped = false
+    this.connectionStatus = 'connected'
     this.logFollowing = false
     this.logFollowToken = null
     this.logRequest = null
@@ -189,6 +193,16 @@ export class SshRemoteCore {
     this.logRetryWake = null
     this.logRetryBaseMs = Number.isFinite(options.logRetryBaseMs) && options.logRetryBaseMs > 0 ? options.logRetryBaseMs : 1500
     this.logRetryMaxMs = Number.isFinite(options.logRetryMaxMs) && options.logRetryMaxMs > 0 ? options.logRetryMaxMs : 30000
+    this._backendStatusUnsub = typeof this.backend?.onStatus === 'function'
+      ? this.backend.onStatus((event) => {
+          if (this.stopped) return
+          if (event?.type === 'disconnected') {
+            this.emitConnectionStatus('disconnected', { reason: event.reason || 'ssh-disconnected', error: event.error })
+          } else if (event?.type === 'connected') {
+            this.emitConnectionStatus('connected', { reason: 'ssh-connected' })
+          }
+        })
+      : null
   }
 
   get running() {
@@ -356,12 +370,13 @@ export class SshRemoteCore {
       this.markDead()
       return false
     }
-    if (this.logListeners.size > 0) this.followCoreLogs()
+    if (this.hasEventListeners()) this.followCoreLogs()
     return true
   }
 
   async start(options = {}) {
     if (this.starting) return this.starting
+    this.stopped = false
     if (this.running) {
       // 我们亲手拉起的 core，channel 活着就说明连接和隧道都活着；attach 来的不是，
       // 得先确认它还活着（断线后第一次进来就走这里，重建隧道而不是再起一份 core）。
@@ -371,7 +386,10 @@ export class SshRemoteCore {
       this.markDead()
     }
     this.starting = (async () => {
-      if (await this.attachSaved()) return this
+      if (await this.attachSaved()) {
+        this.emitConnectionStatus('connected', { reason: 'attach-saved' })
+        return this
+      }
       await this.ensureInstalled()
       const identity = await this.backend.resolveIdentity()
       const root = this.root || resolveRemoteHomePath(this.installRoot, identity.home)
@@ -418,7 +436,11 @@ export class SshRemoteCore {
         child.stderr?.on('data', onData)
         child.once?.('close', (code) => {
           this.child = null
-          if (!this.token) finish(new Error(`SSH 远端 dsh-x-core 启动失败（退出码 ${code}）：${this.output.split(/\r?\n/).filter(Boolean).slice(-6).join('\n')}`))
+          if (!this.token) {
+            finish(new Error(`SSH 远端 dsh-x-core 启动失败（退出码 ${code}）：${this.output.split(/\r?\n/).filter(Boolean).slice(-6).join('\n')}`))
+          } else if (!this.stopped && !this.attached) {
+            this.emitConnectionStatus('disconnected', { reason: 'core-exited', code })
+          }
         })
       })
       try {
@@ -426,10 +448,11 @@ export class SshRemoteCore {
         this.tunnel = await this.backend.openTunnel(this.port)
         this.baseUrl = `http://127.0.0.1:${this.tunnel.port}`
         this.attached = false
+        this.connectionStatus = 'connected'
         await this.request('/api/state', { timeoutMs: 10000 })
         await this.writeEndpoint()
-        // 启动前就已登记日志订阅者的情况：就绪后立刻拉起 SSE 订阅循环
-        if (this.logListeners.size > 0) this.followCoreLogs()
+        // 启动前就已登记日志或状态订阅者的情况：就绪后立刻拉起 SSE 订阅循环
+        if (this.hasEventListeners()) this.followCoreLogs()
       } catch (error) {
         try { this.tunnel?.close() } catch { /* ignore */ }
         this.tunnel = null
@@ -560,6 +583,19 @@ export class SshRemoteCore {
     return response.text ? JSON.parse(response.text) : {}
   }
 
+  hasEventListeners() {
+    return this.logListeners.size > 0 || this.stateListeners.size > 0
+  }
+
+  emitConnectionStatus(status, extra = {}) {
+    if (this.stopped || this.connectionStatus === status) return
+    this.connectionStatus = status
+    const payload = { status, ...extra }
+    for (const listener of [...this.statusListeners]) {
+      try { listener(payload) } catch { /* 单个订阅者出错不影响其它 */ }
+    }
+  }
+
   /**
    * 订阅远端 core 的日志流（SSE）。dsh 的 stdout/stderr 只落在远端 core 的
    * manager.log 里，本机启动项日志要看到它就得从这条流抄回来。
@@ -572,7 +608,27 @@ export class SshRemoteCore {
     return () => {
       this.logListeners.delete(listener)
       // 最后一个订阅者退订后立即停掉重连循环并断开 SSE，避免空转后台轮询
-      if (this.logListeners.size === 0) this.stopLogFollow()
+      if (!this.hasEventListeners()) this.stopLogFollow()
+    }
+  }
+
+  /** 订阅远端 core 的状态推送（SSE `event: state`），保持本机影子实例与远端一致。 */
+  followState(listener) {
+    if (typeof listener !== 'function') return () => {}
+    this.stateListeners.add(listener)
+    if (this.running) this.followCoreLogs()
+    return () => {
+      this.stateListeners.delete(listener)
+      if (!this.hasEventListeners()) this.stopLogFollow()
+    }
+  }
+
+  /** 订阅远端连接/隧道健康状态变更（connected / disconnected）。 */
+  onStatus(listener) {
+    if (typeof listener !== 'function') return () => {}
+    this.statusListeners.add(listener)
+    return () => {
+      this.statusListeners.delete(listener)
     }
   }
 
@@ -602,21 +658,21 @@ export class SshRemoteCore {
   }
 
   async followCoreLogs() {
-    if (this.logFollowing || !this.running || this.logListeners.size === 0) return
+    if (this.logFollowing || !this.running || !this.hasEventListeners()) return
     const token = {}
     this.logFollowing = true
     this.logFollowToken = token
     const loop = async () => {
       let backoffMs = this.logRetryBaseMs
       try {
-        while (this.logFollowToken === token && this.logFollowing && this.running && this.logListeners.size > 0) {
+        while (this.logFollowToken === token && this.logFollowing && this.running && this.hasEventListeners()) {
           const startedAt = Date.now()
           try {
             await this.streamLogs()
           } catch {
             // core 可能刚好在重启/退出，下一轮按指数退避再连；真退了 running 会变 false。
           }
-          if (this.logFollowToken !== token || !this.logFollowing || !this.running || this.logListeners.size === 0) break
+          if (this.logFollowToken !== token || !this.logFollowing || !this.running || !this.hasEventListeners()) break
           if (Date.now() - startedAt >= 5000) backoffMs = this.logRetryBaseMs
           await this.waitLogRetry(backoffMs)
           backoffMs = Math.min(backoffMs * 2, this.logRetryMaxMs)
@@ -633,7 +689,7 @@ export class SshRemoteCore {
 
   async streamLogs() {
     await this.ensureCookie()
-    if (!this.logFollowing || !this.running || this.logListeners.size === 0) return
+    if (!this.logFollowing || !this.running || !this.hasEventListeners()) return
     await new Promise((resolve, reject) => {
       let settled = false
       const done = (error) => {
@@ -658,16 +714,27 @@ export class SshRemoteCore {
           done(new Error(`远端 core 日志流 HTTP ${res.statusCode}`))
           return
         }
+        this.emitConnectionStatus('connected', { reason: 'stream-open' })
         res.setEncoding('utf8')
         let buffer = ''
         let firstLogBatch = true
         res.on('data', (chunk) => {
-          buffer += chunk
+          buffer += chunk.replace(/\r\n/g, '\n')
           let index
           while ((index = buffer.indexOf('\n\n')) >= 0) {
             const frame = buffer.slice(0, index)
             buffer = buffer.slice(index + 2)
             const event = /^event:\s*(.+)$/m.exec(frame)?.[1]?.trim()
+            if (event === 'state') {
+              const data = frame.split('\n').filter((line) => line.startsWith('data:')).map((line) => line.slice(5).trim()).join('\n')
+              if (!data) continue
+              let parsed
+              try { parsed = JSON.parse(data) } catch { continue }
+              for (const listener of [...this.stateListeners]) {
+                try { listener(parsed) } catch { /* 单个订阅者出错不影响其它 */ }
+              }
+              continue
+            }
             if (event !== 'log') continue
             // 连上时的第一批是最近 120 行历史；启动前发生的行没必要再灌进启动项日志。
             if (firstLogBatch) { firstLogBatch = false; continue }
@@ -682,10 +749,23 @@ export class SshRemoteCore {
             }
           }
         })
-        res.on('end', () => done(null))
-        res.on('error', done)
+        res.on('end', () => {
+          if (!this.stopped && this.running) {
+            this.emitConnectionStatus('disconnected', { reason: 'stream-ended' })
+          }
+          done(null)
+        })
+        res.on('error', (error) => {
+          if (!this.stopped && this.running) {
+            this.emitConnectionStatus('disconnected', { reason: 'stream-error', error })
+          }
+          done(error)
+        })
       })
       req.on('error', (error) => {
+        if (!this.stopped && this.running) {
+          this.emitConnectionStatus('disconnected', { reason: 'stream-lost', error })
+        }
         // 隧道随连接断开被关掉时，这条流只会一直失败；重建隧道，让退避后的下一轮连上新端口。
         if (isConnectionLostError(error)) void this.reconnect()
         done(error)
@@ -697,8 +777,13 @@ export class SshRemoteCore {
 
   async stop() {
     const wasRunning = this.running
+    this.stopped = true
+    this._backendStatusUnsub?.()
+    this._backendStatusUnsub = null
     this.stopLogFollow()
     this.logListeners.clear()
+    this.stateListeners.clear()
+    this.statusListeners.clear()
     try {
       if (wasRunning) {
         await this.request('/api/quit', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}', timeoutMs: 5000 })

@@ -1,6 +1,6 @@
 import { execFile, spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { accessSync, constants as fsConstants, createWriteStream, existsSync, readFileSync, statSync } from 'node:fs'
+import { accessSync, constants as fsConstants, createWriteStream, existsSync, lstatSync, readFileSync, statSync } from 'node:fs'
 import { cp, mkdir, open, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
@@ -392,14 +392,24 @@ export const PNPM_INSTALLER_VERSION = '11.28.5'
 export const PNPM_APPROVED_BUILDS = ['node-pty', 'koffi', 'protobufjs', '@deepseek-ai/dsh-subprocess-local']
 /** 版本目录里的安装记录：区分 pnpm 共享 store 安装与 npm 传统安装，也供清理时决定是否回收 store。 */
 export const INSTALL_RECORD_FILE = '.dsh-install.json'
-/** 更早的 dsh 版本脚本/依赖布局没验证过，保守留给 npm。 */
-const PNPM_MIN_DSH_VERSION = '0.3.0-rc.4'
+/** 已实测 0.3.0-rc.1 / rc.3 的内置 pnpm 11 安装可用；更早版本未验证，保守留给 npm。 */
+const PNPM_MIN_DSH_VERSION = '0.3.0-rc.1'
 /** pnpm 11 要求 Node ≥ 22（Electron 44 自带的 Node 24 满足）。 */
 const PNPM_MIN_NODE_MAJOR = 22
 
 /** 版本安装专用 store：和 versions/ 同盘同卷，硬链接才生效；别用用户全局 store。 */
 export function pnpmStoreDir(dataDir) {
   return join(dataDir, 'pnpm-store')
+}
+
+/** 启动器专用 pnpm 缓存目录：与用户全局 pnpm cache 隔离，可安全整目录清理。 */
+export function pnpmCacheDir(dataDir) {
+  return dataDir ? join(dataDir, 'pnpm-cache') : ''
+}
+
+/** 启动器专用 npm 缓存目录：仅作用于启动器子进程，不改用户全局 npm 配置。 */
+export function npmCacheDir(dataDir) {
+  return dataDir ? join(dataDir, 'npm-cache') : ''
 }
 
 /**
@@ -659,14 +669,19 @@ function runPackageCli(tool, cli, args, {
   cwd,
   onLog,
   env,
+  dataDir = '',
   idleTimeoutMs = 0,
   abortOnMirrorReset = false,
   describeFailure = describeNpmFailure,
   spawn: spawnImpl = spawn,
 } = {}) {
   const label = tool === 'pnpm' ? 'pnpm' : 'npm'
+  const cacheRoot = dataDir || resolveDataDir()
+  const isolatedPnpmCache = pnpmCacheDir(cacheRoot)
+  const isolatedNpmCache = npmCacheDir(cacheRoot)
   const childEnv = tool === 'pnpm'
     ? {
+        ...(isolatedPnpmCache ? { pnpm_config_cache_dir: isolatedPnpmCache } : {}),
         ...process.env,
         ...RUNTIME_NODE_ENV,
         // 生命周期脚本里的裸 `node` 只在 PATH 里找，见 withRuntimeNode
@@ -680,6 +695,7 @@ function runPackageCli(tool, cli, args, {
       }
     : {
         ...DEFAULT_NPM_FETCH_ENV,
+        ...(isolatedNpmCache ? { npm_config_cache: isolatedNpmCache } : {}),
         ...process.env,
         ...RUNTIME_NODE_ENV,
         // 生命周期脚本里的裸 `node` 只在 PATH 里找，见 withRuntimeNode
@@ -1064,7 +1080,13 @@ export async function installSpec(root, name, range, onLog = () => {}, options =
         '--no-progress',
       ], {
         cwd: root,
-        env: extraEnv,
+        dataDir: options.dataDir,
+        env: {
+          ...((options.npmCacheDir || (options.dataDir ? npmCacheDir(options.dataDir) : ''))
+            ? { npm_config_cache: options.npmCacheDir || npmCacheDir(options.dataDir) }
+            : {}),
+          ...extraEnv,
+        },
         idleTimeoutMs,
         abortOnMirrorReset,
         onLog: (line) => {
@@ -1149,13 +1171,60 @@ export async function installSpec(root, name, range, onLog = () => {}, options =
 }
 
 /**
+ * 判断某个版本是否满足走 pnpm 11 共享存储安装的全部条件。installVersionSpec 与版本页
+ * 的「转为共享存储」共用这一份规则，避免页面显示可转、真正点下去却因版本/Node/环境变量不满足而失败。
+ */
+function pnpmSetupFor(range, options = {}) {
+  const log = typeof options.onLog === 'function' ? options.onLog : () => {}
+  if (process.env.DSH_X_PNPM_INSTALL === '0') return { reason: 'DSH_X_PNPM_INSTALL=0，改用 npm 安装' }
+  if (options.installer === 'npm') return { reason: '调用方要求使用 npm，跳过 pnpm' }
+  // 显式传 cli 的调用方（老测试/离线注入）给的是 npm CLI，不能拿去当 pnpm 用
+  if (options.cli) return { reason: '已指定 npm CLI，跳过 pnpm' }
+  const findPnpm = typeof options.findPnpm === 'function' ? options.findPnpm : findBundledPnpm
+  const pnpm = findPnpm(log)
+  if (!pnpm || !pnpm.cli || !/^11\./.test(String(pnpm.version || ''))) {
+    return { reason: '未找到可用的内置 pnpm 11，改用 npm 安装' }
+  }
+  const nodeVersion = String(options.nodeVersion || process.versions.node || '')
+  const node = parseVer(nodeVersion)
+  if (!node || node.major < PNPM_MIN_NODE_MAJOR) {
+    return { reason: `当前 Node ${nodeVersion || '未知'} 低于 pnpm 11 要求的 ${PNPM_MIN_NODE_MAJOR}，改用 npm 安装` }
+  }
+  const wanted = parseVer(range)
+  const minimum = parseVer(PNPM_MIN_DSH_VERSION)
+  // 只有验证过构建脚本行为的 dsh 版本才走 pnpm；范围/标签解析不出来时保守走 npm
+  if (!wanted || !minimum || cmpVer(wanted, minimum) < 0) {
+    return { reason: `dsh ${range} 低于 ${PNPM_MIN_DSH_VERSION}，暂不走 pnpm，改用 npm 安装` }
+  }
+  const dataDir = options.dataDir || resolveDataDir()
+  return {
+    pnpm,
+    dataDir,
+    storeDir: options.storeDir || pnpmStoreDir(dataDir),
+    cacheDir: options.cacheDir || pnpmCacheDir(dataDir),
+  }
+}
+
+/** 某个已安装版本能否改用 pnpm 共享存储（不启动安装，只做条件检查；供版本页显示入口与接口复验）。 */
+export function checkPnpmInstallSupport(range, options = {}) {
+  const setup = pnpmSetupFor(range, options)
+  return setup.pnpm
+    ? { ok: true, pnpmVersion: setup.pnpm.version, reason: '' }
+    : { ok: false, pnpmVersion: '', reason: setup.reason }
+}
+
+/**
  * 安装 dsh 版本的编排器：默认用内置 pnpm 11 + <DATA>/pnpm-store 共享存储，任何失败
  * （非 0 退出、看门狗超时、缺 bin.js、pendingBuilds 非空、写记录失败等）都先清掉 pnpm
  * 残留再回退 npm（npm 自己还会做镜像→官方源重试）。老的 installSpec 保持纯 npm 语义不动。
+ * options.installer = 'pnpm' 时强制走 pnpm 且失败不回退 npm（版本页把已有 npm 版本转共享存储用，
+ * 失败必须保留原目录由调用方用暂存目录回滚）。
  */
 export async function installVersionSpec(root, name, range, onLog = () => {}, options = {}) {
   const log = typeof onLog === 'function' ? onLog : () => {}
   const npmInstall = typeof options.installNpm === 'function' ? options.installNpm : installSpec
+  // DSH_X_PNPM_INSTALL=0 是显式禁用 pnpm 的覆盖：即使调用方传了 pnpm-only 也回退 npm
+  const pnpmOnly = options.installer === 'pnpm' && process.env.DSH_X_PNPM_INSTALL !== '0'
 
   const runNpmInstall = async () => {
     await npmInstall(root, name, range, log, options)
@@ -1172,34 +1241,19 @@ export async function installVersionSpec(root, name, range, onLog = () => {}, op
     }
   }
   const viaNpm = async (reason) => {
-    if (reason) log(reason, { phase: 'resolve' })
+    if (reason) {
+      if (pnpmOnly) throw new Error(reason)
+      log(reason, { phase: 'resolve' })
+    }
     return runNpmInstall()
   }
 
-  if (process.env.DSH_X_PNPM_INSTALL === '0') return viaNpm('DSH_X_PNPM_INSTALL=0，改用 npm 安装')
-  if (options.installer === 'npm') return viaNpm('调用方要求使用 npm，跳过 pnpm')
-  // 显式传 cli 的调用方（老测试/离线注入）给的是 npm CLI，不能拿去当 pnpm 用
-  if (options.cli) return viaNpm('已指定 npm CLI，跳过 pnpm')
-
-  const findPnpm = typeof options.findPnpm === 'function' ? options.findPnpm : findBundledPnpm
-  const pnpm = findPnpm(log)
-  if (!pnpm || !pnpm.cli || !/^11\./.test(String(pnpm.version || ''))) {
-    return viaNpm('未找到可用的内置 pnpm 11，改用 npm 安装')
-  }
-  const nodeVersion = String(options.nodeVersion || process.versions.node || '')
-  const node = parseVer(nodeVersion)
-  if (!node || node.major < PNPM_MIN_NODE_MAJOR) {
-    return viaNpm(`当前 Node ${nodeVersion || '未知'} 低于 pnpm 11 要求的 ${PNPM_MIN_NODE_MAJOR}，改用 npm 安装`)
-  }
-  const wanted = parseVer(range)
-  const minimum = parseVer(PNPM_MIN_DSH_VERSION)
-  // 只有验证过构建脚本行为的 dsh 版本才走 pnpm；范围/标签解析不出来时保守走 npm
-  if (!wanted || !minimum || cmpVer(wanted, minimum) < 0) {
-    return viaNpm(`dsh ${range} 低于 ${PNPM_MIN_DSH_VERSION}，暂不走 pnpm，改用 npm 安装`)
-  }
-
-  const dataDir = options.dataDir || resolveDataDir()
-  const storeDir = options.storeDir || pnpmStoreDir(dataDir)
+  const setup = pnpmSetupFor(range, { ...options, onLog: log })
+  if (!setup.pnpm) return viaNpm(setup.reason)
+  const pnpm = setup.pnpm
+  const storeDir = setup.storeDir
+  const cacheDir = setup.cacheDir
+  const dataDir = setup.dataDir
   const primary = currentRegistry()
   const fallback = fallbackRegistryFor(primary)
   const idleTimeoutMs = resolveIdleTimeoutMs(
@@ -1207,6 +1261,7 @@ export async function installVersionSpec(root, name, range, onLog = () => {}, op
     fallback ? DEFAULT_MIRROR_IDLE_TIMEOUT_MS : DEFAULT_OFFICIAL_IDLE_TIMEOUT_MS,
   )
   const runPnpmImpl = typeof options.runPnpm === 'function' ? options.runPnpm : runPnpm
+  let pnpmTouchedStore = false
 
   try {
     await mkdir(root, { recursive: true })
@@ -1218,6 +1273,7 @@ export async function installVersionSpec(root, name, range, onLog = () => {}, op
       'add', `${name}@${range}`,
       '--dir', root,
       '--store-dir', storeDir,
+      ...(cacheDir ? ['--cache-dir', cacheDir] : []),
       '--registry', primary,
       '--save-exact',
       ...PNPM_APPROVED_BUILDS.map((item) => `--allow-build=${item}`),
@@ -1239,12 +1295,15 @@ export async function installVersionSpec(root, name, range, onLog = () => {}, op
         }, pulseMs)
       : null
     pulse?.unref?.()
+    pnpmTouchedStore = true
     try {
       await runPnpmImpl(pnpm.cli, args, {
         cwd: root,
+        dataDir,
         env: {
           ...(options.env && typeof options.env === 'object' ? options.env : {}),
           pnpm_config_registry: primary,
+          ...(cacheDir ? { pnpm_config_cache_dir: cacheDir } : {}),
         },
         // pnpm 非 TTY 输出没有 npm 的 http 行，abortOnMirrorReset 对它无效；卡死交给 idle 看门狗
         idleTimeoutMs,
@@ -1275,7 +1334,8 @@ export async function installVersionSpec(root, name, range, onLog = () => {}, op
     } finally {
       if (pulse) clearInterval(pulse)
     }
-    if (!existsSync(join(root, 'node_modules', name, 'lib', 'bin.js'))) {
+    const binFile = join(root, 'node_modules', name, 'lib', 'bin.js')
+    if (!existsSync(binFile)) {
       throw new Error(`pnpm 安装完成但找不到 node_modules/${name}/lib/bin.js`)
     }
     let modulesYaml = ''
@@ -1290,9 +1350,31 @@ export async function installVersionSpec(root, name, range, onLog = () => {}, op
       error.code = 'ERR_PNPM_PENDING_BUILDS'
       throw error
     }
+    // 校验硬链接是否真正生效（跨卷或文件系统不支持硬链接时 pnpm 会静默退化为 copy）。
+    let importMethod = 'hardlink'
+    let sameDevice = null
+    let binNlink = 1n
+    try {
+      const binStat = lstatSync(binFile, { bigint: true })
+      binNlink = binStat.nlink
+      if (existsSync(storeDir)) {
+        sameDevice = statSync(root, { bigint: true }).dev === statSync(storeDir, { bigint: true }).dev
+      }
+      if (!binStat.isFile() || binNlink <= 1n || sameDevice === false) {
+        importMethod = 'copy'
+      }
+    } catch {
+      importMethod = 'copy'
+    }
+    if (importMethod === 'copy') {
+      log(sameDevice === false
+        ? `[警告] 版本目录与 pnpm store（${storeDir}）不在同一磁盘卷，硬链接已退化为复制（copy），无法跨版本去重节省空间`
+        : `[警告] pnpm 未能建立硬链接（bin.js nlink=${binNlink}），已退化为复制（copy），无法跨版本去重节省空间`)
+    }
     await writeInstallRecord(root, {
       schema: 1,
       installer: 'pnpm',
+      importMethod,
       pnpmVersion: pnpm.version,
       storeDir,
       package: `${name}@${range}`,
@@ -1300,7 +1382,17 @@ export async function installVersionSpec(root, name, range, onLog = () => {}, op
     })
     return
   } catch (error) {
+    if (pnpmTouchedStore && typeof options.onPnpmStoreTouched === 'function') {
+      try { options.onPnpmStoreTouched({ failed: true, fallbackToNpm: !pnpmOnly }) } catch { /* ignore */ }
+    }
     const detail = error instanceof Error ? error.message : String(error)
+    if (pnpmOnly) {
+      try { await removePnpmResidue(root) } catch { /* 暂存目录由调用方整体删除 */ }
+      const wrapped = new Error(`pnpm 安装失败：${detail}`, { cause: error })
+      if (error?.code) wrapped.code = error.code
+      if (Array.isArray(error?.tail)) wrapped.tail = error.tail
+      throw wrapped
+    }
     log(`pnpm 安装失败：${detail}，清理后改用 npm 安装…`, { phase: 'resolve' })
     try {
       await removePnpmResidue(root)

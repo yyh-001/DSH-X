@@ -10,8 +10,9 @@ import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import vm from 'node:vm'
 import { isolateUserHome } from './isolated-home.mjs'
-import { explainVersionsToKeep } from '../src/services/version-retention.js'
+import { explainVersionsToKeep, isLocalVersionInstance, isLocalVersionLaunchPreset } from '../src/services/version-retention.js'
 
 const FAKE_DSH = `import { createServer } from 'node:http'
 const srv = createServer((req, res) => {
@@ -46,6 +47,8 @@ const VERSIONS = [A, B, C, D, E, F, G]
 const SYSTEM = '9.9.9'
 const ROLLBACK_ID = 'a'.repeat(16)
 const PIN_ID = 'b'.repeat(16)
+const REMOTE_SSH_ID = 'c'.repeat(16)
+const REMOTE_WSL_ID = 'd'.repeat(16)
 
 test('保留规则 helper：各来源给出可读中文原因与引用；环境 / 名额 / 回退 / 运行分得清', () => {
   const versions = ['0.3.0-rc.7', '0.3.0-rc.6', '0.3.0-rc.5', '0.3.0-rc.4', '0.3.0-rc.3', '0.3.0-rc.2', '0.3.0-rc.1']
@@ -102,6 +105,51 @@ test('保留规则 helper：各来源给出可读中文原因与引用；环境 
   assert.deepEqual([...explainVersionsToKeep(['0.1.6-alpha.2', '0.1.6-alpha.10', '0.1.5'], { limit: 2 }).keep].sort(), ['0.1.6-alpha.10', '0.1.6-alpha.2'])
 })
 
+test('本地版本信号过滤：SSH/WSL/远端 core 实例与远端启动项不参与本地版本保留', () => {
+  assert.equal(isLocalVersionInstance({ version: '0.3.0-rc.1' }), true, '无 backend 的本机实例算本地')
+  assert.equal(isLocalVersionInstance({ version: '0.3.0-rc.1', backend: 'local' }), true)
+  assert.equal(isLocalVersionInstance({ version: '0.3.0-rc.1', backend: 'ssh' }), false)
+  assert.equal(isLocalVersionInstance({ version: '0.3.0-rc.1', backend: 'wsl' }), false)
+  assert.equal(isLocalVersionInstance({ version: '0.3.0-rc.1', remoteCore: {} }), false)
+  assert.equal(isLocalVersionLaunchPreset({ id: 'x' }), true)
+  assert.equal(isLocalVersionLaunchPreset({ id: 'x', backend: 'local' }), true)
+  assert.equal(isLocalVersionLaunchPreset({ id: 'x', backend: 'ssh' }), false)
+  assert.equal(isLocalVersionLaunchPreset({ id: 'x', backend: 'wsl' }), false)
+
+  // 直接跑 server.js 的 versionRetentionSignals：远端实例与远端启动项都要被过滤掉
+  const source = readFileSync(new URL('../src/server.js', import.meta.url), 'utf8')
+  const start = source.indexOf('function versionRetentionSignals(settings) {')
+  const end = source.indexOf('\n}\n', start)
+  assert.ok(start > 0 && end > start, 'server.js 应有 versionRetentionSignals')
+  const ctx = vm.createContext({
+    instanceList: () => [
+      { version: '0.3.0-rc.1', profile: 'web', status: 'running' },
+      { version: '0.3.0-rc.1', profile: 'web', status: 'running', backend: 'ssh', remoteCore: {} },
+      { version: '0.3.0-rc.1', profile: 'web', status: 'starting', backend: 'wsl' },
+      { version: '0.3.0-rc.1', profile: 'web', status: 'running', remoteCore: {} },
+    ],
+    safeLaunchPresets: (list) => list,
+    environmentStore: () => ({ list: () => [] }),
+    effectivePlugins: (env) => env,
+    safeKeepVersions: () => 2,
+    isLocalVersionInstance,
+    isLocalVersionLaunchPreset,
+  })
+  vm.runInContext(source.slice(start, end + 3), ctx)
+  const signals = ctx.versionRetentionSignals({
+    keepVersions: 2,
+    launchPresets: [
+      { id: 'local-1', backend: 'local', version: '0.3.0-rc.1' },
+      { id: 'local-old', version: '0.3.0-rc.1' },
+      { id: 'remote-ssh', backend: 'ssh', version: '0.3.0-rc.1', usedVersion: '0.3.0-rc.1', prevVersion: '0.3.0-rc.1' },
+      { id: 'remote-wsl', backend: 'wsl', version: '0.3.0-rc.1', usedVersion: '0.3.0-rc.1', prevVersion: '0.3.0-rc.1' },
+    ],
+  })
+  assert.equal(signals.running.length, 1, '只有本机实例进入 running 信号')
+  assert.deepEqual(signals.launchPresets.map((item) => item.id), ['local-1', 'local-old'], '只留本机启动项')
+  assert.equal(signals.limit, 2)
+})
+
 // ---- 真接口：隔离数据目录、假 dsh、一个系统全局安装 ----
 const appDir = mkdtempSync(join(tmpdir(), 'dsh-version-api-'))
 const APP = isolateUserHome(appDir)
@@ -147,6 +195,15 @@ writeFileSync(join(APP, 'settings.json'), JSON.stringify({
   launchPresets: [
     { id: ROLLBACK_ID, name: '日常', version: 'auto', profile: 'web', port: 0, usedVersion: D, prevVersion: E },
     { id: PIN_ID, name: '旧版专用', version: C, profile: 'web', port: 0 },
+    // 远端启动项使用同名本地版本 F/G，记录的是远端版本，不能锁住本地 F/G。
+    {
+      id: REMOTE_SSH_ID, name: 'suki', version: F, usedVersion: G, prevVersion: G, profile: 'web', port: 0,
+      backend: 'ssh', connectionId: 'e'.repeat(16), remoteHome: '~/.dsh', workdir: '~',
+    },
+    {
+      id: REMOTE_WSL_ID, name: '远端 WSL', version: 'auto', usedVersion: F, prevVersion: G, profile: 'web', port: 0,
+      backend: 'wsl', wslDistro: 'Ubuntu', remoteHome: '~/.dsh', workdir: '~',
+    },
   ],
 }), 'utf8')
 writeFileSync(join(APP, 'envs', 'work-env', 'environment.json'), JSON.stringify({
@@ -191,12 +248,13 @@ test('overview：已装列表、占用、引用、保留原因、可清理集合
   assert.deepEqual(Object.keys(by).sort(), [...VERSIONS, SYSTEM].sort())
   assert.equal(overview.operation, null)
   assert.deepEqual(overview.autoClean, { enabled: true, keep: 2 })
+  assert.equal(overview.versionInstallMethod, 'pnpm', '安装方式默认 pnpm 共享存储优先')
 
   // 系统全局安装：managed:false，不统计占用、不进入可清理集合，但允许走原有系统卸载。
   assert.deepEqual(by[SYSTEM], {
     version: SYSTEM, managed: false, installKind: 'system', installer: '', shared: false,
     sizeBytes: null, sizeState: 'fresh', sizeLogicalBytes: null, sizeExclusiveBytes: null, sizeSharedBytes: null,
-    usage: [], protectReasons: [], canUninstall: true, canOptimize: false, canCleanup: false, running: false,
+    usage: [], protectReasons: [], canUninstall: true, canOptimize: false, pnpmEligible: false, canShareOptimize: false, canCleanup: false, running: false,
   })
   // 受管版本：占用来自 storage-stats 的 versionSizes（缓存），全部 fresh 正数。
   for (const version of VERSIONS) {
@@ -244,7 +302,8 @@ test('overview：已装列表、占用、引用、保留原因、可清理集合
   assert.equal(by[D].canUninstall, false)
   assert.equal(by[E].canUninstall, false)
 
-  // F / G：没有任何引用与保留原因。
+  // F / G：没有任何引用与保留原因。SSH 启动项 suki 与 WSL 远端启动项也引用了 F/G，但那是远端版本，
+  // 不能占用/锁住本地同名版本（overview 与清理/卸载同源，因此 F/G 仍可手动卸载与清理）。
   for (const version of [F, G]) {
     assert.deepEqual(by[version].protectReasons, [], version)
     assert.deepEqual(by[version].usage, [], version)
@@ -301,7 +360,7 @@ test('cleanup 重新校验：被保护 / 系统安装 / 未安装 / 非法入参
 
   // 显式传空数组是什么都不删（与不传的区别在于：不传 = 清全部可安全清理的）。
   const empty = await api('/api/versions/cleanup', { versions: [] })
-  assert.deepEqual(empty, { ok: true, removed: [], failed: [], freedBytes: 0, storePruned: false, storeFreedBytes: 0, storePruneReason: '' })
+  assert.deepEqual(empty, { ok: true, removed: [], failed: [], freedBytes: 0, freedPhysicalBytes: 0, storePruned: false, storeFreedBytes: 0, storePruneReason: '' })
   assert.ok(existsSync(versionDir(G)))
 })
 
@@ -331,7 +390,7 @@ test('运行中的版本：usage / 原因 / 按钮禁用正确；不带列表清
     // 不传 versions：只清当前可安全清理的 G，运行的 F 自动跳过。
     const gSize = overview.installed.find((item) => item.version === G).sizeBytes
     const cleared = await api('/api/versions/cleanup', {})
-    assert.deepEqual(cleared, { ok: true, removed: [{ version: G, bytes: gSize }], failed: [], freedBytes: gSize, storePruned: false, storeFreedBytes: 0, storePruneReason: '' })
+    assert.deepEqual(cleared, { ok: true, removed: [{ version: G, bytes: gSize }], failed: [], freedBytes: gSize, freedPhysicalBytes: gSize, storePruned: false, storeFreedBytes: 0, storePruneReason: '' })
     assert.equal(existsSync(versionDir(G)), false)
     assert.equal(existsSync(join(DATA, 'compile-cache', G)), false, '编译缓存跟着删')
     assert.equal((await api('/api/state')).instancePorts[`${G}@web`], undefined, '固定端口记录跟着清')
@@ -353,10 +412,10 @@ test('运行中的版本：usage / 原因 / 按钮禁用正确；不带列表清
   assert.equal(fEntry.running, false)
   assert.equal(fEntry.canCleanup, true)
   const cleared = await api('/api/versions/cleanup', { versions: [F] })
-  assert.deepEqual(cleared, { ok: true, removed: [{ version: F, bytes: fEntry.sizeBytes }], failed: [], freedBytes: fEntry.sizeBytes, storePruned: false, storeFreedBytes: 0, storePruneReason: '' })
+  assert.deepEqual(cleared, { ok: true, removed: [{ version: F, bytes: fEntry.sizeBytes }], failed: [], freedBytes: fEntry.sizeBytes, freedPhysicalBytes: fEntry.sizeBytes, storePruned: false, storeFreedBytes: 0, storePruneReason: '' })
   assert.equal(existsSync(versionDir(F)), false)
   const final = await api('/api/versions/overview')
   assert.deepEqual(final.reclaimable, [])
   // 剩下的全是受保护版本 + 系统安装：清理可重复调用为空操作。
-  assert.deepEqual(await api('/api/versions/cleanup', {}), { ok: true, removed: [], failed: [], freedBytes: 0, storePruned: false, storeFreedBytes: 0, storePruneReason: '' })
+  assert.deepEqual(await api('/api/versions/cleanup', {}), { ok: true, removed: [], failed: [], freedBytes: 0, freedPhysicalBytes: 0, storePruned: false, storeFreedBytes: 0, storePruneReason: '' })
 })

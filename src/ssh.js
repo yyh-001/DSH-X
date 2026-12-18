@@ -52,6 +52,20 @@ export function createSshBackend(connection, { password = '', passphrase = '' } 
     tunnels: new Map(),
   }
   const owned = new Set()
+  const statusListeners = new Set()
+  let disposed = false
+
+  function emitStatus(event) {
+    for (const listener of [...statusListeners]) {
+      try { listener(event) } catch { /* 单个监听器异常不影响其它 */ }
+    }
+  }
+
+  function onStatus(listener) {
+    if (typeof listener !== 'function') return () => {}
+    statusListeners.add(listener)
+    return () => statusListeners.delete(listener)
+  }
 
   function connect() {
     if (state.client) return Promise.resolve(state.client)
@@ -109,14 +123,23 @@ export function createSshBackend(connection, { password = '', passphrase = '' } 
       })
       client.once('ready', () => {
         // 断线/关闭后立刻清掉缓存连接，否则后续 connect() 永远拿到死连接
-        const drop = () => { if (state.client === client) state.client = null }
-        client.once('close', drop)
-        client.once('end', drop)
+        const drop = (reason) => {
+          if (state.client === client) {
+            state.client = null
+            if (!disposed) emitStatus({ type: 'disconnected', connected: false, reason })
+          }
+        }
+        client.once('close', () => drop('close'))
+        client.once('end', () => drop('end'))
+        if (!disposed) emitStatus({ type: 'connected', connected: true })
         finish()
       })
       // 用 on 而不是 once：ready 之后发生的断线 error 也必须被接住，否则 Node 会当未捕获异常崩进程
       client.on('error', (error) => {
-        if (state.client === client) state.client = null
+        if (state.client === client) {
+          state.client = null
+          if (!disposed) emitStatus({ type: 'disconnected', connected: false, reason: 'error', error })
+        }
         if (state.hostKeyChanged) {
           finish(remoteError(REMOTE_REASON.sshHostKeyChanged,
             `SSH 主机指纹变了（原 ${state.hostKeyChanged.expected}，现在 ${state.hostKeyChanged.actual}）。` +
@@ -314,16 +337,43 @@ export function createSshBackend(connection, { password = '', passphrase = '' } 
         server.once('error', reject)
         server.listen(0, '127.0.0.1', () => resolve(server.address().port))
       })
+      const closeListeners = new Set()
+      const notifyTunnelClose = (unexpected) => {
+        for (const listener of [...closeListeners]) {
+          try { listener({ unexpected }) } catch { /* ignore */ }
+        }
+      }
+      server.on('error', () => {
+        if (tunnel && !tunnel.closed) {
+          tunnel.closed = true
+          if (state.tunnels.get(target) === tunnel) state.tunnels.delete(target)
+          notifyTunnelClose(true)
+        }
+      })
+      server.on('close', () => {
+        if (tunnel && !tunnel.closed) {
+          tunnel.closed = true
+          if (state.tunnels.get(target) === tunnel) state.tunnels.delete(target)
+          notifyTunnelClose(true)
+        }
+      })
       tunnel = {
         port,
         // 只有显式关闭（停止实例、dispose）才会置位；SSH 短暂断开不再关闭隧道，
         // 调用方手里的本地端口因此一直是有效的。
         closed: false,
+        onClose: (listener) => {
+          if (typeof listener !== 'function') return () => {}
+          closeListeners.add(listener)
+          return () => closeListeners.delete(listener)
+        },
         close: () => {
+          if (tunnel.closed) return
           tunnel.closed = true
           for (const socket of sockets) { try { socket.destroy() } catch { /* 已关闭 */ } }
           try { server.close() } catch { /* 已关闭 */ }
           if (state.tunnels.get(target) === tunnel) state.tunnels.delete(target)
+          notifyTunnelClose(false)
         },
       }
       state.tunnels.set(target, tunnel)
@@ -338,10 +388,12 @@ export function createSshBackend(connection, { password = '', passphrase = '' } 
   }
 
   function dispose() {
+    disposed = true
     for (const tunnel of state.tunnels.values()) tunnel.close()
     state.tunnels.clear()
     for (const channel of owned) { try { channel.close() } catch { /* 已关闭 */ } }
     owned.clear()
+    statusListeners.clear()
     const client = state.client
     state.client = null
     state.connecting = null
@@ -368,6 +420,7 @@ export function createSshBackend(connection, { password = '', passphrase = '' } 
     resolveIdentity,
     resolveRuntimeProxy,
     openTunnel,
+    onStatus,
     dispose,
     disposeAndWait,
     get hostKeyFingerprint() { return state.capturedFingerprint || state.hostKeyFingerprint },

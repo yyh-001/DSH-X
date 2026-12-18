@@ -7,6 +7,7 @@
  * SSH（#97）以后复用同样的 install/start/request，只换 transport。
  */
 import { spawn } from 'node:child_process'
+import { request as httpRequest } from 'node:http'
 import { createServer } from 'node:net'
 import { allocateWslPort, buildWslArgs, createWslBackend, createWslOutputDecoder, WSL_EXE } from './wsl.js'
 import { buildExportsScript, shellQuote } from './remote.js'
@@ -130,6 +131,18 @@ export class WslRemoteCore {
     this.cookie = ''
     this.starting = null
     this.output = ''
+    this.logListeners = new Set()
+    this.stateListeners = new Set()
+    this.statusListeners = new Set()
+    this.stopped = false
+    this.connectionStatus = 'connected'
+    this.logFollowing = false
+    this.logFollowToken = null
+    this.logRequest = null
+    this.logRetryTimer = null
+    this.logRetryWake = null
+    this.logRetryBaseMs = Number.isFinite(options.logRetryBaseMs) && options.logRetryBaseMs > 0 ? options.logRetryBaseMs : 1500
+    this.logRetryMaxMs = Number.isFinite(options.logRetryMaxMs) && options.logRetryMaxMs > 0 ? options.logRetryMaxMs : 30000
   }
 
   get running() {
@@ -194,6 +207,7 @@ export class WslRemoteCore {
   async start(options = {}) {
     if (this.running) return this
     if (this.starting) return this.starting
+    this.stopped = false
     this.starting = (async () => {
       await this.ensureInstalled()
       const port = await allocateWslPort(this.distro, this.port || 0, localPortAvailable)
@@ -254,12 +268,18 @@ export class WslRemoteCore {
         child.once('close', (code) => {
           for (const item of handlers) onText(item.decoder.end())
           this.child = null
-          if (!this.baseUrl) finish(new Error(`WSL 里的 dsh-x-core 启动失败（退出码 ${code}）：${this.output.split(/\r?\n/).filter(Boolean).slice(-6).join('\n')}`))
+          if (!this.baseUrl) {
+            finish(new Error(`WSL 里的 dsh-x-core 启动失败（退出码 ${code}）：${this.output.split(/\r?\n/).filter(Boolean).slice(-6).join('\n')}`))
+          } else if (!this.stopped) {
+            this.emitConnectionStatus('disconnected', { reason: 'core-exited', code })
+          }
         })
       })
       try {
         await ready
+        this.connectionStatus = 'connected'
         await this.request('/api/state', { timeoutMs: 10000 })
+        if (this.hasEventListeners()) this.followCoreLogs()
       } catch (error) {
         this.baseUrl = ''
         try { child.kill() } catch { /* ignore */ }
@@ -333,7 +353,191 @@ export class WslRemoteCore {
     return response.text ? JSON.parse(response.text) : {}
   }
 
+  hasEventListeners() {
+    return this.logListeners.size > 0 || this.stateListeners.size > 0
+  }
+
+  emitConnectionStatus(status, extra = {}) {
+    if (this.stopped || this.connectionStatus === status) return
+    this.connectionStatus = status
+    const payload = { status, ...extra }
+    for (const listener of [...this.statusListeners]) {
+      try { listener(payload) } catch { /* 单个订阅者出错不影响其它 */ }
+    }
+  }
+
+  followLogs(listener) {
+    if (typeof listener !== 'function') return () => {}
+    this.logListeners.add(listener)
+    if (this.running) this.followCoreLogs()
+    return () => {
+      this.logListeners.delete(listener)
+      if (!this.hasEventListeners()) this.stopLogFollow()
+    }
+  }
+
+  followState(listener) {
+    if (typeof listener !== 'function') return () => {}
+    this.stateListeners.add(listener)
+    if (this.running) this.followCoreLogs()
+    return () => {
+      this.stateListeners.delete(listener)
+      if (!this.hasEventListeners()) this.stopLogFollow()
+    }
+  }
+
+  onStatus(listener) {
+    if (typeof listener !== 'function') return () => {}
+    this.statusListeners.add(listener)
+    return () => {
+      this.statusListeners.delete(listener)
+    }
+  }
+
+  stopLogFollow() {
+    this.logFollowing = false
+    this.logFollowToken = null
+    if (this.logRetryWake) this.logRetryWake()
+    try { this.logRequest?.destroy() } catch { /* 已经断开 */ }
+    this.logRequest = null
+  }
+
+  waitLogRetry(ms) {
+    return new Promise((resolve) => {
+      let timer = null
+      const finish = () => {
+        if (this.logRetryTimer === timer) this.logRetryTimer = null
+        if (this.logRetryWake === finish) this.logRetryWake = null
+        if (timer) clearTimeout(timer)
+        resolve()
+      }
+      timer = setTimeout(finish, ms)
+      timer.unref?.()
+      this.logRetryTimer = timer
+      this.logRetryWake = finish
+    })
+  }
+
+  async followCoreLogs() {
+    if (this.logFollowing || !this.running || !this.hasEventListeners()) return
+    const token = {}
+    this.logFollowing = true
+    this.logFollowToken = token
+    const loop = async () => {
+      let backoffMs = this.logRetryBaseMs
+      try {
+        while (this.logFollowToken === token && this.logFollowing && this.running && this.hasEventListeners()) {
+          const startedAt = Date.now()
+          try {
+            await this.streamLogs()
+          } catch {
+            // core 可能刚好在重启/退出，下一轮按指数退避再连
+          }
+          if (this.logFollowToken !== token || !this.logFollowing || !this.running || !this.hasEventListeners()) break
+          if (Date.now() - startedAt >= 5000) backoffMs = this.logRetryBaseMs
+          await this.waitLogRetry(backoffMs)
+          backoffMs = Math.min(backoffMs * 2, this.logRetryMaxMs)
+        }
+      } finally {
+        if (this.logFollowToken === token) {
+          this.logFollowToken = null
+          this.logFollowing = false
+        }
+      }
+    }
+    void loop()
+  }
+
+  async streamLogs() {
+    await this.ensureCookie()
+    if (!this.logFollowing || !this.running || !this.hasEventListeners()) return
+    await new Promise((resolve, reject) => {
+      let settled = false
+      const done = (error) => {
+        if (settled) return
+        settled = true
+        if (this.logRequest === req) this.logRequest = null
+        if (error) reject(error)
+        else resolve()
+      }
+      const req = httpRequest(`${this.baseUrl}/api/events`, {
+        method: 'GET',
+        headers: {
+          cookie: this.cookie,
+          accept: 'text/event-stream',
+          'cache-control': 'no-cache',
+        },
+      }, (res) => {
+        if (res.statusCode !== 200) {
+          if (res.statusCode === 401) this.cookie = ''
+          res.resume()
+          done(new Error(`远端 core 事件流 HTTP ${res.statusCode}`))
+          return
+        }
+        this.emitConnectionStatus('connected', { reason: 'stream-open' })
+        res.setEncoding('utf8')
+        let buffer = ''
+        let firstLogBatch = true
+        res.on('data', (chunk) => {
+          buffer += chunk.replace(/\r\n/g, '\n')
+          let index
+          while ((index = buffer.indexOf('\n\n')) >= 0) {
+            const frame = buffer.slice(0, index)
+            buffer = buffer.slice(index + 2)
+            const event = /^event:\s*(.+)$/m.exec(frame)?.[1]?.trim()
+            if (event === 'state') {
+              const data = frame.split('\n').filter((line) => line.startsWith('data:')).map((line) => line.slice(5).trim()).join('\n')
+              if (!data) continue
+              let parsed
+              try { parsed = JSON.parse(data) } catch { continue }
+              for (const listener of [...this.stateListeners]) {
+                try { listener(parsed) } catch { /* 单个订阅者出错不影响其它 */ }
+              }
+              continue
+            }
+            if (event !== 'log') continue
+            if (firstLogBatch) { firstLogBatch = false; continue }
+            const data = frame.split('\n').filter((line) => line.startsWith('data:')).map((line) => line.slice(5).trim()).join('\n')
+            if (!data) continue
+            let parsed
+            try { parsed = JSON.parse(data) } catch { continue }
+            for (const line of Array.isArray(parsed?.lines) ? parsed.lines : []) {
+              for (const listener of [...this.logListeners]) {
+                try { listener(String(line)) } catch { /* 单个订阅者出错不影响其它 */ }
+              }
+            }
+          }
+        })
+        res.on('end', () => {
+          if (!this.stopped && this.running) {
+            this.emitConnectionStatus('disconnected', { reason: 'stream-ended' })
+          }
+          done(null)
+        })
+        res.on('error', (error) => {
+          if (!this.stopped && this.running) {
+            this.emitConnectionStatus('disconnected', { reason: 'stream-error', error })
+          }
+          done(error)
+        })
+      })
+      req.on('error', (error) => {
+        if (!this.stopped && this.running) {
+          this.emitConnectionStatus('disconnected', { reason: 'stream-lost', error })
+        }
+        done(error)
+      })
+      this.logRequest = req
+      req.end()
+    })
+  }
+
   async stop() {
+    this.stopped = true
+    this.stopLogFollow()
+    this.logListeners.clear()
+    this.stateListeners.clear()
+    this.statusListeners.clear()
     try {
       if (this.running) {
         await this.request('/api/quit', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}', timeoutMs: 5000 })

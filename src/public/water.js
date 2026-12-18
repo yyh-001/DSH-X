@@ -1,8 +1,9 @@
 (() => {
   const canvas = document.querySelector('.water-surface');
   if (!canvas) return;
-  const gl = canvas.getContext('webgl', { alpha: false, antialias: false, depth: false, powerPreference: 'low-power' });
+  let gl = canvas.getContext('webgl', { alpha: false, antialias: false, depth: false, powerPreference: 'low-power' });
   if (!gl) { canvas.hidden = true; return; }
+  let loseExt = gl.getExtension?.('WEBGL_lose_context') || null;
   const vertex = `attribute vec2 position; void main(){gl_Position=vec4(position,0.,1.);}`;
   const fragment = `
     precision mediump float;
@@ -81,29 +82,53 @@
       color=mix(color,uFoam,calm*.36);
       gl_FragColor=vec4(color,1.);
     }`;
-  function compile(type, source) {
-    const shader = gl.createShader(type);
-    gl.shaderSource(shader, source); gl.compileShader(shader);
-    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) { console.warn('Water shader:', gl.getShaderInfoLog(shader)); gl.deleteShader(shader); return null; }
+  function compile(context, type, source) {
+    const shader = context.createShader(type);
+    context.shaderSource(shader, source); context.compileShader(shader);
+    if (!context.getShaderParameter(shader, context.COMPILE_STATUS)) { console.warn('Water shader:', context.getShaderInfoLog(shader)); context.deleteShader(shader); return null; }
     return shader;
   }
-  const vs=compile(gl.VERTEX_SHADER,vertex), fs=compile(gl.FRAGMENT_SHADER,fragment);
-  if (!vs || !fs) { canvas.hidden=true; return; }
-  const program=gl.createProgram(); gl.attachShader(program,vs);gl.attachShader(program,fs);gl.linkProgram(program);
-  gl.deleteShader(vs);gl.deleteShader(fs);
-  if (!gl.getProgramParameter(program,gl.LINK_STATUS)) { canvas.hidden=true;return; }
-  gl.useProgram(program);
-  const buffer=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,buffer);
-  gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1,-1,1,1,-1,1,1]),gl.STATIC_DRAW);
-  const position=gl.getAttribLocation(program,'position');gl.enableVertexAttribArray(position);gl.vertexAttribPointer(position,2,gl.FLOAT,false,0,0);
-  const uniforms=Object.fromEntries(['resolution','time','night','uTop','uMid','uDeep','uFoam','uActiveRipples','ripples[0]'].map(n=>[n,gl.getUniformLocation(program,n)]));
+  const UNIFORM_NAMES = ['resolution','time','night','uTop','uMid','uDeep','uFoam','uActiveRipples','ripples[0]'];
+  let program = null, buffer = null, uniforms = null;
+  function initResources() {
+    if (!gl || gl.isContextLost?.()) return false;
+    const vs = compile(gl, gl.VERTEX_SHADER, vertex);
+    const fs = compile(gl, gl.FRAGMENT_SHADER, fragment);
+    if (!vs || !fs) {
+      if (vs) gl.deleteShader(vs);
+      if (fs) gl.deleteShader(fs);
+      return false;
+    }
+    const nextProgram = gl.createProgram();
+    gl.attachShader(nextProgram, vs); gl.attachShader(nextProgram, fs); gl.linkProgram(nextProgram);
+    gl.deleteShader(vs); gl.deleteShader(fs);
+    if (!gl.getProgramParameter(nextProgram, gl.LINK_STATUS)) {
+      gl.deleteProgram(nextProgram);
+      return false;
+    }
+    gl.useProgram(nextProgram);
+    const nextBuffer = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, nextBuffer);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1,1,-1,-1,1,-1,1,1,-1,1,1]), gl.STATIC_DRAW);
+    const position = gl.getAttribLocation(nextProgram, 'position');
+    gl.enableVertexAttribArray(position);
+    gl.vertexAttribPointer(position, 2, gl.FLOAT, false, 0, 0);
+    program = nextProgram;
+    buffer = nextBuffer;
+    uniforms = Object.fromEntries(UNIFORM_NAMES.map(n => [n, gl.getUniformLocation(nextProgram, n)]));
+    return true;
+  }
+  if (!initResources()) { canvas.hidden = true; return; }
   const ripples=new Float32Array(18);for(let i=0;i<6;i++)ripples[i*3+2]=-20;
   const shared=globalThis.launcherMotion;
   const reduced=shared?null:matchMedia('(prefers-reduced-motion: reduce)');
   // 和看板娘共用 motion.js 的 60fps 帧时钟，同一拍改完只交一帧；没有它时（单独嵌入）退回自己按 24fps 节流的 rAF。
   const onFrame=shared?.onFrame||(fn=>{let id=requestAnimationFrame(function loop(t){fn(t);if(id)id=requestAnimationFrame(loop);});return()=>{cancelAnimationFrame(id);id=0;};});
   const minStep=shared?.onFrame?0:1000/24;
-  let stopFrames=null,last=0,time=0,slot=0,lastRipple=-1,lost=false;
+  const IDLE_RELEASE_MS = Number.isFinite(Number(globalThis.__WATER_IDLE_RELEASE_MS__))
+    ? Math.max(0, Number(globalThis.__WATER_IDLE_RELEASE_MS__))
+    : 30000;
+  let stopFrames=null,last=0,time=0,slot=0,lastRipple=-1,lost=false,releasedByIdle=false,releaseTimer=null;
   const palette={
     top:[0.86,0.93,0.98],
     mid:[0.77,0.87,0.96],
@@ -137,13 +162,56 @@
   }
   // 设置/子页采用半透明毛玻璃外壳，水面在页面四周和玻璃背后仍可见，因此不再因 subpage-open 冻结；
   // 仅在真正被遮挡/不可见（隐藏背景、内部 DSH 标签覆盖、窗口最小化、失焦空闲或减少动态）时停循环。
-  const isObscured=()=>lost||document.hidden
+  const isHiddenForContext=()=>document.hidden
     ||document.documentElement.classList.contains('background-hidden')
     ||document.documentElement.classList.contains('internal-dsh-active');
+  const isObscured=()=>lost||isHiddenForContext();
   const active=()=>!isObscured()
     &&(shared?.reduced?!shared.reduced():(!reduced.matches&&!document.documentElement.classList.contains('reduce-motion')&&document.documentElement.dataset.reduceMotion!=='true'))
     &&!document.documentElement.classList.contains('launcher-idle');
+  function clearReleaseTimer(){
+    if(releaseTimer!==null){if(typeof clearTimeout==='function')clearTimeout(releaseTimer);releaseTimer=null;}
+  }
+  function releaseContext(){
+    releaseTimer=null;
+    if(!isHiddenForContext()||lost||releasedByIdle||!gl)return;
+    releasedByIdle=true;
+    stopFrames?.();stopFrames=null;last=0;
+    if(!gl.isContextLost?.()){
+      if(buffer)gl.deleteBuffer(buffer);
+      if(program)gl.deleteProgram(program);
+    }
+    program=null;buffer=null;uniforms=null;
+    canvas.hidden=true;
+    if(!loseExt)loseExt=gl.getExtension?.('WEBGL_lose_context')||null;
+    if(loseExt?.loseContext){
+      loseExt.loseContext();
+    }else{
+      lost=true;
+      gl=null;
+    }
+  }
+  function scheduleContextRelease(){
+    if(releaseTimer!==null||lost||releasedByIdle||typeof setTimeout!=='function')return;
+    releaseTimer=setTimeout(releaseContext,IDLE_RELEASE_MS);
+  }
+  function restoreContext(){
+    if(!releasedByIdle&&!lost)return;
+    if(loseExt?.restoreContext){
+      loseExt.restoreContext();
+      return;
+    }
+    if(!gl){
+      gl=canvas.getContext('webgl',{alpha:false,antialias:false,depth:false,powerPreference:'low-power'});
+      loseExt=gl?.getExtension?.('WEBGL_lose_context')||null;
+    }
+    if(!gl||!initResources()){canvas.hidden=true;return;}
+    lost=false;releasedByIdle=false;canvas.hidden=false;
+    sizeCanvas();draw();
+    if(active())stopFrames=onFrame(tick);
+  }
   function draw(){
+    if(!gl||lost||!program||!uniforms||gl.isContextLost?.())return;
     let activeRipples=0;
     for(let i=0;i<6;i++){
       const age=time-ripples[i*3+2];
@@ -163,7 +231,7 @@
   function sizeCanvas(){
     const scale=Math.min(1,560/Math.max(innerWidth,innerHeight));
     canvas.width=Math.max(1,Math.round(innerWidth*scale));canvas.height=Math.max(1,Math.round(innerHeight*scale));
-    gl.viewport(0,0,canvas.width,canvas.height);
+    if(gl&&!lost&&!gl.isContextLost?.())gl.viewport(0,0,canvas.width,canvas.height);
   }
   function resize(){
     sizeCanvas();
@@ -177,6 +245,15 @@
   function sync(){
     readPalette();
     stopFrames?.();stopFrames=null;last=0;
+    if(isHiddenForContext()){
+      scheduleContextRelease();
+      return;
+    }
+    clearReleaseTimer();
+    if(releasedByIdle||(lost&&loseExt?.restoreContext)){
+      restoreContext();
+      return;
+    }
     if(!isObscured())draw();
     if(active())stopFrames=onFrame(tick);
   }
@@ -199,14 +276,30 @@
   window.addEventListener('resize',resize);
   // 供主题/明暗切换回调在 View Transitions 截帧前同步重绘水面，保证背景与界面同一帧切换配色。
   window.syncWaterBackdrop = sync;
-  canvas.addEventListener('webglcontextlost',()=>{
-    lost=true;canvas.hidden=true;sync();
+  canvas.addEventListener('webglcontextlost',(event)=>{
+    clearReleaseTimer();
+    lost=true;canvas.hidden=true;
+    stopFrames?.();stopFrames=null;last=0;
+    program=null;buffer=null;uniforms=null;
+    if(releasedByIdle){
+      event?.preventDefault?.();
+      return;
+    }
     if(window.syncWaterBackdrop===sync) delete window.syncWaterBackdrop;
     obs.disconnect();
     unsubReduce?.();
     window.removeEventListener('pointerdown',onPointerDown);
     window.removeEventListener('resize',resize);
     document.removeEventListener('visibilitychange',sync);
+  });
+  canvas.addEventListener('webglcontextrestored',()=>{
+    lost=false;releasedByIdle=false;
+    if(!gl)gl=canvas.getContext('webgl',{alpha:false,antialias:false,depth:false,powerPreference:'low-power'});
+    if(!gl||!initResources()){canvas.hidden=true;return;}
+    canvas.hidden=false;
+    readPalette();sizeCanvas();
+    if(!isObscured())draw();
+    if(active())stopFrames=onFrame(tick);
   });
   sizeCanvas();sync();
 })();

@@ -49,7 +49,7 @@ import {
   parsePackSource,
   readPackState,
 } from '../packs.js'
-import { safeLaunchPresets, safeProfile, updateUrlCandidates } from '../settings.js'
+import { safeLaunchPresets, safeProfile, safeVersionInstallMethod, updateUrlCandidates } from '../settings.js'
 import { netFetch as defaultNetFetch } from '../proxy.js'
 import { RUNTIME_NODE, RUNTIME_NODE_ENV } from '../platform.js'
 import { TEMPLATE_PROFILES } from './profiles.js'
@@ -599,6 +599,8 @@ export function createPluginsPacksService(deps) {
     installVersionSpecFn = installSpecFn || installVersionSpec,
     resolveGithubPluginSpecFn = resolveGithubPluginSpec,
     currentRegistry: getCurrentRegistry = currentRegistry,
+    onPnpmStoreOrphaned = null,
+    forgetVersionStats = null,
   } = deps
 
   let packsMarketCache = { at: 0, data: null }
@@ -632,8 +634,8 @@ export function createPluginsPacksService(deps) {
         ...(!process.env.npm_config_fetch_retry_maxtimeout ? { npm_config_fetch_retry_maxtimeout: '10000' } : {}),
       }
       const spawnOptions = overrideRegistry
-        ? { pnpmDir, registry: overrideRegistry, env: { ...fetchTimeoutEnv, npm_config_registry: overrideRegistry } }
-        : { pnpmDir, env: fetchTimeoutEnv }
+        ? { profile, pnpmDir, registry: overrideRegistry, env: { ...fetchTimeoutEnv, npm_config_registry: overrideRegistry } }
+        : { profile, pnpmDir, env: fetchTimeoutEnv }
       const child = target
         ? spawn(RUNTIME_NODE, [join(root, 'repair-uninstall.mjs'), target.harnessEntry, target.home, profile, args[1]], {
             cwd: profileDirOf(profile),
@@ -1299,13 +1301,22 @@ export function createPluginsPacksService(deps) {
     pushLog(`安装 ${pkg}@${ver}`)
     try {
       const dataDir = typeof getDataDir === 'function' ? getDataDir() : ''
+      // 新版本安装遵循「安装方式」设置：pnpm（默认）优先共享存储失败回退 npm；pnpm-only 强制不回退；npm 跳过 pnpm。
+      const stored = typeof loadSettingsSync === 'function' ? loadSettingsSync() : {}
+      const installMethod = safeVersionInstallMethod(stored?.versionInstallMethod)
+      const installer = installMethod === 'pnpm-only' ? 'pnpm' : installMethod === 'npm' ? 'npm' : ''
+      const installOptions = {
+        ...(dataDir ? { dataDir } : {}),
+        ...(installer ? { installer } : {}),
+        ...(typeof onPnpmStoreOrphaned === 'function' ? { onPnpmStoreTouched: onPnpmStoreOrphaned } : {}),
+      }
       await installVersionSpecFn(dir, pkg, ver, (line, progress) => {
         if (line && !noisyLogRe.test(line)) pushLog(line)
         if (progress) {
           setInstallProgress(progress)
           emit('progress', progress)
         }
-      }, dataDir ? { dataDir } : {})
+      }, installOptions)
       if (!existsSync(binPath(ver))) throw new Error('安装完成但找不到 lib/bin.js')
       await mkdir(homeDir(), { recursive: true })
       config.versions = [ver, ...listedVersions(config).filter((item) => item !== ver)]
@@ -1319,6 +1330,9 @@ export function createPluginsPacksService(deps) {
       }
       throw error
     } finally {
+      if (typeof forgetVersionStats === 'function') {
+        try { forgetVersionStats(dir) } catch { /* ignore */ }
+      }
       setInstalling(null)
       setInstallProgress(null)
       emit('progress', { phase: 'idle' })

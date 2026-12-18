@@ -439,7 +439,8 @@
         </section>
         <!-- 版本管理：本机 DSH 运行时的唯一管理处。独立 pane（不是 settings 分类）——
              沿用左侧 data-pane 切换、返回与标题逻辑；settingsSections 只扫 #pane-settings，不受影响。
-             动态的版本行/选项/结果全部由 versions-page.js 渲染，这里只放静态骨架和无障碍挂点。 -->
+             页内用「版本 / 设置」两个下划线 tab 分开运行时管理与空间清理；动态的版本行/选项/结果全部由
+             versions-page.js 渲染，这里只放静态骨架和无障碍挂点。 -->
         <section class="pane" id="pane-versions">
           <div class="pane-inner versions-page">
             <div class="pane-top versions-top">
@@ -447,140 +448,134 @@
                 <h1 class="pane-title" data-i18n="版本管理">版本管理</h1>
                 <p class="pane-sub" data-i18n="安装、更新和清理本机的 DSH 运行时；实例和启动项在各自页面绑定版本。">安装、更新和清理本机的 DSH 运行时；实例和启动项在各自页面绑定版本。</p>
               </div>
-              <div class="pane-actions">
-                <button class="ghost pane-action versions-check-btn" id="versionsCheckUpdates" type="button" title="检测更新" aria-label="检测更新" data-i18n-title="检测更新" data-i18n-aria-label="检测更新"><span class="spin" aria-hidden="true"></span><svg class="versions-check-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-refresh-cw"/></svg><span data-i18n="检测更新">检测更新</span></button>
+            </div>
+            <div class="remote-toolbar versions-tab-bar">
+              <div class="launch-isolation-tabs remote-tabs versions-tabs" id="versionsTabs" role="tablist" aria-label="版本管理视图" data-i18n-aria-label="版本管理视图" data-active="versions">
+                <button type="button" class="launch-isolation-tab" role="tab" data-versions-tab="versions" aria-selected="true" aria-controls="versionsVersionsPanel" data-i18n="版本">版本</button>
+                <button type="button" class="launch-isolation-tab" role="tab" data-versions-tab="settings" aria-selected="false" aria-controls="versionsSettingsPanel" data-i18n="设置">设置</button>
               </div>
             </div>
 
-            <div class="versions-error" id="versionsError" role="alert" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-triangle-alert"/></svg><span id="versionsErrorText"></span><button class="ghost versions-retry" id="versionsErrorRetry" type="button" data-i18n="重试">重试</button></div>
+            <div class="versions-tab-panel" id="versionsVersionsPanel" role="tabpanel">
+              <div class="versions-error" id="versionsError" role="alert" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-triangle-alert"/></svg><span id="versionsErrorText"></span><button class="ghost versions-retry" id="versionsErrorRetry" type="button" data-i18n="重试">重试</button></div>
 
-            <section class="versions-overview" aria-labelledby="versionsOverviewTitle">
-              <h2 class="sr-only" id="versionsOverviewTitle" data-i18n="概览">概览</h2>
-              <div class="versions-stats">
-                <div class="versions-stat">
-                  <span class="versions-stat-label" data-i18n="已安装">已安装</span>
-                  <strong class="versions-stat-value" id="versionsStatInstalled">—</strong>
+              <section class="versions-block versions-install" aria-label="可安装版本" data-i18n-aria-label="可安装版本">
+                <form class="versions-install-form" id="versionsInstallForm">
+                  <div class="versions-install-row">
+                    <label class="sr-only" for="versionsInstallSelect" data-i18n="安装版本">安装版本</label>
+                    <select id="versionsInstallSelect" aria-label="安装版本" data-i18n-aria-label="安装版本"></select>
+                    <button class="primary versions-install-btn" id="versionsInstallBtn" type="submit" title="安装" aria-label="安装" data-i18n-title="安装" data-i18n-aria-label="安装"><span class="spin" aria-hidden="true"></span><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-download"/></svg><span data-i18n="安装">安装</span></button>
+                    <button class="ghost pane-action versions-check-btn" id="versionsCheckUpdates" type="button" title="检测更新" aria-label="检测更新" data-i18n-title="检测更新" data-i18n-aria-label="检测更新"><span class="spin" aria-hidden="true"></span><svg class="versions-check-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-refresh-cw"/></svg><span data-i18n="检测更新">检测更新</span></button>
+                    <button class="primary versions-update-btn" id="versionsUpdateLatest" type="button" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-arrow-up-to-line"/></svg><span data-i18n="更新到最新">更新到最新</span></button>
+                  </div>
+                </form>
+                <p class="hint versions-install-hint" id="versionsInstallHint" role="status" aria-live="polite"></p>
+                <div class="progress" id="versionsInstallProgress" hidden><div class="progress-bar" id="versionsInstallProgressBar"></div></div>
+                <div class="versions-install-error-row">
+                  <p class="hint versions-inline-error" id="versionsInstallError" role="alert" hidden></p>
+                  <button class="ghost versions-retry" id="versionsInstallRetry" type="button" hidden data-i18n="重试">重试</button>
                 </div>
-                <div class="versions-stat">
-                  <span class="versions-stat-label" id="versionsStatTotalLabel" data-i18n="总占用">总占用</span>
-                  <strong class="versions-stat-value" id="versionsStatTotal">—</strong>
-                </div>
-                <div class="versions-stat">
-                  <span class="versions-stat-label" data-i18n="可安全清理">可安全清理</span>
-                  <strong class="versions-stat-value versions-stat-reclaim" id="versionsStatReclaimable">—</strong>
-                </div>
-              </div>
-              <!-- M2：有去重口径时总占用显示去重后的实际占用，这里补一行「逻辑合计 · 共享存储 · 已省」说明差从哪来；旧后端无这些字段时整行隐藏 -->
-              <p class="hint versions-total-detail" id="versionsTotalDetail" hidden></p>
-              <div class="versions-update-row">
-                <p class="versions-update-hint" id="versionsUpdateHint" role="status" aria-live="polite"></p>
-                <button class="primary versions-update-btn" id="versionsUpdateLatest" type="button" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-arrow-up-to-line"/></svg><span data-i18n="更新到最新">更新到最新</span></button>
-              </div>
-            </section>
+              </section>
 
-            <section class="versions-block versions-install" aria-labelledby="versionsInstallTitle">
-              <h2 class="versions-block-title" id="versionsInstallTitle" data-i18n="可安装版本">可安装版本</h2>
-              <form class="versions-install-form" id="versionsInstallForm">
-                <div class="versions-install-row">
-                  <label class="sr-only" for="versionsInstallSelect" data-i18n="安装版本">安装版本</label>
-                  <select id="versionsInstallSelect" aria-label="安装版本" data-i18n-aria-label="安装版本"></select>
-                  <button class="primary versions-install-btn" id="versionsInstallBtn" type="submit" title="安装" aria-label="安装" data-i18n-title="安装" data-i18n-aria-label="安装"><span class="spin" aria-hidden="true"></span><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-download"/></svg><span data-i18n="安装">安装</span></button>
-                </div>
-                <label class="plugin-market-search versions-search" for="versionsSearch">
-                  <svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-search"/></svg>
-                  <span class="sr-only" data-i18n="搜索版本号">搜索版本号</span>
-                  <input id="versionsSearch" type="search" autocomplete="off" spellcheck="false" placeholder="搜索版本号" data-placeholder-i18n="搜索版本号" />
-                </label>
-              </form>
-              <p class="hint versions-install-hint" id="versionsInstallHint" role="status" aria-live="polite"></p>
-              <div class="progress" id="versionsInstallProgress" hidden><div class="progress-bar" id="versionsInstallProgressBar"></div></div>
-              <div class="versions-install-error-row">
-                <p class="hint versions-inline-error" id="versionsInstallError" role="alert" hidden></p>
-                <button class="ghost versions-retry" id="versionsInstallRetry" type="button" hidden data-i18n="重试">重试</button>
-              </div>
-              <details class="versions-install-log" id="versionsInstallLogDetails">
-                <summary data-i18n="查看安装日志">查看安装日志</summary>
-                <pre class="versions-install-log-text" id="versionsInstallLog" tabindex="0"></pre>
-                <p class="hint" id="versionsInstallLogEmpty" data-i18n="本次打开页面后还没有安装日志。">本次打开页面后还没有安装日志。</p>
-              </details>
-            </section>
+              <section class="versions-block versions-installed" aria-label="已安装版本" data-i18n-aria-label="已安装版本">
+                <p class="versions-total-line" id="versionsTotalLine"><span class="versions-total-label" id="versionsTotalLabel" data-i18n="总占用">总占用</span><strong class="versions-total-value" id="versionsTotalBytes">—</strong></p>
+                <p class="hint versions-loading" id="versionsLoading" role="status" hidden><span class="spin" aria-hidden="true"></span><span data-i18n="正在读取版本信息…">正在读取版本信息…</span></p>
+                <div class="versions-installed-list" id="versionsInstalledList" role="list"></div>
+                <p class="hint versions-empty" id="versionsEmpty" hidden data-i18n="尚未安装任何版本。在上方选择一个版本安装。">尚未安装任何版本。在上方选择一个版本安装。</p>
+              </section>
+            </div>
 
-            <section class="versions-block versions-installed" aria-labelledby="versionsInstalledTitle">
-              <div class="versions-block-head">
-                <h2 class="versions-block-title" id="versionsInstalledTitle" data-i18n="已安装版本">已安装版本</h2>
-                <button class="ghost versions-refresh-btn" id="versionsRefreshSpaces" type="button"><span class="spin" aria-hidden="true"></span><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-refresh-cw"/></svg><span data-i18n="刷新空间">刷新空间</span></button>
-              </div>
-              <p class="hint versions-loading" id="versionsLoading" role="status" hidden><span class="spin" aria-hidden="true"></span><span data-i18n="正在读取版本信息…">正在读取版本信息…</span></p>
-              <div class="versions-installed-list" id="versionsInstalledList" role="list"></div>
-              <p class="hint versions-empty" id="versionsEmpty" hidden data-i18n="尚未安装任何版本。在上方选择一个版本安装。">尚未安装任何版本。在上方选择一个版本安装。</p>
-            </section>
+            <div class="versions-tab-panel" id="versionsSettingsPanel" role="tabpanel" hidden>
+              <section class="versions-block versions-install-method" aria-labelledby="versionsInstallMethodTitle">
+                <div class="versions-block-head">
+                  <h2 class="versions-block-title" id="versionsInstallMethodTitle" data-i18n="安装方式">安装方式</h2>
+                </div>
+                <div class="set-group versions-install-method-group">
+                  <div class="set-row">
+                    <div class="set-text">
+                      <span class="set-name" data-i18n="安装新版本时的安装方式">安装新版本时的安装方式</span>
+                      <span class="set-desc" data-i18n="默认使用 pnpm 共享存储省空间；失败时自动回退 npm。选择仅 pnpm 则失败直接报错。">默认使用 pnpm 共享存储省空间；失败时自动回退 npm。选择仅 pnpm 则失败直接报错。</span>
+                    </div>
+                    <div class="set-control">
+                      <select id="versionsInstallMethod" aria-label="安装方式" data-i18n-aria-label="安装方式">
+                        <option value="pnpm" selected data-i18n="pnpm（默认）">pnpm（默认）</option>
+                        <option value="pnpm-only" data-i18n="仅 pnpm">仅 pnpm</option>
+                        <option value="npm" data-i18n="npm">npm</option>
+                      </select>
+                    </div>
+                  </div>
+                </div>
+                <p class="hint" id="versionsInstallMethodHint" role="status" aria-live="polite"></p>
+              </section>
 
-            <section class="versions-block versions-cleanup" aria-labelledby="versionsCleanupTitle">
-              <h2 class="versions-block-title" id="versionsCleanupTitle" data-i18n="空间与清理">空间与清理</h2>
-              <div class="versions-space-grid">
-                <div class="versions-space-card">
-                  <span class="versions-space-label" id="versionsSpaceTotalLabel" data-i18n="已安装版本占用">已安装版本占用</span>
-                  <strong class="versions-space-value" id="versionsSpaceTotal">—</strong>
+              <section class="versions-block versions-cleanup" aria-labelledby="versionsCleanupTitle">
+                <div class="versions-block-head">
+                  <h2 class="versions-block-title" id="versionsCleanupTitle" data-i18n="空间与清理">空间与清理</h2>
+                  <div class="versions-cleanup-actions">
+                    <button class="ghost versions-store-prune" id="versionsStorePruneBtn" type="button" title="回收共享存储" aria-label="回收共享存储" data-i18n-title="回收共享存储" data-i18n-aria-label="回收共享存储"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-trash-2"/></svg><span data-i18n="回收共享存储">回收共享存储</span></button>
+                    <button class="ghost versions-cleanup-open" id="versionsCleanupBtn" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-trash-2"/></svg><span data-i18n="清理未使用版本">清理未使用版本</span></button>
+                  </div>
                 </div>
-                <div class="versions-space-card">
-                  <span class="versions-space-label" data-i18n="可回收空间">可回收空间</span>
-                  <strong class="versions-space-value" id="versionsSpaceReclaimable">—</strong>
-                </div>
-                <div class="versions-space-card">
-                  <span class="versions-space-label" data-i18n="共享存储占用">共享存储占用</span>
-                  <strong class="versions-space-value" id="versionsStoreBytes">—</strong>
-                </div>
-                <div class="versions-space-card">
-                  <span class="versions-space-label" data-i18n="共享存储已节省">共享存储已节省</span>
-                  <strong class="versions-space-value" id="versionsStoreSaved">—</strong>
-                </div>
-              </div>
-              <!-- 共享存储（pnpm store）回收：只清没有被任何已装版本硬链接引用的内容；和「清理未使用版本」是两个独立动作 -->
-              <div class="versions-store-row">
+                <p class="versions-store-meta">
+                  <span class="versions-store-meta-item"><span data-i18n="共享存储占用">共享存储占用</span> <strong id="versionsStoreBytes">—</strong></span>
+                  <span class="versions-sep" aria-hidden="true">·</span>
+                  <span class="versions-store-meta-item" title="相对各版本各自独立安装的逻辑大小，按去重后实际物理占用计算；没有跨版本共享或 store 开销更大时为 0 B" data-i18n-title="相对各版本各自独立安装的逻辑大小，按去重后实际物理占用计算；没有跨版本共享或 store 开销更大时为 0 B"><span data-i18n="去重节省">去重节省</span> <strong id="versionsStoreSaved">—</strong></span>
+                </p>
                 <p class="hint versions-store-hint" id="versionsStoreHint" role="status" aria-live="polite" hidden></p>
-                <button class="ghost versions-store-prune" id="versionsStorePruneBtn" type="button" title="回收共享存储" aria-label="回收共享存储" data-i18n-title="回收共享存储" data-i18n-aria-label="回收共享存储"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-trash-2"/></svg><span data-i18n="回收共享存储">回收共享存储</span></button>
-              </div>
-              <div class="versions-store-confirm" id="versionsStoreConfirm" role="group" aria-labelledby="versionsStoreConfirmTitle" hidden>
-                <p class="versions-cleanup-confirm-title" id="versionsStoreConfirmTitle" data-i18n="回收共享存储？">回收共享存储？</p>
-                <p class="hint" data-i18n="只清理没有被任何已装版本引用的共享存储内容，不影响已装版本。">只清理没有被任何已装版本引用的共享存储内容，不影响已装版本。</p>
-                <div class="versions-cleanup-confirm-actions">
-                  <button class="ghost" id="versionsStoreConfirmCancel" type="button" data-i18n="取消">取消</button>
-                  <button class="primary versions-store-confirm-btn" id="versionsStoreConfirmBtn" type="button"><span class="spin" aria-hidden="true"></span><span data-i18n="确认回收">确认回收</span></button>
+                <div class="versions-store-confirm" id="versionsStoreConfirm" role="group" aria-labelledby="versionsStoreConfirmTitle" hidden>
+                  <p class="versions-cleanup-confirm-title" id="versionsStoreConfirmTitle" data-i18n="回收共享存储？">回收共享存储？</p>
+                  <p class="hint" data-i18n="只清理没有被任何已装版本引用的共享存储内容，不影响已装版本。">只清理没有被任何已装版本引用的共享存储内容，不影响已装版本。</p>
+                  <div class="versions-cleanup-confirm-actions">
+                    <button class="ghost" id="versionsStoreConfirmCancel" type="button" data-i18n="取消">取消</button>
+                    <button class="primary versions-store-confirm-btn" id="versionsStoreConfirmBtn" type="button"><span class="spin" aria-hidden="true"></span><span data-i18n="确认回收">确认回收</span></button>
+                  </div>
                 </div>
-              </div>
-              <p class="hint versions-cleanup-result versions-store-result" id="versionsStoreResult" role="status" aria-live="polite" hidden></p>
-              <div class="set-group versions-auto-clean">
-                <label class="toggle set-row">
-                  <span class="set-text">
-                    <span class="set-name" data-i18n="安装新版本后自动清理旧版本">安装新版本后自动清理旧版本</span>
-                    <span class="set-desc" data-i18n="始终保留：正在运行、被启动项或实例钉住、回退要用的版本。">始终保留：正在运行、被启动项或实例钉住、回退要用的版本。</span>
-                  </span>
-                  <input id="versionsAutoClean" type="checkbox" />
-                </label>
-                <div class="set-row versions-keep-row">
-                  <label class="set-text" for="versionsKeepCount"><span class="set-name" data-i18n="保留最近几个版本">保留最近几个版本</span></label>
-                  <input id="versionsKeepCount" type="number" min="1" max="20" step="1" inputmode="numeric" aria-describedby="versionsSettingsHint" />
+                <p class="hint versions-cleanup-result versions-store-result" id="versionsStoreResult" role="status" aria-live="polite" hidden></p>
+                <div class="set-group versions-auto-clean">
+                  <label class="toggle set-row">
+                    <span class="set-text">
+                      <span class="set-name" data-i18n="安装新版本后自动清理旧版本">安装新版本后自动清理旧版本</span>
+                      <span class="set-desc" data-i18n="始终保留：正在运行、被启动项或实例钉住、回退要用的版本。">始终保留：正在运行、被启动项或实例钉住、回退要用的版本。</span>
+                    </span>
+                    <input id="versionsAutoClean" type="checkbox" />
+                  </label>
+                  <div class="set-row versions-keep-row">
+                    <label class="set-text" for="versionsKeepCount"><span class="set-name" data-i18n="保留最近几个版本">保留最近几个版本</span></label>
+                    <input id="versionsKeepCount" type="number" min="1" max="20" step="1" inputmode="numeric" aria-describedby="versionsSettingsHint" />
+                  </div>
                 </div>
-              </div>
-              <p class="hint" id="versionsSettingsHint" role="status" aria-live="polite"></p>
-              <div class="versions-cleanup-open-row">
-                <button class="ghost versions-cleanup-open" id="versionsCleanupBtn" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-trash-2"/></svg><span data-i18n="清理未使用版本">清理未使用版本</span></button>
-              </div>
-              <div class="versions-cleanup-confirm" id="versionsCleanupConfirm" role="group" aria-labelledby="versionsCleanupConfirmTitle" hidden>
-                <p class="versions-cleanup-confirm-title" id="versionsCleanupConfirmTitle" data-i18n="将删除以下未使用版本：">将删除以下未使用版本：</p>
-                <ul class="versions-cleanup-confirm-list" id="versionsCleanupConfirmList"></ul>
-                <p class="hint" id="versionsCleanupConfirmTotal"></p>
-                <p class="hint" data-i18n="这些版本的编译缓存会一并删除；插件与数据保留。">这些版本的编译缓存会一并删除；插件与数据保留。</p>
-                <div class="versions-cleanup-confirm-actions">
-                  <button class="ghost" id="versionsCleanupCancel" type="button" data-i18n="取消">取消</button>
-                  <button class="primary versions-danger-btn" id="versionsCleanupConfirmBtn" type="button"><span class="spin" aria-hidden="true"></span><span data-i18n="确认清理">确认清理</span></button>
+                <p class="hint" id="versionsSettingsHint" role="status" aria-live="polite"></p>
+                <div class="versions-cleanup-confirm" id="versionsCleanupConfirm" role="group" aria-labelledby="versionsCleanupConfirmTitle" hidden>
+                  <p class="versions-cleanup-confirm-title" id="versionsCleanupConfirmTitle" data-i18n="将删除以下未使用版本：">将删除以下未使用版本：</p>
+                  <ul class="versions-cleanup-confirm-list" id="versionsCleanupConfirmList"></ul>
+                  <p class="hint" id="versionsCleanupConfirmTotal"></p>
+                  <p class="hint" data-i18n="这些版本的编译缓存会一并删除；插件与数据保留。">这些版本的编译缓存会一并删除；插件与数据保留。</p>
+                  <div class="versions-cleanup-confirm-actions">
+                    <button class="ghost" id="versionsCleanupCancel" type="button" data-i18n="取消">取消</button>
+                    <button class="primary versions-danger-btn" id="versionsCleanupConfirmBtn" type="button"><span class="spin" aria-hidden="true"></span><span data-i18n="确认清理">确认清理</span></button>
+                  </div>
                 </div>
-              </div>
-              <p class="hint versions-cleanup-result" id="versionsCleanupResult" role="status" aria-live="polite" hidden></p>
-              <p class="hint versions-notes" data-i18n="清理只删除启动器管理、未被使用且不在保留集合中的版本，并同步删除这些版本的编译缓存。下载缓存（npm / pnpm）不在此处清理。">清理只删除启动器管理、未被使用且不在保留集合中的版本，并同步删除这些版本的编译缓存。下载缓存（npm / pnpm）不在此处清理。</p>
-              <p class="hint versions-notes" data-i18n="系统安装的版本由 npm 全局目录提供：不统计空间、不参与自动清理，但可以在这里查看引用关系。">系统安装的版本由 npm 全局目录提供：不统计空间、不参与自动清理，但可以在这里查看引用关系。</p>
-              <p class="hint versions-notes" data-i18n="共享存储（pnpm store）把多个版本里相同的文件按内容去重；删除版本后可能仍有未被引用的内容，可用「回收共享存储」清理，不影响已装版本。">共享存储（pnpm store）把多个版本里相同的文件按内容去重；删除版本后可能仍有未被引用的内容，可用「回收共享存储」清理，不影响已装版本。</p>
-            </section>
+                <p class="hint versions-cleanup-result" id="versionsCleanupResult" role="status" aria-live="polite" hidden></p>
+                <div class="set-group versions-peripheral" id="versionsCacheBox">
+                  <div class="set-row versions-cache-row">
+                    <div class="set-text">
+                      <span class="set-name" data-i18n="外围缓存与残留">外围缓存与残留</span>
+                      <span class="set-desc" id="versionsCacheSummary" data-i18n="正在检测可清理缓存…">正在检测可清理缓存…</span>
+                    </div>
+                    <div class="set-control">
+                      <button class="ghost versions-cache-clean" id="versionsCacheCleanBtn" type="button" disabled><span class="spin" aria-hidden="true"></span><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-trash-2"/></svg><span data-i18n="清理缓存">清理缓存</span></button>
+                    </div>
+                  </div>
+                </div>
+                <p class="hint versions-cleanup-result" id="versionsCacheResult" role="status" aria-live="polite" hidden></p>
+                <details class="versions-notes-details">
+                  <summary data-i18n="清理说明">清理说明</summary>
+                  <p class="hint versions-notes" data-i18n="清理只删除启动器管理、未被使用且不在保留集合中的版本，并同步删除这些版本的编译缓存。下载缓存（npm / pnpm）不在此处清理。">清理只删除启动器管理、未被使用且不在保留集合中的版本，并同步删除这些版本的编译缓存。下载缓存（npm / pnpm）不在此处清理。</p>
+                  <p class="hint versions-notes" data-i18n="系统安装的版本由 npm 全局目录提供：不统计空间、不参与自动清理，但可以在这里查看引用关系。">系统安装的版本由 npm 全局目录提供：不统计空间、不参与自动清理，但可以在这里查看引用关系。</p>
+                  <p class="hint versions-notes" data-i18n="共享存储（pnpm store）把多个版本里相同的文件按内容去重；删除版本后可能仍有未被引用的内容，可用「回收共享存储」清理，不影响已装版本。">共享存储（pnpm store）把多个版本里相同的文件按内容去重；删除版本后可能仍有未被引用的内容，可用「回收共享存储」清理，不影响已装版本。</p>
+                </details>
+              </section>
+            </div>
           </div>
         </section>
         <section class="pane fill" id="pane-mcp">
@@ -677,7 +672,6 @@
                 <h1 class="pane-title" data-i18n="远程">远程</h1>
                 <p class="pane-sub" data-i18n="管理远程设备连接，或从其他电脑、手机与公网访问本机。">管理远程设备连接，或从其他电脑、手机与公网访问本机。</p>
               </div>
-              <button class="primary remote-device-add" id="remoteDeviceAdd" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-plus"/></svg><span data-i18n="新建连接">新建连接</span></button>
             </div>
             <div class="remote-toolbar">
               <div class="launch-isolation-tabs remote-tabs" id="remoteTabs" role="tablist" aria-label="远程视图" data-i18n-aria-label="远程视图" data-active="devices">
@@ -686,7 +680,10 @@
               </div>
             </div>
             <div class="remote-tab-panel" id="remoteDevicesPanel" role="tabpanel">
-              <div class="sess-device-bar env-device-bar remote-device-bar" id="remoteDeviceBar" role="tablist" aria-label="按设备筛选" data-i18n-aria-label="按设备筛选" data-motion-indicator="pill"></div>
+              <div class="remote-device-filter-row">
+                <div class="sess-device-bar env-device-bar remote-device-bar" id="remoteDeviceBar" role="tablist" aria-label="按设备筛选" data-i18n-aria-label="按设备筛选" data-motion-indicator="pill"></div>
+                <button class="primary remote-device-add" id="remoteDeviceAdd" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-plus"/></svg><span data-i18n="新建连接">新建连接</span></button>
+              </div>
               <div class="remote-device-list" id="fedPeerList"></div>
               <div class="remote-device-list" id="remoteDeviceList"></div>
             </div>
@@ -3592,7 +3589,7 @@
       })
       syncUiSelect(select)
     }
-    for (const select of document.querySelectorAll('#launchDshHome, #launchHomeCustom, #launchProfile, #launchCopyHome, #launchCopyProfile, #pluginHome, #uiLang, #webBind, #downloadSource, #proxyMode, #launchProxyMode, #envLaunchProxyMode, #nodeRuntime, #versionInstallSelect, #versionsInstallSelect, #openMode, #mcpTransport, #skillRoot, #skillInstallRoot, #pickHomeWslDistro, #connectionWslDistro')) createUiSelect(select)
+    for (const select of document.querySelectorAll('#launchDshHome, #launchHomeCustom, #launchProfile, #launchCopyHome, #launchCopyProfile, #pluginHome, #uiLang, #webBind, #downloadSource, #proxyMode, #launchProxyMode, #envLaunchProxyMode, #nodeRuntime, #versionInstallSelect, #versionsInstallSelect, #versionsInstallMethod, #openMode, #mcpTransport, #skillRoot, #skillInstallRoot, #pickHomeWslDistro, #connectionWslDistro')) createUiSelect(select)
     document.addEventListener('pointerdown', (event) => {
       if (openUiSelect && !openUiSelect.root.contains(event.target) && !openUiSelect.panel.contains(event.target)) closeUiSelect()
       // 环境详情的「更多操作」下拉同理：点外面就合上
@@ -4513,9 +4510,11 @@
      */
     function runningInfo(version = '', profile = '', home = '') {
       const isLive = (item) => item && ['running', 'starting', 'stopping'].includes(item.status)
+      const isCardState = (item) => item && ['running', 'starting', 'stopping', 'disconnected'].includes(item.status)
       if (version) {
         const mine = (state.instances || []).find((item) => item && item.version === version
-          && (!profile || item.profile === profile) && (!home || (item.home || state.dshHome) === home) && isLive(item))
+          && (!profile || item.profile === profile) && (!home || (item.home || state.dshHome) === home)
+          && (profile ? isCardState(item) : isLive(item)))
         if (mine) return mine
         // 指名了 profile 就到此为止：没有这个组合就是没有，别拿同版本别的实例充数
         if (profile) return null
@@ -4633,7 +4632,7 @@
         const home = launchHomeOf(entry), profile = entry.profile
         return (state.instances || []).find((item) => item && item.backend === entry.backend
           && (item.home || '') === home && (!profile || item.profile === profile)
-          && ['running', 'starting', 'stopping'].includes(item.status)) || null
+          && ['running', 'starting', 'stopping', 'disconnected'].includes(item.status)) || null
       }
       const version = resolveLaunchVersion(entry)
       return version ? runningInfo(version, entry.profile, launchHomeOf(entry)) : null
@@ -5649,21 +5648,26 @@
         const builtin = entry.id === DEFAULT_LAUNCH_ID
         const name = builtin && entry.name === '默认启动' ? 'DSH' : entry.name
         const busy = live?.status === 'starting' || live?.status === 'stopping'
+        const disconnected = live?.status === 'disconnected'
         const ownAction = launchEntryTask(entry, version)?.phase || ''
-        const lastFailure = state.failure
-        const entryFailed = !live && !ownAction && Boolean(
-          lastFailure
-          && lastFailure.profile === entry.profile
-          && (lastFailure.home || '') === (entry.dshHome || state.dshHome || '')
-          && (!version || version === 'auto' || !lastFailure.version || lastFailure.version === version),
-        )
+        const entryHome = entry.dshHome || state.dshHome || ''
+        const failureList = Array.isArray(state.failures) ? state.failures : (state.failure ? [state.failure] : [])
+        const matchedFailure = !live && !ownAction
+          ? (failureList.find((item) => item
+            && item.profile === entry.profile
+            && (item.home || '') === entryHome
+            && (!version || version === 'auto' || !item.version || item.version === version)) || null)
+          : null
+        const entryFailed = Boolean(matchedFailure)
         const iconStatus = live?.status === 'starting' || ownAction === 'start' || ownAction === 'install' ? 'starting'
           : live?.status === 'stopping' || ownAction === 'stop' ? 'stopping'
+          : disconnected ? 'disconnected'
           : live?.status === 'running' ? 'running'
           : entryFailed ? 'error' : ''
         const installBlocked = !remote && Boolean(state.installing) && !installedList().includes(version) && !versionInstalls.has(version) && live?.status !== 'running'
         const label = ownAction === 'install' ? t('安装中') : busy || ownAction
           ? t(live?.status === 'stopping' || ownAction === 'stop' ? '停止中' : '启动中') + (live?.status === 'starting' ? ` · ${startupElapsed(live)}s` : '')
+          : disconnected ? t('重连')
           : live?.status === 'running' ? t(live.url ? '打开' : '运行中') : t('启动')
         // 远端自动版本的 version 是 'auto'：卡片上别把它当版本号显示，只在拿到实际版本时写出来。
         const shownVersion = version === 'auto' ? '' : version
@@ -5695,6 +5699,18 @@
         const installNote = !remote && !installedList().includes(version) && !live ? t('首次启动会自动安装') : ''
         // 启动中的阶段（启动进程 → 加载插件）显示在说明行，按钮上的秒表每秒走一格
         const startupNote = live?.status === 'starting' ? startupPhaseText(live.startupPhase) : ''
+        const disconnectedNote = disconnected
+          ? (live.stopError ? t('停止失败：{error}', { error: live.stopError }) : t('连接已断开'))
+          : ''
+        const failureCode = matchedFailure?.exit?.code
+        const failureSignal = matchedFailure?.exit?.signal
+        const failureNote = entryFailed
+          ? (failureCode != null
+            ? t('异常退出（退出码 {code}）', { code: failureCode })
+            : failureSignal
+              ? t('异常退出（信号 {signal}）', { signal: failureSignal })
+              : t('上次启动失败'))
+          : ''
         const metaParts = []
         const primaryMeta = remote ? (shownVersion || t('远程 dsh')) : (version || t('自动选择版本'))
         if (primaryMeta) metaParts.push(`<span class="launch-meta-version">${escapeHtml(primaryMeta)}</span>`)
@@ -5707,6 +5723,8 @@
         }
         if (installNote) metaParts.push(`<span class="launch-meta-note">${escapeHtml(installNote)}</span>`)
         if (startupNote) metaParts.push(`<span class="launch-meta-note">${escapeHtml(startupNote)}</span>`)
+        if (disconnectedNote) metaParts.push(`<span class="launch-meta-note is-error">${escapeHtml(disconnectedNote)}</span>`)
+        if (failureNote) metaParts.push(`<span class="launch-meta-note is-error">${escapeHtml(failureNote)}</span>`)
         const metaHtml = metaParts.join('<span class="launch-meta-sep" aria-hidden="true">·</span>')
         const metaTitle = [!remote && entry.dshHome ? entry.dshHome : '', automaticHint].filter(Boolean).join('\n')
         const iconTitle = entryFailed ? `${t('上次启动失败')} · ${t('拖动或用方向键排序')}` : t('拖动或用方向键排序')
@@ -5725,7 +5743,7 @@
           <span class="launch-preset-copy"><span class="launch-preset-heading">
             <span class="launch-preset-name">${escapeHtml(name)}</span>${wsl ? `<span class="launch-tag launch-tag-wsl" title="${escapeHtml(entry.wslDistro || launchWslDistroOf(entry))}">WSL</span>` : entry.backend === 'ssh' ? `<span class="launch-tag launch-tag-ssh" title="${escapeHtml(launchTargetLabel(entry))}">SSH</span>` : ''}${builtin ? `<span class="launch-builtin">${escapeHtml(t('内置'))}</span>` : ''}</span>
             <span class="launch-preset-meta" title="${escapeHtml(metaTitle)}">${metaHtml}</span></span>
-          <span class="launch-actions">${showUpgrade ? `<button class="launch-edit launch-new-version${activeUpgrade ? ' is-installing is-indeterminate' : ' has-update'}" type="button" data-version-id="${escapeHtml(entry.id)}" title="${escapeHtml(upgradeLabel)}" aria-label="${escapeHtml(upgradeLabel)}" ${activeUpgrade || action || state.installing ? 'disabled' : ''}>${activeUpgrade ? '<svg class="launch-progress-svg" viewBox="0 0 24 24" aria-hidden="true"><circle class="launch-progress-track" cx="12" cy="12" r="9.5"/><circle class="launch-progress-pie" cx="12" cy="12" r="3.2" pathLength="100"/><circle class="launch-progress-arc" cx="12" cy="12" r="9.5" pathLength="100"/><circle class="launch-progress-orbit" cx="12" cy="12" r="9.5" pathLength="100"/></svg>' : '<svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-arrow-up-to-line"/></svg>'}</button>` : ''}<button class="launch-edit launch-plugins"${remote && !entry.connectionId ? ' hidden' : ''} type="button" data-plugins-id="${escapeHtml(entry.id)}" title="${escapeHtml(t('管理实例'))}" aria-label="${escapeHtml(t('管理实例'))}" ${action || state.installing || ownAction || busy ? 'disabled' : ''}><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-package"/></svg></button><button class="launch-edit launch-log${issue ? ' has-issue' : ''}" type="button" data-log-id="${escapeHtml(entry.id)}" title="${escapeHtml(issue ? `${t('查看 {name} 的日志', { name })} · ${t('有插件警告')}` : t('查看 {name} 的日志', { name }))}" aria-label="${escapeHtml(t('查看 {name} 的日志', { name }))}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-file-text"/></svg></button><button class="launch-edit" type="button" data-edit-id="${escapeHtml(entry.id)}" title="${escapeHtml(t('编辑 {name}', { name }))}" aria-label="${escapeHtml(t('编辑 {name}', { name }))}" ${action || state.installing || ownAction || busy ? 'disabled' : ''}><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-pencil"/></svg></button>
+          <span class="launch-actions">${showUpgrade ? `<button class="launch-edit launch-new-version${activeUpgrade ? ' is-installing is-indeterminate' : ' has-update'}" type="button" data-version-id="${escapeHtml(entry.id)}" title="${escapeHtml(upgradeLabel)}" aria-label="${escapeHtml(upgradeLabel)}" ${activeUpgrade || action || state.installing ? 'disabled' : ''}>${activeUpgrade ? '<svg class="launch-progress-svg" viewBox="0 0 24 24" aria-hidden="true"><circle class="launch-progress-track" cx="12" cy="12" r="9.5"/><circle class="launch-progress-pie" cx="12" cy="12" r="3.2" pathLength="100"/><circle class="launch-progress-arc" cx="12" cy="12" r="9.5" pathLength="100"/><circle class="launch-progress-orbit" cx="12" cy="12" r="9.5" pathLength="100"/></svg>' : '<svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-arrow-up-to-line"/></svg>'}</button>` : ''}${entryFailed ? `<button class="launch-edit launch-failure-btn" type="button" data-entry-failure="${escapeHtml(entry.id)}" title="${escapeHtml(t('查看失败详情'))}" aria-label="${escapeHtml(t('查看失败详情'))}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-triangle-alert"/></svg></button>` : ''}<button class="launch-edit launch-plugins"${remote && !entry.connectionId ? ' hidden' : ''} type="button" data-plugins-id="${escapeHtml(entry.id)}" title="${escapeHtml(t('管理实例'))}" aria-label="${escapeHtml(t('管理实例'))}" ${action || state.installing || ownAction || busy ? 'disabled' : ''}><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-package"/></svg></button><button class="launch-edit launch-log${issue ? ' has-issue' : ''}" type="button" data-log-id="${escapeHtml(entry.id)}" title="${escapeHtml(issue ? `${t('查看 {name} 的日志', { name })} · ${t('有插件警告')}` : t('查看 {name} 的日志', { name }))}" aria-label="${escapeHtml(t('查看 {name} 的日志', { name }))}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-file-text"/></svg></button><button class="launch-edit" type="button" data-edit-id="${escapeHtml(entry.id)}" title="${escapeHtml(t('编辑 {name}', { name }))}" aria-label="${escapeHtml(t('编辑 {name}', { name }))}" ${action || state.installing || ownAction || busy ? 'disabled' : ''}><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-pencil"/></svg></button>
           ${live ? `<button class="icon-btn launch-action" type="button" data-restart-id="${escapeHtml(entry.id)}" title="${escapeHtml(t('重启'))}" aria-label="${escapeHtml(t('重启'))}" ${action || ownAction || busy ? 'disabled' : ''}>
             <svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-rotate-cw"/></svg></button>
           <button class="icon-btn launch-action launch-stop" type="button" data-stop-id="${escapeHtml(entry.id)}" title="${escapeHtml(t('停止'))}" aria-label="${escapeHtml(t('停止'))}" ${action || ownAction || busy ? 'disabled' : ''}>
@@ -5822,6 +5840,20 @@
         })
         launchPresetsEl.querySelectorAll('[data-log-id]').forEach((button) => {
           button.onclick = () => { void openLaunchLog(launchEntries().find((item) => item.id === button.dataset.logId)) }
+        })
+        launchPresetsEl.querySelectorAll('[data-entry-failure]').forEach((button) => {
+          button.onclick = () => {
+            const entry = launchEntries().find((item) => item.id === button.dataset.entryFailure)
+            if (!entry) return
+            const version = resolveLaunchVersion(entry)
+            const entryHome = entry.backend === 'wsl' || entry.backend === 'ssh' ? launchHomeOf(entry) : (entry.dshHome || state.dshHome || '')
+            const failureList = Array.isArray(state.failures) ? state.failures : (state.failure ? [state.failure] : [])
+            const matched = failureList.find((item) => item
+              && item.profile === entry.profile
+              && (item.home || '') === entryHome
+              && (!version || version === 'auto' || !item.version || item.version === version)) || state.failure
+            if (matched && typeof showFailure === 'function') showFailure(matched)
+          }
         })
         launchPresetsEl.querySelectorAll('[data-edit-id]').forEach((button) => {
           button.onclick = () => {
@@ -5986,16 +6018,16 @@
 
     function orphanInstanceRows(claimed) {
       const live = (state.instances || []).filter((item) => item && !claimed.has(item)
-        && ['running', 'starting', 'stopping'].includes(item.status))
+        && ['running', 'starting', 'stopping', 'disconnected'].includes(item.status))
       return live.map((item) => {
         const home = item.home || state.dshHome || ''
         const key = `orphan:${home}\0${item.version}\0${item.profile}`
-        const busy = item.status !== 'running'
+        const busy = item.status === 'starting' || item.status === 'stopping'
         const homeShort = typeof pluginHomeName === 'function' ? pluginHomeName(home, '') : ''
-        const meta = [item.version, item.profile, homeShort].filter(Boolean)
+        const meta = [item.version, item.profile, homeShort, item.status === 'disconnected' ? t('连接已断开') : ''].filter(Boolean)
           .map((part) => `<span class="launch-meta-home">${escapeHtml(part)}</span>`)
           .join('<span class="launch-meta-sep" aria-hidden="true">·</span>')
-        const status = item.status === 'stopping' ? 'stopping' : item.status === 'starting' ? 'starting' : 'running'
+        const status = item.status === 'stopping' ? 'stopping' : item.status === 'starting' ? 'starting' : item.status === 'disconnected' ? 'disconnected' : 'running'
         return `<div class="launch-preset launch-orphan" data-status="${status}" data-launch-key="${escapeHtml(key)}">
           <span class="launch-app-icon" title="${escapeHtml(home)}">${launchIconMarkup('terminal')}<span class="launch-status-dot" aria-hidden="true"></span></span>
           <span class="launch-preset-copy"><span class="launch-preset-heading">
@@ -6004,7 +6036,7 @@
           <span class="launch-actions">
             <button class="icon-btn launch-action launch-stop" type="button" data-orphan-stop data-version="${escapeHtml(item.version)}" data-profile="${escapeHtml(item.profile)}" data-home="${escapeHtml(home)}" title="${escapeHtml(t('停止'))}" aria-label="${escapeHtml(t('停止'))}" ${action || busy ? 'disabled' : ''}>
               <svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-square"/></svg></button>
-            ${item.url ? `<button class="primary icon-btn launch-primary" type="button" data-orphan-open="${escapeHtml(item.url)}" data-orphan-remote-key="${escapeHtml(item.remoteKey || '')}" data-orphan-title="${escapeHtml(`${item.profile} · ${item.version}`)}" title="${escapeHtml(t('打开'))}" aria-label="${escapeHtml(t('打开'))}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-external-link"/></svg></button>` : ''}
+            ${item.url && item.status === 'running' ? `<button class="primary icon-btn launch-primary" type="button" data-orphan-open="${escapeHtml(item.url)}" data-orphan-remote-key="${escapeHtml(item.remoteKey || '')}" data-orphan-title="${escapeHtml(`${item.profile} · ${item.version}`)}" title="${escapeHtml(t('打开'))}" aria-label="${escapeHtml(t('打开'))}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-external-link"/></svg></button>` : ''}
           </span>
         </div>`
       }).join('')
@@ -6554,6 +6586,8 @@
         recovery: data.recovery && typeof data.recovery === 'object' ? data.recovery : state.recovery,
         health: data.health ?? null,
         failure: data.failure ?? null,
+        failures: Array.isArray(data.failures) ? data.failures : [],
+        failuresByKey: data.failuresByKey && typeof data.failuresByKey === 'object' ? data.failuresByKey : {},
         diagnosticRepairs: Array.isArray(data.diagnosticRepairs) ? data.diagnosticRepairs : [],
         loaded: true,
       }
@@ -6762,6 +6796,9 @@
           // ignore
         }
       })
+      events.addEventListener('versionsSizes', () => {
+        globalThis.versionsPage?.onSizesReady?.()
+      })
       events.addEventListener('connection', (event) => {
         try {
           handlePrepareUpdate(JSON.parse(event.data))
@@ -6782,9 +6819,6 @@
         let data
         try { data = JSON.parse(event.data) } catch { return }
         const lines = data.lines || (data.line ? [data.line] : [])
-        // 版本页的「查看安装日志」复用这条 SSE 日志流（服务端没有单独的安装日志接口），
-        // 只保留最近若干行，切走页面再回来仍有上下文。
-        globalThis.versionsPage?.onLogLines?.(lines)
         logView.append(lines)
         // 单批日志可能含多行进度，合并到循环结束后最多触发一次 render()；
         // 服务端原始日志固定为中文（如「正在解析依赖…」），不能拿当前语言翻译后的文案去匹配

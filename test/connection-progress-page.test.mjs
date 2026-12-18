@@ -70,6 +70,11 @@ test('设置里有独立的远程页：列表、新建', () => {
   assert.doesNotMatch(page, /id="remoteDeviceSearch"/, '设备计数与搜索行已移除')
   assert.match(page, /id="remoteDeviceAdd"/)
   assert.doesNotMatch(page, /id="remoteDeviceIncomplete"/, '未完成连接区块已移除')
+  // 「新建连接」从页头移到 tab 下方的设备筛选行，与筛选 chips 同一行右对齐
+  assert.match(page, /<div class="remote-device-filter-row">[\s\S]{0,300}?id="remoteDeviceBar"[\s\S]{0,300}?id="remoteDeviceAdd"/, '新建连接按钮在设备筛选行')
+  const remoteHead = page.slice(page.indexOf('id="pane-remote"'), page.indexOf('id="remoteTabs"'))
+  assert.doesNotMatch(remoteHead, /id="remoteDeviceAdd"/, '页头不再放新建连接按钮')
+  assert.match(css, /\.remote-device-filter-row \{[^}]*display: flex;[^}]*flex-wrap: wrap;/, '筛选行与按钮同一行且窄屏可换行')
   assert.match(page, /function paintRemoteSettings\(\)/)
   assert.match(page, /function openRemoteSettingsPage\(\)/)
   assert.match(page, /data-remote-action="restart"/)

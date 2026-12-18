@@ -282,6 +282,36 @@
     finally { action = ''; globalThis.__versionActionTarget = ''; render() }
   }
 
+  /**
+   * 把已安装的 npm 版本重新安装到 pnpm 共享存储（需要联网下载依赖）。
+   * 与 optimizeVersion 同样挂 UI 反馈：版本页的「转为共享存储」按钮调这个动作。
+   */
+  async function shareVersion(version, options = {}) {
+    if (!version || action || state.installing || runningInfo(version)) return false
+    action = 'share'
+    globalThis.__versionActionTarget = version
+    resetVersionCheck()
+    if (typeof options.onStart === 'function') options.onStart()
+    render()
+    try {
+      await post('/api/versions/share', { version }, versionScopeOptions())
+      if (versionTargetIsWsl()) {
+        await loadVersionScopeState()
+        render()
+        if (!versionManageDialogEl.hidden) paintVersionManager()
+      } else {
+        applyState(await getJson('/api/state'))
+        void loadVersionSizes()
+      }
+      return true
+    } catch (error) {
+      if (typeof options.onError === 'function') options.onError(error)
+      else notify(error.message)
+      return false
+    }
+    finally { action = ''; globalThis.__versionActionTarget = ''; render() }
+  }
+
   /** 目录大小的显示单位：B / KB / MB / GB。 */
   function formatBytes(bytes) {
     const value = Number(bytes) || 0
@@ -817,6 +847,7 @@
     resetVersionCheck,
     manualInstallVersion,
     optimizeVersion,
+    shareVersion,
     openVersionManager,
     closeVersionManager,
     formatBytes,

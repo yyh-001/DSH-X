@@ -70,7 +70,7 @@ test('顶栏四个 tab 已取消，设置分类在左侧导航，主页右上角
   assert.match(html, /section\.hidden = section\.dataset\.category !== nextCategory/, '切换分类只显示对应设置')
   // 齿轮在设置与主界面之间切面板（设置不再开独立标签页：多一页渲染进程就多一百多兆）
   // 「设置在前台」要扣掉被 dsh 标签盖住的情况（行为见 settings-nav-surface.test.mjs）
-  assert.match(html, /gearEl\.onclick = \(\) => \{\n\s+const target = settingsShown\(\) \? 'control' : 'settings'[\s\S]{0,120}?return showPane\(target, currentSettingsCategory\)/, '齿轮在设置与主界面间切换')
+  assert.match(html, /gearEl\.onclick = \(\) => \{\s+const target = settingsShown\(\) \? 'control' : 'settings'[\s\S]{0,220}?window\.internalTabs\?\.showManager\(\)[\s\S]{0,120}?return showPane\(target, currentSettingsCategory\)/, '齿轮在设置与主界面间切换（先定目标再请外壳切回管理页）')
   assert.doesNotMatch(html, /settings-page|openSettingsTab/, '不再有「设置单独一页」那套')
   assert.match(html, /const paneLoaders = \{[^}]*plugins: loadPlugins[^}]*settings: loadSettings[^}]*\}/, '进面板时才按需加载')
   const mcpSkills = readFileSync(new URL('../src/public/mcp-skills-page.js', import.meta.url), 'utf8')
@@ -118,8 +118,8 @@ test('自动清理旧版本：唯一编辑入口迁到版本页，改动即保�
   assert.doesNotMatch(html, /id="autoCleanVersions"/, '常规设置里不再有旧的自动清理开关')
   assert.match(
     html,
-    /<section class="pane" id="pane-versions">[\s\S]*?id="versionsAutoClean"[\s\S]*?id="versionsKeepCount"/,
-    '自动清理开关与保留个数在版本页',
+    /<section class="pane" id="pane-versions"[\s\S]*?id="versionsSettingsPanel"[\s\S]*?id="versionsAutoClean"[\s\S]*?id="versionsKeepCount"/,
+    '自动清理开关与保留个数在版本页的设置 tab',
   )
   const versionsPage = readFileSync(new URL('../src/public/versions-page.js', import.meta.url), 'utf8')
   assert.match(versionsPage, /post\('\/api\/settings', \{ autoCleanVersions: enabled \}\)/, '开关改动即保存')

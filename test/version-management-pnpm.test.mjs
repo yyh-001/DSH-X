@@ -6,7 +6,7 @@
  * 另验证：只认当前 DATA/pnpm-store，不按记录里的旧 storeDir（可能是用户全局 store）去 prune。
  */
 import assert from 'node:assert/strict'
-import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -32,7 +32,7 @@ const PIN_ID = 'c'.repeat(16)
 const P1 = '0.3.0-rc.5' // pnpm，排最前 + 启动项钉住 → 保留
 const N1 = '0.3.0-rc.4' // 无安装记录（老 npm）→ npm；保留名额第二席
 const P2 = '0.3.0-rc.3' // pnpm，可清理
-const N2 = '0.3.0-rc.2' // npm，可清理
+const N2 = '0.2.3' // npm，低于 pnpm 门控（< 0.3.0-rc.1），可清理
 const P3 = '0.3.0-rc.1' // pnpm，安装记录里的 storeDir 指向 DATA 之外（旧数据目录 / 用户全局 store）
 const P0 = '0.3.0-rc.0' // pnpm，可清理；用来测 prune 抛错不拖垮清理
 const INITIAL = [P1, N1, P2, N2, P3, P0]
@@ -134,8 +134,9 @@ writeFileSync(join(APP, 'settings.json'), JSON.stringify({
 }), 'utf8')
 
 const {
-  startServer, stopAll, cleanupVersions, pruneVersions, pruneVersionStore, runVersionInstall,
+  startServer, stopAll, cleanupVersions, convertVersionToPnpm, defaultShareVersionInstall, pruneVersions, pruneVersionStore, reconcileStartupNpmBackups, runVersionInstall,
 } = await import('../src/server.js')
+const { readInstallRecord } = await import('../src/registry.js')
 const base = await startServer()
 
 async function call(path, body) {
@@ -188,6 +189,8 @@ test('overview：installer / shared / 逻辑·独占·共享字节 / 去重合�
     assert.equal(item.installer, 'npm', version)
     assert.equal(item.shared, false, version)
     assert.equal(item.canOptimize, true, `${version} npm 版本照旧可优化`)
+    assert.equal(item.pnpmEligible, false, '测试环境没有内置 pnpm 11：不能提示转为共享存储')
+    assert.equal(item.canShareOptimize, false)
     assert.equal(item.sizeState, 'fresh', version)
     assert.equal(item.sizeLogicalBytes, item.sizeBytes, version)
     assert.equal(item.sizeSharedBytes, 0, version)
@@ -205,7 +208,8 @@ test('overview：installer / shared / 逻辑·独占·共享字节 / 去重合�
   assert.equal(overview.sharedSavedBytes, sizes.sharedSavedBytes)
   assert.ok(overview.storeBytes >= SHARED_BYTES + ORPHAN_BYTES)
   assert.ok(overview.dedupedTotalBytes > 0 && overview.dedupedTotalBytes < overview.totalBytes + overview.storeBytes)
-  assert.ok(overview.sharedSavedBytes > 0, '硬链接共享应体现为省下的逻辑字节')
+  assert.equal(overview.sharedSavedBytes, 0, '只有 P1 一个版本引用 store 文件且 store 还有孤立内容，不能虚报节省')
+  assert.ok(overview.dedupedTotalBytes > overview.totalBytes, '单版本共享且 store 自身占用更大时物理占用高于版本逻辑和')
   assert.equal(overview.storePrunePending, false)
   assert.equal(overview.operation, null)
 
@@ -215,6 +219,80 @@ test('overview：installer / shared / 逻辑·独占·共享字节 / 去重合�
   assert.equal(by[N1].canCleanup, false)
   assert.equal(by[N1].canUninstall, true)
   assert.deepEqual([...overview.reclaimable.map((item) => item.version)].sort(), [P0, P2, N2, P3].sort())
+})
+
+/** 临时造一个含内置 pnpm 11 的 resources 目录，验证「转为共享存储」资格判定（不跑真 pnpm）。 */
+async function withFakeBundledPnpm(fn) {
+  const root = mkdtempSync(join(tmpdir(), 'dsh-fake-resources-'))
+  const home = join(root, 'node', 'node_modules', 'pnpm')
+  mkdirSync(join(home, 'bin'), { recursive: true })
+  writeFileSync(join(home, 'bin', 'pnpm.cjs'), '// fake pnpm cli\n')
+  writeFileSync(join(home, 'package.json'), JSON.stringify({ name: 'pnpm', version: '11.28.5' }))
+  const previous = process.resourcesPath
+  const previousDisable = process.env.DSH_X_PNPM_INSTALL
+  process.resourcesPath = root
+  delete process.env.DSH_X_PNPM_INSTALL
+  try {
+    return await fn()
+  } finally {
+    process.resourcesPath = previous
+    if (previousDisable === undefined) delete process.env.DSH_X_PNPM_INSTALL
+    else process.env.DSH_X_PNPM_INSTALL = previousDisable
+    rmSync(root, { recursive: true, force: true })
+  }
+}
+
+test('条件满足的 npm 版本标出 pnpmEligible/canShareOptimize；低于门控版本不标；/api/versions/share 拒绝共享版本', async () => {
+  await withFakeBundledPnpm(async () => {
+    const overview = await overviewNow()
+    const by = byVersion(overview)
+    assert.equal(by[N1].pnpmEligible, true, '0.3.0-rc.4 npm 版本可转为 pnpm 共享存储')
+    assert.equal(by[N1].canShareOptimize, true)
+    assert.equal(by[N2].pnpmEligible, false, '0.2.3 低于 0.3.0-rc.1 门控')
+    assert.equal(by[N2].canShareOptimize, false)
+    assert.equal(by[N2].canOptimize, true, '老 npm 版本仍可走 npm dedupe')
+    assert.equal(by[P1].pnpmEligible, false, '已是 pnpm 共享存储')
+    assert.equal(by[P1].canShareOptimize, false)
+
+    const shared = await call('/api/versions/share', { version: P2 })
+    assert.notEqual(shared.status, 200)
+    assert.match(shared.data.error, /已经使用 pnpm 共享存储/)
+    const old = await call('/api/versions/share', { version: N2 })
+    assert.notEqual(old.status, 200)
+    assert.match(old.data.error, /不能转为共享存储/)
+  })
+})
+
+test('convertVersionToPnpm：失败保留原版本并释放锁；成功时 overview.operation 报 kind=share；已共享版本拒绝', async () => {
+  await withFakeBundledPnpm(async () => {
+    const beforeBin = readFileSync(join(versionDir(N1), 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js'), 'utf8')
+    await assert.rejects(convertVersionToPnpm(N1, async () => { throw new Error('下载中断') }), /下载中断/)
+    assert.equal(readFileSync(join(versionDir(N1), 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js'), 'utf8'), beforeBin, '失败不破坏原版本目录')
+    assert.equal(readInstallRecord(versionDir(N1)), null, '失败不写错安装记录')
+    assert.equal((await overviewNow()).operation, null, '失败后锁释放')
+
+    let during = null
+    try {
+      const result = await convertVersionToPnpm(N1, async (ver) => {
+        during = await overviewNow()
+        writeFileSync(join(versionDir(ver), '.dsh-install.json'), JSON.stringify({
+          schema: 1, installer: 'pnpm', pnpmVersion: '11.28.5', storeDir: STORE,
+        }))
+      })
+      assert.deepEqual(result, { ok: true, version: N1, installer: 'pnpm' })
+      assert.equal(during?.operation?.kind, 'share')
+      assert.equal(during?.operation?.version, N1)
+      const after = byVersion(await overviewNow())
+      assert.equal(after[N1].installer, 'pnpm')
+      assert.equal(after[N1].shared, true)
+      assert.equal(after[N1].canShareOptimize, false)
+      assert.equal((await overviewNow()).operation, null)
+      await assert.rejects(convertVersionToPnpm(N1, async () => {}), /已经使用 pnpm 共享存储/)
+    } finally {
+      // 还原 N1 的无记录状态，避免影响后续测试 fixture
+      rmSync(join(versionDir(N1), '.dsh-install.json'), { force: true })
+    }
+  })
 })
 
 test('POST /api/versions/optimize：pnpm 版本被拒（中文原因、不调用 npm dedupe、不留操作状态）', async () => {
@@ -236,6 +314,7 @@ test('cleanup 只删 npm 版本：不触发 store 回收，结果带回收说明
     removed: [{ version: N2, bytes: n2.sizeBytes }],
     failed: [],
     freedBytes: n2.sizeBytes,
+    freedPhysicalBytes: n2.sizeBytes,
     storePruned: false,
     storeFreedBytes: 0,
     storePruneReason: '',
@@ -559,4 +638,118 @@ test('并发竞态：安装占位窗口内 cleanup / prune-store / optimize / un
   assert.deepEqual(cleaned.removed.map((item) => item.version), [R2])
   assert.equal(existsSync(versionDir(R2)), false)
   assert.equal((await overviewNow()).operation, null)
+})
+
+test('defaultShareVersionInstall：直接在最终目录安装以保住 pnpm 绝对链接，失败时恢复原 npm 版本', async () => {
+  const T1 = '0.3.1-share-a'
+  const T2 = '0.3.1-share-b'
+  writeVersion(T1, { installer: 'npm' })
+  writeVersion(T2, { installer: 'npm' })
+  const installed = []
+  const fakePnpmInstall = async (root, name, range, onLog, options) => {
+    installed.push({ root, name, range, options })
+    // 模拟 pnpm 在 Windows 上的 .pnpm 布局：顶层包是指向安装根目录内绝对路径的目录链接。
+    // 只有安装根 root 就是最终版本目录（不能是装完再 rename 的暂存目录）时链接才解析得到。
+    const real = join(root, 'node_modules', '.pnpm', `dsh@${range}`, 'node_modules', '@deepseek-ai', 'dsh')
+    mkdirSync(join(real, 'lib'), { recursive: true })
+    writeFileSync(join(real, 'lib', 'bin.js'), `// shared ${range}\n`)
+    mkdirSync(join(root, 'node_modules', '@deepseek-ai'), { recursive: true })
+    symlinkSync(real, join(root, 'node_modules', '@deepseek-ai', 'dsh'), process.platform === 'win32' ? 'junction' : 'dir')
+    writeFileSync(join(root, '.dsh-install.json'), JSON.stringify({
+      schema: 1, installer: 'pnpm', pnpmVersion: '11.28.5', storeDir: STORE,
+    }))
+    onLog?.('staged install', { phase: 'download', done: 1, total: 1 })
+  }
+  await defaultShareVersionInstall(T1, fakePnpmInstall)
+  assert.equal(installed.length, 1)
+  assert.equal(installed[0].root, versionDir(T1), '必须直接在最终版本目录安装，链接目标才不会在换目录后失效')
+  assert.equal(installed[0].range, T1)
+  assert.equal(installed[0].options.installer, 'pnpm')
+  const sharedBin = join(versionDir(T1), 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js')
+  assert.equal(existsSync(sharedBin), true, '转换成功后 lib/bin.js 必须真实存在且链接有效')
+  assert.equal(readFileSync(sharedBin, 'utf8'), `// shared ${T1}\n`)
+  assert.equal(readInstallRecord(versionDir(T1)).installer, 'pnpm')
+
+  const oldBinPath = join(versionDir(T2), 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js')
+  const oldBin = readFileSync(oldBinPath, 'utf8')
+  await assert.rejects(defaultShareVersionInstall(T2, async (root) => {
+    mkdirSync(join(root, 'node_modules', '.pnpm', 'half'), { recursive: true })
+    writeFileSync(join(root, 'partial'), 'half')
+    throw new Error('下载中断')
+  }), /下载中断/)
+  assert.equal(readFileSync(oldBinPath, 'utf8'), oldBin, '失败保留原 npm 版本入口与内容')
+  assert.equal(readInstallRecord(versionDir(T2)).installer, 'npm', '失败保留原 npm 安装记录')
+  assert.equal(existsSync(join(versionDir(T2), 'partial')), false, '失败清掉装了一半的新目录')
+  const leftovers = existsSync(join(DATA, 'tmp')) ? readdirSync(join(DATA, 'tmp')).filter((name) => name.includes(T2)) : []
+  assert.deepEqual(leftovers, [], '失败后不留备份或暂存目录')
+  // defaultShareVersionInstall 失败会标待回收，清掉以便后续孤儿阈值测试从干净状态开始
+  await pruneVersionStore({ pruneStore: async () => ({ pruned: true }) })
+})
+
+test('P0/P1 服务端集成：磁盘孤儿阈值持久化 pending、plugin-profile 随删同步、外围缓存 HTTP 接口与隔离缓存不计入版本占用', async () => {
+  // 1) pnpm-cache / npm-cache 不计入版本占用，外围缓存接口能统计并安全清理
+  const cachePnpm = join(DATA, 'pnpm-cache', 'v11', 'meta.json')
+  const cacheNpm = join(DATA, 'npm-cache', '_cacache', 'entry')
+  mkdirSync(join(cachePnpm, '..'), { recursive: true })
+  mkdirSync(join(cacheNpm, '..'), { recursive: true })
+  writeFileSync(cachePnpm, Buffer.alloc(1234, 2))
+  writeFileSync(cacheNpm, Buffer.alloc(2345, 3))
+
+  const beforeOverview = await overviewNow()
+  const beforeCache = await api('/api/versions/peripheral-cache')
+  assert.ok(beforeCache.items.some((item) => item.key === 'pnpm-cache' && item.bytes === 1234))
+  assert.ok(beforeCache.items.some((item) => item.key === 'npm-cache' && item.bytes === 2345))
+  // 加上隔离缓存后，versions totalBytes / storeBytes 仍不受影响
+  assert.equal(beforeOverview.storeBytes, (await overviewNow()).storeBytes)
+
+  const cleanedCache = await api('/api/versions/peripheral-cache/cleanup', { keys: ['pnpm-cache', 'npm-cache'] })
+  assert.equal(cleanedCache.ok, true)
+  assert.equal(cleanedCache.freedBytes, 1234 + 2345)
+  assert.equal(existsSync(join(DATA, 'pnpm-cache')), false)
+  assert.equal(existsSync(join(DATA, 'npm-cache')), false)
+
+  // 2) 磁盘孤儿超过阈值（> 4 MiB）即使 storePrunePending 内存标记为 false 也应感知并透出 storeOrphanBytes
+  assert.equal(beforeOverview.storePrunePending, false)
+  const bigOrphan = join(STORE, 'v11', 'files', 'zz', 'big-orphan.bin')
+  mkdirSync(join(bigOrphan, '..'), { recursive: true })
+  writeFileSync(bigOrphan, Buffer.alloc(4 * 1024 * 1024 + 1024, 5))
+  // 更新 index.db 刷新 store 指纹（模拟上次进程残留）
+  writeFileSync(join(STORE, 'v11', 'index.db'), 'idx-big-orphan')
+  const withOrphan = await overviewNow()
+  assert.equal(withOrphan.storePrunePending, true, '磁盘孤儿超阈值必须自动提示待回收')
+  assert.ok(withOrphan.storeOrphanBytes > 4 * 1024 * 1024)
+  assert.ok(withOrphan.storeOrphanFiles >= 1)
+  await pruneVersionStore({
+    pruneStore: async (dir) => {
+      rmSync(bigOrphan, { force: true })
+      writeFileSync(join(dir, 'v11', 'index.db'), 'idx-after-prune')
+      return { pruned: true }
+    },
+  })
+  assert.equal((await overviewNow()).storePrunePending, false)
+
+  // 3) 清理版本同步删除 APP_DIR/plugin-profile/<ver>@*.json，且不影响其他版本
+  const ppDir = join(APP, 'plugin-profile')
+  mkdirSync(ppDir, { recursive: true })
+  const V_DEL = '0.3.1-pp-del'
+  const V_KEEP = '0.3.1-pp-keep'
+  writeVersion(V_DEL, { installer: 'npm' })
+  writeVersion(V_KEEP, { installer: 'npm' })
+  writeFileSync(join(ppDir, `${V_DEL}@web.json`), '{}')
+  writeFileSync(join(ppDir, `${V_KEEP}@web.json`), '{}')
+  const cfg = JSON.parse(readFileSync(join(DATA, 'config.json'), 'utf8'))
+  writeFileSync(join(DATA, 'config.json'), JSON.stringify({ versions: [V_KEEP, ...cfg.versions.filter((v) => v !== V_DEL), V_DEL] }))
+  await api('/api/uninstall', { version: V_DEL })
+  assert.equal(existsSync(join(ppDir, `${V_DEL}@web.json`)), false, '卸载时同步删 plugin-profile')
+  assert.equal(existsSync(join(ppDir, `${V_KEEP}@web.json`)), true, '保留版本的 plugin-profile 不受影响')
+
+  // 4) reconcileStartupNpmBackups 可恢复缺失版本
+  const V_REC = '0.3.1-rec'
+  const recBak = join(DATA, 'tmp', `npm-backup-${V_REC}-999999-1700000000`)
+  mkdirSync(join(recBak, 'node_modules', '@deepseek-ai', 'dsh', 'lib'), { recursive: true })
+  writeFileSync(join(recBak, 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js'), '// recovered\n')
+  const recRes = await reconcileStartupNpmBackups({ isPidAlive: () => false })
+  assert.deepEqual(recRes.restored, [V_REC])
+  assert.equal(existsSync(join(versionDir(V_REC), 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js')), true)
+  assert.equal(existsSync(recBak), false)
 })

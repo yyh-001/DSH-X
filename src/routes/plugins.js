@@ -34,6 +34,7 @@ export function createPluginsRouter(deps = {}) {
     setPluginBusy = () => {},
     invalidatePluginUpdateCache = () => {},
     pluginProfileReport,
+    requestPluginProfileRefresh,
     scanInstalled,
     binPath,
     loadPreUpdateModule,
@@ -89,6 +90,21 @@ export function createPluginsRouter(deps = {}) {
           const version = safeVersion(url.searchParams.get('version') || '')
           const profile = safeProfile(url.searchParams.get('profile') || getProfileName())
           send(res, 200, await pluginProfileReport(version, profile))
+        } catch (error) {
+          send(res, 400, { error: error instanceof Error ? error.message : String(error) })
+        }
+      },
+    },
+    {
+      method: 'POST',
+      path: '/api/plugin-profile/refresh',
+      async handle({ req, res, body }) {
+        try {
+          const payload = await resolveBody(req, body)
+          const version = safeVersion(payload.version || '')
+          const profile = safeProfile(payload.profile || getProfileName())
+          requestPluginProfileRefresh?.(version, profile)
+          send(res, 200, { ok: true, version, profile })
         } catch (error) {
           send(res, 400, { error: error instanceof Error ? error.message : String(error) })
         }

@@ -17,9 +17,9 @@ const dict = readEnDict()
 // 旧弹窗的绘制段：单独拿出来在假 DOM 里跑，验证 pnpm 共享存储版本禁用「优化依赖」（M2 / task-8）
 const paintVersionManagerCode = versionManagerJs.slice(versionManagerJs.indexOf('  function paintVersionManager('), versionManagerJs.indexOf('  manageVersionsEl.onclick ='))
 
-const paneStart = html.indexOf('<section class="pane" id="pane-versions">')
-const paneEnd = html.indexOf('<section class="pane fill" id="pane-mcp">')
-assert.ok(paneStart > 0 && paneEnd > paneStart, 'index.html 里应该能找到 pane-versions 与它后面的 pane-mcp')
+const paneStart = html.indexOf('<!-- 版本管理：本机 DSH 运行时')
+const paneEnd = html.indexOf('        <section class="pane fill" id="pane-mcp">', paneStart)
+assert.ok(paneStart > 0 && paneEnd > paneStart, 'index.html 里应该能找到独立的 pane-versions 与它后面的 pane-mcp')
 const pane = html.slice(paneStart, paneEnd)
 const navStart = html.indexOf('data-pane="environments"')
 const navEnd = html.indexOf('</button>', navStart)
@@ -31,17 +31,18 @@ const versionsNavEnd = html.indexOf('</button>', versionsNavStart)
 // 静态结构
 // ---------------------------------------------------------------------------
 
-test('左导航「版本」紧跟「实例」，入口文案两字、英文 Versions，图标走 icons.svg', () => {
+test('左导航「版本」是独立面板，紧跟「实例」，入口文案两字、英文 Versions，图标走 icons.svg', () => {
   const envIndex = html.indexOf('class="nav-item" data-pane="environments"')
   const versionsIndex = html.indexOf('class="nav-item" data-pane="versions"')
   const sessionsIndex = html.indexOf('class="nav-item" data-pane="sessions"')
   assert.ok(envIndex > 0 && versionsIndex > envIndex && sessionsIndex > versionsIndex, '导航顺序：实例 → 版本 → 数据')
   assert.ok(navHtml.includes('data-i18n="实例"'))
-  const versionsNav = html.slice(versionsNavStart - 60, versionsNavEnd + 9)
+  const versionsNav = html.slice(versionsNavStart - 120, versionsNavEnd + 9)
   assert.match(versionsNav, /class="nav-item" data-pane="versions"/)
   assert.match(versionsNav, /aria-label="版本" data-i18n-aria-label="版本" data-i18n-aria-label-en="Versions"/, '导航项 aria-label 用「版本」，英文对应 Versions')
   assert.match(versionsNav, /<span data-i18n="版本" data-i18n-en="Versions">版本<\/span>/, '中文「版本」、英文 Versions')
   assert.doesNotMatch(versionsNav, /版本管理/, '导航入口不能写成四个字')
+  assert.doesNotMatch(html, /data-pane="settings" data-category="versions"/, '版本管理不再并入 settings 分类')
   assert.match(versionsNav, /<use href="\/icons\.svg#lucide-package"\/>/, '图标复用 icons.svg 里已有的 Lucide 图标')
   assert.doesNotMatch(versionsNav, /<path\b/, '不手写 svg path')
   assert.ok(icons.includes('id="lucide-package"'), 'icons.svg 里确实有 lucide-package')
@@ -50,16 +51,26 @@ test('左导航「版本」紧跟「实例」，入口文案两字、英文 Vers
   assert.match(html, /\(lang === 'en' && el\.dataset\.i18nAriaLabelEn\) \|\| t\(el\.dataset\.i18nAriaLabel\)/, 'applyLang 支持 aria-label 的英文单独覆盖')
 })
 
-test('#pane-versions 在 settings 之外，独立 pane 带标题 / 返回 / data-pane 切换', () => {
+test('版本管理是独立 pane：页头 + 版本/设置 tabs，入口独立并加载', () => {
   assert.match(html, /<section class="pane" id="pane-versions">/)
   assert.ok(html.indexOf('id="pane-versions"') > html.indexOf('id="pane-environments"'), '版本页排在实例页之后')
-  assert.ok(paneStart < html.indexOf('id="pane-settings"') && paneEnd < html.indexOf('id="pane-settings"'), '新页在 pane-settings 之前就闭合，是独立 section')
+  assert.ok(paneStart < html.indexOf('id="pane-settings"') && paneEnd < html.indexOf('id="pane-settings"'), '版本页在 pane-settings 之前就闭合，是独立 section')
   assert.doesNotMatch(pane, /data-category=/, '不要把版本页写成 settings 的一个分类')
   assert.doesNotMatch(html, /data-pane="settings" data-category="versions"/)
   assert.match(pane, /<h1 class="pane-title" data-i18n="版本管理">版本管理<\/h1>/, '页面内 h1 仍叫版本管理')
   assert.match(pane, /data-i18n="安装、更新和清理本机的 DSH 运行时；实例和启动项在各自页面绑定版本。"/)
+  assert.match(pane, /class="launch-isolation-tabs remote-tabs versions-tabs" id="versionsTabs" role="tablist"/, '版本页 tab 复用远程页下划线 tab 样式')
+  assert.match(pane, /id="versionsTabs"[^>]*data-active="versions"/, '默认停在版本 tab')
+  assert.match(pane, /data-versions-tab="versions"[^>]*aria-selected="true"[^>]*aria-controls="versionsVersionsPanel"/)
+  assert.match(pane, /data-versions-tab="settings"[^>]*aria-selected="false"[^>]*aria-controls="versionsSettingsPanel"/)
+  assert.match(pane, /id="versionsVersionsPanel" role="tabpanel"/, '版本 tab 面板默认可见')
+  assert.match(pane, /id="versionsSettingsPanel" role="tabpanel" hidden/, '设置 tab 面板默认隐藏')
+  assert.ok(pane.indexOf('id="versionsSettingsPanel"') < pane.indexOf('id="versionsCleanupTitle"'), '空间与清理整块在设置 tab 面板内')
+  assert.ok(pane.indexOf('id="versionsVersionsPanel"') < pane.indexOf('id="versionsSettingsPanel"'))
   assert.match(html, /settingsSections = \[\.\.\.document\.querySelectorAll\('#pane-settings \.set-section\[data-category\]'\)\]/, 'settingsSections 限定在 pane-settings 内')
-  assert.match(html, /versions: \(\) => globalThis\.versionsPage\?\.load\?\.\(\)/, 'paneLoaders 注册 versions，每次切回来重新拉 overview')
+  assert.match(html, /versions: \(\) => globalThis\.versionsPage\?\.load\?\.\(\)/, 'paneLoaders 注册独立 versions 面板')
+  assert.doesNotMatch(html, /settingsCategories = \{[\s\S]*?versions: \['版本管理'/, '设置分类不再包含 versions')
+  assert.doesNotMatch(html, /nextCategory === 'versions'/, '设置分类不再特判 versions')
   assert.match(html, /const navKey = \(item\) => item\.dataset\.pane === 'settings' \? item\.dataset\.category : item\.dataset\.pane/, 'navKey 对非 settings 面板直接用 pane 名')
   assert.match(html, /<script src="\/versions-page\.js\?v=__APP_ASSET_VERSION__" defer><\/script>/)
   assert.ok(html.indexOf('/version-manager.js') < html.indexOf('/versions-page.js'), '共享动作先于版本页加载')
@@ -68,23 +79,51 @@ test('#pane-versions 在 settings 之外，独立 pane 带标题 / 返回 / data
 
 test('关键控件 / ID / 无手写 svg path 的图标', () => {
   const ids = [
-    'versionsCheckUpdates', 'versionsUpdateHint', 'versionsUpdateLatest',
-    'versionsStatInstalled', 'versionsStatTotal', 'versionsStatReclaimable', 'versionsStatTotalLabel', 'versionsTotalDetail',
+    'versionsTabs', 'versionsVersionsPanel', 'versionsSettingsPanel',
+    'versionsCheckUpdates', 'versionsUpdateLatest',
     'versionsError', 'versionsErrorText', 'versionsErrorRetry',
-    'versionsInstallForm', 'versionsInstallSelect', 'versionsInstallBtn', 'versionsSearch',
+    'versionsInstallForm', 'versionsInstallSelect', 'versionsInstallBtn',
     'versionsInstallHint', 'versionsInstallProgress', 'versionsInstallProgressBar',
-    'versionsInstallError', 'versionsInstallRetry', 'versionsInstallLogDetails', 'versionsInstallLog', 'versionsInstallLogEmpty',
-    'versionsRefreshSpaces', 'versionsLoading', 'versionsInstalledList', 'versionsEmpty',
-    'versionsSpaceTotal', 'versionsSpaceTotalLabel', 'versionsSpaceReclaimable', 'versionsStoreBytes', 'versionsStoreSaved',
+    'versionsInstallError', 'versionsInstallRetry',
+    'versionsLoading', 'versionsInstalledList', 'versionsEmpty',
+    'versionsTotalLine', 'versionsTotalLabel', 'versionsTotalBytes',
+    'versionsStoreBytes', 'versionsStoreSaved',
     'versionsStoreHint', 'versionsStorePruneBtn', 'versionsStoreConfirm', 'versionsStoreConfirmCancel', 'versionsStoreConfirmBtn', 'versionsStoreResult',
     'versionsAutoClean', 'versionsKeepCount', 'versionsSettingsHint',
+    'versionsInstallMethod', 'versionsInstallMethodHint',
     'versionsCleanupBtn', 'versionsCleanupConfirm', 'versionsCleanupConfirmList', 'versionsCleanupConfirmTotal',
     'versionsCleanupCancel', 'versionsCleanupConfirmBtn', 'versionsCleanupResult',
+    'versionsCacheSummary', 'versionsCacheCleanBtn', 'versionsCacheResult',
   ]
   for (const id of ids) assert.ok(pane.includes(`id="${id}"`), `版本页应有 #${id}`)
+  assert.doesNotMatch(pane, /versions-overview|versionsOverviewTitle|versionsStatInstalled|versionsStatTotal|versionsStatReclaimable/, '版本 tab 顶部统计概览卡片已移除')
+  assert.doesNotMatch(pane, /versionsShareAll|全部转为共享存储/, '「全部转为共享存储」批量按钮已移除')
+  assert.match(pane, /<section class="versions-block versions-install" aria-label="可安装版本" data-i18n-aria-label="可安装版本">/, '可安装版本去掉可见标题，只保留无障碍名称')
+  assert.match(pane, /<section class="versions-block versions-installed" aria-label="已安装版本" data-i18n-aria-label="已安装版本">/, '已安装版本去掉可见标题，只保留无障碍名称')
+  assert.match(pane, /<section class="versions-block versions-installed"[\s\S]*?id="versionsTotalLine"[\s\S]*?id="versionsTotalLabel"[^>]*data-i18n="总占用"[^>]*>总占用<\/span>[\s\S]*?id="versionsTotalBytes">—<\/strong>/, '已安装列表上方有一行精简总占用指标')
+  assert.doesNotMatch(pane, /\.versions-stats|versions-stat-value/, '不恢复三列大卡片')
+  assert.doesNotMatch(pane, /id="versionsInstallTitle"|id="versionsInstalledTitle"|versions-block-title[^>]*>(?:可安装版本|已安装版本)</, '两个区块小标题已移除')
+  assert.doesNotMatch(pane, /id="versionsInstallLogDetails"|id="versionsInstallLog"|id="versionsInstallLogEmpty"|data-i18n="查看安装日志"|data-i18n="本次打开页面后还没有安装日志。"/, '安装日志折叠入口与日志区已移除')
+  assert.doesNotMatch(pane, /id="versionsRefreshSpaces"|data-i18n="刷新空间"/, '刷新空间按钮已移除')
+  assert.doesNotMatch(pane, /data-log-version|data-i18n="查看日志"/, '已安装版本行不再显示日志按钮')
+  assert.match(pane, /id="versionsVersionsPanel"[\s\S]*?id="versionsInstallForm"[\s\S]*?id="versionsInstallBtn"[\s\S]*?id="versionsCheckUpdates"/, '检测更新与安装按钮在安装行相邻')
+  assert.doesNotMatch(pane, /versionsUpdateHint|versions-update-hint|data-i18n="尚未检测更新"/, '最右侧的「尚未检测更新」状态文本区域已移除')
+  assert.doesNotMatch(pane, /versions-toolbar/, '页头右侧不再单独占一行放检测更新')
+  assert.match(pane, /id="versionsSettingsPanel"[\s\S]*?id="versionsCleanupTitle"[\s\S]*?class="versions-cleanup-actions"[\s\S]*?id="versionsStorePruneBtn"[\s\S]*?id="versionsCleanupBtn"/, '回收共享存储与清理未使用版本并排在同一行')
+  assert.doesNotMatch(pane, /versions-cleanup-open-row/, '清理未使用版本不再单独另起一行')
+  assert.match(pane, /data-i18n="去重节省"/, '共享存储节省指标文案改为真实口径「去重节省」')
+  assert.doesNotMatch(pane, /共享存储已节省/, '旧的误导性「共享存储已节省」文案已移除')
+  assert.match(pane, /data-i18n-title="相对各版本各自独立安装的逻辑大小，按去重后实际物理占用计算；没有跨版本共享或 store 开销更大时为 0 B"/, '去重节省有口径说明悬停提示')
+  assert.match(pane, /<section class="versions-block versions-install-method"[\s\S]*?<h2[^>]*data-i18n="安装方式">安装方式<\/h2>[\s\S]*?id="versionsInstallMethod"[\s\S]*?<option value="pnpm" selected/, '安装方式在设置 tab，默认选中 pnpm 共享存储')
+  assert.match(pane, /<option value="pnpm" selected data-i18n="pnpm（默认）">pnpm（默认）<\/option>/, '默认项用短标签 pnpm（默认）')
+  assert.match(pane, /<option value="pnpm-only"[^>]*data-i18n="仅 pnpm">仅 pnpm<\/option>/, '仅 pnpm 用短标签')
+  assert.match(pane, /<option value="npm"[^>]*data-i18n="npm">npm<\/option>/, '提供 npm 选项')
+  assert.match(pane, /id="versionsInstallMethodHint" role="status" aria-live="polite"/, '安装方式保存提示有状态区')
   assert.match(pane, /id="versionsAutoClean" type="checkbox"/, '自动清理是复选框')
   assert.match(pane, /id="versionsKeepCount" type="number" min="1" max="20"/, '保留个数限制 1–20（与服务端 safeKeepVersions 一致）')
   assert.match(pane, /id="versionsStorePruneBtn"[^>]*data-i18n="回收共享存储"|data-i18n="回收共享存储"[^>]*id="versionsStorePruneBtn"|id="versionsStorePruneBtn"[^>]*回收共享存储/, '有回收共享存储按钮')
+  assert.match(pane, /<details class="versions-notes-details">/, '清理说明折叠在 details 里')
+  assert.match(pane, /<summary[^>]*data-i18n="清理说明"/, '折叠说明有摘要')
   assert.match(pane, /只清理没有被任何已装版本引用的共享存储内容，不影响已装版本。/, '回收共享存储的确认说明')
   assert.match(pane, /role="status" aria-live="polite"/, '有 aria-live 状态区')
   assert.match(pane, /id="versionsError" role="alert"/, '错误提示用 alert')
@@ -96,8 +135,8 @@ test('关键控件 / ID / 无手写 svg path 的图标', () => {
   assert.match(pane, /<use href="\/icons\.svg#lucide-refresh-cw"\/>/)
   assert.match(pane, /<use href="\/icons\.svg#lucide-trash-2"\/>/)
   assert.match(pane, /<use href="\/icons\.svg#lucide-arrow-up-to-line"\/>/)
-  assert.match(pane, /<use href="\/icons\.svg#lucide-search"\/>/)
   assert.match(pane, /<use href="\/icons\.svg#lucide-triangle-alert"\/>/)
+  assert.doesNotMatch(pane, /id="versionsSearch"|versions-search|data-i18n="搜索版本号"|data-placeholder-i18n="搜索版本号"/, '搜索版本号入口已移除')
   for (const icon of ['refresh-cw', 'trash-2', 'arrow-up-to-line', 'search', 'triangle-alert', 'download', 'file-text']) {
     assert.ok(icons.includes(`id="lucide-${icon}"`), `icons.svg 有 lucide-${icon}`)
   }
@@ -109,6 +148,7 @@ test('自动清理只剩版本页一个编辑入口，旧设置位置与旧绑�
   assert.doesNotMatch(html, /queueSetting\('autoCleanVersions'/)
   assert.match(pane, /id="versionsAutoClean"/)
   assert.match(pane, /id="versionsKeepCount"/)
+  assert.match(pane, /id="versionsInstallMethod"/)
 })
 
 test('旧 versionManageDialog 保留为编辑弹窗快捷入口；实例页 manageVersions 改为进设置页', () => {
@@ -122,7 +162,7 @@ test('旧 versionManageDialog 保留为编辑弹窗快捷入口；实例页 mana
 test('版本页与共享动作对接：只重画自己、注释说明单一事实来源', () => {
   assert.match(html, /globalThis\.versionsPage\?\.onState\?\.\(data\)/, 'applyState 通知版本页')
   assert.match(html, /globalThis\.versionsPage\?\.onProgress\?\.\(\)/, 'progress 事件通知版本页')
-  assert.match(html, /globalThis\.versionsPage\?\.onLogLines\?\.\(lines\)/, 'log 事件复用给安装日志')
+  assert.doesNotMatch(html, /versionsPage\?\.onLogLines/, '版本页不再接收安装日志')
   assert.match(html, /\(\) => globalThis\.versionsPage\?\.repaint\?\.\(\)/, '切换语言时重画版本页')
   assert.match(html, /#versionInstallSelect, #versionsInstallSelect,/, '新页下拉也套用同款自绘 select')
   for (const name of ['checkVersions', 'manualInstallVersion', 'optimizeVersion', 'describeVersionCheck', 'resetVersionCheck']) {
@@ -131,6 +171,9 @@ test('版本页与共享动作对接：只重画自己、注释说明单一事�
   assert.match(pageJs, /globalThis\.manualInstallVersion\(/, '安装复用 version-manager.js')
   assert.match(pageJs, /globalThis\.optimizeVersion\(/, '优化复用 version-manager.js')
   assert.match(pageJs, /globalThis\.uninstallVersion\(/, '卸载复用 version-manager.js')
+  assert.match(pageJs, /globalThis\.shareVersion\(/, '转为共享存储复用 version-manager.js')
+  assert.match(versionManagerJs, /'\/api\/versions\/share'/, '共享存储转换走独立接口')
+  assert.match(versionManagerJs, /\n    shareVersion,/, 'version-manager.js 导出 shareVersion 给版本页复用')
   assert.match(pageJs, /globalThis\.checkVersions\(\{ force, quiet \}\)/, '检测更新复用 version-manager.js')
   assert.match(pageJs, /GET \/api\/versions\/overview|'\/api\/versions\/overview'/)
   assert.match(pageJs, /'\/api\/versions\/cleanup'/)
@@ -144,16 +187,22 @@ test('新页文案：静态 i18n 标记与新增 t() 键在 EN 词典里都有�
   const missing = [...keys].filter((key) => typeof dict[key] !== 'string' || !dict[key].trim())
   assert.deepEqual(missing, [], `版本页静态翻译标记缺英文：${missing.join(', ')}`)
   for (const key of [
-    '安装新版本后自动清理旧版本', '保留最近几个版本', '清理未使用版本', '查看安装日志', '更新到最新',
-    '总占用', '可安全清理', '已安装版本占用', '可回收空间', '系统安装', '启动器管理', '损坏', '仅回退保留',
-    '不可卸载：', '保留原因：', '在用于：', '未被使用', '已清理 {n} 个版本，释放 {size}',
+    '安装新版本后自动清理旧版本', '保留最近几个版本', '清理未使用版本', '更新到最新',
+    '已安装版本占用', '可回收空间', '系统安装', '启动器管理', '损坏', '仅回退保留',
+    '安装方式', '安装新版本时的安装方式', '默认使用 pnpm 共享存储省空间；失败时自动回退 npm。选择仅 pnpm 则失败直接报错。',
+    'pnpm（默认）', '仅 pnpm', 'npm',
+    '总占用', '去重后实际占用',
+    '已清理 {n} 个版本，释放 {size}',
     '不统计', '正在计算…', '计算失败', '卸载…',
   ]) {
     assert.equal(typeof dict[key], 'string', `缺英文：${key}`)
     assert.ok(dict[key].trim().length > 0)
   }
-  for (const key of ['优化依赖失败：{message}', '卸载失败：{message}', '操作失败：{message}', '依赖优化完成', '已保存', '正在保存…']) {
+  for (const key of ['优化依赖失败：{message}', '卸载失败：{message}', '操作失败：{message}', '依赖优化完成', '已保存', '正在保存…', '逻辑合计 {size}', '去重节省 {size}']) {
     assert.equal(typeof dict[key], 'string', `运行时动态 key 也要有英文：${key}`)
+  }
+  for (const key of ['查看日志', '查看安装日志', '本次打开页面后还没有安装日志。', '刷新空间', '刷新空间失败：{message}', '搜索版本号', '没有匹配的版本', '尚未检测更新', '共享存储已节省', '逻辑合计 {logical} · 共享存储 {store}（已省 {saved}）', '已省 {size}', '概览', '可安全清理', '可安全清理 0 个', '可安全清理 {count} 个 · 约 {size}', '逻辑合计 {logical} · 共享存储 {store}（去重节省 {saved}）', '共享存储 {size}', '全部转为共享存储', '已转为共享存储', '将 {n} 个版本重新安装到 pnpm 共享存储（需联网）', 'pnpm 共享存储（默认，失败回退 npm）', '仅 pnpm 共享存储（失败不回退）', '共享存储']) {
+    assert.equal(dict[key], undefined, `已移除控件/搜索的文案不应再留在 EN 词典：${key}`)
   }
   // i18n-integrity 只扫含汉字的 t('…')；这条回归靠全角标点+占位符的 key 会漏（'（' 不是汉字），版本页自己再扫一遍
   const literalRe = /(?:^|[^\w$.])t\(\s*('(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")/gm
@@ -167,21 +216,42 @@ test('新页文案：静态 i18n 标记与新增 t() 键在 EN 词典里都有�
   const missingTemplates = [...templateKeys.keys()].filter((key) => typeof dict[key] !== 'string' || !dict[key].trim())
   assert.deepEqual(missingTemplates, [], `versions-page.js 的 t() 模板/全角标点 key 缺英文：\n${missingTemplates.join('\n')}`)
   assert.equal(dict['{version}（{error}）'], '{version} ({error})', '全角括号占位符模板必须有英文')
-  for (const key of ['去重后实际占用', '独占 {size}', '逻辑合计 {logical} · 共享存储 {store}（已省 {saved}）', '共享存储', '回收共享存储', '保留说明：', '共享存储版本无需优化依赖']) {
+  for (const key of ['共享 {size}', '独占 {size}', '（已安装）', '回收共享存储', '共享存储版本无需优化依赖', '清理说明', '转为共享存储', '重新安装依赖到 pnpm 共享存储（需联网，多个版本会复用同一份文件）', '去重节省', '相对各版本各自独立安装的逻辑大小，按去重后实际物理占用计算；没有跨版本共享或 store 开销更大时为 0 B']) {
     assert.equal(typeof dict[key], 'string', `M2 文案缺英文：${key}`)
   }
 })
 
 test('版本页样式：窄屏、减少动效与主要状态类都在', () => {
   assert.match(css, /#pane-versions \.versions-page/)
-  assert.match(css, /\.versions-overview \{/)
+  assert.doesNotMatch(css, /\.versions-search/, '搜索框样式已移除')
+  assert.doesNotMatch(css, /\.versions-toolbar/, '页头检测更新工具行样式已移除')
+  assert.doesNotMatch(css, /\.versions-cleanup-open-row/, '清理按钮独立行样式已移除')
+  assert.match(css, /\.versions-tabs\[data-active="settings"\]::after \{ transform: translateX\(100%\); \}/, '设置 tab 下划线跟到第二个')
+  assert.match(css, /\.versions-install-row \.versions-install-btn,[\s\S]{0,120}\.versions-install-row \.versions-check-btn,[\s\S]{0,500}min-width: 108px; height: 38px; padding: 0 14px;/, '安装与检测更新按钮统一尺寸 / 内边距')
+  assert.match(css, /@media \(max-width: 620px\)[\s\S]*?\.versions-install-row \.versions-install-btn,[\s\S]{0,120}\.versions-install-row \.versions-check-btn \{ flex: 1 1 0; min-width: 0; \}/, '窄屏下两个按钮等宽对齐')
+  assert.doesNotMatch(css, /\.versions-update-hint/, '状态提示文本区域样式已移除')
+  assert.match(css, /\.versions-tab-panel\[hidden\] \{ display: none !important; \}/, '未激活 tab 面板隐藏')
+  assert.match(css, /\.versions-cleanup-actions \{[^}]*display: flex;[^}]*\}/, '清理按钮同一行')
+  assert.match(css, /\.versions-install-method-group \.ui-select \{[^}]*width: 160px/, '安装方式下拉短标签用回常规宽度且不截断')
+  assert.match(css, /#versionsInstallMethodHint \{[^}]*font-size: 12px/, '安装方式保存提示样式与清理设置一致')
+  assert.doesNotMatch(css, /\.versions-overview|\.versions-stats|\.versions-stat\b/, '顶部统计概览样式已移除')
   assert.match(css, /\.versions-row\.is-running/)
   assert.match(css, /\.versions-row\.is-uninstalling/)
   assert.match(css, /\.versions-row\.is-optimizing/)
   assert.match(css, /\.versions-cleanup-confirm\[hidden\]/)
   assert.match(css, /html\.reduce-motion \.versions-row\.is-uninstalling::after/)
-  assert.match(css, /\.versions-badge\.is-shared/)
-  assert.match(css, /\.versions-size-exclusive/)
+  assert.doesNotMatch(css, /\.versions-badge\.is-shared/, '共享存储徽标样式已移除')
+  assert.match(css, /\.versions-total-line \{[^}]*display: flex;[^}]*\}/, '总占用精简行样式')
+  assert.match(css, /\.versions-total-value \{[^}]*font-weight: 650;/, '总占用数值突出显示')
+  assert.doesNotMatch(css, /\.versions-row-meta/, '已安装版本卡片不再显示用途/保护元信息行')
+  assert.doesNotMatch(css, /\.versions-row-(?:usage|protect|quota|label)\b/, '精简掉的元信息样式一并移除')
+  assert.doesNotMatch(css, /\.versions-size-exclusive/, '独占字节收进 title，不再占一行')
+  assert.match(css, /\.versions-notes-details {/, '清理说明 details 有样式')
+  assert.doesNotMatch(css, /\.versions-share-all/, '全部转换按钮样式已移除')
+  assert.match(css, /\.versions-size-text \{ white-space: nowrap; \}/, '容量文案保持单行紧凑')
+  assert.doesNotMatch(css, /\.versions-refresh-btn/, '刷新空间按钮样式已移除')
+  assert.doesNotMatch(css, /\.versions-install-log|#versionsInstallLogEmpty/, '安装日志样式已移除')
+  assert.doesNotMatch(css, /\.versions-row-actions \.ghost\.icon-only/, '版本行日志图标按钮样式已移除')
   assert.match(css, /\.versions-store-prune\.is-pending:not\(:disabled\)/)
   assert.match(css, /\.versions-store-confirm\[hidden\]/)
   assert.match(css, /@media \(prefers-reduced-motion: reduce\)/)
@@ -315,7 +385,7 @@ function sampleM2Overview(overrides = {}) {
     totalBytes: (700 + 650 + 600) * MiB,
     dedupedTotalBytes: 1500 * MiB,
     storeBytes: 900 * MiB,
-    sharedSavedBytes: (700 + 650 + 600 + 900 - 1500) * MiB,
+    sharedSavedBytes: (700 + 650 + 600 - 1500) * MiB,
     storePrunePending: false,
     reclaimable: [{ version: '0.3.0-rc.4', sizeBytes: 600 * MiB }],
     reclaimableBytes: 600 * MiB,
@@ -337,7 +407,16 @@ function harness({ overview = sampleOverview(), routes = {} } = {}) {
     body: {},
   }
   const element = (id) => document.getElementById(id)
-  const calls = { get: [], post: [], check: [], install: [], optimize: [], uninstall: [], panes: [], editors: [], envDetails: [], progress: [], syncSelect: [] }
+  const tabs = ['versions', 'settings'].map((key) => ({
+    dataset: { versionsTab: key },
+    attrs: {},
+    focused: false,
+    setAttribute(name, value) { this.attrs[name] = String(value) },
+    getAttribute(name) { return Object.prototype.hasOwnProperty.call(this.attrs, name) ? this.attrs[name] : null },
+    focus() { this.focused = true },
+  }))
+  element('versionsTabs').querySelectorAll = (selector) => (selector === '[data-versions-tab]' ? tabs : [])
+  const calls = { get: [], getOptions: [], post: [], check: [], install: [], optimize: [], share: [], uninstall: [], panes: [], editors: [], envDetails: [], progress: [], syncSelect: [] }
   const timers = [], intervals = new Map()
   let intervalSeq = 0
   let currentOverview = overview
@@ -364,8 +443,9 @@ function harness({ overview = sampleOverview(), routes = {} } = {}) {
     },
     installProgress: null,
     versionCheck: { busy: false, message: '', error: '', checkedAt: '', update: false, updateLatest: '', latest: '', current: '', channel: '' },
-    getJson: async (url) => {
+    getJson: async (url, options) => {
       calls.get.push(url)
+      calls.getOptions.push(options)
       if (routes.getJson) {
         const custom = await routes.getJson(url)
         if (custom !== undefined) return custom
@@ -378,7 +458,11 @@ function harness({ overview = sampleOverview(), routes = {} } = {}) {
       calls.post.push({ url, body })
       if (routes.post) return routes.post(url, body)
       if (url === '/api/versions/cleanup') return { ok: true, removed: [], failed: [], freedBytes: 0 }
-      if (url === '/api/settings') return { autoCleanVersions: body.autoCleanVersions !== false, keepVersions: body.keepVersions ?? 2 }
+      if (url === '/api/settings') return {
+        autoCleanVersions: body.autoCleanVersions !== false,
+        keepVersions: body.keepVersions ?? 2,
+        versionInstallMethod: body.versionInstallMethod ?? 'pnpm',
+      }
       throw new Error(`unexpected POST ${url}`)
     },
     checkVersions: async (options) => {
@@ -399,6 +483,12 @@ function harness({ overview = sampleOverview(), routes = {} } = {}) {
     optimizeVersion: async (version, options) => {
       calls.optimize.push({ version, options })
       if (routes.optimizeVersion) return routes.optimizeVersion(version, options, context)
+      options?.onStart?.()
+      return true
+    },
+    shareVersion: async (version, options) => {
+      calls.share.push({ version, options })
+      if (routes.shareVersion) return routes.shareVersion(version, options, context)
       options?.onStart?.()
       return true
     },
@@ -426,7 +516,7 @@ function harness({ overview = sampleOverview(), routes = {} } = {}) {
   vm.createContext(context)
   vm.runInContext(pageJs, context)
   return {
-    context, element, calls, timers, intervals, observers,
+    context, element, tabs, calls, timers, intervals, observers,
     get versionsPage() { return context.versionsPage },
     setOverview(next) { currentOverview = next },
     async flush() { await flush() },
@@ -454,6 +544,11 @@ test('normalizeOverview：缺字段安全回落，但不替服务端放宽 canUn
   assert.equal(empty.storeBytes, null)
   assert.equal(empty.sharedSavedBytes, null)
   assert.equal(empty.storePrunePending, false)
+  assert.equal(empty.versionInstallMethod, 'pnpm', '缺失安装方式默认 pnpm 共享存储')
+  assert.equal(helpers.normalizeInstallMethod('pnpm-only'), 'pnpm-only')
+  assert.equal(helpers.normalizeInstallMethod('npm'), 'npm')
+  assert.equal(helpers.normalizeInstallMethod('auto'), 'pnpm', '草稿值 auto 归一为默认 pnpm')
+  assert.equal(helpers.normalizeInstallMethod('bad'), 'pnpm', '脏值回落默认 pnpm')
 
   const normalized = helpers.normalizeOverview({
     installed: [{ version: '1.0.0', canUninstall: 'yes', sizeState: 'calculating' }, { version: '', canUninstall: true }, null],
@@ -541,40 +636,17 @@ test('大小展示：计算中保留占位、系统安装不统计、失败不�
   assert.equal(h.sizeTextFor({ managed: false, sizeBytes: null, sizeState: 'fresh' }), '不统计')
   assert.equal(h.sizeTextFor({ managed: true, sizeBytes: null, sizeState: 'error' }), '计算失败')
   assert.equal(h.sizeTextFor({ managed: true, sizeBytes: null, sizeState: 'fresh' }), '—')
-  assert.equal(h.totalTextFor({ installed: [{ managed: true, sizeState: 'calculating' }, { managed: true, sizeState: 'fresh' }], totalBytes: 0 }), '正在计算…', '还有版本在算时总占用不能跳成 0')
-  assert.equal(h.totalTextFor({ installed: [{ managed: true, sizeState: 'fresh' }], totalBytes: 3 * MiB }), '3.0 MB')
-  assert.equal(h.totalTextFor({ installed: [], totalBytes: null }), '—')
-  assert.equal(h.reclaimableTextFor({ reclaimable: [], reclaimableBytes: 0 }), '可安全清理 0 个')
-  assert.equal(h.reclaimableTextFor({ reclaimable: [{ version: 'a', sizeBytes: 2 * MiB }], reclaimableBytes: 2 * MiB }), '可安全清理 1 个 · 约 2.0 MB')
-  assert.equal(h.reclaimableTextFor({ reclaimable: [{ version: 'a', sizeBytes: 2 * MiB }], reclaimableBytes: null }), '可安全清理 1 个 · 约 2.0 MB', '缺汇总时用明细求和')
+  assert.equal(h.totalTextFor(sampleOverview()), formatBytes((645 + 600 + 200) * MiB), '旧数据没有去重口径时回落总占用')
+  assert.equal(h.totalTextFor(sampleM2Overview()), formatBytes(1500 * MiB), 'M2 显示去重后实际占用')
+  assert.equal(h.totalTextFor(null), '—')
+  assert.equal(h.totalTextFor({ installed: [{ managed: true, sizeState: 'calculating' }], dedupedTotalBytes: 1, totalBytes: 1 }), '正在计算…')
+  assert.equal(h.totalTitleFor(sampleM2Overview()), `逻辑合计 ${formatBytes((700 + 650 + 600) * MiB)} · 去重节省 ${formatBytes(450 * MiB)}`, '悬停补充逻辑合计与去重节省')
+  assert.equal(h.totalTitleFor(sampleOverview()), '', '旧数据没有去重口径不显示多余 title')
+  assert.equal(h.totalBreakdownTextFor, undefined, '旧概览拆分说明不再单独暴露')
+  assert.equal(h.reclaimableTextFor, undefined)
 })
 
-test('M2 去重后实际占用：有 dedupedTotalBytes 用去重口径并给出逻辑合计拆解，null 回退旧 totalBytes', () => {
-  const { versionsPage } = harness()
-  const h = versionsPage.helpers
-  const fresh = [{ managed: true, sizeState: 'fresh' }]
-  const m2 = {
-    installed: fresh, totalBytes: 1000 * MiB, dedupedTotalBytes: 800 * MiB, storeBytes: 400 * MiB, sharedSavedBytes: 600 * MiB,
-  }
-  assert.equal(h.totalTextFor(m2), formatBytes(800 * MiB), '总占用显示去重后的实际占用')
-  assert.equal(
-    h.totalBreakdownTextFor(m2),
-    `逻辑合计 ${formatBytes(1000 * MiB)} · 共享存储 ${formatBytes(400 * MiB)}（已省 ${formatBytes(600 * MiB)}）`,
-  )
-  // deduped 显式为 null（统计失败）→ 回退旧 totalBytes，不显示 0 B 误导
-  const fallback = { installed: fresh, totalBytes: 300 * MiB, dedupedTotalBytes: null, storeBytes: null, sharedSavedBytes: null }
-  assert.equal(h.totalTextFor(fallback), formatBytes(300 * MiB))
-  assert.equal(h.totalBreakdownTextFor(fallback), '', 'null 口径不显示拆解行')
-  assert.equal(h.totalBreakdownTextFor({ installed: fresh, totalBytes: 300 * MiB }), '', 'M1 旧 fixture 没有 deduped 也不显示拆解')
-  // deduped 有值但明细缺项：只拼已知项，不把 null 当 0
-  const partial = h.totalBreakdownTextFor({ installed: fresh, totalBytes: 300 * MiB, dedupedTotalBytes: 250 * MiB, storeBytes: null, sharedSavedBytes: 50 * MiB })
-  assert.equal(partial, `逻辑合计 ${formatBytes(300 * MiB)} · 已省 ${formatBytes(50 * MiB)}`)
-  assert.equal(h.totalBreakdownTextFor({ installed: fresh, dedupedTotalBytes: 250 * MiB, totalBytes: null, storeBytes: null, sharedSavedBytes: null }), '')
-  // 还在计算占位时优先占位，不能先闪一个数
-  assert.equal(h.totalTextFor({ installed: [{ managed: true, sizeState: 'calculating' }], totalBytes: 0, dedupedTotalBytes: 0 }), '正在计算…')
-})
-
-test('M2 共享大小展示：独占 0 也显示，共享字节放 title；旧数据没有这些字段时保持原样', () => {
+test('M2 共享/独占大小展示：共享存储显示共享+独占、npm 只显示独占，0 值照常显示', () => {
   const { versionsPage } = harness()
   const h = versionsPage.helpers
   const base = { version: '1.0.0', managed: true, sizeState: 'fresh', sizeBytes: 700 * MiB, sizeLogicalBytes: 700 * MiB }
@@ -583,6 +655,17 @@ test('M2 共享大小展示：独占 0 也显示，共享字节放 title；旧�
   assert.equal(h.exclusiveTextFor({ ...base, sizeExclusiveBytes: null }), '', 'null 不显示')
   assert.equal(h.exclusiveTextFor({ ...base, managed: false, sizeExclusiveBytes: 5 }), '', '系统安装不显示')
   assert.equal(h.exclusiveTextFor({ ...base, sizeState: 'calculating', sizeExclusiveBytes: 5 }), '', '计算中不显示')
+  assert.equal(h.sharedTextFor({ ...base, sizeSharedBytes: 0 }), '共享 0 B', '共享 0 也要显示')
+  assert.equal(h.sharedTextFor({ ...base, sizeSharedBytes: null }), '', '共享字节 null 不显示')
+  const shared = { ...base, installer: 'pnpm', shared: true, sizeSharedBytes: 646 * MiB, sizeExclusiveBytes: 10 * MiB }
+  assert.equal(h.sizeDisplayTextFor(shared), `共享 ${formatBytes(646 * MiB)} · 独占 ${formatBytes(10 * MiB)}`, '共享存储行显示共享与独占两个口径')
+  assert.equal(h.sizeDisplayTextFor({ ...base, installer: 'pnpm', shared: true, sizeSharedBytes: 700 * MiB, sizeExclusiveBytes: 0 }), '共享 700.0 MB · 独占 0 B', '独占 0 照常显示')
+  assert.equal(h.sizeDisplayTextFor({ ...base, installer: 'npm', shared: false, sizeExclusiveBytes: 300 * MiB }), `独占 ${formatBytes(300 * MiB)}`, 'npm 版本只显示独占，不标共享')
+  assert.equal(h.sizeDisplayTextFor({ ...base, installer: 'npm', shared: false, sizeExclusiveBytes: null }), `独占 ${formatBytes(700 * MiB)}`, '旧 npm 数据缺独占明细时回退 sizeBytes')
+  assert.equal(h.sizeDisplayTextFor({ ...base, installer: 'pnpm', shared: true, sizeSharedBytes: null, sizeExclusiveBytes: null }), formatBytes(700 * MiB), '旧共享数据没有明细时回退逻辑大小')
+  assert.equal(h.sizeDisplayTextFor({ managed: false, sizeState: 'fresh' }), '不统计')
+  assert.equal(h.sizeDisplayTextFor({ ...base, sizeState: 'calculating' }), '正在计算…')
+  assert.equal(h.sizeDisplayTextFor({ ...base, sizeState: 'error' }), '计算失败')
   assert.equal(
     h.sizeTitleFor({ ...base, sizeExclusiveBytes: 100 * MiB, sizeSharedBytes: 600 * MiB }),
     `逻辑大小 ${formatBytes(700 * MiB)} · 独占 ${formatBytes(100 * MiB)} · 共享 ${formatBytes(600 * MiB)}`,
@@ -595,18 +678,15 @@ test('M2 共享大小展示：独占 0 也显示，共享字节放 title；旧�
   assert.equal(h.isSharedVersion({ installer: '' }), false)
 })
 
-test('可安装版本 = 远程列表减已装且从新到旧；搜索只看版本号子串', () => {
+test('安装下拉候选 = 远程列表与已装并集且从新到旧（已装保留给页面标「已安装」）', () => {
   const { versionsPage } = harness()
   const h = versionsPage.helpers
   const overview = sampleOverview()
   const remote = { latest: '0.3.0-rc.5', versions: ['0.3.0-rc.4', '0.3.0-rc.3', '0.3.0-rc.2', '0.2.3', '0.3.0-rc.1', '0.3.0-rc.5', '0.4.0-alpha.1'] }
   const available = h.availableVersions(overview, remote)
-  assert.deepEqual(plain(available), ['0.4.0-alpha.1', '0.3.0-rc.5', '0.3.0-rc.1'], '已装的不出现，按版本号从新到旧')
-  assert.deepEqual(plain(h.filterVersions(available, 'RC.5')), ['0.3.0-rc.5'], '搜索大小写不敏感')
-  assert.deepEqual(plain(h.filterVersions(available, 'alpha')), ['0.4.0-alpha.1'])
-  assert.deepEqual(plain(h.filterVersions(available, '  ')), plain(available), '空白搜索等于不过滤')
-  assert.deepEqual(plain(h.filterVersions(available, '9.9.9')), [])
-  assert.deepEqual(plain(h.availableVersions(overview, {})), [])
+  assert.deepEqual(plain(available), ['0.4.0-alpha.1', '0.3.0-rc.5', '0.3.0-rc.4', '0.3.0-rc.3', '0.3.0-rc.2', '0.3.0-rc.1', '0.2.3'], '已装版本保留在候选里，去重后从新到旧')
+  assert.equal(h.filterVersions, undefined, '搜索过滤逻辑已移除')
+  assert.deepEqual(plain(h.availableVersions(overview, {})), ['0.3.0-rc.4', '0.3.0-rc.3', '0.3.0-rc.2', '0.2.3'], '远程为空时仍列出已装版本')
   assert.deepEqual(plain(h.sortedInstalled(overview).map((item) => item.version)), ['0.3.0-rc.4', '0.3.0-rc.3', '0.3.0-rc.2', '0.2.3'])
 })
 
@@ -644,10 +724,6 @@ test('保留原因按 code 翻成中/英文并带上引用对象名字；未知 
   assert.equal(h.reasonText({ code: 'keep-quota', label: '保留名额（保留最近 2 个版本）' }), '在保留名额内（清理时保留）')
   assert.equal(h.reasonText({ code: 'new-code', label: '服务端新原因' }), '服务端新原因')
   assert.equal(h.reasonText({}), '受版本保留规则保护')
-  assert.deepEqual(plain(h.reasonTarget({ code: 'launch-prev', refId: 'p1' })), { type: 'launch', id: 'p1' })
-  assert.deepEqual(plain(h.reasonTarget({ code: 'environment', refId: 'e1' })), { type: 'environment', id: 'e1' })
-  assert.equal(h.reasonTarget({ code: 'running', refId: '0.3.0@web' }), null, '运行中的 refId 不是环境 id，不做假链接')
-  assert.equal(h.reasonTarget({ code: 'keep-quota', refId: 'x' }), null)
 })
 
 test('running 原因英文翻译跟随服务端 label 的状态词（starting / stopping / running）', () => {
@@ -662,22 +738,6 @@ test('running 原因英文翻译跟随服务端 label 的状态词（starting / 
   assert.equal(helpers.reasonText({ code: 'running', label: 'Starting (instance “web”)', name: 'web' }), 'Starting (instance “web”)', '服务端若直接给英文也能认')
   assert.equal(helpers.reasonText({ code: 'running', status: 'stopping', name: 'web' }), 'Stopping (instance “web”)', '没有 label 时看 status')
   assert.equal(helpers.reasonText({ code: 'running' }), 'Running')
-})
-
-test('usage 文案与关联入口：实例/回退去启动项编辑，环境去实例详情，实例引用退回实例页', () => {
-  const { versionsPage } = harness()
-  const h = versionsPage.helpers
-  assert.equal(h.usageText({ kind: 'instance', name: 'web', count: 2 }), '实例「web」 ×2')
-  assert.equal(h.usageText({ kind: 'launch-preset', name: '日常' }), '启动项「日常」')
-  assert.equal(h.usageText({ kind: 'rollback', name: '日常' }), '启动项「日常」的回退版本')
-  assert.equal(h.usageText({ kind: 'environment', name: '工作' }), '实例「工作」')
-  assert.equal(h.usageText({ kind: 'installed' }), '已安装')
-  assert.equal(h.usageText({ kind: 'weird', name: '自定义' }), '自定义')
-  assert.deepEqual(plain(h.usageTarget({ kind: 'instance', id: '0.3.0-rc.4@web' })), { type: 'environments', id: '' })
-  assert.deepEqual(plain(h.usageTarget({ kind: 'launch-preset', id: 'p1' })), { type: 'launch', id: 'p1' })
-  assert.deepEqual(plain(h.usageTarget({ kind: 'rollback', id: 'p1' })), { type: 'launch', id: 'p1' })
-  assert.deepEqual(plain(h.usageTarget({ kind: 'environment', id: 'e1' })), { type: 'environment', id: 'e1' })
-  assert.equal(h.usageTarget({ kind: 'environment' }), null)
 })
 
 test('版本形态 / 仅回退保留判定：系统安装、损坏（前瞻容错）与锁定原因', () => {
@@ -696,7 +756,7 @@ test('版本形态 / 仅回退保留判定：系统安装、损坏（前瞻容�
   assert.deepEqual(plain(h.blockingReasons({ protectReasons: [{ code: 'keep-quota' }, { code: 'running' }] }).map((r) => r.code)), ['running'], '保留名额不阻止显式卸载')
 })
 
-test('renderInstalledRow：徽标、大小、使用方、禁用原因、行内加载态与链接都正确', () => {
+test('renderInstalledRow：徽标、大小、按钮禁用原因与行内加载态正确，卡片不再显示用途/保护元信息行', () => {
   const { versionsPage } = harness()
   const h = versionsPage.helpers
   const overview = sampleOverview()
@@ -705,35 +765,33 @@ test('renderInstalledRow：徽标、大小、使用方、禁用原因、行内�
   assert.match(rc4Html, /class="versions-row is-running"/)
   assert.match(rc4Html, />最新</)
   assert.match(rc4Html, />运行中</)
-  assert.match(rc4Html, />启动器管理</)
-  assert.match(rc4Html, /645\.0 MB/)
-  assert.match(rc4Html, /未被使用|在用于：/, '有使用方时显示在用于')
-  assert.match(rc4Html, /在用于：/)
-  assert.match(rc4Html, /data-version-target="launch" data-target-id="p1"/)
-  assert.match(rc4Html, /data-version-target="environments" data-target-id=""/)
-  assert.match(rc4Html, /versions-row-label">不可卸载：<\/span><span class="versions-reason">正在运行（实例「web」）<\/span>/)
-  assert.match(rc4Html, /被启动项「日常」钉住/)
+  assert.doesNotMatch(rc4Html, />启动器管理</, '默认的启动器管理标签已精简掉')
+  assert.match(rc4Html, /versions-size-text">独占 645\.0 MB<\/span>/, 'npm 版本行显示独占大小，不标共享')
+  assert.doesNotMatch(rc4Html, /未被使用|在用于：|versions-row-meta|versions-row-usage|versions-row-protect|versions-row-quota|versions-row-label|data-version-target/, '用途/保护/保留说明三行已从卡片移除')
+  assert.doesNotMatch(rc4Html, /data-log-version|versions-log|lucide-file-text|查看日志/, '行内日志按钮已移除')
   assert.match(rc4Html, /data-remove-version="0\.3\.0-rc\.4"[^>]*disabled>/)
   assert.match(rc4Html, /data-optimize-version="0\.3\.0-rc\.4"[^>]*disabled>/)
   assert.match(rc4Html, /data-optimize-version="0\.3\.0-rc\.4"[^>]*title="正在运行，暂不能优化依赖"[^>]*disabled>/, '优化禁用提示写明运行中')
   assert.match(rc4Html, /data-remove-version="0\.3\.0-rc\.4"[^>]*title="不可卸载：正在运行（实例「web」）；被启动项「日常」钉住"[^>]*disabled>/, '卸载禁用提示带具体保护原因')
 
   const rc3Html = h.renderInstalledRow(rc3, {})
-  assert.match(rc3Html, />仅回退保留</)
-  assert.match(rc3Html, /启动项「日常」上一次使用的版本（回退保留）/)
+  assert.doesNotMatch(rc3Html, />仅回退保留</, '不再显示额外回退标签')
+  assert.doesNotMatch(rc3Html, /versions-row-meta|versions-row-label/, '保留原因不直接显示在卡片正文')
+  assert.doesNotMatch(rc3Html, />启动项「日常」上一次使用的版本/, '保留原因不在正文文本里出现')
+  assert.match(rc3Html, /data-remove-version="0\.3\.0-rc\.3"[^>]*title="不可卸载：启动项「日常」上一次使用的版本（回退保留）"[^>]*disabled>/, '保留原因只在禁用按钮 title 中提供')
   assert.doesNotMatch(rc3Html, /data-optimize-version="0\.3\.0-rc\.3"[^>]*disabled>/, '被回退保留不等于不能优化依赖（服务端 canOptimize=true 就可用）')
-  assert.match(rc3Html, /data-remove-version="0\.3\.0-rc\.3"[^>]*disabled>/)
 
   const rc2Html = h.renderInstalledRow(rc2, {})
-  assert.match(rc2Html, />未被使用</)
+  assert.doesNotMatch(rc2Html, /未被使用|在用于：|versions-row-meta/)
   assert.doesNotMatch(rc2Html, /data-optimize-version="0\.3\.0-rc\.2"[^>]*disabled>/)
 
   const systemHtml = h.renderInstalledRow(system, {})
   assert.match(systemHtml, />系统安装</)
   assert.match(systemHtml, />不统计</)
-  assert.match(systemHtml, /data-optimize-version="0\.2\.3"[^>]*title="仅启动器管理的版本可以优化依赖"[^>]*disabled>/)
-  assert.match(systemHtml, /data-version-target="environment" data-target-id="e1"/)
-  assert.match(systemHtml, /被实例「工作」固定使用/)
+  assert.doesNotMatch(systemHtml, /data-optimize-version="0\.2\.3"/, '系统安装不显示不可用的优化按钮')
+  assert.doesNotMatch(systemHtml, /data-version-target|versions-row-meta|versions-row-label/)
+  assert.doesNotMatch(systemHtml, />被实例「工作」固定使用</, '保护原因不在正文文本里出现')
+  assert.match(systemHtml, /data-remove-version="0\.2\.3"[^>]*title="不可卸载：被实例「工作」固定使用"[^>]*disabled>/)
 
   const removing = h.renderInstalledRow(rc2, { busy: true, actionKind: 'uninstall', actionVersion: '0.3.0-rc.2' })
   assert.match(removing, /class="versions-row is-uninstalling"/)
@@ -803,30 +861,34 @@ test('M2 共享存储回收文案：成功 / 软成功 store-missing / 跳过 / 
   assert.equal(h.storePruneReasonText('some-new-reason'), 'some-new-reason', '不认识的 reason 原样带出，不丢信息')
 })
 
-test('M2 共享存储行：共享存储徽标、逻辑+独占大小、title 共享字节、优化禁用说明', () => {
+test('M2 共享存储行：不再显示共享存储徽标，保留容量与逻辑大小 title，不显示不可用的优化按钮', () => {
   const { versionsPage } = harness({ overview: sampleM2Overview() })
   const h = versionsPage.helpers
   const [rc2, rc1, npm, system] = sampleM2Overview().installed
   const sharedHtml = h.renderInstalledRow(rc2, {})
-  assert.match(sharedHtml, /<span class="versions-badge is-shared">共享存储<\/span>/, 'pnpm / shared 显示共享存储徽标')
-  assert.match(sharedHtml, /<span class="versions-size-logical">700\.0 MB<\/span>/)
-  assert.match(sharedHtml, /<span class="versions-size-exclusive">独占 0 B<\/span>/, '独占 0 也要显示')
-  assert.match(sharedHtml, /title="逻辑大小 700\.0 MB · 独占 0 B · 共享 700\.0 MB"/, '共享字节在 title')
-  assert.match(sharedHtml, /data-optimize-version="0\.4\.0-rc\.2"[^>]*title="共享存储版本无需优化依赖"[^>]*disabled>/, 'pnpm 版本禁用优化并说明原因')
+  assert.doesNotMatch(sharedHtml, /is-shared|>共享存储<\/span>/, 'pnpm / shared 行不再显示共享存储徽标')
+  assert.match(sharedHtml, /<span class="versions-size-text">共享 700\.0 MB · 独占 0 B<\/span>/, '共享存储行内显示共享与独占')
+  assert.doesNotMatch(sharedHtml, /versions-size-exclusive/, '不再用旧独立列')
+  assert.match(sharedHtml, /title="逻辑大小 700\.0 MB · 独占 0 B · 共享 700\.0 MB"/, '逻辑大小/明细保留在 title')
+  assert.doesNotMatch(sharedHtml, /data-optimize-version|data-share-version/, 'pnpm 共享存储版本不显示依赖优化按钮')
   assert.doesNotMatch(sharedHtml, /data-remove-version="0\.4\.0-rc\.2"[^>]*disabled>/, '保留名额内仍可显式卸载')
-  assert.match(sharedHtml, /versions-row-quota"><span class="versions-row-label">保留说明：<\/span><span class="versions-reason">在保留名额内（清理时保留）<\/span>/, '只有 keep-quota 时单独一行保留说明')
-  assert.doesNotMatch(sharedHtml, /versions-row-label">不可卸载：/, 'canUninstall=true 时不能显示不可卸载')
+  assert.doesNotMatch(sharedHtml, /versions-row-meta|versions-row-quota|versions-row-label|保留说明：|在保留名额内/, '保留说明不再显示在卡片上')
+  assert.match(sharedHtml, /data-remove-version="0\.4\.0-rc\.2"[^>]*title="卸载版本"[^>]*>/, '保留名额内卸载按钮仍可用')
 
   const exclusivedHtml = h.renderInstalledRow(rc1, {})
-  assert.match(exclusivedHtml, /<span class="versions-size-exclusive">独占 20\.0 MB<\/span>/)
+  assert.doesNotMatch(exclusivedHtml, /versions-size-exclusive/)
+  assert.match(exclusivedHtml, /<span class="versions-size-text">共享 630\.0 MB · 独占 20\.0 MB<\/span>/, '共享存储行按共享/独占展示')
   assert.match(exclusivedHtml, /title="逻辑大小 650\.0 MB · 独占 20\.0 MB · 共享 630\.0 MB"/)
   assert.match(exclusivedHtml, /class="versions-row is-running"/)
-  assert.match(exclusivedHtml, /正在运行（实例「web」）/)
+  assert.doesNotMatch(exclusivedHtml, /versions-row-meta|versions-row-label/, '运行原因不再单独占一行')
+  assert.doesNotMatch(exclusivedHtml, />正在运行（实例「web」）</, '运行原因不在正文文本里出现')
+  assert.match(exclusivedHtml, /data-remove-version="0\.4\.0-rc\.1"[^>]*title="不可卸载：正在运行（实例「web」）"[^>]*disabled>/, '运行原因只在禁用按钮 title 中提供')
 
   const npmHtml = h.renderInstalledRow(npm, {})
   assert.doesNotMatch(npmHtml, /is-shared/, 'npm 版本不显示共享存储徽标')
-  assert.match(npmHtml, /<span class="versions-size-exclusive">独占 600\.0 MB<\/span>/, 'npm 版本也显示独占字节')
-  assert.doesNotMatch(npmHtml, /data-optimize-version="0\.3\.0-rc\.4"[^>]*disabled>/, 'npm 版本可以优化依赖')
+  assert.match(npmHtml, /<span class="versions-size-text">独占 600\.0 MB<\/span>/, 'npm 版本行显示独占大小，不误导为共享')
+  assert.doesNotMatch(npmHtml, /versions-size-text">[^<]*共享/, 'npm 版本行不出现共享口径')
+  assert.match(npmHtml, /data-optimize-version="0\.3\.0-rc\.4"[^>]*aria-busy="false">/, 'npm 版本保留优化依赖（老版本走 npm dedupe）')
 
   const systemHtml = h.renderInstalledRow(system, {})
   assert.doesNotMatch(systemHtml, /is-shared/)
@@ -835,13 +897,14 @@ test('M2 共享存储行：共享存储徽标、逻辑+独占大小、title 共�
   assert.doesNotMatch(systemHtml, /versions-size" title=/, '系统安装没有大小明细 title')
 })
 
-test('keep-quota 不混进「不可卸载」行：阻塞原因与保留名额分开显示', () => {
+test('精简后的已安装版本卡片：不显示用途/保护/保留说明行，保护信息只在禁用按钮 title 里，keep-quota 不混进不可卸载原因', () => {
   const { versionsPage } = harness()
   const h = versionsPage.helpers
   const item = {
     version: '0.4.0-rc.1', managed: true, installKind: 'managed', installer: 'pnpm', shared: true,
     sizeBytes: 650 * MiB, sizeLogicalBytes: 650 * MiB, sizeExclusiveBytes: 20 * MiB, sizeSharedBytes: 630 * MiB, sizeState: 'fresh',
-    usage: [], canUninstall: false, canOptimize: false, canCleanup: false, running: true,
+    usage: [{ kind: 'instance', id: '0.4.0-rc.1@web', name: 'web', running: true }],
+    canUninstall: false, canOptimize: false, canCleanup: false, running: true,
     protectReasons: [
       { code: 'running', label: '正在启动（实例「web」）', refId: '0.4.0-rc.1@web', name: 'web' },
       { code: 'launch-pinned', label: '被启动项「日常」钉住', refId: 'p1', name: '日常' },
@@ -849,32 +912,99 @@ test('keep-quota 不混进「不可卸载」行：阻塞原因与保留名额分
     ],
   }
   const html = h.renderInstalledRow(item, {})
-  const blockedLine = html.match(/versions-row-label">不可卸载：<\/span>(.*?)<\/div>/)[1]
-  assert.match(blockedLine, /正在启动（实例「web」）/, 'running 原因保留服务端「正在启动」文案')
-  assert.match(blockedLine, /被启动项「日常」钉住/)
-  assert.doesNotMatch(blockedLine, /在保留名额内/, 'keep-quota 不能出现在不可卸载行')
-  const quotaLine = html.match(/versions-row-quota"><span class="versions-row-label">保留说明：<\/span>(.*?)<\/div>/)[1]
-  assert.match(quotaLine, /在保留名额内（清理时保留）/, 'keep-quota 作为单独的保留说明')
-  assert.equal((html.match(/versions-row-label">不可卸载：/g) || []).length, 1)
-  assert.equal((html.match(/versions-row-label">保留说明：/g) || []).length, 1)
+  assert.doesNotMatch(html, /versions-row-meta|versions-row-usage|versions-row-protect|versions-row-quota|versions-row-label/)
+  assert.doesNotMatch(html, /在用于：|未被使用|保留说明：|保留原因：/)
+  assert.doesNotMatch(html, /data-version-target/)
+  const title = html.match(/data-remove-version="0\.4\.0-rc\.1"[^>]*title="([^"]*)"/)[1]
+  assert.match(title, /^不可卸载：正在启动（实例「web」）；被启动项「日常」钉住$/, 'disabled title 仍带完整保护原因，且不含 keep-quota')
+  assert.doesNotMatch(title, /保留名额|保留最近 2 个版本/, 'keep-quota 不能混进不可卸载原因')
 })
 
 // ---------------------------------------------------------------------------
 // 真实脚本 + 假 DOM 的行为
 // ---------------------------------------------------------------------------
 
-test('进入页面 load：拉 overview + 静默检测，渲染统计 / 列表 / 空态判断；切回再拉', async () => {
+test('版本 / 设置 tabs：默认版本 tab、切换不丢 overview 数据、键盘左右切换与无障碍属性', async () => {
   const h = harness()
-  assert.equal(h.element('versionsStatInstalled').textContent, '—', '没进页面之前统计是占位')
+  // 初始：默认版本 tab，设置面板隐藏
+  assert.equal(h.element('versionsTabs').dataset.active, 'versions')
+  assert.equal(h.tabs[0].getAttribute('aria-selected'), 'true')
+  assert.equal(h.tabs[1].getAttribute('aria-selected'), 'false')
+  assert.equal(h.element('versionsVersionsPanel').hidden, false)
+  assert.equal(h.element('versionsSettingsPanel').hidden, true)
+  h.versionsPage.load()
+  await h.flush()
+  assert.ok(h.element('versionsInstalledList').innerHTML.includes('data-version="0.3.0-rc.4"'))
+  // 点「设置」tab：切换面板与下划线，不重新拉数据、不清空版本列表
+  h.element('versionsTabs').onclick({ target: { closest: (sel) => (sel === '[data-versions-tab]' ? h.tabs[1] : null) } })
+  assert.equal(h.element('versionsTabs').dataset.active, 'settings')
+  assert.equal(h.tabs[0].getAttribute('aria-selected'), 'false')
+  assert.equal(h.tabs[1].getAttribute('aria-selected'), 'true')
+  assert.equal(h.element('versionsVersionsPanel').hidden, true)
+  assert.equal(h.element('versionsSettingsPanel').hidden, false)
+  assert.equal(h.calls.get.filter((url) => url === '/api/versions/overview').length, 1, '切换 tab 不重新请求')
+  assert.ok(h.element('versionsInstalledList').innerHTML.includes('data-version="0.3.0-rc.4"'), '切回后列表数据仍保留')
+  // 键盘 ArrowLeft 从设置回到版本，ArrowRight 再到设置并聚焦
+  let prevented = false
+  h.element('versionsTabs').onkeydown({ key: 'ArrowLeft', preventDefault: () => { prevented = true } })
+  assert.equal(prevented, true)
+  assert.equal(h.element('versionsTabs').dataset.active, 'versions')
+  assert.equal(h.element('versionsSettingsPanel').hidden, true)
+  h.element('versionsTabs').onkeydown({ key: 'ArrowRight', preventDefault() {} })
+  assert.equal(h.element('versionsTabs').dataset.active, 'settings')
+  assert.equal(h.tabs[1].focused, true, '切换后的 tab 拿到焦点')
+  // 重复点击当前 tab 不改变状态
+  h.element('versionsTabs').onclick({ target: { closest: () => h.tabs[1] } })
+  assert.equal(h.element('versionsTabs').dataset.active, 'settings')
+  // 其他按键不切 tab
+  h.element('versionsTabs').onkeydown({ key: 'Enter' })
+  assert.equal(h.element('versionsTabs').dataset.active, 'settings')
+})
+
+test('渐进 overview：首屏带 fast 头，后台物理统计就绪（SSE versionsSizes）后再拉完整大小', async () => {
+  let callsCount = 0
+  const pending = JSON.parse(JSON.stringify(sampleOverview()))
+  pending.sizesPending = true
+  for (const item of pending.installed) {
+    if (item.managed !== false) { item.sizeState = 'calculating'; item.sizeBytes = null }
+  }
+  const h = harness({
+    routes: {
+      getJson: async (url) => {
+        if (url !== '/api/versions/overview') return undefined
+        callsCount += 1
+        return callsCount === 1 ? pending : sampleOverview()
+      },
+    },
+  })
+  h.versionsPage.load()
+  await h.flush()
+  assert.equal(h.calls.getOptions[0]?.headers?.['x-dshx-versions-fast'], '1', '首次进入带渐进头')
+  const firstList = h.element('versionsInstalledList').innerHTML
+  assert.equal(firstList.includes('data-version="0.3.0-rc.4"'), true, '已安装列表立即可见')
+  assert.ok(firstList.includes('正在计算…'), '大小未算出时保留行内计算占位')
+  h.versionsPage.onSizesReady()
+  await h.flush()
+  assert.equal(h.calls.get.filter((url) => url === '/api/versions/overview').length, 2, '后台就绪后再拉一次 overview')
+  assert.equal(h.calls.getOptions[1], undefined, '就绪后的刷新不带 fast 头，直接读完整缓存')
+  assert.ok(h.element('versionsInstalledList').innerHTML.includes('645.0 MB'), '后台统计就绪后行内大小换成真实值')
+  // 不在版本页时不刷新
+  h.context.currentPane = 'control'
+  h.versionsPage.onSizesReady()
+  await h.flush()
+  assert.equal(h.calls.get.filter((url) => url === '/api/versions/overview').length, 2)
+})
+
+test('进入页面 load：拉 overview + 静默检测，渲染列表 / 空态判断；切回再拉', async () => {
+  const h = harness()
+  assert.equal(h.element('versionsInstalledList').innerHTML, '', '没进页面之前列表为空')
   assert.equal(h.element('versionsInstallBtn').disabled, true, 'overview 没到前不能点安装')
   h.versionsPage.load()
   await h.flush()
   assert.deepEqual(h.calls.get, ['/api/versions/overview'], '加载只发一次 overview')
   assert.deepEqual(plain(h.calls.check), [{ force: false, quiet: true }], '进入页面顺手静默检测（走服务端缓存）')
-  assert.equal(h.element('versionsStatInstalled').textContent, '4')
-  assert.equal(h.element('versionsStatTotal').textContent, formatBytes((645 + 600 + 200) * MiB))
-  assert.equal(h.element('versionsStatReclaimable').textContent, '可安全清理 1 个 · 约 200.0 MB')
-  assert.equal(h.element('versionsUpdateHint').textContent, '已是最新 · 上次检测 12:00', '无更新时显示已是最新 + 上次检测时间')
+  assert.equal(h.element('versionsCheckUpdates').title, '已是最新 · 上次检测 12:00', '检测结果收进按钮 title，不占文本区域')
+  assert.equal(h.element('versionsCheckUpdates').getAttribute('aria-label'), '已是最新 · 上次检测 12:00')
   assert.equal(h.element('versionsUpdateLatest').hidden, true)
   const listHtml = h.element('versionsInstalledList').innerHTML
   for (const version of ['0.3.0-rc.4', '0.3.0-rc.3', '0.3.0-rc.2', '0.2.3']) assert.ok(listHtml.includes(`data-version="${version}"`), `列表含 ${version}`)
@@ -882,28 +1012,28 @@ test('进入页面 load：拉 overview + 静默检测，渲染统计 / 列表 / 
   assert.equal(h.element('versionsEmpty').hidden, true)
   assert.equal(h.element('versionsLoading').hidden, true)
   assert.equal(h.element('versionsCleanupBtn').disabled, false, '有可清理版本时可点清理')
-  // 下拉：只列未安装的（rc.5 / rc.1），默认选最新推荐
+  // 下拉：已装与未装都列出，已装标「已安装」；默认仍选最新未装版本
   assert.deepEqual(h.element('versionsInstallSelect').value, '0.3.0-rc.5')
-  assert.match(h.element('versionsInstallSelect').innerHTML, /value="0\.3\.0-rc\.5">0\.3\.0-rc\.5 · 最新</)
-  assert.match(h.element('versionsInstallSelect').innerHTML, /value="0\.3\.0-rc\.1"/)
-  assert.doesNotMatch(h.element('versionsInstallSelect').innerHTML, /value="0\.3\.0-rc\.4"/, '已装版本不出现在可安装列表')
+  const selectHtml = h.element('versionsInstallSelect').innerHTML
+  assert.match(selectHtml, /value="0\.3\.0-rc\.5">0\.3\.0-rc\.5 · 最新</, '未装的最新版保持原样')
+  assert.doesNotMatch(selectHtml, /value="0\.3\.0-rc\.5"[^>]*>[^<]*（已安装）/, '未装版本不能标已安装')
+  assert.match(selectHtml, /value="0\.3\.0-rc\.4">0\.3\.0-rc\.4（已安装）</, '已装版本保留在列表并标已安装')
+  assert.match(selectHtml, /value="0\.3\.0-rc\.3">0\.3\.0-rc\.3（已安装）</)
+  assert.match(selectHtml, /value="0\.3\.0-rc\.2">0\.3\.0-rc\.2（已安装）</)
+  assert.match(selectHtml, /value="0\.2\.3">0\.2\.3（已安装）</)
+  assert.match(selectHtml, /value="0\.3\.0-rc\.1">0\.3\.0-rc\.1</, '未装版本保持正常')
+  assert.doesNotMatch(selectHtml, /value="0\.3\.0-rc\.1"[^>]*>[^<]*（已安装）/, '未装版本不标已安装')
   assert.equal(h.element('versionsInstallBtn').disabled, false)
 
-  // 搜索不到：下拉只剩占位、安装禁用
-  h.element('versionsSearch').value = '9.9.9'
-  h.element('versionsSearch').oninput()
-  assert.equal(h.element('versionsInstallSelect').value, '')
-  assert.equal(h.element('versionsInstallBtn').disabled, true)
-  assert.match(h.element('versionsInstallSelect').innerHTML, /没有匹配的版本/)
-  h.element('versionsSearch').value = ''
-  h.element('versionsSearch').oninput()
-  assert.equal(h.element('versionsInstallSelect').value, '0.3.0-rc.5')
-
-  // 切走再回来：load 重新拉 overview（回到版本页总是拿最新数据）
+  // 切走：load 不发请求；切回 versions 页面重新拉 overview
   h.context.currentPane = 'control'
   h.versionsPage.load()
   await h.flush()
   assert.equal(h.calls.get.filter((url) => url === '/api/versions/overview').length, 1, '不在版本页时 load 不发请求')
+  h.context.currentPane = 'settings'
+  h.versionsPage.load()
+  await h.flush()
+  assert.equal(h.calls.get.filter((url) => url === '/api/versions/overview').length, 1, '在设置页时 load 不发请求')
   h.context.currentPane = 'versions'
   h.versionsPage.load()
   await h.flush()
@@ -934,8 +1064,7 @@ test('空态：没有已装版本时显示空提示；有更新时显示提示�
   assert.match(pane, /<p class="hint versions-empty" id="versionsEmpty"[^>]*data-i18n="尚未安装任何版本。在上方选择一个版本安装。">/, '空态文案在静态 HTML 里')
   assert.equal(h2.element('versionsInstalledList').innerHTML, '')
   assert.equal(h2.element('versionsCleanupBtn').disabled, true, '没有可清理的版本时禁用')
-  assert.equal(h2.element('versionsStatInstalled').textContent, '0')
-  assert.equal(h2.element('versionsUpdateHint').textContent, '新版本 0.3.0-rc.5 可用')
+  assert.equal(h2.element('versionsCheckUpdates').title, '新版本 0.3.0-rc.5 可用')
   assert.equal(h2.element('versionsUpdateLatest').hidden, false)
   assert.equal(h2.element('versionsUpdateLatest').disabled, false)
   // 点「更新到最新」走同一个安装动作
@@ -1025,7 +1154,8 @@ test('检测更新按钮：强制绕缓存、忙碌禁用、出错显示在更�
   assert.equal(h.element('versionsCheckUpdates').disabled, true, '检测中按钮禁用')
   assert.equal(h.element('versionsCheckUpdates').classList.contains('loading'), true, '检测中转圈')
   assert.equal(h.element('versionsCheckUpdates').getAttribute('aria-busy'), 'true')
-  assert.equal(h.element('versionsUpdateHint').textContent, '正在检测更新…')
+  assert.equal(h.element('versionsCheckUpdates').title, '正在检测更新…', '检测中反馈在按钮 title')
+  assert.equal(h.element('versionsCheckUpdates').getAttribute('aria-label'), '正在检测更新…')
   await h.flush()
   assert.deepEqual(plain(h.calls.check.at(-1)), { force: true, quiet: false }, '主动检测 force=true 绕过服务端缓存')
   assert.equal(h.element('versionsCheckUpdates').disabled, false)
@@ -1041,8 +1171,9 @@ test('检测更新按钮：强制绕缓存、忙碌禁用、出错显示在更�
   await failing.flush()
   failing.element('versionsCheckUpdates').onclick()
   await failing.flush()
-  assert.match(failing.element('versionsUpdateHint').textContent, /检测版本失败：连不上 registry/)
-  assert.equal(failing.element('versionsUpdateHint').classList.contains('is-danger'), true)
+  assert.match(failing.element('versionsCheckUpdates').title, /检测版本失败：连不上 registry/)
+  assert.match(failing.element('versionsCheckUpdates').getAttribute('aria-label'), /检测版本失败：连不上 registry/)
+  assert.equal(failing.element('versionsCheckUpdates').classList.contains('is-danger'), true, '检测失败时按钮标红提示')
 })
 
 test('清理未使用版本：确认框列出将删版本与大小，确认只提交这些版本，结果展示释放空间并刷新', async () => {
@@ -1114,7 +1245,7 @@ test('覆盖不完整/损坏目录：renderInstalledRow 显示损坏徽标，优
   }, {})
   assert.match(html, />损坏</)
   assert.doesNotMatch(html, />启动器管理</)
-  assert.match(html, /data-optimize-version="0\.1\.0-incomplete"[^>]*disabled>/)
+  assert.doesNotMatch(html, /data-optimize-version="0\.1\.0-incomplete"/, '损坏版本不显示不可用优化按钮')
   assert.doesNotMatch(html, /data-remove-version="0\.1\.0-incomplete"[^>]*disabled>/, '损坏版本仍可按服务端 canUninstall 卸载')
 })
 
@@ -1179,37 +1310,90 @@ test('自动清理开关 / 保留个数：POST /api/settings，成功回写服�
   assert.equal(h.element('versionsKeepCount').disabled, false)
 })
 
-test('刷新空间：先让服务端重算 /api/versions/sizes 再刷 overview；失败给出提示', async () => {
-  let failSizes = false
-  const h = harness({
+test('版本安装方式设置：默认 pnpm 回显、切换即保存、失败回滚、刷新后读回服务端归一值', async () => {
+  const serverSettings = { versionInstallMethod: 'pnpm' }
+  let h
+  h = harness({
+    overview: { ...sampleOverview(), versionInstallMethod: 'pnpm' },
     routes: {
-      getJson: async (url) => {
-        if (url === '/api/versions/sizes') {
-          if (failSizes) throw new Error('统计超时')
-          return { versions: {}, total: 0 }
-        }
-        return undefined
+      post: async (url, body) => {
+        if (url !== '/api/settings') throw new Error(`unexpected POST ${url}`)
+        if (!('versionInstallMethod' in body)) throw new Error('unexpected settings patch')
+        serverSettings.versionInstallMethod = body.versionInstallMethod === 'npm' || body.versionInstallMethod === 'pnpm-only' ? body.versionInstallMethod : 'pnpm'
+        h.setOverview({ ...sampleOverview(), versionInstallMethod: serverSettings.versionInstallMethod })
+        return { versionInstallMethod: serverSettings.versionInstallMethod }
       },
     },
   })
   h.versionsPage.load()
   await h.flush()
-  h.calls.get.length = 0
-  h.element('versionsRefreshSpaces').onclick()
+  assert.equal(h.element('versionsInstallMethod').value, 'pnpm', '默认 pnpm 共享存储优先')
+  assert.equal(h.element('versionsInstallMethod').disabled, false)
+  assert.equal(h.element('versionsInstallMethodHint').textContent, '')
+  assert.equal(h.calls.syncSelect.includes('versionsInstallMethod'), true, '自绘下拉跟随原生 select 同步')
+
+  h.element('versionsInstallMethod').value = 'npm'
+  h.element('versionsInstallMethod').onchange()
   await h.flush()
+  assert.deepEqual(plain(h.calls.post[0]), { url: '/api/settings', body: { versionInstallMethod: 'npm' } })
+  assert.equal(h.element('versionsInstallMethod').value, 'npm', '回写服务端值')
+  assert.equal(h.element('versionsInstallMethodHint').textContent, '已保存')
+  assert.equal(h.element('versionsInstallMethod').disabled, false, '保存后恢复可编辑')
+  assert.ok(h.calls.get.filter((url) => url === '/api/versions/overview').length >= 2, '保存成功后刷新 overview')
+
+  h.element('versionsInstallMethod').value = 'pnpm-only'
+  h.element('versionsInstallMethod').onchange()
   await h.flush()
-  assert.deepEqual(h.calls.get.slice(0, 1), ['/api/versions/sizes'], '先重算大小')
-  assert.ok(h.calls.get.includes('/api/versions/overview'), '再拉 overview 读新值')
-  assert.equal(h.element('versionsError').hidden, true)
-  failSizes = true
-  h.element('versionsRefreshSpaces').onclick()
+  assert.deepEqual(plain(h.calls.post[1]), { url: '/api/settings', body: { versionInstallMethod: 'pnpm-only' } })
+  assert.equal(h.element('versionsInstallMethod').value, 'pnpm-only')
+
+  // 选择未变不重复提交
+  const postsBeforeNoop = h.calls.post.length
+  h.element('versionsInstallMethod').value = 'pnpm-only'
+  h.element('versionsInstallMethod').onchange()
   await h.flush()
-  await h.flush()
-  assert.equal(h.element('versionsError').hidden, false)
-  assert.match(h.element('versionsErrorText').textContent, /刷新空间失败：统计超时/)
+  assert.equal(h.calls.post.length, postsBeforeNoop, '值没变不改设置')
+
+  // 保存失败：回滚到上一次成功值，错误显示在安装方式提示行
+  const failing = harness({
+    overview: { ...sampleOverview(), versionInstallMethod: 'npm' },
+    routes: { post: async () => { throw new Error('磁盘忙') } },
+  })
+  failing.versionsPage.load()
+  await failing.flush()
+  assert.equal(failing.element('versionsInstallMethod').value, 'npm', 'overview 里的安装方式回显')
+  failing.element('versionsInstallMethod').value = 'pnpm-only'
+  failing.element('versionsInstallMethod').onchange()
+  await failing.flush()
+  assert.equal(failing.calls.post.length, 1)
+  assert.equal(failing.element('versionsInstallMethod').value, 'npm', '失败回滚到原值')
+  assert.equal(failing.element('versionsInstallMethodHint').textContent, '保存失败：磁盘忙')
+  assert.equal(failing.element('versionsInstallMethodHint').classList.contains('is-error'), true)
+  assert.equal(failing.element('versionsInstallMethod').disabled, false, '失败后恢复可编辑')
+
+  // 老数据/缺字段：回落默认 pnpm
+  const legacy = harness({ overview: sampleOverview() })
+  legacy.versionsPage.load()
+  await legacy.flush()
+  assert.equal(legacy.element('versionsInstallMethod').value, 'pnpm')
 })
 
-test('SSE：state 变化节流刷新 overview；进度更新只重画安装区；日志行收进安装日志；轮询兜底', async () => {
+test('刷新空间按钮移除后：加载与操作仍通过 overview 更新空间数据', async () => {
+  assert.doesNotMatch(pane, /id="versionsRefreshSpaces"/)
+  const h = harness()
+  h.versionsPage.load()
+  await h.flush()
+  assert.deepEqual(h.calls.get, ['/api/versions/overview'], '进入页面拉 overview 即带回最新空间统计')
+  h.calls.get.length = 0
+  const button = { dataset: { removeVersion: '0.3.0-rc.2' }, disabled: false }
+  h.element('versionsInstalledList').onclick({ target: { closest: (pattern) => pattern.includes('data-remove-version') ? button : null } })
+  await h.flush()
+  await h.flush()
+  assert.ok(h.calls.get.includes('/api/versions/overview'), '操作完成后重拉 overview 更新空间数据')
+  assert.equal(h.calls.get.includes('/api/versions/sizes'), false, '页面不再单独请求 sizes 接口')
+})
+
+test('SSE：state 变化节流刷新 overview；进度更新只重画安装区；轮询兜底', async () => {
   const h = harness()
   h.versionsPage.load()
   await h.flush()
@@ -1239,19 +1423,6 @@ test('SSE：state 变化节流刷新 overview；进度更新只重画安装区�
   assert.equal(h.element('versionsInstallBtn').classList.contains('loading'), true)
   assert.equal(h.element('versionsInstallHint').classList.contains('is-busy'), true)
 
-  // 日志行缓冲进「查看安装日志」
-  assert.equal(h.element('versionsInstallLogEmpty').hidden, false)
-  h.versionsPage.onLogLines(['npm: 下载 3 个包', '已解开 1/10'])
-  assert.equal(h.element('versionsInstallLog').textContent, 'npm: 下载 3 个包\n已解开 1/10')
-  assert.equal(h.element('versionsInstallLogEmpty').hidden, true)
-  // 切走页面仍缓冲日志但不重画 DOM
-  h.context.currentPane = 'control'
-  h.versionsPage.onLogLines(['后台日志'])
-  assert.doesNotMatch(h.element('versionsInstallLog').textContent, /后台日志/)
-  h.context.currentPane = 'versions'
-  h.versionsPage.onProgress()
-  assert.match(h.element('versionsInstallLog').textContent, /后台日志/)
-
   // 操作进行中会开轮询兜底（SSE 丢帧也能收尾），结束后清除
   h.context.state = { ...h.context.state, installing: null }
   h.context.installProgress = null
@@ -1273,33 +1444,34 @@ test('SSE：state 变化节流刷新 overview；进度更新只重画安装区�
   assert.deepEqual(plain(h2.calls.check.at(-1)), { force: false, quiet: true }, '操作结束后顺手刷新更新提示')
 })
 
-test('关联入口与行内操作：链接切页 / 开编辑框 / 开实例详情；优化/卸载复用共享动作', async () => {
-  const h = harness()
+test('行内操作：优化 / 卸载复用共享动作；卸载期间不显示顶部独立进度行与进度条，行内状态与刷新仍正常', async () => {
+  let releaseUninstall = null
+  const snapshots = []
+  let h
+  h = harness({
+    routes: {
+      uninstallVersion: (version, options) => {
+        options.onStart()
+        snapshots.push({
+          hint: h.element('versionsInstallHint').textContent,
+          hintBusy: h.element('versionsInstallHint').classList.contains('is-busy'),
+          progressArgs: h.calls.progress.at(-1),
+          listHtml: h.element('versionsInstalledList').innerHTML,
+          listBusy: h.element('versionsInstalledList').getAttribute('aria-busy'),
+        })
+        return new Promise((resolve) => { releaseUninstall = () => resolve(true) })
+      },
+    },
+  })
   h.versionsPage.load()
   await h.flush()
   const clickInRow = (selector) => {
     const button = { dataset: {}, disabled: false }
-    if (selector === 'launch') Object.assign(button.dataset, { versionTarget: 'launch', targetId: 'p1' })
-    if (selector === 'env') Object.assign(button.dataset, { versionTarget: 'environment', targetId: 'e1' })
-    if (selector === 'instances') Object.assign(button.dataset, { versionTarget: 'environments', targetId: '' })
-    if (selector === 'undefined-launch') Object.assign(button.dataset, { versionTarget: 'launch', targetId: 'missing' })
-    if (selector === 'log') Object.assign(button.dataset, { logVersion: '0.3.0-rc.2' })
     if (selector === 'optimize') Object.assign(button.dataset, { optimizeVersion: '0.3.0-rc.2' })
     if (selector === 'remove') Object.assign(button.dataset, { removeVersion: '0.3.0-rc.2' })
-    const event = { target: { closest: (pattern) => (pattern.includes('data-optimize-version') && button.dataset.optimizeVersion) || (pattern.includes('data-remove-version') && button.dataset.removeVersion) || (pattern.includes('data-log-version') && button.dataset.logVersion) || (pattern.includes('data-version-target') && button.dataset.versionTarget) ? button : null } }
+    const event = { target: { closest: (pattern) => (pattern.includes('data-optimize-version') && button.dataset.optimizeVersion) || (pattern.includes('data-remove-version') && button.dataset.removeVersion) ? button : null } }
     h.element('versionsInstalledList').onclick(event)
   }
-  clickInRow('launch')
-  assert.equal(h.calls.editors.length, 1)
-  assert.equal(h.calls.editors[0].id, 'p1', '启动项引用打开启动项编辑框')
-  clickInRow('env')
-  assert.deepEqual(h.calls.envDetails, ['e1'], '环境固定打开实例详情')
-  clickInRow('instances')
-  assert.deepEqual(h.calls.panes, ['environments'], '实例引用退回实例页')
-  clickInRow('undefined-launch')
-  assert.deepEqual(h.calls.panes, ['environments', 'environments'], '找不到启动项也退回实例页')
-  clickInRow('log')
-  assert.equal(h.calls.panes.at(-1), 'log', '查看日志切到日志页')
 
   clickInRow('optimize')
   await h.flush()
@@ -1309,10 +1481,97 @@ test('关联入口与行内操作：链接切页 / 开编辑框 / 开实例详�
   assert.match(h.element('versionsInstalledList').innerHTML, /role="status">依赖优化完成</, '优化成功在行内显示')
   assert.deepEqual(h.calls.get.slice(-1), ['/api/versions/overview'], '优化后刷新 overview')
 
+  const overviewCallsBefore = h.calls.get.filter((url) => url === '/api/versions/overview').length
   clickInRow('remove')
   await h.flush()
+  assert.equal(snapshots.length, 1)
+  const mid = snapshots[0]
+  assert.equal(mid.hint, '', '卸载时不再显示「正在卸载 xxx…」独立进度行')
+  assert.equal(mid.hintBusy, false, '空进度行不带忙碌态')
+  assert.equal(mid.progressArgs[2], null, '卸载时不传进度状态')
+  assert.equal(mid.progressArgs[3], false, '卸载时进度条保持收起')
+  assert.match(mid.listHtml, /class="versions-row is-uninstalling"/, '目标版本行仍有卸载中样式')
+  assert.match(mid.listHtml, />正在卸载…</, '目标版本行仍显示正在卸载徽标')
+  assert.match(mid.listHtml, /versions-remove loading"[^>]*data-remove-version="0\.3\.0-rc\.2"[^>]*aria-busy="true"[^>]*disabled>/, '目标行的卸载按钮仍禁用并转圈')
+  assert.equal(mid.listBusy, 'true', '列表仍标记忙碌')
   assert.deepEqual(h.calls.uninstall.map((item) => item.version), ['0.3.0-rc.2'])
+  releaseUninstall()
   await h.flush()
+  await h.flush()
+  assert.ok(h.calls.get.filter((url) => url === '/api/versions/overview').length > overviewCallsBefore, '卸载完成后刷新 overview 更新列表与空间统计')
+  assert.equal(h.element('versionsInstallHint').textContent, '', '卸载结束后进度行仍为空')
+  assert.equal(h.calls.progress.at(-1)[3], false, '卸载结束后进度条保持收起')
+  assert.doesNotMatch(h.element('versionsInstalledList').innerHTML, /is-uninstalling|正在卸载/, '刷新后行内卸载态复位')
+
+  // 卸载失败：错误留在对应行，顶部进度区仍不出现
+  const failing = harness({
+    overview: sampleOverview(),
+    routes: {
+      uninstallVersion: (version, options) => {
+        options.onStart()
+        options.onError(new Error('文件被占用'))
+        return false
+      },
+    },
+  })
+  failing.versionsPage.load()
+  await failing.flush()
+  const failButton = { dataset: { removeVersion: '0.3.0-rc.2' }, disabled: false }
+  failing.element('versionsInstalledList').onclick({ target: { closest: (pattern) => pattern.includes('data-remove-version') ? failButton : null } })
+  await failing.flush()
+  assert.match(failing.element('versionsInstalledList').innerHTML, /role="alert">卸载失败：文件被占用/)
+  assert.equal(failing.element('versionsError').hidden, true, '卸载失败不占页面级错误条')
+  assert.equal(failing.element('versionsInstallHint').textContent, '')
+  assert.equal(failing.calls.progress.at(-1)[3], false)
+
+  // 服务端 overview.operation 直接是 uninstall（刷新/切回页面）时同样不显示独立进度
+  const fromServer = harness({ overview: { ...sampleOverview(), operation: { kind: 'uninstall', version: '0.3.0-rc.2', phase: 'remove', done: 1, total: 2 } } })
+  fromServer.versionsPage.load()
+  await fromServer.flush()
+  assert.equal(fromServer.element('versionsInstallHint').textContent, '', '服务端卸载操作也不显示顶部提示行')
+  assert.equal(fromServer.calls.progress.at(-1)[2], null)
+  assert.equal(fromServer.calls.progress.at(-1)[3], false)
+  assert.match(fromServer.element('versionsInstalledList').innerHTML, /class="versions-row is-uninstalling"/)
+  assert.match(fromServer.element('versionsInstalledList').innerHTML, />正在卸载…</)
+})
+
+test('转为共享存储：npm 版本显示单个共享入口，运行中禁用；成功不弹行内提示、失败留错误', async () => {
+  const overview = sampleOverview()
+  const [rc4, rc3] = overview.installed
+  Object.assign(rc4, { installer: 'npm', shared: false, pnpmEligible: true, canShareOptimize: false, canOptimize: false })
+  Object.assign(rc3, { installer: 'npm', shared: false, pnpmEligible: true, canShareOptimize: true, canOptimize: true })
+  const h = harness({ overview })
+  h.versionsPage.load()
+  await h.flush()
+  let listHtml = h.element('versionsInstalledList').innerHTML
+  assert.match(listHtml, /data-share-version="0\.3\.0-rc\.3"[^>]*title="重新安装依赖到 pnpm 共享存储（需联网，多个版本会复用同一份文件）"[^>]*>/, '满足条件的 npm 版本给共享入口')
+  assert.match(listHtml, /data-share-version="0\.3\.0-rc\.3"[^>]*>(?:(?!<\/button>).)*转为共享存储/, '按钮文案明确是转为共享存储')
+  assert.doesNotMatch(listHtml, /data-optimize-version="0\.3\.0-rc\.3"/, '优先给共享入口而不是 npm dedupe')
+  assert.match(listHtml, /data-share-version="0\.3\.0-rc\.4"[^>]*title="正在运行，暂不能转为共享存储"[^>]*disabled>/, '运行中禁用共享转换并说明原因')
+  assert.doesNotMatch(listHtml, /全部转为共享存储/, '批量转换按钮入口已移除')
+
+  // 行内点击「转为共享存储」走版本页自己的动作（toast:false，刷新 overview）；成功后不显示行内提示（刷新列表即可）
+  const shareButton = { dataset: { shareVersion: '0.3.0-rc.3' }, disabled: false }
+  h.element('versionsInstalledList').onclick({ target: { closest: (pattern) => pattern.includes('data-share-version') ? shareButton : null } })
+  await h.flush()
+  await h.flush()
+  assert.deepEqual(h.calls.share.map((item) => item.version), ['0.3.0-rc.3'])
+  assert.equal(h.calls.share[0].options.toast, false)
+  assert.doesNotMatch(h.element('versionsInstalledList').innerHTML, /已转为共享存储|versions-row-note/, '转换成功不再出行内成功提示')
+  assert.ok(h.calls.get.filter((url) => url === '/api/versions/overview').length >= 2, '转换后刷新 overview')
+
+  // 失败留在对应行，不占页面级错误条；失败后列表解除忙碌
+  const failing = harness({
+    overview,
+    routes: { shareVersion: async (version, options) => { options.onStart(); options.onError(new Error('下载中断')); return false } },
+  })
+  failing.versionsPage.load()
+  await failing.flush()
+  failing.element('versionsInstalledList').onclick({ target: { closest: (pattern) => pattern.includes('data-share-version') ? { dataset: { shareVersion: '0.3.0-rc.3' }, disabled: false } : null } })
+  await failing.flush()
+  assert.match(failing.element('versionsInstalledList').innerHTML, /role="alert">共享优化失败：下载中断/)
+  assert.equal(failing.element('versionsError').hidden, true)
+  assert.equal(failing.element('versionsInstalledList').getAttribute('aria-busy'), 'false', '失败后解除忙碌')
 })
 
 test('行级操作失败显示在对应行、不把整个页面变成错误；锁定版本即使误触发也不会调共享动作', async () => {
@@ -1356,13 +1615,12 @@ test('overview 网络失败：保留上一次成功数据 + 顶部错误条与�
   })
   h.versionsPage.load()
   await h.flush()
-  assert.equal(h.element('versionsStatInstalled').textContent, '4')
+  assert.ok(h.element('versionsInstalledList').innerHTML.includes('data-version="0.3.0-rc.4"'))
   fail = true
   await h.versionsPage.load()
   await h.flush()
   assert.equal(h.element('versionsError').hidden, false)
   assert.equal(h.element('versionsErrorText').textContent, '加载版本信息失败：连接被拒绝')
-  assert.equal(h.element('versionsStatInstalled').textContent, '4', '失败后保留上一次成功数据')
   assert.ok(h.element('versionsInstalledList').innerHTML.includes('data-version="0.3.0-rc.4"'), '列表不清空')
   h.calls.get.length = 0
   fail = false
@@ -1380,7 +1638,6 @@ test('overview 网络失败：保留上一次成功数据 + 顶部错误条与�
   assert.equal(firstFail.element('versionsError').hidden, false)
   assert.match(firstFail.element('versionsErrorText').textContent, /服务未就绪/)
   assert.equal(firstFail.element('versionsInstalledList').innerHTML, '')
-  assert.equal(firstFail.element('versionsStatInstalled').textContent, '—')
   assert.equal(firstFail.element('versionsInstalledList').getAttribute('aria-busy'), 'false', '请求结束后取消忙碌')
 })
 
@@ -1388,58 +1645,56 @@ test('overview 网络失败：保留上一次成功数据 + 顶部错误条与�
 // M2：共享存储 / 去重占用 / 回收 store
 // ---------------------------------------------------------------------------
 
-test('M2 页面加载：去重总占用口径、拆解行、共享存储卡片与共享版本行', async () => {
+test('M2 页面加载：精简共享存储指标与共享版本行（无共享存储徽标）；总占用精简行保留', async () => {
   const h = harness({ overview: sampleM2Overview() })
   h.versionsPage.load()
   await h.flush()
-  const total = (700 + 650 + 600) * MiB
-  assert.equal(h.element('versionsStatInstalled').textContent, '4')
-  assert.equal(h.element('versionsStatTotal').textContent, formatBytes(1500 * MiB), '总占用显示去重后的实际占用')
-  assert.equal(h.element('versionsStatTotalLabel').textContent, '去重后实际占用')
-  assert.equal(h.element('versionsTotalDetail').hidden, false)
-  assert.equal(
-    h.element('versionsTotalDetail').textContent,
-    `逻辑合计 ${formatBytes(total)} · 共享存储 ${formatBytes(900 * MiB)}（已省 ${formatBytes(1350 * MiB)}）`,
-  )
-  assert.equal(h.element('versionsSpaceTotal').textContent, formatBytes(1500 * MiB))
-  assert.equal(h.element('versionsSpaceTotalLabel').textContent, '去重后实际占用')
+  assert.equal(h.element('versionsTotalLabel').textContent, '去重后实际占用', '有去重口径时标签说明实际占用')
+  assert.equal(h.element('versionsTotalBytes').textContent, formatBytes(1500 * MiB), '总占用显示 dedupedTotalBytes')
+  assert.equal(h.element('versionsTotalLine').title, `逻辑合计 ${formatBytes((700 + 650 + 600) * MiB)} · 去重节省 ${formatBytes(450 * MiB)}`, '悬停补充逻辑合计与去重节省')
   assert.equal(h.element('versionsStoreBytes').textContent, formatBytes(900 * MiB))
-  assert.equal(h.element('versionsStoreSaved').textContent, formatBytes(1350 * MiB))
+  assert.equal(h.element('versionsStoreSaved').textContent, formatBytes(450 * MiB), '节省 = 版本逻辑和 - 去重物理，不把 store 自身占用当节省')
   assert.equal(h.element('versionsStoreHint').hidden, true)
   assert.equal(h.element('versionsStorePruneBtn').disabled, false, '没有操作时随时可回收共享存储')
   assert.equal(h.element('versionsStorePruneBtn').classList.contains('is-pending'), false)
   assert.equal(h.element('versionsStoreConfirm').hidden, true, '没点回收前不出确认框')
+  for (const id of ['versionsStatInstalled', 'versionsStatTotal', 'versionsStatReclaimable', 'versionsStatTotalLabel']) {
+    assert.equal(h.element(id).textContent, '', `顶部概览已移除，不再写入 #${id}`)
+  }
   const listHtml = h.element('versionsInstalledList').innerHTML
-  assert.match(listHtml, /versions-badge is-shared">共享存储</)
-  assert.match(listHtml, /versions-size-logical">700\.0 MB<\/span><span class="versions-size-exclusive">独占 0 B<\/span>/)
+  assert.match(listHtml, /versions-badge is-latest">最新</, '最新徽标保留')
+  assert.doesNotMatch(listHtml, /is-shared|versions-badge[^"]*">共享存储</, '共享存储徽标不再显示')
+  assert.match(listHtml, /<span class="versions-size-text">共享 700\.0 MB · 独占 0 B<\/span>/, '共享存储行显示共享/独占')
+  assert.match(listHtml, /<span class="versions-size-text">独占 600\.0 MB<\/span>/, 'npm 行显示独占')
+  assert.doesNotMatch(listHtml, /versions-size-exclusive/, '独占字节不再占一行')
   assert.match(listHtml, /title="逻辑大小 700\.0 MB · 独占 0 B · 共享 700\.0 MB"/)
-  assert.match(listHtml, /data-optimize-version="0\.4\.0-rc\.2"[^>]*title="共享存储版本无需优化依赖"[^>]*disabled>/)
+  assert.doesNotMatch(listHtml, /data-optimize-version="0\.4\.0-rc\.2"/, 'pnpm 版本不显示依赖优化按钮')
   assert.match(listHtml, /data-optimize-version="0\.3\.0-rc\.4"[^>]*title="整理重复依赖，减少内存和磁盘占用"[^>]*aria-busy="false">/, 'npm 版本优化按钮可用')
   assert.equal(h.element('versionsCleanupBtn').disabled, false)
 
-  // M1 旧 fixture：完全保持原有口径与文案，不显示「去重后」，拆解行隐藏，共享存储卡片显示占位
+  // M1 旧 fixture：共享存储卡片显示占位
   const legacy = harness({ overview: sampleOverview() })
   legacy.versionsPage.load()
   await legacy.flush()
-  assert.equal(legacy.element('versionsStatTotal').textContent, formatBytes((645 + 600 + 200) * MiB))
-  assert.equal(legacy.element('versionsStatTotalLabel').textContent, '总占用')
-  assert.equal(legacy.element('versionsTotalDetail').hidden, true)
-  assert.equal(legacy.element('versionsSpaceTotalLabel').textContent, '已安装版本占用')
-  assert.equal(legacy.element('versionsSpaceTotal').textContent, formatBytes((645 + 600 + 200) * MiB))
+  assert.equal(legacy.element('versionsTotalLabel').textContent, '总占用', '旧数据仍标总占用')
+  assert.equal(legacy.element('versionsTotalBytes').textContent, formatBytes((645 + 600 + 200) * MiB))
+  assert.equal(legacy.element('versionsTotalLine').title, '')
   assert.equal(legacy.element('versionsStoreBytes').textContent, '—')
   assert.equal(legacy.element('versionsStoreSaved').textContent, '—')
   assert.doesNotMatch(legacy.element('versionsInstalledList').innerHTML, /is-shared|versions-size-exclusive/)
 
-  // M2 后端但统计失败：deduped 为 null → 回退 old totalBytes，不显示 0 误导
+  // M2 后端但统计失败：store 字段保持占位
   const fallback = harness({ overview: sampleM2Overview({ dedupedTotalBytes: null, storeBytes: null, sharedSavedBytes: null }) })
   fallback.versionsPage.load()
   await fallback.flush()
-  assert.equal(fallback.element('versionsStatTotal').textContent, formatBytes(total), 'null 去重口径回退旧 totalBytes')
-  assert.equal(fallback.element('versionsStatTotalLabel').textContent, '总占用')
-  assert.equal(fallback.element('versionsTotalDetail').hidden, true)
-  assert.equal(fallback.element('versionsSpaceTotalLabel').textContent, '已安装版本占用')
   assert.equal(fallback.element('versionsStoreBytes').textContent, '—')
   assert.equal(fallback.element('versionsStoreSaved').textContent, '—')
+
+  // 单版本/无跨版本共享：省为 0 时页面明确显示 0 B，不误导
+  const zeroSaved = harness({ overview: sampleM2Overview({ sharedSavedBytes: 0, dedupedTotalBytes: (700 + 650 + 600) * MiB + 50 * MiB }) })
+  zeroSaved.versionsPage.load()
+  await zeroSaved.flush()
+  assert.equal(zeroSaved.element('versionsStoreSaved').textContent, '0 B', '节省为 0 显示 0 B')
 })
 
 test('M2 回收共享存储：确认说明、busy/禁用、POST /api/versions/store/prune、成功结果与 pending 复位', async () => {
@@ -1723,4 +1978,70 @@ test('M2 旧 versionManageDialog：details[ver].installer=pnpm 的行禁用「�
   assert.match(versionManagerJs, /versionSizeDetails = data\?\.details && typeof data\.details === 'object' \? data\.details : null/)
   assert.match(versionManagerJs, /const detail = sizeDetails\?\.\[version\] \|\| null/)
   assert.match(versionManagerJs, /detail\?\.installer === 'pnpm' \|\| detail\?\.shared === true/)
+})
+
+test('P0/P1 UI：importMethod=copy 显示未去重与独占；清理弹窗以真实物理空间为主；外围缓存摘要与一键清理', async () => {
+  // 1) importMethod === 'copy' 不误导成共享，标出「未去重（复制）」并隐藏优化按钮
+  const copyItem = {
+    version: '0.3.2-copy', managed: true, installKind: 'managed', installer: 'pnpm', importMethod: 'copy', shared: false,
+    sizeBytes: 500 * MiB, sizeLogicalBytes: 500 * MiB, sizeExclusiveBytes: 500 * MiB, sizeSharedBytes: 0, sizeState: 'fresh',
+    usage: [], protectReasons: [], canUninstall: true, canOptimize: false, pnpmEligible: false, canShareOptimize: false, canCleanup: true, running: false,
+  }
+  const hCopy = harness({ overview: sampleM2Overview({ installed: [copyItem], reclaimable: [{ version: '0.3.2-copy', sizeBytes: 500 * MiB }], reclaimablePhysicalBytes: 120 * MiB, storeOrphanBytes: 12 * MiB, storePrunePending: true }) })
+  hCopy.versionsPage.load()
+  await hCopy.flush()
+  assert.equal(hCopy.versionsPage.helpers.isSharedVersion(copyItem), false)
+  assert.equal(hCopy.versionsPage.helpers.sizeDisplayTextFor(copyItem), `独占 ${formatBytes(500 * MiB)}`)
+  const rowHtml = hCopy.element('versionsInstalledList').innerHTML
+  assert.match(rowHtml, /未去重（复制）/)
+  assert.doesNotMatch(rowHtml, /data-optimize-version="0\.3\.2-copy"/)
+  assert.match(hCopy.element('versionsStoreHint').textContent, /预计可回收 12\.0 MB/)
+
+  // 2) 清理确认弹窗优先展示 reclaimablePhysicalBytes，并附带逻辑体积辅助说明；结果优先展示 freedPhysicalBytes
+  hCopy.element('versionsCleanupBtn').onclick()
+  assert.equal(hCopy.element('versionsCleanupConfirmTotal').textContent, '将删除 1 个版本，预计释放物理空间 120.0 MB（逻辑体积 500.0 MB）')
+  assert.equal(
+    hCopy.versionsPage.helpers.cleanupResultText({ removed: [{ version: '0.3.2-copy', bytes: 500 * MiB }], failed: [], freedBytes: 500 * MiB, freedPhysicalBytes: 120 * MiB }),
+    '已清理 1 个版本，实际释放物理空间 120.0 MB（逻辑体积 500.0 MB）',
+  )
+
+  // 3) 设置 tab 外围缓存摘要检测与一键清理
+  let cacheState = {
+    ok: true,
+    totalBytes: 30 * MiB,
+    totalFiles: 12,
+    items: [
+      { key: 'electron-cache', label: '浏览器缓存', bytes: 20 * MiB, files: 8 },
+      { key: 'pnpm-cache', label: 'pnpm 下载缓存', bytes: 10 * MiB, files: 4 },
+    ],
+  }
+  const hCache = harness({
+    overview: sampleM2Overview(),
+    routes: {
+      getJson: async (url) => {
+        if (url === '/api/versions/peripheral-cache') return cacheState
+        return undefined
+      },
+      post: async (url) => {
+        if (url === '/api/versions/peripheral-cache/cleanup') {
+          cacheState = { ok: true, totalBytes: 2 * MiB, totalFiles: 1, items: [{ key: 'electron-cache', label: '浏览器缓存', bytes: 2 * MiB, files: 1 }] }
+          return { ok: true, freedBytes: 28 * MiB, removedFiles: 11, skippedFiles: 1, skippedBytes: 2 * MiB, after: cacheState }
+        }
+        throw new Error(`unexpected POST ${url}`)
+      },
+    },
+  })
+  hCache.versionsPage.load()
+  await hCache.flush()
+  hCache.versionsPage.setTab('settings')
+  await hCache.flush()
+  assert.match(hCache.element('versionsCacheSummary').textContent, /可清理 30\.0 MB（浏览器缓存 20\.0 MB · pnpm 下载缓存 10\.0 MB）/)
+  assert.equal(hCache.element('versionsCacheCleanBtn').disabled, false)
+
+  hCache.element('versionsCacheCleanBtn').onclick()
+  await hCache.flush()
+  await hCache.flush()
+  assert.equal(hCache.element('versionsCacheResult').hidden, false)
+  assert.equal(hCache.element('versionsCacheResult').textContent, '已清理外围缓存，释放 28.0 MB（跳过 1 个正在占用的文件）')
+  assert.match(hCache.element('versionsCacheSummary').textContent, /可清理 2\.0 MB/)
 })

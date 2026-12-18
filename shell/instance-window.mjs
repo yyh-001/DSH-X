@@ -12,9 +12,26 @@ export class InstanceWindow extends BrowserTabs {
       if (hooks.quitting() || !this.tabs.length) return
       event.preventDefault()
       window.hide()
+      for (const tab of this.tabs) hooks.touch?.(tab)
       hooks.hidden()
     })
+    window.on('hide', () => {
+      for (const tab of this.tabs) hooks.touch?.(tab)
+    })
+    window.on('show', () => {
+      const active = this.tabs.find((record) => record.target.id === this.selected)
+      if (!active) return
+      hooks.touch?.(active)
+      if (active.discarded || !active.view) {
+        hooks.restore?.(active)
+        this.present(this.presentation)
+      }
+    })
     window.on('closed', () => {
+      if (this.retiredTimer !== null) {
+        clearTimeout(this.retiredTimer)
+        this.retiredTimer = null
+      }
       for (const record of [...this.tabs, ...this.retired]) {
         if (record.host === this) hooks.dispose(record.viewId)
       }
@@ -28,6 +45,7 @@ export class InstanceWindow extends BrowserTabs {
   }
 
   reveal(record, options) {
+    if (record.discarded || !record.view) this.hooks.restore?.(record)
     super.reveal(record, options)
     // 宿主的顶栏可能尚未加载；内容视图无需等顶栏导航，原页面可立即继续显示。
     this.present(this.presentation)

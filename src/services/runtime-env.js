@@ -718,11 +718,14 @@ export function createRuntimeEnvService(deps = {}) {
 
   /**
    * dsh 子进程与 AI 修复命令共用的环境变量（AI 靠这些变量拼出正确的 dsh 命令）。
+   * @param options.profile 这次启动/操作实际使用的 profile（多开时不能回退全局默认 PROFILE_NAME）
    * @param options.pnpmDir 这次要让哪个 pnpm 目录排最前（插件操作按 profile 的 store 挑，见 preferredPnpmDir）
    */
   function dshEnv(version, options = {}) {
     const home = homeDir()
-    const profileName = getProfileName()
+    const profileName = (typeof options.profile === 'string' && options.profile.trim())
+      ? options.profile.trim()
+      : getProfileName()
     const host = getHost()
     const workerCompatExists = workerCompat && existsSync(workerCompat)
     const cliEntry = join(root, 'cli.js')

@@ -174,6 +174,15 @@ test('设置页那一下开关走真接口：POST /api/settings 存下去，GET 
       assert.match((await save({ keepVersions })).error, /保留版本数量/)
       assert.equal((await read()).keepVersions, 5, '无效输入不改变已保存的数量')
     }
+    // 版本安装方式：默认 pnpm（失败回退 npm），可切 pnpm-only / npm，脏值回落默认并落盘
+    assert.equal((await read()).versionInstallMethod, 'pnpm', '没设过默认 pnpm 共享存储优先')
+    assert.equal((await save({ versionInstallMethod: 'npm' })).versionInstallMethod, 'npm')
+    assert.equal((await read()).versionInstallMethod, 'npm', '切 npm 后持久化')
+    assert.equal((await save({ versionInstallMethod: 'pnpm-only' })).versionInstallMethod, 'pnpm-only')
+    assert.equal((await read()).versionInstallMethod, 'pnpm-only', '切仅 pnpm 后持久化')
+    assert.equal((await save({ versionInstallMethod: 'bad' })).versionInstallMethod, 'pnpm', '脏值回落默认')
+    assert.equal((await read()).versionInstallMethod, 'pnpm')
+    assert.equal(JSON.parse(readFileSync(join(APP, 'settings.json'), 'utf8')).versionInstallMethod, 'pnpm', '归一后的值写进 settings.json')
   } finally {
     await stopAll()
   }

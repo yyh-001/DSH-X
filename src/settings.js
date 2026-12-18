@@ -834,6 +834,23 @@ export function safeOnboarding(value) {
   }
 }
 
+/**
+ * 版本安装方式：
+ * - pnpm（默认）：优先用内置 pnpm 11 装到共享 store，失败自动回退 npm；
+ * - pnpm-only：只用 pnpm，失败直接报错不回退；
+ * - npm：直接用传统 npm 安装。
+ * 老配置/脏值都回默认 pnpm。
+ */
+export const VERSION_INSTALL_METHODS = ['pnpm', 'pnpm-only', 'npm']
+export const DEFAULT_VERSION_INSTALL_METHOD = 'pnpm'
+
+export function safeVersionInstallMethod(value) {
+  const name = String(value ?? '').trim().toLowerCase()
+  // 早期草稿里的 auto 就是「pnpm 优先、失败回退 npm」，读到时按默认处理
+  if (name === 'auto') return DEFAULT_VERSION_INSTALL_METHOD
+  return VERSION_INSTALL_METHODS.includes(name) ? name : DEFAULT_VERSION_INSTALL_METHOD
+}
+
 export const DEFAULTS = {
   dataDir: '',
   port: DEFAULT_PORT,
@@ -892,6 +909,12 @@ export const DEFAULTS = {
   keepAwake: false,
   // 内置浏览器不校验 HTTPS 证书（自签名 / 过期证书的站点也能打开），只影响浏览器分区
   browserIgnoreCertificate: false,
+  // 多开内存优化默认值（0 表示关闭对应释放/限制）
+  tabDiscardMinutes: 10,
+  windowDiscardMinutes: 2,
+  mainWindowIdleMinutes: 5,
+  guestIdleMinutes: 5,
+  maxOldSpaceSize: 1024,
   downloadSource: DEFAULT_SOURCE,
   // 启动器更新的下载源：direct（默认）/ mirror（国内加速）
   updateSource: DEFAULT_UPDATE_SOURCE,
@@ -923,6 +946,8 @@ export const DEFAULTS = {
   // 关掉就全部留着：回退时想退到哪个版本都在，代价是每个版本好几百 MB
   autoCleanVersions: true,
   keepVersions: 2,
+  // 新版本默认用 pnpm 共享存储安装（失败自动回退 npm）
+  versionInstallMethod: DEFAULT_VERSION_INSTALL_METHOD,
   // 把 dsh 的 shim 目录写进用户 PATH（HKCU\Environment），让系统里也能直接用 dsh
   systemPath: false,
   // 用户在更新弹窗里点过「不更新」的版本 { dsh?, self? }：同一个版本不再提示
@@ -1053,6 +1078,26 @@ export function safeKeepVersions(value) {
   const count = Number(value)
   if (!Number.isInteger(count) || count < 1 || count > 20) throw new Error('保留版本数量应为 1 到 20')
   return count
+}
+
+/** 后台自动卸载 / 空闲释放的分钟数：0 表示关闭，允许 0 到 1440 分钟。 */
+export function safeIdleMinutes(value, fallback = 0, label = '空闲超时') {
+  if (value === undefined || value === null || value === '') return fallback
+  const num = Number(value)
+  if (!Number.isInteger(num) || num < 0 || num > 1440) {
+    throw new Error(`${label}应为 0（关闭）或 1 到 1440 分钟`)
+  }
+  return num
+}
+
+/** dsh 子进程 V8 老生代堆软上限（MB）：0 表示不主动注入，否则允许 256 到 32768 MB。 */
+export function safeMaxOldSpaceSize(value, fallback = 1024) {
+  if (value === undefined || value === null || value === '') return fallback
+  const num = Number(value)
+  if (!Number.isInteger(num) || (num !== 0 && (num < 256 || num > 32768))) {
+    throw new Error('V8 堆上限应为 0（不限制）或 256 到 32768 MB')
+  }
+  return num
 }
 
 export const LAUNCH_ICONS = ['terminal', 'code', 'globe', 'folder', 'sparkles', 'rocket']
@@ -1404,6 +1449,12 @@ function mergeStoredSettings(stored) {
   try { merged.pluginMarketSources = safePluginMarketSources(merged.pluginMarketSources) } catch { merged.pluginMarketSources = [] }
   delete merged.seedMemory
   try { merged.keepVersions = safeKeepVersions(merged.keepVersions) } catch { merged.keepVersions = 2 }
+  try { merged.tabDiscardMinutes = safeIdleMinutes(merged.tabDiscardMinutes, DEFAULTS.tabDiscardMinutes, '后台标签卸载超时') } catch { merged.tabDiscardMinutes = DEFAULTS.tabDiscardMinutes }
+  try { merged.windowDiscardMinutes = safeIdleMinutes(merged.windowDiscardMinutes, DEFAULTS.windowDiscardMinutes, '隐藏独立窗口释放超时') } catch { merged.windowDiscardMinutes = DEFAULTS.windowDiscardMinutes }
+  try { merged.mainWindowIdleMinutes = safeIdleMinutes(merged.mainWindowIdleMinutes, DEFAULTS.mainWindowIdleMinutes, '托盘空闲释放主窗口超时') } catch { merged.mainWindowIdleMinutes = DEFAULTS.mainWindowIdleMinutes }
+  try { merged.guestIdleMinutes = safeIdleMinutes(merged.guestIdleMinutes, DEFAULTS.guestIdleMinutes, '侧栏浏览器空闲释放超时') } catch { merged.guestIdleMinutes = DEFAULTS.guestIdleMinutes }
+  try { merged.maxOldSpaceSize = safeMaxOldSpaceSize(merged.maxOldSpaceSize, DEFAULTS.maxOldSpaceSize) } catch { merged.maxOldSpaceSize = DEFAULTS.maxOldSpaceSize }
+  merged.versionInstallMethod = safeVersionInstallMethod(merged.versionInstallMethod)
   merged.nodeRuntime = safeNodeRuntime(merged.nodeRuntime)
   try { merged.systemNodePath = safeSystemNodePath(merged.systemNodePath) } catch { merged.systemNodePath = '' }
   merged.wsl = safeWslSettings(merged.wsl)
@@ -1516,6 +1567,7 @@ async function saveSettingsNow(patch) {
   const current = await loadSettings()
   // 目录列表的增删也在同一读改写队列里，连续操作不会覆盖彼此。
   if (typeof patch === 'function') patch = patch(current)
+  if (patch === null || patch === undefined) return current
   const merged = { ...current, ...patch }
   if (merged.dataDir) {
     try { merged.dataDir = safeDataDir(merged.dataDir) } catch { merged.dataDir = inferDataDir() }
@@ -1578,6 +1630,16 @@ async function saveSettingsNow(patch) {
   merged.keepAwake = merged.keepAwake === true
   // 内置浏览器开关与证书校验：和上面一组同一套布尔语义
   merged.browserIgnoreCertificate = merged.browserIgnoreCertificate === true
+  if ('tabDiscardMinutes' in patch) merged.tabDiscardMinutes = safeIdleMinutes(patch.tabDiscardMinutes, DEFAULTS.tabDiscardMinutes, '后台标签卸载超时')
+  else { try { merged.tabDiscardMinutes = safeIdleMinutes(merged.tabDiscardMinutes, DEFAULTS.tabDiscardMinutes, '后台标签卸载超时') } catch { merged.tabDiscardMinutes = DEFAULTS.tabDiscardMinutes } }
+  if ('windowDiscardMinutes' in patch) merged.windowDiscardMinutes = safeIdleMinutes(patch.windowDiscardMinutes, DEFAULTS.windowDiscardMinutes, '隐藏独立窗口释放超时')
+  else { try { merged.windowDiscardMinutes = safeIdleMinutes(merged.windowDiscardMinutes, DEFAULTS.windowDiscardMinutes, '隐藏独立窗口释放超时') } catch { merged.windowDiscardMinutes = DEFAULTS.windowDiscardMinutes } }
+  if ('mainWindowIdleMinutes' in patch) merged.mainWindowIdleMinutes = safeIdleMinutes(patch.mainWindowIdleMinutes, DEFAULTS.mainWindowIdleMinutes, '托盘空闲释放主窗口超时')
+  else { try { merged.mainWindowIdleMinutes = safeIdleMinutes(merged.mainWindowIdleMinutes, DEFAULTS.mainWindowIdleMinutes, '托盘空闲释放主窗口超时') } catch { merged.mainWindowIdleMinutes = DEFAULTS.mainWindowIdleMinutes } }
+  if ('guestIdleMinutes' in patch) merged.guestIdleMinutes = safeIdleMinutes(patch.guestIdleMinutes, DEFAULTS.guestIdleMinutes, '侧栏浏览器空闲释放超时')
+  else { try { merged.guestIdleMinutes = safeIdleMinutes(merged.guestIdleMinutes, DEFAULTS.guestIdleMinutes, '侧栏浏览器空闲释放超时') } catch { merged.guestIdleMinutes = DEFAULTS.guestIdleMinutes } }
+  if ('maxOldSpaceSize' in patch) merged.maxOldSpaceSize = safeMaxOldSpaceSize(patch.maxOldSpaceSize, DEFAULTS.maxOldSpaceSize)
+  else { try { merged.maxOldSpaceSize = safeMaxOldSpaceSize(merged.maxOldSpaceSize, DEFAULTS.maxOldSpaceSize) } catch { merged.maxOldSpaceSize = DEFAULTS.maxOldSpaceSize } }
   // 同 webBind：脏值顺手修回默认（回环），显式改绑定方式时才把错误抛给调用方
   try {
     merged.webBind = safeWebBind(merged.webBind)
@@ -1606,6 +1668,9 @@ async function saveSettingsNow(patch) {
   merged.autoCleanVersions = merged.autoCleanVersions !== false
   if ('keepVersions' in patch) merged.keepVersions = safeKeepVersions(patch.keepVersions)
   else { try { merged.keepVersions = safeKeepVersions(merged.keepVersions) } catch { merged.keepVersions = 2 } }
+  merged.versionInstallMethod = 'versionInstallMethod' in patch
+    ? safeVersionInstallMethod(patch.versionInstallMethod)
+    : safeVersionInstallMethod(merged.versionInstallMethod)
   merged.skippedUpdate = normalizeSkippedUpdate(merged.skippedUpdate)
   // S3 同步：脏值顺手补全（密钥缺失只是「没配好」，不该让保存失败），显式填错才抛
   merged.s3 = safeS3Config('s3' in patch ? patch.s3 : merged.s3)

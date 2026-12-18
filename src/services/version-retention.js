@@ -14,6 +14,22 @@
 
 import { cmpVer, parseVer } from '../version.js'
 
+/**
+ * 本地版本只认本地实例：SSH / WSL 远端实例和远端 core 实例跑的是远端版本，不是本机版本占用，
+ * 不能拿它们的 version 来保护或阻止同名本地版本。
+ */
+export function isLocalVersionInstance(proc) {
+  return Boolean(proc) && proc.backend !== 'ssh' && proc.backend !== 'wsl' && !proc.remoteCore
+}
+
+/**
+ * 本地版本只认本机启动项：backend 为 ssh / wsl 的远端启动项记录的是远端版本（version / usedVersion / prevVersion），
+ * 只供远端启动与回退使用，不能锁住本地同名版本。
+ */
+export function isLocalVersionLaunchPreset(preset) {
+  return Boolean(preset) && preset.backend !== 'ssh' && preset.backend !== 'wsl'
+}
+
 /** 比较 semver 排序用；与 server.js 里原 versionsToKeep 的写法保持一致（认不出的版本按 0 排）。 */
 function compareVersionsDesc(a, b) {
   return cmpVer(parseVer(b) ?? parseVer('0'), parseVer(a) ?? parseVer('0'))

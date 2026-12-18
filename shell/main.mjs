@@ -16,6 +16,7 @@ import { createCoreRecovery, isEnvironmentStartupError } from './core-recovery.m
 import { createCoreBootstrap } from './core-bootstrap.mjs'
 import { bundledCoreDir, resolvePackagedCore } from './core-seed.mjs'
 import { readPrefs } from './prefs.mjs'
+import { createMainWindowIdleController, readIdleMemoryConfig } from './idle-memory.mjs'
 import { shellRelaunchOptions } from './relaunch.mjs'
 import { dataUrl, errorPage, nativeThemeSource, resolveDark, tabBaseColor, tabWindowFallbackPage, tabDragPreviewPage } from './pages.mjs'
 import { createAutoUpdateController } from './auto-update.mjs'
@@ -160,6 +161,7 @@ const browserGuests = new DesktopBrowserGuests(() => {
   // 证书策略只在分区首次创建时套用一次（见 browser-guests.mjs 的 applyCertificatePolicy），
   // 不随外壳轮询改写已有分区；修改设置后重启启动器对所有分区生效
   ignoreCertificateErrors: () => prefs.browserIgnoreCertificate === true,
+  isOwnerVisible: isOwnerTabVisible,
 })
 /** 右侧栏浏览器 guest 的键盘快捷键桥：统一接管宿主标签快捷键并把 dsh 非编辑快捷键透传回宿主（#93）。 */
 const guestShortcuts = createGuestShortcutController({
@@ -174,8 +176,20 @@ const guestShortcuts = createGuestShortcutController({
  */
 const PREFS_FILE = join(APP_DIR, 'settings.json')
 let prefs = readPrefs(PREFS_FILE)
+let idleConfig = readIdleMemoryConfig({ prefsFile: PREFS_FILE })
 /** settings.json 的 mtime：轮询里只在文件变了才重新读。 */
 let prefsStamp = 0
+
+function isOwnerTabVisible(owner) {
+  if (!owner || owner.isDestroyed?.() || !instanceViews) return false
+  for (const record of instanceViews.views.values()) {
+    if (record.view?.webContents !== owner) continue
+    const win = record.host?.window
+    const hostVisible = Boolean(win && !win.isDestroyed?.() && win.isVisible?.() !== false && !win.isMinimized?.())
+    return Boolean(!record.discarded && record.visible && hostVisible && !record.host?.overlay)
+  }
+  return false
+}
 
 // 硬件加速必须在 app ready 之前决定（Chromium 启动后再关无效）。
 // 用户用「关掉硬件加速」规避显卡/驱动导致的白屏、闪退，重启启动器才生效。
@@ -279,6 +293,10 @@ function refreshPrefs() {
   try { stamp = statSync(PREFS_FILE).mtimeMs } catch { return }
   if (stamp === prefsStamp) return
   prefsStamp = stamp
+  if (typeof readIdleMemoryConfig === 'function') {
+    idleConfig = readIdleMemoryConfig({ prefsFile: PREFS_FILE })
+    mainWindowIdle?.evaluate?.()
+  }
   const next = readPrefs(PREFS_FILE)
   const changed = Object.keys(next).filter((key) => next[key] !== prefs[key])
   prefs = next
@@ -296,6 +314,34 @@ function desktopInfo() {
     theme: resolveDark(state.theme, nativeTheme.shouldUseDarkColors) ? 'dark' : 'light',
     versions: { shell: VERSION, electron: String(process.versions.electron || '') },
   }
+}
+
+const mainWindowIdle = createMainWindowIdleController({
+  getMainWindow: () => mainWindow,
+  getTabs: () => tabs,
+  hasTray: () => trayController.hasTray(),
+  isQuitting: () => quitting || exiting,
+  isQuitConfirmActive: () => Boolean(quitConfirm || quitPreparing),
+  isTabDragActive: () => Boolean(tabDrag),
+  getIdleMs: () => idleConfig.mainWindowIdleMs,
+  onDestroyIdle: (win) => { if (win && !win.isDestroyed()) win.destroy() },
+  log: shellLog,
+})
+
+let idleSweepTimer = null
+function startIdleSweepLoop() {
+  if (idleSweepTimer !== null) return
+  idleSweepTimer = setInterval(() => {
+    if (quitting || exiting) return
+    instanceViews?.sweepIdleViews()
+    void browserGuests.sweepIdleGuests({ idleMs: idleConfig.guestIdleMs })
+  }, 30_000)
+  idleSweepTimer.unref?.()
+}
+function stopIdleSweepLoop() {
+  if (idleSweepTimer === null) return
+  clearInterval(idleSweepTimer)
+  idleSweepTimer = null
 }
 
 // ---- 双层自动更新（只下载，实现收拢在 auto-update.mjs） ----
@@ -528,6 +574,7 @@ async function start() {
   autoUpdate.start()
   trayController.createTray()
   void trayController.startPolling()
+  startIdleSweepLoop()
 }
 
 /** 启动失败：在自己的小窗口里把原因说清楚，关掉就退出（不留一个没人管的托盘）。 */
@@ -566,14 +613,29 @@ function createMainWindow() {
     else void quit()
   })
   window.on('resize', () => tabs?.layout())
-  window.on('focus', () => { if (tabs) tabs.focusOrder = ++windowFocusSerial; syncTabDetachMenu() })
+  window.on('focus', () => { mainWindowIdle.onShow(); if (tabs) tabs.focusOrder = ++windowFocusSerial; syncTabDetachMenu() })
   window.on('blur', syncTabDetachMenu)
+  window.on('hide', () => {
+    for (const tab of tabs?.tabs || []) instanceViews?.touch(tab)
+    mainWindowIdle.onHide()
+  })
+  window.on('minimize', () => {
+    for (const tab of tabs?.tabs || []) instanceViews?.touch(tab)
+  })
+  window.on('show', () => {
+    mainWindowIdle.onShow()
+    const active = tabs?.tabs.find((item) => item.target.id === tabs.selected)
+    if (!active) return
+    instanceViews?.touch(active)
+    if (active.discarded || !active.view) instanceViews?.restoreView(active)
+  })
   bindWindowBackgroundThrottling(window, () => tabs)
   // 窗口被系统销毁、而不是「关闭到托盘」：Windows 休眠唤醒后见过（#117）。
   // 这里只清引用，托盘 / 二次启动再叫窗口时由 showManager 重建；
   // 已销毁的原生对象连 getter 都会抛，绝不能让主进程带着它继续跑。
   window.on('closed', () => {
     if (mainWindow !== window) return
+    mainWindowIdle.cancel()
     shellLog(`管理页窗口已销毁${quitting ? '（正在退出）' : ''}，下次唤出时重建`)
     // 窗口在等退出确认期间被销毁时立刻放行，否则 quitConfirm 会把后续退出挂死 30 秒
     if (quitConfirm) settleQuitConfirm(true)
@@ -587,11 +649,16 @@ function createMainWindow() {
   const host = new BrowserTabs(window, {
     retire: (record) => instanceViews.retire(record),
     dispose: (id) => instanceViews.disposeView(id),
+    touch: (record) => instanceViews.touch(record),
+    restore: (record) => instanceViews.restoreView(record),
     reveal: (options) => revealWindow(window, MAIN_WINDOW, options),
     systemDark: () => nativeTheme.shouldUseDarkColors,
     detach: () => ({ supported: canMigrateTabs(), drag: canDragTabs(), merge: canMigrateTabs(), deferred: canDragTabs() }),
     reducedMotion: () => prefs.reduceMotion,
-    changed: syncTabDetachMenu,
+    changed: () => {
+      syncTabDetachMenu()
+      mainWindowIdle.onTabsChanged()
+    },
   })
   tabs = host
   // 登记器只建一次：窗口重建时独立窗口里的视图还归它管，不能换一份新的把它们丢掉。
@@ -599,6 +666,13 @@ function createMainWindow() {
     canTransfer: canMigrateTabs,
     createView: createTabView,
     createHost: (kind) => kind === 'internal' ? tabs : createDshWindow(),
+    getDiscardConfig: () => ({ internalMs: idleConfig.tabDiscardMs, windowMs: idleConfig.windowDiscardMs }),
+    onDiscard: (contents) => {
+      browserGuestOwners.delete(contents)
+      guestShortcuts.clearOwner(contents)
+      void browserGuests.releaseOwner(contents).catch(() => {})
+    },
+    onSweepDiscarded: () => mainWindowIdle.onTabsChanged(),
     bootUrl: (target) => {
       if (!target.home || !target.profile || !target.version) return ''
       const params = new URLSearchParams({ home: target.home, profile: target.profile, version: target.home.startsWith('wsl://') ? 'auto' : target.version, name: target.title })
@@ -952,7 +1026,7 @@ function createTabView(id, target = null) {
   contents.on('destroyed', () => {
     browserGuestOwners.delete(contents)
     guestShortcuts.clearOwner(contents)
-    instanceViews?.disposeView(id)
+    if (instanceViews?.views.get(id)?.view?.webContents === contents) instanceViews?.disposeView(id)
   })
   contents.setWindowOpenHandler(({ url }) => {
     if (!instanceViews.link(id, url)) openLink(url)
@@ -1109,6 +1183,8 @@ function createDshWindow(bounds) {
     quitting: () => quitting,
     dispose: (id) => instanceViews.disposeView(id),
     retire: (record) => instanceViews.retire(record),
+    touch: (record) => instanceViews.touch(record),
+    restore: (record) => instanceViews.restoreView(record),
     reveal: (target, options) => revealWindow(target, DSH_WINDOW, options),
     titles: syncInstanceTitles,
     changed: syncTabDetachMenu,
@@ -1386,6 +1462,8 @@ let exiting = false
 function cleanupShellResources() {
   autoUpdate.stop()
   trayController.stop()
+  if (typeof stopIdleSweepLoop === 'function') stopIdleSweepLoop()
+  if (typeof mainWindowIdle !== 'undefined') mainWindowIdle.stop()
   if (powerBlocker !== null) {
     try { powerSaveBlocker.stop(powerBlocker) } catch { /* 已经停了 */ }
     powerBlocker = null

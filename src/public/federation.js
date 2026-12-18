@@ -63,7 +63,7 @@
     busy: false,
     filterId: '',
     expandedPeers: new Set(),
-    peerSnaps: new Map(),
+    peerLogs: new Map(),
   }
 
   async function requestJson(path, { method = 'GET', body } = {}) {
@@ -399,182 +399,45 @@
     }
   }
 
-  function renderLaunches(box, snap) {
-    box.replaceChildren()
-    const presets = Array.isArray(snap?.launches) ? snap.launches : (Array.isArray(snap?.launchPresets) ? snap.launchPresets : [])
-    const instances = Array.isArray(snap?.instances) ? snap.instances : []
-    if (presets.length === 0) {
-      const empty = document.createElement('div')
-      empty.className = 'ra-device-meta'
-      empty.textContent = tr('这台设备还没有启动项。')
-      box.append(empty)
-      return
-    }
-    for (const preset of presets) {
-      const running = preset.runningKey
-        ? instances.some((inst) => inst && inst.key === preset.runningKey && (inst.status === 'running' || inst.status === 'starting'))
-        : instances.some((inst) => (
-          inst
-          && inst.profile === preset.profile
-          && (preset.version === 'auto' || inst.version === preset.version)
-          && (inst.status === 'running' || inst.status === 'starting')
-        ))
-      const item = document.createElement('div')
-      item.className = 'ra-device-launch'
+  function peerLogBodyText(entry) {
+    if (!entry || entry.loading) return tr('正在加载…')
+    if (entry.error) return tr('加载日志失败：{error}', { error: entry.error })
+    const lines = Array.isArray(entry.lines) ? entry.lines : []
+    if (!lines.length) return tr('还没有日志')
+    return lines.map((line) => String(line === null || line === undefined ? '' : line)).join('\n')
+  }
 
-      const main = document.createElement('div')
-      main.className = 'ra-device-launch-main'
-      const name = document.createElement('span')
-      name.className = 'ra-device-launch-name'
-      name.textContent = preset.name || tr('未命名启动项')
-      const meta = document.createElement('span')
-      meta.className = 'ra-device-launch-meta'
-      meta.textContent = [
-        preset.version === 'auto' ? tr('自动') : String(preset.version || ''),
-        String(preset.profile || ''),
-      ].filter(Boolean).join(' · ')
-      main.append(name, meta)
-
-      const pill = document.createElement('span')
-      pill.className = `ra-pill ${running ? 'is-running' : 'is-stopped'}`
-      const dot = document.createElement('span')
-      dot.className = 'ra-dot'
-      dot.setAttribute('aria-hidden', 'true')
-      const text = document.createElement('span')
-      text.textContent = running ? tr('运行中') : tr('未运行')
-      pill.append(dot, text)
-
-      const actions = document.createElement('div')
-      actions.className = 'ra-device-actions'
-      const deviceId = box.dataset.deviceId || ''
-      const peerName = (Array.isArray(state.data?.devices) ? state.data.devices : [])
-        .find((device) => device?.deviceId === deviceId)?.name || ''
-      const runningInst = instances.find((inst) => (
-        inst && (inst.status === 'running' || inst.status === 'starting')
-        && (preset.runningKey ? inst.key === preset.runningKey : inst.profile === preset.profile)
-      ))
-      const actionHint = {
-        id: preset.id,
-        name: preset.name || '',
-        version: preset.version || 'auto',
-        profile: preset.profile || 'web',
-        runningKey: runningInst?.key || preset.runningKey || '',
-        autoLaunch: preset.autoLaunch,
+  function syncPeerLogsDom(deviceId) {
+    if (!dom.peerList) return
+    const entry = state.peerLogs.get(deviceId)
+    for (const card of dom.peerList.querySelectorAll('.fed-peer-card')) {
+      if ((card.dataset?.remoteId || '') !== deviceId) continue
+      const body = card.querySelector('.fed-peer-logs-body')
+      if (body) body.textContent = peerLogBodyText(entry)
+      const btn = card.querySelector('[data-fed-logs-refresh]')
+      if (btn) {
+        btn.disabled = entry?.loading === true
+        btn.setAttribute('aria-busy', entry?.loading ? 'true' : 'false')
       }
-      const quickButton = (label, iconId, action) => {
-        const btn = document.createElement('button')
-        btn.type = 'button'
-        btn.className = 'ghost ra-btn-sm fed-launch-quick'
-        btn.title = tr(label)
-        btn.setAttribute('aria-label', tr(label))
-        btn.append(makeIcon(iconId))
-        btn.onclick = () => void globalThis.federationLaunchAction?.(deviceId, actionHint, action, btn, peerName)
-        return btn
-      }
-      // 远端设备页展开的启动项与首页行同权：管理实例、看日志、编辑启动项。
-      actions.append(
-        quickButton('管理实例', 'lucide-package', 'manage'),
-        quickButton('日志', 'lucide-file-text', 'logs'),
-        quickButton('编辑', 'lucide-pencil', 'edit'),
-      )
-
-      if (running && runningInst?.key) {
-        const openBtn = document.createElement('button')
-        openBtn.type = 'button'
-        openBtn.className = 'ghost ra-btn-sm'
-        openBtn.append(makeIcon('lucide-external-link'), Object.assign(document.createElement('span'), { textContent: tr('打开') }))
-        openBtn.onclick = () => void openPeerInstance(deviceId, runningInst.key, openBtn)
-
-        const stopBtn = document.createElement('button')
-        stopBtn.type = 'button'
-        stopBtn.className = 'ghost danger ra-btn-sm'
-        stopBtn.append(makeIcon('lucide-ban'), Object.assign(document.createElement('span'), { textContent: tr('停止') }))
-        stopBtn.onclick = () => void runPeerAction(deviceId, 'stop', { key: runningInst.key }, box, stopBtn)
-        actions.append(openBtn, stopBtn)
-      } else {
-        const startBtn = document.createElement('button')
-        startBtn.type = 'button'
-        startBtn.className = 'ghost ra-btn-sm'
-        startBtn.append(makeIcon('lucide-rocket'), Object.assign(document.createElement('span'), { textContent: tr('启动') }))
-        startBtn.onclick = () => void runPeerAction(deviceId, 'start', {
-          ...(preset.id ? { launchId: preset.id } : {}),
-          ...(preset.version ? { version: preset.version } : {}),
-          ...(preset.profile ? { profile: preset.profile } : {}),
-        }, box, startBtn)
-        actions.append(startBtn)
-      }
-
-      item.append(main, pill, actions)
-      box.append(item)
     }
   }
 
-  async function runPeerAction(deviceId, action, payload, box, button) {
-    if (button) button.disabled = true
+  async function loadPeerLogs(deviceId, { force = false } = {}) {
+    if (!deviceId) return
+    const prev = state.peerLogs.get(deviceId)
+    if (prev?.loading) return
+    if (!force && prev && !prev.error) return
+    state.peerLogs.set(deviceId, { loading: true, error: '', lines: prev?.lines || [] })
+    syncPeerLogsDom(deviceId)
     try {
-      await requestJson(`/api/federation/devices/${encodeURIComponent(deviceId)}/action`, {
-        method: 'POST',
-        body: { action, ...payload },
-      })
-      const snap = await requestJson(`/api/federation/devices/${encodeURIComponent(deviceId)}/state`)
-      state.peerSnaps.set(deviceId, snap)
-      if (box) renderLaunches(box, snap)
-      await refresh({ silent: true })
+      const data = await requestJson(`/api/federation/devices/${encodeURIComponent(deviceId)}/logs?limit=200`)
+      const lines = Array.isArray(data?.lines) ? data.lines.map((line) => String(line === null || line === undefined ? '' : line)) : []
+      state.peerLogs.set(deviceId, { loading: false, error: '', lines })
     } catch (error) {
-      showError(error instanceof Error ? error.message : String(error))
-      if (typeof showToast === 'function') showToast(error instanceof Error ? error.message : String(error))
-    } finally {
-      if (button) button.disabled = false
+      const message = error instanceof Error ? error.message : String(error || '')
+      state.peerLogs.set(deviceId, { loading: false, error: message || tr('未知错误'), lines: [] })
     }
-  }
-
-  async function openPeerInstance(deviceId, key, button) {
-    if (button) button.disabled = true
-    try {
-      const res = await requestJson(`/api/federation/devices/${encodeURIComponent(deviceId)}/open`, {
-        method: 'POST',
-        body: { key },
-      })
-      if (res?.url) {
-        if (typeof globalThis.openDshLink === 'function') globalThis.openDshLink(res.url)
-        else window.open(res.url, '_blank', 'noopener')
-      }
-    } catch (error) {
-      if (typeof showToast === 'function') showToast(error instanceof Error ? error.message : String(error))
-    } finally {
-      if (button) button.disabled = false
-    }
-  }
-
-  async function loadPeerStateInto(deviceId, box, button) {
-    if (!box) return
-    const liveDev = Array.isArray(state.data?.devices)
-      ? state.data.devices.find((d) => d.deviceId === deviceId)
-      : null
-    const cached = state.peerSnaps.get(deviceId) || (liveDev?.launches ? liveDev : null)
-    if (cached) {
-      renderLaunches(box, cached)
-    } else {
-      box.replaceChildren(Object.assign(document.createElement('div'), {
-        className: 'ra-device-meta',
-        textContent: tr('正在加载…'),
-      }))
-    }
-    if (button && !cached) button.disabled = true
-    try {
-      const snap = await requestJson(`/api/federation/devices/${encodeURIComponent(deviceId)}/state`)
-      state.peerSnaps.set(deviceId, snap)
-      renderLaunches(box, snap)
-    } catch (error) {
-      if (!cached) {
-        box.replaceChildren(Object.assign(document.createElement('div'), {
-          className: 'ra-device-meta',
-          textContent: tr('加载远端启动项失败：{error}', { error: error instanceof Error ? error.message : String(error) }),
-        }))
-      }
-    } finally {
-      if (button) button.disabled = false
-    }
+    syncPeerLogsDom(deviceId)
   }
 
   function renderDevices() {
@@ -623,9 +486,7 @@
       const countSpan = document.createElement('span')
       countSpan.className = 'remote-device-projects'
       const instCount = typeof device.counts?.instances === 'number' ? device.counts.instances : null
-      const launchCount = typeof device.counts?.launches === 'number' ? device.counts.launches : null
       if (instCount > 0) countSpan.textContent = tr('{n} 个运行中', { n: instCount })
-      else if (launchCount !== null) countSpan.textContent = tr('{n} 个启动项', { n: launchCount })
       else countSpan.textContent = device.online ? tr('已就绪') : tr('离线')
 
       const chip = document.createElement('span')
@@ -688,11 +549,29 @@
       const detailInner = document.createElement('div')
       detailInner.className = 'remote-device-detail-inner'
       const detail = document.createElement('div')
-      detail.className = 'remote-device-detail'
-      const launchesBox = document.createElement('div')
-      launchesBox.className = 'ra-device-launches fed-peer-launches'
-      launchesBox.dataset.deviceId = device.deviceId
-      detail.append(launchesBox)
+      detail.className = 'remote-device-detail fed-peer-logs'
+      detail.dataset.fedLogs = device.deviceId
+      const logsHead = document.createElement('div')
+      logsHead.className = 'fed-peer-logs-head'
+      const logsTitle = document.createElement('span')
+      logsTitle.className = 'fed-peer-logs-title'
+      logsTitle.textContent = tr('远端日志')
+      const logsRefresh = document.createElement('button')
+      logsRefresh.type = 'button'
+      logsRefresh.className = 'ghost ra-btn-sm'
+      logsRefresh.dataset.fedLogsRefresh = '1'
+      logsRefresh.title = tr('刷新')
+      logsRefresh.setAttribute('aria-label', tr('刷新'))
+      logsRefresh.textContent = tr('刷新')
+      logsRefresh.onclick = (event) => {
+        event?.stopPropagation?.()
+        void loadPeerLogs(device.deviceId, { force: true })
+      }
+      logsHead.append(logsTitle, logsRefresh)
+      const logsBody = document.createElement('pre')
+      logsBody.className = 'fed-peer-logs-body'
+      logsBody.textContent = peerLogBodyText(state.peerLogs.get(device.deviceId))
+      detail.append(logsHead, logsBody)
       detailInner.append(detail)
       detailWrap.append(detailInner)
 
@@ -706,7 +585,7 @@
         detailWrap.inert = !next
         if (next) {
           detailWrap.removeAttribute('aria-hidden')
-          void loadPeerStateInto(device.deviceId, launchesBox, hit)
+          void loadPeerLogs(device.deviceId)
         } else {
           detailWrap.setAttribute('aria-hidden', 'true')
         }
@@ -715,11 +594,7 @@
       hit.onclick = onToggleExpand
       chevronBtn.onclick = onToggleExpand
 
-      if (expanded) {
-        const cached = state.peerSnaps.get(device.deviceId)
-        if (cached) renderLaunches(launchesBox, cached)
-        else if (device.online) void loadPeerStateInto(device.deviceId, launchesBox, null)
-      }
+      if (expanded) void loadPeerLogs(device.deviceId)
 
       row.append(hit, quick, chevronBtn)
       card.append(row, detailWrap)
@@ -863,7 +738,7 @@
     try {
       await requestJson(`/api/federation/devices/${encodeURIComponent(device.deviceId)}/revoke`, { method: 'POST' })
       state.expandedPeers.delete(device.deviceId)
-      state.peerSnaps.delete(device.deviceId)
+      state.peerLogs.delete(device.deviceId)
       await refresh({ silent: true })
       showHint(tr('已撤销'))
     } catch (error) {
@@ -900,7 +775,7 @@
       state.data = null
       state.filterId = ''
       state.expandedPeers.clear()
-      state.peerSnaps.clear()
+      state.peerLogs.clear()
       renderDevices()
       await refresh({ silent: true })
       closeAccountDialog()
@@ -952,6 +827,8 @@
         closeAccountDialog()
         state.identity = null
         state.data = null
+        state.peerLogs.clear()
+        state.expandedPeers.clear()
         renderDevices()
       } else {
         if (state.inSettings || document.body.classList.contains('settings-open')) {

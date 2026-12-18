@@ -30,11 +30,15 @@ export class DesktopBrowserGuests {
    * @param {() => readonly string[]} hostOrigins 当前所有 dsh 实例的 origin，guest 不能访问。
    * @param {{ ignoreCertificateErrors?: () => boolean }} [options] 证书策略（读 settings.json 的外壳开关）。
    */
-  constructor(hostOrigins, { ignoreCertificateErrors = () => false } = {}) {
+  constructor(hostOrigins, { ignoreCertificateErrors = () => false, now = () => Date.now(), isOwnerVisible = null, guestIdleMs = 5 * 60_000 } = {}) {
     this.hostOrigins = hostOrigins
     this.ignoreCertificateErrors = ignoreCertificateErrors
+    this.now = typeof now === 'function' ? now : () => Date.now()
+    this.isOwnerVisible = typeof isOwnerVisible === 'function' ? isOwnerVisible : null
+    this.guestIdleMs = guestIdleMs
     this.partitions = new Map()
     this.leases = new Map()
+    this.ownerActivity = new Map()
   }
 
   /**
@@ -57,8 +61,80 @@ export class DesktopBrowserGuests {
       this.partitions.set(workspace, partition)
     }
     const lease = randomUUID()
-    this.leases.set(lease, { owner, partition, attached: false })
+    const current = this.now()
+    if (!this.ownerActivity.has(owner)) {
+      this.ownerActivity.set(owner, { visible: true, lastActiveAt: current })
+    }
+    this.leases.set(lease, { owner, partition, attached: false, lastActiveAt: current })
     return { lease, partition }
+  }
+
+  /** 记录宿主标签页显隐状态，后台倒计时从离开前台那一刻起算。 */
+  touchOwner(owner, visible = true) {
+    if (!owner) return
+    const current = this.now()
+    const prev = this.ownerActivity.get(owner)
+    if (visible) {
+      this.ownerActivity.set(owner, { visible: true, lastActiveAt: current })
+      for (const lease of this.leases.values()) {
+        if (lease.owner === owner) lease.lastActiveAt = current
+      }
+      return
+    }
+    const hiddenAt = prev?.visible === false && prev.lastActiveAt ? prev.lastActiveAt : current
+    this.ownerActivity.set(owner, { visible: false, lastActiveAt: hiddenAt })
+  }
+
+  /** 释放指定宿主标签页的全部 guest 渲染进程，保留 persist: 分区磁盘 Cookie 与登录态。 */
+  async releaseOwner(owner) {
+    if (!owner) return 0
+    const ids = []
+    for (const [id, lease] of this.leases) {
+      if (lease.owner === owner) ids.push(id)
+    }
+    for (const id of ids) {
+      await this.release(owner, id).catch((error) => { console.error(error) })
+    }
+    if (owner.isDestroyed?.()) this.ownerActivity.delete(owner)
+    return ids.length
+  }
+
+  /** 巡检长期处于不可见宿主下的 guest，超时释放其渲染进程并保留 persist: 存储。 */
+  async sweepIdleGuests({ idleMs = this.guestIdleMs } = {}) {
+    const threshold = Number(idleMs)
+    if (!Number.isFinite(threshold) || threshold <= 0) return []
+    const current = this.now()
+    const released = []
+    for (const [id, lease] of [...this.leases]) {
+      const owner = lease.owner
+      if (!owner || owner.isDestroyed?.()) {
+        await this.release(owner, id).catch(() => {})
+        released.push({ id, partition: lease.partition })
+        continue
+      }
+      const tracked = this.ownerActivity.get(owner)
+      const visible = this.isOwnerVisible ? this.isOwnerVisible(owner) : (tracked?.visible ?? true)
+      if (visible) {
+        this.touchOwner(owner, true)
+        continue
+      }
+      if (tracked?.visible !== false) {
+        this.touchOwner(owner, false)
+        continue
+      }
+      if (lease.guest && !lease.guest.isDestroyed?.() && lease.guest.isCurrentlyAudible?.()) {
+        lease.lastActiveAt = current
+        this.ownerActivity.set(owner, { visible: false, lastActiveAt: current })
+        continue
+      }
+      const activeAt = Math.max(lease.lastActiveAt || 0, tracked?.lastActiveAt || 0)
+      if (current - activeAt >= threshold) {
+        const partition = lease.partition
+        await this.release(owner, id).catch((error) => { console.error(error) })
+        released.push({ id, partition })
+      }
+    }
+    return released
   }
 
   /**
@@ -127,6 +203,7 @@ export class DesktopBrowserGuests {
         }
         if (guest.isDestroyed()) return
         lease.guest = guest
+        lease.lastActiveAt = this.now()
         attachedLease = id
         const releaseInput = attachInput(guest, id)
         if (typeof releaseInput === 'function') lease.releaseInput = releaseInput
@@ -158,6 +235,7 @@ export class DesktopBrowserGuests {
       for (const [id, lease] of this.leases) {
         if (lease.owner === owner) void this.release(owner, id).catch((error) => { console.error(error) })
       }
+      if (owner.isDestroyed?.()) this.ownerActivity.delete(owner)
       // 宿主页面整页跳转、崩溃或销毁时，连同该页动态登记的快捷键一并清掉，避免旧文档状态残留。
       onOwnerReset?.(owner)
     }

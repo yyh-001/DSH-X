@@ -7,7 +7,7 @@
  */
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
@@ -28,6 +28,7 @@ const {
   INSTALL_RECORD_FILE,
   PNPM_APPROVED_BUILDS,
   PNPM_INSTALLER_VERSION,
+  checkPnpmInstallSupport,
   currentRegistry,
   describePnpmFailure,
   findBundledPnpm,
@@ -188,6 +189,7 @@ test('installVersionSpec：pnpm 参数按实测拼装，不带 --ignore-scripts 
     'add', `${name}@${version}`,
     '--dir', root,
     '--store-dir', join(dataDir, 'pnpm-store'),
+    '--cache-dir', join(dataDir, 'pnpm-cache'),
     '--registry', currentRegistry(),
     '--save-exact',
     '--allow-build=node-pty',
@@ -424,7 +426,7 @@ test('findBundledPnpm：按 bundledNodeDirs 找 node_modules/pnpm/bin/pnpm.cjs�
 // 直接走 npm 的条件
 // ---------------------------------------------------------------------------
 
-test('installVersionSpec 直接 npm 条件：环境变量 / installer=npm / cli / 无 pnpm / 非 11.x / Node<22 / 版本<0.3.0-rc.4', async () => {
+test('installVersionSpec 直接 npm 条件：环境变量 / installer=npm / cli / 无 pnpm / 非 11.x / Node<22 / 版本<0.3.0-rc.1', async () => {
   const name = '@deepseek-ai/dsh'
   const directNpmCases = async (label, run) => {
     const root = workDir(`npm-${label}`)
@@ -459,7 +461,7 @@ test('installVersionSpec 直接 npm 条件：环境变量 / installer=npm / cli 
     { label: 'no-pnpm', opts: {}, range: '0.3.0-rc.4', finder: makePnpmFinder(null), expectFinder: true },
     { label: 'pnpm-10', opts: {}, range: '0.3.0-rc.4', finder: makePnpmFinder('10.18.3'), expectFinder: true },
     { label: 'node-20', opts: { nodeVersion: '20.19.0' }, range: '0.3.0-rc.4', finder: makePnpmFinder(), expectFinder: true },
-    { label: 'old-rc3', opts: {}, range: '0.3.0-rc.3', finder: makePnpmFinder(), expectFinder: true },
+    { label: 'old-rc0', opts: {}, range: '0.3.0-rc.0', finder: makePnpmFinder(), expectFinder: true },
     { label: 'old-beta', opts: {}, range: '0.2.3', finder: makePnpmFinder(), expectFinder: true },
     { label: 'dist-tag', opts: {}, range: 'latest', finder: makePnpmFinder(), expectFinder: true },
   ]
@@ -486,9 +488,77 @@ test('installVersionSpec 直接 npm 条件：环境变量 / installer=npm / cli 
   }
 })
 
-test('版本门控：0.3.0-rc.4 / 0.3.0 / 0.3.1-rc.1 等 >=0.3.0-rc.4 的版本走 pnpm', async () => {
+test('checkPnpmInstallSupport：与安装器同口径判定版本/Node/pnpm 条件，供版本页显示「转为共享存储」', () => {
+  const finder = makePnpmFinder()
+  for (const range of ['0.3.0-rc.1', '0.3.0-rc.3', '0.3.0-rc.4', '0.3.0', '0.3.1-rc.1']) {
+    assert.deepEqual(checkPnpmInstallSupport(range, { findPnpm: finder.findPnpm, nodeVersion: '24.22.3' }), {
+      ok: true, pnpmVersion: '11.28.5', reason: '',
+    }, `${range} 在已放宽的门控内`)
+  }
+  assert.equal(checkPnpmInstallSupport('0.3.0-rc.0', { findPnpm: finder.findPnpm, nodeVersion: '24.22.3' }).ok, false)
+  assert.match(checkPnpmInstallSupport('0.3.0-rc.0', { findPnpm: finder.findPnpm, nodeVersion: '24.22.3' }).reason, /低于 0\.3\.0-rc\.1/)
+  assert.equal(checkPnpmInstallSupport('0.2.3', { findPnpm: finder.findPnpm, nodeVersion: '24.22.3' }).ok, false)
+  assert.equal(checkPnpmInstallSupport('0.3.0', { findPnpm: finder.findPnpm, nodeVersion: '20.19.0' }).ok, false)
+  assert.equal(checkPnpmInstallSupport('0.3.0', { findPnpm: makePnpmFinder('10.18.3').findPnpm, nodeVersion: '24.22.3' }).ok, false)
+  assert.equal(checkPnpmInstallSupport('0.3.0', { findPnpm: makePnpmFinder(null).findPnpm, nodeVersion: '24.22.3' }).ok, false)
+  assert.equal(checkPnpmInstallSupport('latest', { findPnpm: finder.findPnpm, nodeVersion: '24.22.3' }).ok, false, '范围/tag 解析不了保守不算可转')
+  return withEnv({ DSH_X_PNPM_INSTALL: '0' }, () => {
+    assert.equal(checkPnpmInstallSupport('0.3.0', { findPnpm: finder.findPnpm, nodeVersion: '24.22.3' }).ok, false, '环境变量禁用 pnpm 时不能提示可转')
+  })
+})
+
+test('installVersionSpec：installer=pnpm 强制模式失败不回退 npm，且条件不满足直接报错', async () => {
+  const failRoot = workDir('pnpm-only-fail')
+  const finder = makePnpmFinder()
+  const npm = makeNpmInstaller()
+  const logs = []
+  const spawn = fakeSpawn({ stderr: '[ERR_PNPM_FETCH_502] bad gateway\n', code: 1 })
+  await assert.rejects(installVersionSpec(failRoot, '@deepseek-ai/dsh', '0.3.0-rc.4', (line) => logs.push(line), {
+    dataDir: workDir('data'),
+    installer: 'pnpm',
+    findPnpm: finder.findPnpm,
+    installNpm: npm.installNpm,
+    spawn: spawn.spawnImpl,
+    pulseMs: 0,
+  }), /pnpm 安装失败：.*ERR_PNPM_FETCH_502/)
+  assert.equal(npm.calls.length, 0, '强制 pnpm 模式失败不能回退 npm')
+  assert.equal(existsSync(join(failRoot, 'node_modules')), false, '失败后清掉暂存残留（整个暂存目录由调用方删）')
+
+  const gateRoot = workDir('pnpm-only-gate')
+  const gateNpm = makeNpmInstaller()
+  await assert.rejects(installVersionSpec(gateRoot, '@deepseek-ai/dsh', '0.3.0-rc.0', () => {}, {
+    dataDir: workDir('data'),
+    installer: 'pnpm',
+    findPnpm: finder.findPnpm,
+    installNpm: gateNpm.installNpm,
+    pulseMs: 0,
+  }), /低于 0\.3\.0-rc\.1/)
+  assert.equal(gateNpm.calls.length, 0)
+
+  // DSH_X_PNPM_INSTALL=0 是显式覆盖：即使调用方要求 pnpm-only 也改用 npm，不能报错也不能启 pnpm
+  const envRoot = workDir('pnpm-only-env-override')
+  const envFinder = makePnpmFinder()
+  const envNpm = makeNpmInstaller()
+  const envSpawn = fakeSpawn()
+  await withEnv({ DSH_X_PNPM_INSTALL: '0' }, async () => {
+    await installVersionSpec(envRoot, '@deepseek-ai/dsh', '0.3.0-rc.3', () => {}, {
+      dataDir: workDir('data'),
+      installer: 'pnpm',
+      findPnpm: envFinder.findPnpm,
+      installNpm: envNpm.installNpm,
+      spawn: envSpawn.spawnImpl,
+      pulseMs: 0,
+    })
+  })
+  assert.equal(envFinder.calls.length, 0, '环境变量禁用时不找 pnpm')
+  assert.equal(envSpawn.calls.length, 0, '环境变量禁用时不启 pnpm')
+  assert.equal(envNpm.calls.length, 1, '环境变量覆盖 pnpm-only，改用 npm')
+  assert.equal(readInstallRecord(envRoot).installer, 'npm')
+})
+
+test('版本门控：0.3.0-rc.1 / rc.3 / rc.4 / 0.3.0 / 0.3.1-rc.1 等 >=0.3.0-rc.1 的版本走 pnpm', async () => {
   const name = '@deepseek-ai/dsh'
-  for (const range of ['0.3.0-rc.4', '0.3.0-rc.10', '0.3.0', '0.3.1-rc.1', '0.4.0']) {
+  for (const range of ['0.3.0-rc.1', '0.3.0-rc.3', '0.3.0-rc.4', '0.3.0-rc.10', '0.3.0', '0.3.1-rc.1', '0.4.0']) {
     const root = workDir('gate-pnpm')
     const finder = makePnpmFinder()
     const npm = makeNpmInstaller()
@@ -580,6 +650,105 @@ test('pnpm 返回 0 但缺 bin.js → 清理后回退 npm', async () => {
   assert.equal(npm.state.beforeNpm.pnpmLock, false)
   assert.ok(logs.some((line) => /找不到 node_modules\/@deepseek-ai\/dsh\/lib\/bin\.js/.test(line)))
   assert.equal(readInstallRecord(root).installer, 'npm')
+})
+
+test('P0-1/P0-2：importMethod 检测（hardlink vs copy / 跨卷警告）、缓存目录隔离（pnpm-cache / npm-cache）与失败回调', async () => {
+  const name = '@deepseek-ai/dsh'
+
+  // 1) 同卷硬链接：bin.js nlink > 1 且与 storeDir 同设备 → importMethod: 'hardlink'，无退化警告
+  {
+    const root = workDir('hardlink-ok')
+    const dataDir = workDir('hardlink-data')
+    const storeDir = join(dataDir, 'pnpm-store')
+    const storeBlob = join(storeDir, 'v11', 'files', '00', 'bin-blob')
+    mkdirSync(join(storeDir, 'v11', 'files', '00'), { recursive: true })
+    writeFileSync(storeBlob, '// real bin content\n')
+    const finder = makePnpmFinder()
+    const npm = makeNpmInstaller()
+    const spawn = fakeSpawn({
+      stdout: 'Packages: +1\nProgress: resolved 1, reused 1, downloaded 0, added 1\n',
+      onSpawn: (_child, _args, opts) => {
+        assert.equal(opts.env.pnpm_config_cache_dir, join(dataDir, 'pnpm-cache'))
+        mkdirSync(join(root, 'node_modules', name, 'lib'), { recursive: true })
+        linkSync(storeBlob, join(root, 'node_modules', name, 'lib', 'bin.js'))
+        writeFileSync(join(root, 'node_modules', '.modules.yaml'), 'layoutVersion: 5\npendingBuilds: []\n')
+      },
+    })
+    const logs = []
+    await installVersionSpec(root, name, '0.3.0-rc.4', (line) => logs.push(line), {
+      dataDir,
+      findPnpm: finder.findPnpm,
+      installNpm: npm.installNpm,
+      spawn: spawn.spawnImpl,
+      pulseMs: 0,
+    })
+    const record = readInstallRecord(root)
+    assert.equal(record.importMethod, 'hardlink')
+    assert.equal(logs.some((line) => /退化为复制/.test(line)), false)
+  }
+
+  // 2) 非硬链接（nlink === 1）：记录 importMethod: 'copy' 并打印警告日志
+  {
+    const root = workDir('copy-degraded')
+    const dataDir = workDir('copy-data')
+    mkdirSync(join(dataDir, 'pnpm-store'), { recursive: true })
+    const finder = makePnpmFinder()
+    const npm = makeNpmInstaller()
+    const spawn = fakeSpawn({
+      stdout: 'Packages: +1\nProgress: resolved 1, reused 0, downloaded 1, added 1\n',
+      onSpawn: () => writeFakeInstalled(root, name),
+    })
+    const logs = []
+    await installVersionSpec(root, name, '0.3.0-rc.4', (line) => logs.push(line), {
+      dataDir,
+      findPnpm: finder.findPnpm,
+      installNpm: npm.installNpm,
+      spawn: spawn.spawnImpl,
+      pulseMs: 0,
+    })
+    const record = readInstallRecord(root)
+    assert.equal(record.importMethod, 'copy')
+    assert.ok(logs.some((line) => /退化为复制（copy）/.test(line)))
+  }
+
+  // 3) pnpm 失败触发 onPnpmStoreTouched 回调
+  {
+    const root = workDir('touched-cb')
+    const dataDir = workDir('touched-data')
+    const finder = makePnpmFinder()
+    const npm = makeNpmInstaller()
+    const spawn = fakeSpawn({ stderr: '[ERR_PNPM_FETCH_404] 404\n', code: 1 })
+    const touched = []
+    await installVersionSpec(root, name, '0.3.0-rc.4', () => {}, {
+      dataDir,
+      findPnpm: finder.findPnpm,
+      installNpm: npm.installNpm,
+      spawn: spawn.spawnImpl,
+      pulseMs: 0,
+      onPnpmStoreTouched: (info) => touched.push(info),
+    })
+    assert.deepEqual(touched, [{ failed: true, fallbackToNpm: true }])
+  }
+
+  // 4) npm 安装注入隔离 npm_config_cache=<DATA>/npm-cache，不改进程环境变量
+  {
+    const root = workDir('npm-cache-iso')
+    const dataDir = workDir('npm-cache-data')
+    const fakeNpm = join(root, 'fake-npm-env.cjs')
+    const cacheOut = join(root, 'seen-cache.txt')
+    writeFileSync(fakeNpm, [
+      "const fs = require('node:fs')",
+      "const path = require('node:path')",
+      `fs.writeFileSync(${JSON.stringify(cacheOut)}, process.env.npm_config_cache || '')`,
+      "const dir = path.join(process.cwd(), 'node_modules', '@deepseek-ai', 'dsh', 'lib')",
+      'fs.mkdirSync(dir, { recursive: true })',
+      "fs.writeFileSync(path.join(dir, 'bin.js'), '// fake npm bin')",
+    ].join('\n'))
+    const prevEnvCache = process.env.npm_config_cache
+    await installSpec(root, name, '0.3.0-rc.4', () => {}, { cli: fakeNpm, dataDir })
+    assert.equal(readFileSync(cacheOut, 'utf8'), join(dataDir, 'npm-cache'))
+    assert.equal(process.env.npm_config_cache, prevEnvCache, '不能污染父进程或用户全局环境变量')
+  }
 })
 
 test('pnpm 返回 0 但 pendingBuilds 非空 / 写记录失败 → 清理后回退 npm；pendingBuilds 为空则成功', async () => {
@@ -928,5 +1097,29 @@ test('plugins-packs：install 默认注入点改为 installVersionSpecFn 并传 
     await assert.rejects(svc.install(failVersion), /both failed/)
     assert.equal(existsSync(failDir), false, '失败且未列入 config 的版本目录要清掉')
     assert.deepEqual(config.current.versions, [version], 'config 不变')
+  }
+
+  // 4) 安装方式设置映射到安装器选项：pnpm 默认不回退参数 / pnpm-only 强制 / npm 跳过 pnpm
+  for (const [method, expectedInstaller] of [['pnpm', undefined], ['pnpm-only', 'pnpm'], ['npm', 'npm'], [undefined, undefined], ['auto', undefined]]) {
+    const label = method || 'missing'
+    const dataDir3 = workDir(`svc-method-${label}`)
+    const dir3 = join(dataDir3, 'versions', version)
+    const binFile3 = join(dir3, 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js')
+    const config3 = { current: { versions: [] } }
+    const seen = []
+    const svc = createPluginsPacksService(makeServiceDeps({
+      dataDir: dataDir3, bin: () => binFile3, config: config3, logs: [], progressEvents: [], emitted: [],
+      extra: {
+        loadSettingsSync: () => ({ launchPresets: [], ...(method === undefined ? {} : { versionInstallMethod: method }) }),
+        installVersionSpecFn: async (rootArg, pkgName, ver, onLog, options) => {
+          seen.push({ rootArg, pkgName, ver, options })
+          mkdirSync(join(binFile3, '..'), { recursive: true })
+          writeFileSync(binFile3, '// fake installed bin')
+        },
+      },
+    }))
+    await svc.install(version)
+    assert.equal(seen.length, 1, `${label}: 应调用安装器一次`)
+    assert.deepEqual(seen[0].options, expectedInstaller ? { dataDir: dataDir3, installer: expectedInstaller } : { dataDir: dataDir3 }, `${label}: 安装器选项`)
   }
 })

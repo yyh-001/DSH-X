@@ -162,6 +162,7 @@
     loading: false,
     loaded: false,
     data: null, // { homes, workspaces, sessions, summary, scannedAt }
+    homeGridMarkup: '', // 上次渲染的目录卡片 HTML 签名：SSE 频繁推送时内容没变就不重写 DOM
     deviceFilter: 'all', // 'all' | 'local' | 'wsl' | 'ssh'
     connectionFilter: '', // 非空时仅展示该远端连接名下的用户目录
     activeHome: '', // '' = 一级卡片总览；非空 = 钻入该用户目录详情
@@ -782,7 +783,7 @@
     return items.join('')
   }
 
-  function homeCardHtml(raw) {
+  function homeCardHtml(raw, menuOpen = false) {
     const h = mergeRemoteHomeMeta(raw)
     const tile = typeof packTileHtml === 'function'
       ? packTileHtml({ name: h.home, displayName: h.label })
@@ -817,7 +818,7 @@
           ${tagsHtml ? `<div class="sess-home-card-tags">${tagsHtml}</div>` : ''}
         </div>
       </button>
-      <details class="pack-more profile-menu">
+      <details class="pack-more profile-menu"${menuOpen ? ' open' : ''}>
         <summary title="${escHtml(tr('更多操作'))}" aria-label="${escHtml(tr('更多操作'))}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-ellipsis"/></svg></summary>
         <div class="pack-more-actions">${menu}</div>
       </details>
@@ -883,6 +884,7 @@
 
     if (state.loading && !state.loaded) {
       dom.homeGrid.textContent = ''
+      state.homeGridMarkup = ''
       if (dom.overviewHint) dom.overviewHint.textContent = tr('正在静态扫描已登记的用户目录…')
       return
     }
@@ -896,6 +898,7 @@
 
     if (!visible.length) {
       dom.homeGrid.textContent = ''
+      state.homeGridMarkup = ''
       if (dom.overviewHint) {
         dom.overviewHint.textContent = state.connectionFilter
           ? tr('该远程设备还没有登记用户目录，点右上角「添加目录」即可添加。')
@@ -916,17 +919,27 @@
       { key: 'ssh', title: tr('SSH 远端'), iconName: 'globe', items: visible.filter((h) => homeKind(h) === 'ssh') },
     ].filter((g) => g.items.length > 0)
 
-    if (state.deviceFilter === 'all' && groups.length > 1) {
-      dom.homeGrid.innerHTML = groups.map((g) => `<section class="sess-device-section">
-        <div class="sess-device-section-head">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-${g.iconName}"/></svg>
-          <span>${escHtml(g.title)}</span>
-          <span class="sess-device-section-count">${g.items.length}</span>
-        </div>
-        <div class="pack-grid">${g.items.map(homeCardHtml).join('')}</div>
-      </section>`).join('')
-    } else {
-      dom.homeGrid.innerHTML = `<div class="pack-grid">${visible.map(homeCardHtml).join('')}</div>`
+    const renderGrid = (cardFn) => {
+      if (state.deviceFilter === 'all' && groups.length > 1) {
+        return groups.map((g) => `<section class="sess-device-section">
+          <div class="sess-device-section-head">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-${g.iconName}"/></svg>
+            <span>${escHtml(g.title)}</span>
+            <span class="sess-device-section-count">${g.items.length}</span>
+          </div>
+          <div class="pack-grid">${g.items.map(cardFn).join('')}</div>
+        </section>`).join('')
+      }
+      return `<div class="pack-grid">${visible.map(cardFn).join('')}</div>`
+    }
+    // 签名用「关闭菜单」的规范 HTML 比较：菜单展开本身不算内容变化，SSE 重载同内容时不能重写 DOM。
+    const canonicalMarkup = renderGrid((h) => homeCardHtml(h, false))
+    if (state.homeGridMarkup !== canonicalMarkup) {
+      // 数据真变了才重绘：记住当前展开的菜单属于哪个目录，重绘后仍保持展开，不闪一下又合上。
+      const openMenuHome = dom.homeGrid.querySelector?.('details.profile-menu[open]')
+        ?.closest?.('.profile-card')?.querySelector?.('[data-home]')?.dataset?.home || ''
+      state.homeGridMarkup = canonicalMarkup
+      dom.homeGrid.innerHTML = renderGrid((h) => homeCardHtml(h, Boolean(openMenuHome && h.home === openMenuHome)))
     }
 
     // 绑定卡片点击与菜单动作（注意 HTML 属性全小写，使用 data-home 避免驼峰匹配失效）
@@ -2371,6 +2384,19 @@
     if (addDevicePanel.hidden) return
     if (addDevicePanel.contains(event.target) || dom.addDeviceTrigger?.contains(event.target)) return
     closeAddDevicePanel()
+  })
+  // 目录卡片的「更多操作」菜单：点外面或按 Esc 收起，点菜单项由 fromMenu 自行收起。
+  document.addEventListener('pointerdown', (event) => {
+    if (!dom.homeGrid) return
+    if (event?.target?.closest?.('#sessHomeGrid details.profile-menu')) return
+    for (const menu of dom.homeGrid.querySelectorAll?.('details.profile-menu[open]') || []) menu.open = false
+  })
+  document.addEventListener('keydown', (event) => {
+    if (event?.key !== 'Escape' || !dom.homeGrid) return
+    const open = dom.homeGrid.querySelector?.('details.profile-menu[open]')
+    if (!open) return
+    open.open = false
+    open.querySelector?.('summary')?.focus?.()
   })
   window.addEventListener('resize', () => {
     if (!addDevicePanel.hidden) positionAddDevicePanel()

@@ -41,6 +41,8 @@ export class BrowserTabs {
     this.stripLayout = null
     // 关闭当前标签时先保留旧画面，替代页面显示后再释放原生视图。
     this.retired = []
+    this.retiredTimer = null
+    this.retiredFlushMs = hooks?.retiredFlushMs ?? 150
     // 管理页有弹窗开着：原生标签页总叠在管理页之上，弹窗画不过它，只能先把标签页收起来。
     this.overlay = false
   }
@@ -95,7 +97,7 @@ export class BrowserTabs {
   paintBackgrounds() {
     if (!this.alive) return
     const color = tabBaseColor(this.dark)
-    for (const tab of [...this.tabs, ...this.retired]) tab.view.setBackgroundColor(color)
+    for (const tab of [...this.tabs, ...this.retired]) tab.view?.setBackgroundColor(color)
   }
 
   tabBounds() {
@@ -116,22 +118,74 @@ export class BrowserTabs {
     // 窗口拖拉缩放时只立刻重排当前可见页；隐藏标签页留到 present() 显示前再补齐，
     // 避免多个后台 Chromium 视图同时触发布局重排。
     for (const tab of [...this.tabs, ...this.retired]) {
-      if (tab.visible === true) {
+      if (tab.visible === true && tab.view) {
         tab.view.setBounds(bounds)
         tab.appliedGeometry = geometry
       }
     }
   }
 
+  /** 立即销毁已退场视图并清理兜底定时器；窗口最小化/隐藏导致 present() 未到达时由兜底调用。 */
+  flushRetired() {
+    if (this.retiredTimer !== null) {
+      clearTimeout(this.retiredTimer)
+      this.retiredTimer = null
+    }
+    if (!this.retired.length) return
+    const items = this.retired.splice(0, this.retired.length)
+    for (const item of items) {
+      if (item.visible && item.view && !item.view.webContents?.isDestroyed?.()) {
+        try { item.view.setVisible(false) } catch { /* ignore */ }
+        item.visible = false
+      }
+      this.destroy(item)
+    }
+  }
+
+  /** 为关闭的标签安排短兜底释放：正常重绘仍由 present() 立即接手，避免闪烁。 */
+  scheduleRetiredFlush() {
+    if (!this.retired.length) return
+    if (!this.alive || this.manager?.isDestroyed?.()) {
+      this.flushRetired()
+      return
+    }
+    if (this.retiredTimer !== null) return
+    const delay = Math.max(0, Number(this.retiredFlushMs) || 0)
+    this.retiredTimer = setTimeout(() => {
+      this.retiredTimer = null
+      this.flushRetired()
+    }, delay)
+    this.retiredTimer?.unref?.()
+  }
+
+  /** 已卸载的标签页重新建回视图时，把新视图挂回当前宿主 contentView。 */
+  mountView(tab) {
+    if (!this.alive || !tab?.view) return
+    const bounds = this.tabBounds()
+    const geometry = bounds ? JSON.stringify(bounds) : ''
+    tab.view.setVisible(false)
+    tab.visible = false
+    if (bounds) {
+      tab.view.setBounds(bounds)
+      tab.appliedGeometry = geometry
+      if (!this.geometry) this.geometry = geometry
+    }
+    this.window.contentView.addChildView(tab.view)
+  }
+
   present(serial) {
-    if (this.window.isDestroyed()) return
+    if (this.window.isDestroyed()) {
+      this.flushRetired()
+      return
+    }
     // 快速连点产生的旧绘制回执不能把页面切回去。只响应最新一次选择。
     if (serial !== this.presentation) return
     // 弹窗开着时按「选中管理页」呈现：露出完整弹窗，在任何标签下都能直接关掉；弹窗关了原样放回。
     const shown = this.overlay ? '' : this.selected
     const tab = this.tabs.find((item) => item.target.id === shown)
     // 先显示新页面，后隐藏旧页面；两者之间始终有完整内容，不露出管理页底层。
-    if (tab && !tab.visible) {
+    if (tab && (tab.discarded || !tab.view)) this.hooks.restore?.(tab)
+    if (tab && !tab.visible && tab.view) {
       // 隐藏期间窗口若发生缩放，在显示前补一次 setBounds，避免切过来时闪一下旧尺寸。
       if (this.geometry && tab.appliedGeometry !== this.geometry) {
         const bounds = this.tabBounds()
@@ -144,26 +198,27 @@ export class BrowserTabs {
       }
       tab.view.setVisible(true)
       tab.visible = true
+      this.hooks.touch?.(tab)
     }
     for (const item of [...this.tabs, ...this.retired]) {
       if (item.visible && item.target.id !== shown) {
-        item.view.setVisible(false)
+        item.view?.setVisible(false)
         item.visible = false
+        this.hooks.touch?.(item)
       }
     }
-    for (const item of this.retired) this.destroy(item)
-    this.retired = []
+    this.flushRetired()
     if (this.window.isDestroyed()) return
     // 拖出后管理页还会回传 present；后台窗口的绘制回执只能更新画面，不能抢回焦点。
     if (!this.dragHold && this.window.isFocused?.() !== false) {
       if (shown) {
-        if (tab && !tab.view.webContents.isDestroyed?.()) tab.view.webContents.focus()
+        if (tab?.view && !tab.view.webContents.isDestroyed?.()) tab.view.webContents.focus()
       } else if (!this.manager.isDestroyed?.()) {
         this.manager.focus()
       }
     }
     // 页面刚显示出来才画得准：采一次它的底色，给选中的标签用（标签要和下面那块页面同色才连得起来）。
-    if (tab) this.sampleSurface(tab)
+    if (tab?.view) this.sampleSurface(tab)
   }
 
   /**
@@ -178,7 +233,7 @@ export class BrowserTabs {
     if (!force && tab.surface && tab.surfaceDark === this.dark) return
     const epoch = tab.epoch
     const dark = this.dark
-    const contents = tab.view.webContents
+    const contents = tab.view?.webContents
     if (!contents || contents.isDestroyed()) return
     try {
       // 标签的中心 x 在管理页的 DOM 里：视图和管理页同宽同原点，这个 x 直接就是页面里的 x。
@@ -245,7 +300,7 @@ export class BrowserTabs {
   /** 重采当前选中标签的底色（页面配色变了、或者主题切了）。 */
   resampleSelected() {
     const tab = this.tabs.find((item) => item.target.id === this.selected)
-    if (tab) void this.sampleSurface(tab, { force: true })
+    if (tab?.view) void this.sampleSurface(tab, { force: true })
   }
 
   /** 页面加载完再采一次（present 那次可能采到加载屏的颜色）；只关心正选中的那张。 */
@@ -264,12 +319,16 @@ export class BrowserTabs {
     if (!this.alive) throw new Error('管理页窗口已销毁')
     const bounds = this.tabBounds()
     const geometry = JSON.stringify(bounds)
-    tab.view.setVisible(false)
     tab.visible = false
-    tab.view.setBounds(bounds)
-    tab.appliedGeometry = geometry
+    if (tab.view) {
+      tab.view.setVisible(false)
+      tab.view.setBounds(bounds)
+      tab.appliedGeometry = geometry
+      this.window.contentView.addChildView(tab.view)
+    } else {
+      tab.appliedGeometry = ''
+    }
     if (!this.geometry) this.geometry = geometry
-    this.window.contentView.addChildView(tab.view)
     this.tabs.splice(index, 0, tab)
     if (rollback) this.selected = selected
     else if (activate) this.selected = tab.target.id
@@ -279,13 +338,17 @@ export class BrowserTabs {
   detach(tab) {
     const index = this.tabs.indexOf(tab)
     const selected = this.selected
-    if (!this.window.isDestroyed()) this.window.contentView.removeChildView(tab.view)
-    tab.view.setVisible(false)
+    if (!this.window.isDestroyed() && tab.view) this.window.contentView.removeChildView(tab.view)
+    tab.view?.setVisible(false)
     tab.visible = false
     tab.appliedGeometry = ''
     tab.surfaceDark = undefined
     if (index >= 0) this.tabs.splice(index, 1)
     this.retired = this.retired.filter((item) => item !== tab)
+    if (!this.retired.length && this.retiredTimer !== null) {
+      clearTimeout(this.retiredTimer)
+      this.retiredTimer = null
+    }
     if (index >= 0 && this.selected === tab.target.id) this.selected = this.tabs[Math.max(0, index - 1)]?.target.id ?? ''
     this.render(true)
     return { index, selected }
@@ -302,6 +365,7 @@ export class BrowserTabs {
   }
 
   action(request) {
+    const prevSelected = this.selected
     switch (request.action) {
       case 'select':
         if ('request' in request) this.selectionRequest = request.request
@@ -330,7 +394,8 @@ export class BrowserTabs {
       case 'reload': {
         const tab = this.tabs.find((item) => item.target.id === this.selected)
         if (tab) {
-          if (!tab.view.webContents.isDestroyed?.()) tab.view.webContents.reload()
+          if (tab.discarded || !tab.view) this.hooks.restore?.(tab)
+          else if (!tab.view.webContents.isDestroyed?.()) tab.view.webContents.reload()
         } else if (!this.manager.isDestroyed?.()) {
           this.manager.reload()
         }
@@ -349,11 +414,28 @@ export class BrowserTabs {
       case 'overlay':
         if (this.overlay === request.open) return
         this.overlay = request.open
+        if (!this.overlay && this.selected) {
+          const active = this.tabs.find((item) => item.target.id === this.selected)
+          if (active && (active.discarded || !active.view)) this.hooks.restore?.(active)
+        }
         // 换一个呈现序号，走同一条「管理页画完再回执」的路径切换可见性，不另开一套显示逻辑。
         this.render(true)
         return
       default:
         return
+    }
+    if (prevSelected !== this.selected) {
+      if (prevSelected) {
+        const prevTab = this.tabs.find((item) => item.target.id === prevSelected)
+        if (prevTab) this.hooks.touch?.(prevTab)
+      }
+      if (this.selected) {
+        const nextTab = this.tabs.find((item) => item.target.id === this.selected)
+        if (nextTab) {
+          this.hooks.touch?.(nextTab)
+          if (nextTab.discarded || !nextTab.view) this.hooks.restore?.(nextTab)
+        }
+      }
     }
     this.layout()
     this.render(false)
@@ -366,6 +448,7 @@ export class BrowserTabs {
     this.retired.push(...this.tabs.splice(index, 1))
     this.hooks.retire(this.retired.at(-1))
     if (this.selected === id) this.selected = this.tabs[Math.max(0, index - 1)]?.target.id ?? ''
+    this.scheduleRetiredFlush()
   }
 
   destroy(tab) {
@@ -395,7 +478,13 @@ export class BrowserTabs {
       surface: this.tabs.find((tab) => tab.target.id === this.selected)?.surface || '',
       // ink 是配套的标签字色（底色亮就给深字）
       ink: this.tabs.find((tab) => tab.target.id === this.selected)?.ink || '',
-      tabs: this.tabs.map((tab) => ({ id: tab.target.id, title: tab.target.title, pageTitle: tab.pageTitle, stopped: !tab.loaded })),
+      tabs: this.tabs.map((tab) => ({
+        id: tab.target.id,
+        title: tab.target.title,
+        pageTitle: tab.pageTitle,
+        stopped: tab.discarded ? (tab.target?.status !== 'running' && tab.target?.status !== 'starting') : !tab.loaded,
+        discarded: Boolean(tab.discarded),
+      })),
     })
     if (!force && value === this.rendered) return
     this.rendered = value

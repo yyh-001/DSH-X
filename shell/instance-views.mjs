@@ -49,6 +49,9 @@ export class InstanceViews {
     this.serial = 0
     this.lang = 'zh'
     this.dark = false
+    this.now = typeof hooks?.now === 'function' ? hooks.now : () => Date.now()
+    this.internalDiscardMs = hooks?.internalDiscardMs ?? 10 * 60_000
+    this.windowDiscardMs = hooks?.windowDiscardMs ?? 2 * 60_000
   }
 
   presentInstance(value, { presentation = 'internal', explicit = false } = {}) {
@@ -68,7 +71,7 @@ export class InstanceViews {
     if (!record) {
       record = { viewId: `instance-view-${++this.serial}`, target, view: null, host: null,
         loaded: '', localUrl: '', pageTitle: '', visible: false, surface: '', ink: '', booting: false, epoch: 0,
-        pendingSessionLink: '' }
+        pendingSessionLink: '', lastActiveAt: this.now(), discarded: false }
       this.views.set(record.viewId, record)
       this.targets.set(target.id, record)
       try {
@@ -87,6 +90,7 @@ export class InstanceViews {
         if (this.hooks.canTransfer?.() === false) throw new Error('当前平台暂不支持已有页面跨窗迁移，请先关闭此标签后重新打开')
         this.transferView(record.viewId, this.hooks.createHost(presentation), { activate: false })
       }
+      if (record.discarded || !record.view) this.restoreView(record)
       this.update(record, target)
     }
     this.focusInstance(target.id)
@@ -96,8 +100,107 @@ export class InstanceViews {
   focusInstance(targetId) {
     const record = this.targets.get(targetId)
     if (!record || record.pendingClose) return false
+    if (record.discarded || !record.view) this.restoreView(record)
+    this.touch(record)
     record.host.reveal(record)
     return true
+  }
+
+  /** 刷新实例视图最近活跃时间戳（进入/切离前台或播放音频时更新）。 */
+  touch(recordOrId) {
+    const record = typeof recordOrId === 'string' ? this.views.get(recordOrId) : recordOrId
+    if (!record || record.pendingClose) return
+    record.lastActiveAt = this.now()
+  }
+
+  /** 卸载长时间不可见的后台视图，仅销毁 Chromium 视图释放渲染进程，绝不停止后端 dsh 实例。 */
+  discardView(viewIdOrRecord) {
+    const record = typeof viewIdOrRecord === 'string' ? this.views.get(viewIdOrRecord) : viewIdOrRecord
+    if (!record || record.pendingClose || record.moving || record.discarded) return false
+    const contents = record.view?.webContents
+    if (contents && !contents.isDestroyed?.() && contents.isCurrentlyAudible?.()) {
+      this.touch(record)
+      return false
+    }
+    const view = record.view
+    // 先将 record.view 置空并标为 discarded，避免 contents 'destroyed' 回调误走 disposeView 删掉标签占位。
+    record.discarded = true
+    record.visible = false
+    record.loaded = ''
+    record.localUrl = ''
+    record.appliedGeometry = ''
+    record.surfaceDark = undefined
+    record.view = null
+    if (view && record.host?.window && !record.host.window.isDestroyed?.()) {
+      try { record.host.window.contentView.removeChildView(view) } catch { /* ignore */ }
+    }
+    if (contents) {
+      try { this.hooks.onDiscard?.(contents, record) } catch { /* ignore */ }
+      if (!contents.isDestroyed?.()) {
+        try { contents.close({ waitForBeforeUnload: false }) } catch { /* ignore */ }
+      }
+    }
+    record.host?.changed?.(record)
+    return true
+  }
+
+  /** 切回已卸载的标签页时按保存的 target.url 即时重建 WebContentsView 并恢复显示。 */
+  restoreView(viewIdOrRecord) {
+    const record = typeof viewIdOrRecord === 'string' ? this.views.get(viewIdOrRecord) : viewIdOrRecord
+    if (!record || record.pendingClose) return false
+    if (!record.discarded && record.view && !record.view.webContents?.isDestroyed?.()) {
+      this.touch(record)
+      return false
+    }
+    const view = this.hooks.createView(record.viewId, record.target)
+    view.setBackgroundColor(tabBaseColor(this.dark))
+    record.view = view
+    record.discarded = false
+    record.loaded = ''
+    record.localUrl = ''
+    record.visible = false
+    record.appliedGeometry = ''
+    record.surfaceDark = undefined
+    record.lastActiveAt = this.now()
+    record.host?.mountView?.(record)
+    this.update(record, record.target)
+    return true
+  }
+
+  /** 巡检所有托管视图：对后台不可见超时且未播放音频的视图执行自动卸载。 */
+  sweepIdleViews() {
+    const current = this.now()
+    const config = this.hooks.getDiscardConfig?.() || {}
+    const internalMs = config.internalMs ?? this.internalDiscardMs
+    const windowMs = config.windowMs ?? this.windowDiscardMs
+    const discardedIds = []
+    for (const record of this.views.values()) {
+      if (record.pendingClose || record.moving || record.discarded || !record.view) continue
+      const host = record.host
+      const win = host?.window
+      const hostVisible = Boolean(win && !win.isDestroyed?.() && win.isVisible?.() !== false && !win.isMinimized?.())
+      const isSelectedInHost = host?.selected === record.target.id && !host?.overlay
+      if (hostVisible && (record.visible || isSelectedInHost)) {
+        record.lastActiveAt = current
+        continue
+      }
+      if (record.booting) {
+        record.lastActiveAt = current
+        continue
+      }
+      const contents = record.view?.webContents
+      if (contents && !contents.isDestroyed?.() && contents.isCurrentlyAudible?.()) {
+        record.lastActiveAt = current
+        continue
+      }
+      const threshold = host?.kind === 'window' ? windowMs : internalMs
+      if (!(threshold > 0)) continue
+      if (current - (record.lastActiveAt || 0) >= threshold) {
+        if (this.discardView(record)) discardedIds.push(record.target.id)
+      }
+    }
+    if (discardedIds.length) this.hooks.onSweepDiscarded?.(discardedIds)
+    return discardedIds
   }
 
   /**
@@ -120,7 +223,7 @@ export class InstanceViews {
   flushSessionLink(viewIdOrRecord) {
     const record = typeof viewIdOrRecord === 'string' ? this.views.get(viewIdOrRecord) : viewIdOrRecord
     if (!record || record.pendingClose || !record.pendingSessionLink) return false
-    if (record.localUrl || record.booting) return false
+    if (record.discarded || !record.view || record.localUrl || record.booting) return false
     const contents = record.view?.webContents
     if (!contents || contents.isDestroyed?.() || contents.isLoading?.()) return false
     if (!sameOrigin(contents.getURL?.() || '', record.target.url)) return false
@@ -184,6 +287,10 @@ export class InstanceViews {
     source?.disposeEmpty?.()
     // 显式拖出承诺保留整张页面，停止页也不例外；普通打开方式切换仍沿用本地页桥更新。
     if (record.localUrl && !preservePage) this.load(record, this.placeholder(record), true)
+    if (activate && (record.discarded || !record.view)) {
+      this.restoreView(record)
+      if (focus) destination.reveal(record)
+    }
     return record
   }
 
@@ -201,8 +308,9 @@ export class InstanceViews {
     record.host?.detach(record)
     record.host?.disposeEmpty?.()
     // Electron 退出时先发 destroyed，再清理宿主；此时视图的 webContents getter 可能已为空。
+    // 禁用 waitForBeforeUnload：页面挂着 beforeunload 确认框时 close() 会永远阻塞，导致渲染进程泄漏。
     const contents = record.view?.webContents
-    if (contents && !contents.isDestroyed()) contents.close()
+    if (contents && !contents.isDestroyed()) contents.close({ waitForBeforeUnload: false })
   }
 
   dispose() {
@@ -236,6 +344,12 @@ export class InstanceViews {
   update(record, target) {
     // 旧核心后续快照没有元数据，不能覆盖等待页认领的目录和 profile。
     target = { ...record.target, ...target }
+    // 已卸载的后台标签页只静默同步最新元数据，等切回重建时再加载，避免 1.5s 状态推送把后台页拉活。
+    if (record.discarded || !record.view) {
+      record.target = target
+      record.host?.changed?.(record)
+      return
+    }
     const action = followAction(record, target, record.view.webContents.getURL())
     record.target = target
     if (action === 'adopt') {
@@ -285,8 +399,8 @@ export class InstanceViews {
     this.lang = lang
     this.dark = dark
     for (const record of this.targets.values()) {
-      record.view.setBackgroundColor(tabBaseColor(dark))
-      if (record.localUrl) this.load(record, this.placeholder(record), true)
+      record.view?.setBackgroundColor(tabBaseColor(dark))
+      if (record.localUrl && record.view) this.load(record, this.placeholder(record), true)
     }
   }
 
@@ -300,18 +414,27 @@ export class InstanceViews {
   link(viewId, url) {
     const record = this.views.get(viewId)
     if (!record || record.pendingClose || !sameOrigin(url, record.target.url)) return false
+    if (record.discarded || !record.view) {
+      record.target = { ...record.target, url }
+      return this.restoreView(record)
+    }
     this.load(record, url)
     return true
   }
 
   recover(viewId) {
     const record = this.views.get(viewId)
-    if (record && !record.pendingClose) this.load(record, record.loaded || this.placeholder(record), !record.loaded)
+    if (!record || record.pendingClose) return
+    if (record.discarded || !record.view) {
+      this.restoreView(record)
+      return
+    }
+    this.load(record, record.loaded || this.placeholder(record), !record.loaded)
   }
 
   localSender(event) {
     return [...this.targets.values()].find((record) => record.localUrl && record.target.managed
-      && record.view.webContents === event.sender && event.senderFrame === event.sender.mainFrame
+      && record.view?.webContents === event.sender && event.senderFrame === event.sender.mainFrame
       && event.senderFrame.url === record.localUrl)
   }
 }

@@ -19,6 +19,7 @@ const connPageCode = read('../src/public/connections-remote.js')
 const sessionsPageCode = read('../src/public/sessions-page.js')
 const guidedLaunchCode = read('../src/public/guided-launch.js')
 const envLaunchConfigCode = read('../src/public/env-launch-config.js')
+const federationCode = read('../src/public/federation.js')
 
 // ---- 轻量假 DOM（兼容 5 个前端脚本全部用到的标准 DOM API） ----
 const VOID = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr'])
@@ -1372,4 +1373,114 @@ test('多端互通的启动项配置与实例弹窗：按 fedDeviceId 走设备�
   assert.equal(h.fetchLog.find((call) => call.url === '/api/environments/plugins/toggle').headers['x-dsh-connection'], FED_ID, '弹窗内管理动作应透传到对端设备')
   dialog.hidden = true
   h.context.pluginLaunchEntry = null
+})
+
+test('数据页目录卡片三点菜单：同内容重载不重建 DOM、展开保持，数据变化保留展开，Esc 与点外关闭', async () => {
+  let homeLabel = '默认目录'
+  const h = createHarness({
+    fetchHandler: ({ url }) => {
+      if (url === '/api/sessions') {
+        return {
+          json: {
+            homes: [{
+              home: 'C:\\Users\\demo\\.dsh', label: homeLabel, deviceKind: 'local', isDefault: true,
+              sessionCount: 1, bytes: 1024, presetCount: 0,
+            }],
+            sessions: [],
+            workspaces: [],
+          },
+        }
+      }
+      return { json: { ok: true } }
+    },
+  })
+  vm.runInContext(sessionsPageCode, h.context, { filename: 'sessions-page.js' })
+  await h.context.sessionsUi.load()
+  await settle()
+  const grid = h.doc.getElementById('sessHomeGrid')
+  const details = grid.querySelector('details.profile-menu')
+  assert.ok(details, '目录卡片带三点菜单')
+  details.open = true
+
+  // 模拟 SSE 触发的同内容重载：不重写卡片 DOM，菜单保持展开（修复闪现消失）
+  await h.context.sessionsUi.load()
+  await settle()
+  assert.equal(grid.querySelector('details.profile-menu'), details, '同内容重载不替换卡片 DOM')
+  assert.equal(details.open, true, '菜单保持展开不消失')
+
+  // 数据变化时正常重绘，但保留当前展开的菜单
+  homeLabel = '默认目录 2'
+  await h.context.sessionsUi.load()
+  await settle()
+  const nextDetails = grid.querySelector('details.profile-menu')
+  assert.notEqual(nextDetails, details, '内容变化正常重绘')
+  assert.equal(nextDetails.open, true, '重绘保留已展开的菜单')
+
+  // Esc 收起
+  h.doc.dispatchEvent(new FakeEvent('keydown', { key: 'Escape', bubbles: true }))
+  assert.equal(nextDetails.open, false, 'Esc 收起菜单')
+
+  // 重新打开后点击菜单外部收起
+  nextDetails.open = true
+  const outside = h.doc.getElementById('sessRefresh')
+  outside.dispatchEvent(new FakeEvent('pointerdown', { bubbles: true }))
+  assert.equal(nextDetails.open, false, '点击菜单外收起')
+})
+
+test('远程设备卡片：多端互通设备只展示远端日志（加载/空/错误/刷新），不再渲染启动项列表', async () => {
+  let logsReply = { lines: ['boot ok', 'ready'] }
+  let logsFail = false
+  const peer = {
+    deviceId: 'fdev_0123456789ab', name: 'office', online: true, transport: 'direct', version: '0.3.1',
+    launches: [{ id: 'l1', name: 'DSH-X' }, { id: 'l2', name: 'test' }],
+    counts: { instances: 0, launches: 2 },
+  }
+  const h = createHarness({
+    fetchHandler: ({ url }) => {
+      if (url === '/api/federation/identity') return { json: { hasIdentity: true, account: { login: 'demo' }, unlocked: true, deviceId: 'fdev_aaaaaaaaaaaa', deviceName: 'local' } }
+      if (url === '/api/federation/state') return { json: { enabled: true, devices: [peer] } }
+      if (url.startsWith('/api/federation/devices/fdev_0123456789ab/logs')) {
+        if (logsFail) return { status: 500, json: { error: '对端离线' } }
+        return { json: logsReply }
+      }
+      return { json: { ok: true } }
+    },
+  })
+  h.context.dispatchEvent = () => {}
+  vm.runInContext(federationCode, h.context, { filename: 'federation.js' })
+  h.context.federationUi.onViewChange('remote', 'devices')
+  await settle()
+  const peerList = h.doc.getElementById('fedPeerList')
+  const card = peerList.querySelector('.fed-peer-card')
+  assert.ok(card, '应渲染多端互通设备卡片')
+  assert.doesNotMatch(card.innerHTML, /ra-device-launch|fed-peer-launches|data-fed-action/, '卡片不再渲染远端启动项列表与打开/启动/停止/编辑动作')
+  assert.match(card.textContent, /office/, '保留设备名称等设备信息')
+  assert.match(card.textContent, /在线/, '保留在线状态')
+
+  // 展开卡片：加载远端日志
+  card.querySelector('.remote-device-hit').click()
+  await settle()
+  const logsCard = peerList.querySelector('.fed-peer-card')
+  const body = logsCard.querySelector('.fed-peer-logs-body')
+  assert.ok(body, '展开后有远端日志面板')
+  assert.equal(logsCard.querySelector('.fed-peer-logs').dataset.fedLogs, 'fdev_0123456789ab', '日志面板绑定当前设备')
+  assert.match(body.textContent, /boot ok[\s\S]*ready/, '展示远端日志内容')
+  assert.equal(logsCard.querySelector('[data-fed-logs-refresh]').disabled, false, '加载完成后刷新按钮可用')
+
+  // 空日志
+  logsReply = { lines: [] }
+  logsCard.querySelector('[data-fed-logs-refresh]').click()
+  await settle()
+  assert.equal(peerList.querySelector('.fed-peer-logs-body').textContent, '还没有日志')
+
+  // 错误状态 + 刷新
+  logsFail = true
+  peerList.querySelector('[data-fed-logs-refresh]').click()
+  await settle()
+  assert.match(peerList.querySelector('.fed-peer-logs-body').textContent, /加载日志失败：对端离线/)
+  logsFail = false
+  logsReply = { lines: ['恢复后的日志'] }
+  peerList.querySelector('[data-fed-logs-refresh]').click()
+  await settle()
+  assert.match(peerList.querySelector('.fed-peer-logs-body').textContent, /恢复后的日志/)
 })
