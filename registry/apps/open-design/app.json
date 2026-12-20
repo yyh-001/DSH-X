@@ -1,0 +1,57 @@
+{
+  "schemaVersion": 1,
+  "id": "open-design",
+  "version": "1.0.0",
+  "name": {
+    "zh": "OpenDesign",
+    "en": "OpenDesign"
+  },
+  "summary": {
+    "zh": "全套 AI 产品设计工作室：资深设计师预设 + 237 项设计技能 + GenUI 交互渲染 + UI 截图规格解析。",
+    "en": "Full AI product design studio: senior designer preset, 237 design skills, inline GenUI rendering and UI screenshot spec parser."
+  },
+  "description": {
+    "zh": "整合 OpenDesign 生态三件套：dsh-open-design-preset（资深产品设计师人设、85 个功能技能、152 套开源设计系统与本地 MCP 桥接）、dsh-genui（对话内联交互式图表与微型应用渲染）、dsh-ui-spec（UI 截图转工程级前端规格）。",
+    "en": "Bundles the 3-piece OpenDesign suite: dsh-open-design-preset (designer persona, 237 skills & local MCP bridge), dsh-genui (inline interactive UI rendering), and dsh-ui-spec (screenshot-to-frontend spec parser)."
+  },
+  "category": "design",
+  "icon": "lucide-image",
+  "author": "OpenDesign / denceee",
+  "homepage": "https://github.com/denceee/dsh-open-design-preset",
+  "repository": "denceee/dsh-open-design-preset",
+  "dshVersion": ">=0.2.0-0",
+  "profileTemplate": "web",
+  "plugins": [
+    {
+      "name": "dsh-open-design-preset",
+      "spec": "1.1.0",
+      "bundle": true
+    },
+    {
+      "name": "dsh-genui",
+      "spec": "0.3.6",
+      "bundle": true
+    },
+    {
+      "name": "dsh-ui-spec",
+      "spec": "0.1.1",
+      "bundle": true
+    }
+  ],
+  "requirements": {
+    "keys": [],
+    "externalApps": [
+      "OpenDesign 桌面端（可选，仅使用 25 个本地 MCP 工具时需要）"
+    ],
+    "notes": {
+      "zh": "安装启动后，请进入 DSH「设置 → OpenDesign」点击「安装缺失技能」以同步 237 项设计技能，并在新建会话时选择 OpenDesign 预设；若无本地 OpenDesign 应用，设计师人设、技能、GenUI 与 UI 规格解析仍可正常使用。",
+      "en": "After launch, open Settings → OpenDesign and click Install Missing Skills to sync the 237 design skills, then pick the OpenDesign preset in a new session. Local OpenDesign desktop app is only needed for MCP bridge tools."
+    }
+  },
+  "tags": [
+    "design",
+    "ui",
+    "genui",
+    "preset"
+  ]
+}

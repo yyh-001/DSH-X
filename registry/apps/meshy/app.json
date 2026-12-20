@@ -1,0 +1,52 @@
+{
+  "schemaVersion": 1,
+  "id": "meshy",
+  "version": "1.0.0",
+  "name": {
+    "zh": "Meshy 3D",
+    "en": "Meshy 3D"
+  },
+  "summary": {
+    "zh": "原生 3D 生成与 3D 打印工作台：对话内嵌 3D 卡片、右侧实时 3D 工作室与多格式模型预览。",
+    "en": "Native 3D generation and 3D printing studio with inline chat cards, live 3D sidebar viewer and multi-format preview."
+  },
+  "description": {
+    "zh": "把 Meshy 3D 生成能力直接接入 DeepSeek Harness：支持文生 3D、图生 3D、绑定与动画、3D 打印导出，内置 GLB / FBX / OBJ / STL / 3MF 实时预览与额度确认卡片。",
+    "en": "Brings Meshy 3D generation into DeepSeek Harness with text/image-to-3D, rigging, animation, 3D printing CLI skills, credit confirmation cards and GLB/FBX/OBJ/STL/3MF preview."
+  },
+  "category": "creative",
+  "icon": "lucide-box",
+  "author": "Meshy",
+  "homepage": "https://www.meshy.ai",
+  "repository": "meshy-dev/meshy-dsh",
+  "dshVersion": ">=0.2.0-0",
+  "profileTemplate": "web",
+  "plugins": [
+    {
+      "name": "meshy-dsh",
+      "spec": "0.7.1",
+      "bundle": true
+    }
+  ],
+  "requirements": {
+    "keys": [
+      {
+        "name": "MESHY_ACCOUNT",
+        "label": "Meshy 账号登录（支持国际站 meshy.ai 与中国站 meshy.cn）",
+        "required": true,
+        "url": "https://www.meshy.ai"
+      }
+    ],
+    "externalApps": [],
+    "notes": {
+      "zh": "插件已内置 meshy-cli，无需手动安装 CLI；启动后请在 DSH「设置 → Meshy」登录账号（支持中国站 meshy.cn），凭据由系统密钥链加密保存。",
+      "en": "Bundles meshy-cli automatically. After launch, sign in via Settings → Meshy (supports both meshy.ai and meshy.cn)."
+    }
+  },
+  "tags": [
+    "3d",
+    "creative",
+    "printing",
+    "viewer"
+  ]
+}

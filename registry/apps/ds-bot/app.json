@@ -1,0 +1,44 @@
+{
+  "schemaVersion": 1,
+  "id": "ds-bot",
+  "version": "1.0.0",
+  "name": {
+    "zh": "DS-Bot",
+    "en": "DS-Bot"
+  },
+  "summary": {
+    "zh": "长驻多 Bot 协作团队，支持主 Bot 调度、Bot 间通信、群聊与本地记忆。",
+    "en": "Long-lived multi-bot team with main bots, bot-to-bot messaging, group chats and local memory."
+  },
+  "description": {
+    "zh": "将 DeepSeek Harness 变成一支可长期运行的 Bot 团队：创建不同职责的 Bot、拉群协作、私聊派活并持久化本地记忆。",
+    "en": "Turns DeepSeek Harness into a team of long-lived bots with specialized roles, group chats, delegation and persistent local memory."
+  },
+  "category": "agents",
+  "icon": "lucide-sparkles",
+  "author": "Fei-Craft",
+  "homepage": "https://dsbot.app",
+  "repository": "Fei-Craft/DS-Bot",
+  "dshVersion": ">=0.2.2-rc.5",
+  "profileTemplate": "web",
+  "plugins": [
+    {
+      "name": "ds-bot",
+      "spec": "0.4.14",
+      "bundle": true
+    }
+  ],
+  "requirements": {
+    "keys": [],
+    "externalApps": [],
+    "notes": {
+      "zh": "复用你在 DSH 中已配置的 LLM 模型；首次安装包含浏览器自动化依赖，耗时略长。启动后即可创建 Bot 团队。",
+      "en": "Reuses your existing DSH LLM model configuration. First install pulls browser automation dependencies and may take a bit longer."
+    }
+  },
+  "tags": [
+    "multi-agent",
+    "bot",
+    "group-chat"
+  ]
+}

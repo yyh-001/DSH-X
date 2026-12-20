@@ -1,0 +1,32 @@
+[
+  {
+    "id": "agents",
+    "zh": "多智能体与 Bot",
+    "en": "Agents & Bots",
+    "icon": "lucide-sparkles"
+  },
+  {
+    "id": "design",
+    "zh": "UI 与产品设计",
+    "en": "Design",
+    "icon": "lucide-image"
+  },
+  {
+    "id": "creative",
+    "zh": "3D 与创意生成",
+    "en": "3D & Creative",
+    "icon": "lucide-box"
+  },
+  {
+    "id": "coding",
+    "zh": "编程工作流",
+    "en": "Coding Workflows",
+    "icon": "lucide-code-xml"
+  },
+  {
+    "id": "productivity",
+    "zh": "效率与工具",
+    "en": "Productivity",
+    "icon": "lucide-rocket"
+  }
+]

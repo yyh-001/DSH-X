@@ -1,0 +1,53 @@
+{
+  "schemaVersion": 1,
+  "id": "dsh-cc",
+  "version": "1.0.0",
+  "name": {
+    "zh": "dsh-cc",
+    "en": "dsh-cc"
+  },
+  "summary": {
+    "zh": "Claude Code 风格工程编程工作流（预发布）：复用 .claude 技能/子代理/钩子/MCP/权限规则与记忆。",
+    "en": "Claude Code-style coding workflow (pre-release): reuses .claude skills, subagents, hooks, MCP, permissions and memory."
+  },
+  "description": {
+    "zh": "面向 DSH Web 端的 @dsh-cc/bundle-web 完整编程套件（当前锁定预发布版 0.9.8-rc.2），提供类 Claude Code 权限体系、模型别名、上下文压缩、子代理与工作树工程能力。",
+    "en": "Official Web bundle (@dsh-cc/bundle-web, pre-release 0.9.8-rc.2) bringing Claude Code-style permissions, model aliases, context compression, subagents, hooks and MCP workflows to DSH."
+  },
+  "category": "coding",
+  "icon": "lucide-code-xml",
+  "author": "dsh-cc",
+  "homepage": "https://github.com/dsh-cc/dsh-cc",
+  "repository": "dsh-cc/dsh-cc",
+  "dshVersion": ">=0.3.0-rc.4",
+  "profileTemplate": "web",
+  "prerelease": true,
+  "plugins": [
+    {
+      "name": "@dsh-cc/bundle-web",
+      "spec": "0.9.8-rc.2",
+      "bundle": true
+    }
+  ],
+  "requirements": {
+    "keys": [
+      {
+        "name": "TAVILY_API_KEY",
+        "label": "Tavily 联网搜索 API Key（可选，仅启用 Tavily 搜索时需要）",
+        "required": false,
+        "url": "https://tavily.com"
+      }
+    ],
+    "externalApps": [],
+    "notes": {
+      "zh": "当前为预发布配方（@dsh-cc/bundle-web@0.9.8-rc.2），要求 DSH 内核 >= 0.3.0-rc.4（不兼容 0.2.x）。首次安装需下载 19 个 @dsh-cc 子包，请耐心等待。",
+      "en": "Pre-release recipe (@dsh-cc/bundle-web@0.9.8-rc.2) requiring DSH >= 0.3.0-rc.4 (incompatible with 0.2.x). First install downloads 19 @dsh-cc sub-packages."
+    }
+  },
+  "tags": [
+    "coding",
+    "claude-code",
+    "prerelease",
+    "workflow"
+  ]
+}

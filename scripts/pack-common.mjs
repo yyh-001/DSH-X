@@ -73,6 +73,7 @@ const APP_FILES = [
   'desktop-plugins.js',
   'curated-plugins.js',
   'curated-skills.js',
+  'app-market.js',
   'recovery.js',
   'packs.js',
   'environments.js', 'environment-pack.js', 'environment-upstream.js',
@@ -189,6 +190,10 @@ export async function copyAppFiles(out) {
   const curatedSkillsManifest = join(ROOT, 'docs', 'curated-skills.json')
   if (existsSync(curatedSkillsManifest)) {
     await copyFile(curatedSkillsManifest, join(out, 'curated-skills.json'))
+  }
+  const appMarketManifest = join(ROOT, 'docs', 'app-market.json')
+  if (existsSync(appMarketManifest)) {
+    await copyFile(appMarketManifest, join(out, 'app-market.json'))
   }
 }
 

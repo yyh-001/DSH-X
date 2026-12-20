@@ -1,0 +1,27 @@
+name: Validate App Registry
+
+on:
+  pull_request:
+    paths:
+      - 'registry/**'
+      - 'docs/app-market.json'
+      - 'scripts/validate-app-registry.mjs'
+      - 'src/app-market.js'
+  push:
+    branches: ['Staging']
+    paths:
+      - 'registry/**'
+      - 'docs/app-market.json'
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Validate app recipes and docs/app-market.json consistency
+        run: node scripts/validate-app-registry.mjs --check --online
+      - name: Run app market unit tests
+        run: node --test test/app-market.test.mjs

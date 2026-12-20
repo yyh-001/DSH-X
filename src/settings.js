@@ -940,6 +940,8 @@ export const DEFAULTS = {
   autoStart: false,
   // 官方自定义插件市场的默认索引；已有 Profile 配置优先，不再预装第三方市场。
   pluginMarketSources: ['https://awesome-dsh-plugin.com/index.json'],
+  // 可选的自定义应用市场清单 URL；留空时使用主仓库默认清单（离线回退内置兜底 JSON）。
+  appMarketUrl: '',
   // 启动失败时按错误点名自动禁用问题插件（兼容模式），再重试
   autoDisablePlugins: true,
   // 装完新版本后自动清理更旧的版本（只留最新的和最近装的一个）。
@@ -989,6 +991,11 @@ export function safePluginMarketSources(value) {
     return url.href
   })
   return [...new Set(urls)]
+}
+
+/** 自定义应用市场清单 URL：留空 = 使用内置官方地址；填了只认无凭据、无片段的 HTTP(S) URL。 */
+export function safeAppMarketUrl(value, { strict = false } = {}) {
+  return safeOptionalHttpUrl(value, '应用市场清单地址', { strict })
 }
 
 /** 端口校验：1-65535 的整数，别的都当成没填（回默认端口）。 */
@@ -1447,6 +1454,7 @@ function mergeStoredSettings(stored) {
   delete merged.seedBundled
   delete merged.seedMarket
   try { merged.pluginMarketSources = safePluginMarketSources(merged.pluginMarketSources) } catch { merged.pluginMarketSources = [] }
+  merged.appMarketUrl = safeAppMarketUrl(merged.appMarketUrl, { strict: false })
   delete merged.seedMemory
   try { merged.keepVersions = safeKeepVersions(merged.keepVersions) } catch { merged.keepVersions = 2 }
   try { merged.tabDiscardMinutes = safeIdleMinutes(merged.tabDiscardMinutes, DEFAULTS.tabDiscardMinutes, '后台标签卸载超时') } catch { merged.tabDiscardMinutes = DEFAULTS.tabDiscardMinutes }
@@ -1663,6 +1671,7 @@ async function saveSettingsNow(patch) {
   if ('proxyUrl' in patch) merged.proxyUrl = safeProxyUrl(patch.proxyUrl)
   merged.autoStart = Boolean(merged.autoStart)
   merged.pluginMarketSources = safePluginMarketSources(merged.pluginMarketSources)
+  merged.appMarketUrl = safeAppMarketUrl('appMarketUrl' in patch ? patch.appMarketUrl : merged.appMarketUrl, { strict: 'appMarketUrl' in patch })
   delete merged.seedMarket
   merged.autoDisablePlugins = merged.autoDisablePlugins !== false
   merged.autoCleanVersions = merged.autoCleanVersions !== false

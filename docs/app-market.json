@@ -1,0 +1,290 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-20",
+  "categories": [
+    {
+      "id": "agents",
+      "zh": "多智能体与 Bot",
+      "en": "Agents & Bots",
+      "icon": "lucide-sparkles"
+    },
+    {
+      "id": "design",
+      "zh": "UI 与产品设计",
+      "en": "Design",
+      "icon": "lucide-image"
+    },
+    {
+      "id": "creative",
+      "zh": "3D 与创意生成",
+      "en": "3D & Creative",
+      "icon": "lucide-box"
+    },
+    {
+      "id": "coding",
+      "zh": "编程工作流",
+      "en": "Coding Workflows",
+      "icon": "lucide-code-xml"
+    },
+    {
+      "id": "productivity",
+      "zh": "效率与工具",
+      "en": "Productivity",
+      "icon": "lucide-rocket"
+    }
+  ],
+  "apps": [
+    {
+      "schemaVersion": 1,
+      "id": "ds-bot",
+      "version": "1.0.0",
+      "name": {
+        "zh": "DS-Bot",
+        "en": "DS-Bot"
+      },
+      "summary": {
+        "zh": "长驻多 Bot 协作团队，支持主 Bot 调度、Bot 间通信、群聊与本地记忆。",
+        "en": "Long-lived multi-bot team with main bots, bot-to-bot messaging, group chats and local memory."
+      },
+      "description": {
+        "zh": "将 DeepSeek Harness 变成一支可长期运行的 Bot 团队：创建不同职责的 Bot、拉群协作、私聊派活并持久化本地记忆。",
+        "en": "Turns DeepSeek Harness into a team of long-lived bots with specialized roles, group chats, delegation and persistent local memory."
+      },
+      "category": "agents",
+      "icon": "lucide-sparkles",
+      "author": "Fei-Craft",
+      "homepage": "https://dsbot.app/",
+      "repository": "Fei-Craft/DS-Bot",
+      "dshVersion": ">=0.2.2-rc.5",
+      "profileTemplate": "web",
+      "plugins": [
+        {
+          "name": "ds-bot",
+          "spec": "0.4.14",
+          "bundle": true
+        }
+      ],
+      "requirements": {
+        "keys": [],
+        "externalApps": [],
+        "notes": {
+          "zh": "复用你在 DSH 中已配置的 LLM 模型；首次安装包含浏览器自动化依赖，耗时略长。启动后即可创建 Bot 团队。",
+          "en": "Reuses your existing DSH LLM model configuration. First install pulls browser automation dependencies and may take a bit longer."
+        }
+      },
+      "tags": [
+        "multi-agent",
+        "bot",
+        "group-chat"
+      ]
+    },
+    {
+      "schemaVersion": 1,
+      "id": "dsh-cc",
+      "version": "1.0.0",
+      "name": {
+        "zh": "dsh-cc",
+        "en": "dsh-cc"
+      },
+      "summary": {
+        "zh": "Claude Code 风格工程编程工作流（预发布）：复用 .claude 技能/子代理/钩子/MCP/权限规则与记忆。",
+        "en": "Claude Code-style coding workflow (pre-release): reuses .claude skills, subagents, hooks, MCP, permissions and memory."
+      },
+      "description": {
+        "zh": "面向 DSH Web 端的 @dsh-cc/bundle-web 完整编程套件（当前锁定预发布版 0.9.8-rc.2），提供类 Claude Code 权限体系、模型别名、上下文压缩、子代理与工作树工程能力。",
+        "en": "Official Web bundle (@dsh-cc/bundle-web, pre-release 0.9.8-rc.2) bringing Claude Code-style permissions, model aliases, context compression, subagents, hooks and MCP workflows to DSH."
+      },
+      "category": "coding",
+      "icon": "lucide-code-xml",
+      "author": "dsh-cc",
+      "homepage": "https://github.com/dsh-cc/dsh-cc",
+      "repository": "dsh-cc/dsh-cc",
+      "dshVersion": ">=0.3.0-rc.4",
+      "profileTemplate": "web",
+      "prerelease": true,
+      "plugins": [
+        {
+          "name": "@dsh-cc/bundle-web",
+          "spec": "0.9.8-rc.2",
+          "bundle": true
+        }
+      ],
+      "requirements": {
+        "keys": [
+          {
+            "name": "TAVILY_API_KEY",
+            "label": "Tavily 联网搜索 API Key（可选，仅启用 Tavily 搜索时需要）",
+            "required": false,
+            "url": "https://tavily.com/"
+          }
+        ],
+        "externalApps": [],
+        "notes": {
+          "zh": "当前为预发布配方（@dsh-cc/bundle-web@0.9.8-rc.2），要求 DSH 内核 >= 0.3.0-rc.4（不兼容 0.2.x）。首次安装需下载 19 个 @dsh-cc 子包，请耐心等待。",
+          "en": "Pre-release recipe (@dsh-cc/bundle-web@0.9.8-rc.2) requiring DSH >= 0.3.0-rc.4 (incompatible with 0.2.x). First install downloads 19 @dsh-cc sub-packages."
+        }
+      },
+      "tags": [
+        "coding",
+        "claude-code",
+        "prerelease",
+        "workflow"
+      ]
+    },
+    {
+      "schemaVersion": 1,
+      "id": "meshy",
+      "version": "1.0.0",
+      "name": {
+        "zh": "Meshy 3D",
+        "en": "Meshy 3D"
+      },
+      "summary": {
+        "zh": "原生 3D 生成与 3D 打印工作台：对话内嵌 3D 卡片、右侧实时 3D 工作室与多格式模型预览。",
+        "en": "Native 3D generation and 3D printing studio with inline chat cards, live 3D sidebar viewer and multi-format preview."
+      },
+      "description": {
+        "zh": "把 Meshy 3D 生成能力直接接入 DeepSeek Harness：支持文生 3D、图生 3D、绑定与动画、3D 打印导出，内置 GLB / FBX / OBJ / STL / 3MF 实时预览与额度确认卡片。",
+        "en": "Brings Meshy 3D generation into DeepSeek Harness with text/image-to-3D, rigging, animation, 3D printing CLI skills, credit confirmation cards and GLB/FBX/OBJ/STL/3MF preview."
+      },
+      "category": "creative",
+      "icon": "lucide-box",
+      "author": "Meshy",
+      "homepage": "https://www.meshy.ai/",
+      "repository": "meshy-dev/meshy-dsh",
+      "dshVersion": ">=0.2.0-0",
+      "profileTemplate": "web",
+      "plugins": [
+        {
+          "name": "meshy-dsh",
+          "spec": "0.7.1",
+          "bundle": true
+        }
+      ],
+      "requirements": {
+        "keys": [
+          {
+            "name": "MESHY_ACCOUNT",
+            "label": "Meshy 账号登录（支持国际站 meshy.ai 与中国站 meshy.cn）",
+            "required": true,
+            "url": "https://www.meshy.ai/"
+          }
+        ],
+        "externalApps": [],
+        "notes": {
+          "zh": "插件已内置 meshy-cli，无需手动安装 CLI；启动后请在 DSH「设置 → Meshy」登录账号（支持中国站 meshy.cn），凭据由系统密钥链加密保存。",
+          "en": "Bundles meshy-cli automatically. After launch, sign in via Settings → Meshy (supports both meshy.ai and meshy.cn)."
+        }
+      },
+      "tags": [
+        "3d",
+        "creative",
+        "printing",
+        "viewer"
+      ]
+    },
+    {
+      "schemaVersion": 1,
+      "id": "open-design",
+      "version": "1.0.0",
+      "name": {
+        "zh": "OpenDesign",
+        "en": "OpenDesign"
+      },
+      "summary": {
+        "zh": "全套 AI 产品设计工作室：资深设计师预设 + 237 项设计技能 + GenUI 交互渲染 + UI 截图规格解析。",
+        "en": "Full AI product design studio: senior designer preset, 237 design skills, inline GenUI rendering and UI screenshot spec parser."
+      },
+      "description": {
+        "zh": "整合 OpenDesign 生态三件套：dsh-open-design-preset（资深产品设计师人设、85 个功能技能、152 套开源设计系统与本地 MCP 桥接）、dsh-genui（对话内联交互式图表与微型应用渲染）、dsh-ui-spec（UI 截图转工程级前端规格）。",
+        "en": "Bundles the 3-piece OpenDesign suite: dsh-open-design-preset (designer persona, 237 skills & local MCP bridge), dsh-genui (inline interactive UI rendering), and dsh-ui-spec (screenshot-to-frontend spec parser)."
+      },
+      "category": "design",
+      "icon": "lucide-image",
+      "author": "OpenDesign / denceee",
+      "homepage": "https://github.com/denceee/dsh-open-design-preset",
+      "repository": "denceee/dsh-open-design-preset",
+      "dshVersion": ">=0.2.0-0",
+      "profileTemplate": "web",
+      "plugins": [
+        {
+          "name": "dsh-open-design-preset",
+          "spec": "1.1.0",
+          "bundle": true
+        },
+        {
+          "name": "dsh-genui",
+          "spec": "0.3.6",
+          "bundle": true
+        },
+        {
+          "name": "dsh-ui-spec",
+          "spec": "0.1.1",
+          "bundle": true
+        }
+      ],
+      "requirements": {
+        "keys": [],
+        "externalApps": [
+          "OpenDesign 桌面端（可选，仅使用 25 个本地 MCP 工具时需要）"
+        ],
+        "notes": {
+          "zh": "安装启动后，请进入 DSH「设置 → OpenDesign」点击「安装缺失技能」以同步 237 项设计技能，并在新建会话时选择 OpenDesign 预设；若无本地 OpenDesign 应用，设计师人设、技能、GenUI 与 UI 规格解析仍可正常使用。",
+          "en": "After launch, open Settings → OpenDesign and click Install Missing Skills to sync the 237 design skills, then pick the OpenDesign preset in a new session. Local OpenDesign desktop app is only needed for MCP bridge tools."
+        }
+      },
+      "tags": [
+        "design",
+        "ui",
+        "genui",
+        "preset"
+      ]
+    },
+    {
+      "schemaVersion": 1,
+      "id": "tobs",
+      "version": "1.0.0",
+      "name": {
+        "zh": "Tobs",
+        "en": "Tobs"
+      },
+      "summary": {
+        "zh": "开源 GrokBot 平替：一组具备独立身份、人格、Git 长期记忆与 IM 桥接的个人 Bot 团队。",
+        "en": "Open-source GrokBot alternative: a team of personal bots with persistent Git-backed memory, delegation and IM bridges."
+      },
+      "description": {
+        "zh": "基于 DeepSeek Harness 构建的个人 AI Bot 团队，支持多 Bot 分工、身份权限管理、定时任务以及 Slack / Discord / 飞书 / QQ / 微信消息桥接。",
+        "en": "Build your personal AI bot crew on DeepSeek Harness with persistent memory, role permissions, scheduled tasks and Slack / Discord / Lark / QQ / WeChat bridges."
+      },
+      "category": "agents",
+      "icon": "lucide-globe",
+      "author": "BotHarness",
+      "homepage": "https://tobs.app/",
+      "repository": "BotHarness/DeepSeekBot",
+      "dshVersion": ">=0.2.0-0",
+      "profileTemplate": "web",
+      "plugins": [
+        {
+          "name": "@botharness/tobs",
+          "spec": "1.8.0",
+          "bundle": true
+        }
+      ],
+      "requirements": {
+        "keys": [],
+        "externalApps": [
+          "Git（可选，用于 Git 长期记忆存储）"
+        ],
+        "notes": {
+          "zh": "复用你在 DSH 中已配置的 LLM 模型；Slack、Discord、飞书、QQ、微信等 IM 通道可在启动后按需配置。",
+          "en": "Reuses your existing DSH LLM configuration. Messaging channels (Slack, Discord, Lark, QQ, WeChat) can be configured optionally after launch."
+        }
+      },
+      "tags": [
+        "bot",
+        "im-bridge",
+        "memory"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,46 @@
+{
+  "schemaVersion": 1,
+  "id": "tobs",
+  "version": "1.0.0",
+  "name": {
+    "zh": "Tobs",
+    "en": "Tobs"
+  },
+  "summary": {
+    "zh": "开源 GrokBot 平替：一组具备独立身份、人格、Git 长期记忆与 IM 桥接的个人 Bot 团队。",
+    "en": "Open-source GrokBot alternative: a team of personal bots with persistent Git-backed memory, delegation and IM bridges."
+  },
+  "description": {
+    "zh": "基于 DeepSeek Harness 构建的个人 AI Bot 团队，支持多 Bot 分工、身份权限管理、定时任务以及 Slack / Discord / 飞书 / QQ / 微信消息桥接。",
+    "en": "Build your personal AI bot crew on DeepSeek Harness with persistent memory, role permissions, scheduled tasks and Slack / Discord / Lark / QQ / WeChat bridges."
+  },
+  "category": "agents",
+  "icon": "lucide-globe",
+  "author": "BotHarness",
+  "homepage": "https://tobs.app",
+  "repository": "BotHarness/DeepSeekBot",
+  "dshVersion": ">=0.2.0-0",
+  "profileTemplate": "web",
+  "plugins": [
+    {
+      "name": "@botharness/tobs",
+      "spec": "1.8.0",
+      "bundle": true
+    }
+  ],
+  "requirements": {
+    "keys": [],
+    "externalApps": [
+      "Git（可选，用于 Git 长期记忆存储）"
+    ],
+    "notes": {
+      "zh": "复用你在 DSH 中已配置的 LLM 模型；Slack、Discord、飞书、QQ、微信等 IM 通道可在启动后按需配置。",
+      "en": "Reuses your existing DSH LLM configuration. Messaging channels (Slack, Discord, Lark, QQ, WeChat) can be configured optionally after launch."
+    }
+  },
+  "tags": [
+    "bot",
+    "im-bridge",
+    "memory"
+  ]
+}
