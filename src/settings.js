@@ -1123,10 +1123,15 @@ export function safeLaunchIcon(value) {
   return value
 }
 
+/** 启动项数量上限：应用市场上线后用户常同时保留多个应用入口，放宽至 60。 */
+export const LAUNCH_PRESETS_MAX = 60
+const SOURCE_APP_ID_RE = /^[a-z0-9][a-z0-9-]{1,47}$/
+const SOURCE_APP_VERSION_RE = /^[0-9A-Za-z._+-]{1,24}$/
+
 /** 历史设置里的坏启动项直接丢弃；默认入口始终存在，旧用户也无需迁移操作。 */
 export function safeLaunchPresets(value) {
   const seen = new Set()
-  const presets = (Array.isArray(value) ? value : []).slice(0, 20).flatMap((item) => {
+  const presets = (Array.isArray(value) ? value : []).slice(0, LAUNCH_PRESETS_MAX).flatMap((item) => {
     if (!item || typeof item !== 'object') return []
     const id = String(item.id ?? '')
     const name = String(item.name ?? '').trim()
@@ -1205,9 +1210,18 @@ export function safeLaunchPresets(value) {
     }
     // 远端启动项可额外绑定远端设备上的环境 ID（与本机 environment 分开存放，避免本机环境收养误碰远端项）。
     const environmentId = remote && typeof item.environmentId === 'string' && ENVIRONMENT.ID_RE.test(item.environmentId) ? item.environmentId : ''
+    // 应用市场来源溯源字段：用于检测配方更新与展示来源徽标；脏值只丢该字段不丢整条启动项。
+    const sourceAppId = typeof item.sourceAppId === 'string' && SOURCE_APP_ID_RE.test(item.sourceAppId.trim())
+      ? item.sourceAppId.trim() : ''
+    const sourceAppVersion = sourceAppId && typeof item.sourceAppVersion === 'string' && SOURCE_APP_VERSION_RE.test(item.sourceAppVersion.trim())
+      ? item.sourceAppVersion.trim() : ''
+    const sourceRegistryUrl = sourceAppId ? safeAppMarketUrl(item.sourceRegistryUrl, { strict: false }) : ''
     return [{ id, name, version, profile, port,
       ...(environment ? { environment } : {}),
       ...(environmentId ? { environmentId } : {}),
+      ...(sourceAppId ? { sourceAppId } : {}),
+      ...(sourceAppVersion ? { sourceAppVersion } : {}),
+      ...(sourceRegistryUrl ? { sourceRegistryUrl } : {}),
       ...(item.autoLaunch === true ? { autoLaunch: true } : {}),
       ...(updateChannel !== DEFAULT_UPDATE_CHANNEL ? { updateChannel } : {}),
       ...(proxyMode ? { proxyMode, ...(proxyMode === 'manual' ? { proxyUrl } : {}) } : {}),
@@ -1224,7 +1238,7 @@ export function safeLaunchPresets(value) {
   const builtin = presets.find((item) => item.id === DEFAULT_LAUNCH_ID) || { ...DEFAULT_LAUNCH }
   if (builtin.name === '默认启动') builtin.name = 'DSH'
   // 内置项只保证存在，不强制置顶；用户拖动后的顺序也要穿过保存和重启。
-  return (presets.some((item) => item.id === DEFAULT_LAUNCH_ID) ? presets : [builtin, ...presets]).slice(0, 20)
+  return (presets.some((item) => item.id === DEFAULT_LAUNCH_ID) ? presets : [builtin, ...presets]).slice(0, LAUNCH_PRESETS_MAX)
 }
 
 /**

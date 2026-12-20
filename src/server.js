@@ -209,6 +209,7 @@ import {
   SSH_AUTH_TYPES,
   safeSecretEnvelope,
   safeHostKeyFingerprint,
+  LAUNCH_PRESETS_MAX,
   safeLaunchPresets,
   safeLaunchIcon,
   safeLaunchIsolation,
@@ -230,6 +231,7 @@ import {
   safePanelTransparency,
   safeDownloadSource,
   safePluginMarketSources,
+  safeAppMarketUrl,
   safePort,
   safeProfile,
   safeProxyMode,
@@ -3277,6 +3279,7 @@ async function publicSettings() {
     autoStart,
     multiDeviceSync: stored.multiDeviceSync === true,
     pluginMarketSources: safePluginMarketSources(stored.pluginMarketSources),
+    appMarketUrl: safeAppMarketUrl(stored.appMarketUrl, { strict: false }),
     autoDisablePlugins: stored.autoDisablePlugins !== false,
     autoCleanVersions: autoCleanEnabled(stored),
     keepVersions: safeKeepVersions(stored.keepVersions),
@@ -3837,7 +3840,7 @@ async function saveLaunchPresetNow(body) {
   const id = body.id ? String(body.id) : randomBytes(8).toString('hex')
   const index = presets.findIndex((item) => item.id === id)
   if (body.id && index < 0) throw new Error('这个启动项已不存在，请刷新后重试')
-  if (index < 0 && presets.length >= 20) throw new Error('最多保存 20 个启动项')
+  if (index < 0 && presets.length >= LAUNCH_PRESETS_MAX) throw new Error(`最多保存 ${LAUNCH_PRESETS_MAX} 个启动项`)
   // 查重要比「解析后」的版本：auto 要落到它实际会用的版本再比，不然 auto 项和明写
   // 同一个版本的项能摆出两张一模一样的卡（两张还同时显示运行中——其实是同一个实例）。
   // auto 落到哪个版本取决于版本类型，所以类型也要按这次保存后的值算，改类型也算改了解析结果。
@@ -3910,6 +3913,16 @@ async function saveLaunchPresetNow(body) {
   const remoteEnvironmentId = backend === 'local'
     ? ''
     : (requestedRemoteEnvironmentId === undefined ? (existingEntry?.environmentId || '') : requestedRemoteEnvironmentId)
+  // 应用市场来源溯源：未传时沿用旧项，由 safeLaunchPresets 兜底格式校验
+  const sourceAppId = backend === 'local'
+    ? String(body.sourceAppId !== undefined ? (body.sourceAppId || '') : (existingEntry?.sourceAppId || '')).trim()
+    : ''
+  const sourceAppVersion = sourceAppId
+    ? String(body.sourceAppVersion !== undefined ? (body.sourceAppVersion || '') : (existingEntry?.sourceAppVersion || '')).trim()
+    : ''
+  const sourceRegistryUrl = sourceAppId
+    ? safeAppMarketUrl(body.sourceRegistryUrl !== undefined ? body.sourceRegistryUrl : existingEntry?.sourceRegistryUrl, { strict: false })
+    : ''
   let entry = { id, name, version, profile, port,
     ...((body.autoLaunch === undefined ? existingEntry?.autoLaunch : body.autoLaunch === true) ? { autoLaunch: true } : {}),
     ...(updateChannel !== DEFAULT_UPDATE_CHANNEL ? { updateChannel } : {}),
@@ -3920,6 +3933,9 @@ async function saveLaunchPresetNow(body) {
     // 用过的版本记录跟着启动项走，编辑参数不该抹掉回退历史。
     ...(existingEntry?.usedVersion ? { usedVersion: existingEntry.usedVersion } : {}),
     ...(existingEntry?.prevVersion ? { prevVersion: existingEntry.prevVersion } : {}),
+    ...(sourceAppId ? { sourceAppId } : {}),
+    ...(sourceAppVersion ? { sourceAppVersion } : {}),
+    ...(sourceRegistryUrl ? { sourceRegistryUrl } : {}),
     ...(connectionId ? { connectionId } : {}),
     ...(remoteEnvironmentId ? { environmentId: remoteEnvironmentId } : {}),
     ...(backend !== 'local' ? { remoteHome, ...(workdir ? { workdir } : {}) } : {}),
@@ -4082,6 +4098,10 @@ let curatedPluginsClientInstance = null
 let curatedPluginsClientPromise = null
 let curatedSkillsClientInstance = null
 let curatedSkillsClientPromise = null
+let appMarketClientInstance = null
+let appMarketClientPromise = null
+let appMarketRouterInstance = null
+let appMarketRouterPromise = null
 let mcpMarketClientInstance = null
 let skillMarketClientInstance = null
 let toolMarketsModulePromise = null
@@ -4140,6 +4160,73 @@ async function ensurePluginMarketClient() {
   return pluginMarketClientPromise
 }
 
+async function ensureAppMarketClient() {
+  if (appMarketClientInstance) return appMarketClientInstance
+  if (!appMarketClientPromise) {
+    appMarketClientPromise = import('./app-market.js')
+      .then(({ createAppMarketClient }) => {
+        appMarketClientInstance = createAppMarketClient({
+          cacheFile: join(APP_DIR, 'app-market-cache.json'),
+          getUrl: () => safeAppMarketUrl(loadSettingsSync().appMarketUrl, { strict: false }),
+          getUpdateSource: () => UPDATE_SOURCE,
+        })
+        return appMarketClientInstance
+      })
+      .catch((error) => {
+        appMarketClientPromise = null
+        throw error
+      })
+  }
+  return appMarketClientPromise
+}
+
+async function ensureAppMarketRouter() {
+  if (appMarketRouterInstance) return appMarketRouterInstance
+  if (!appMarketRouterPromise) {
+    appMarketRouterPromise = Promise.all([
+      import('./services/app-market-ops.js'),
+      import('./routes/app-market.js'),
+    ]).then(([{ createAppMarketOps }, { createAppMarketRouter }]) => {
+      const ops = createAppMarketOps({
+        ensureAppMarketClient,
+        loadSettingsSync,
+        loadConfig,
+        listedVersions,
+        binPath,
+        fetchRemote,
+        installDsh: (version) => install(version),
+        homeDir,
+        defaultHome,
+        profileDirOf,
+        profileKey,
+        environmentStore,
+        withEnvironmentWrite,
+        saveLaunchPreset,
+        removeLaunchPreset,
+        removeEnvironmentNow,
+        commitEnvironmentUpdate: commitEnvironmentPluginChange,
+        syncPresetVersions,
+        runProfileInstall,
+        getPluginBusy: () => pluginBusy,
+        setPluginBusy: (value) => { pluginBusy = value },
+        getInstalling: () => installing,
+        getPendingVersionInstall: () => pendingVersionInstall,
+        maintainingProfiles,
+        cliBlockedProfiles: CLI_BLOCKED_PROFILES,
+        emit,
+        emitState,
+        pushLog,
+      })
+      appMarketRouterInstance = createAppMarketRouter({ send, readJson, ops })
+      return appMarketRouterInstance
+    }).catch((error) => {
+      appMarketRouterPromise = null
+      throw error
+    })
+  }
+  return appMarketRouterPromise
+}
+
 function loadToolMarketsModule() {
   if (!toolMarketsModulePromise) {
     toolMarketsModulePromise = import('./tool-markets.js').catch((error) => {
@@ -4178,6 +4265,9 @@ const {
   renameProfileInEnvironments,
   forgetProfileInEnvironments,
   forgetLaunchLinks,
+  removeEnvironmentNow,
+  commitEnvironmentPluginChange,
+  syncPresetVersions,
 } = createEnvironmentsOrchestrator({
   getRoot: () => ROOT,
   getLang: () => currentLang(),
@@ -4330,6 +4420,7 @@ async function saveManagerSettings(body) {
     ...('autoStart' in body ? { autoStart: Boolean(body.autoStart) } : {}),
     ...('multiDeviceSync' in body ? { multiDeviceSync: body.multiDeviceSync === true } : {}),
     ...('pluginMarketSources' in body ? { pluginMarketSources: safePluginMarketSources(body.pluginMarketSources) } : {}),
+    ...('appMarketUrl' in body ? { appMarketUrl: safeAppMarketUrl(body.appMarketUrl, { strict: true }) } : {}),
     ...('autoDisablePlugins' in body ? { autoDisablePlugins: body.autoDisablePlugins !== false } : {}),
     ...('autoCleanVersions' in body ? { autoCleanVersions: body.autoCleanVersions !== false } : {}),
     ...('keepVersions' in body ? { keepVersions: safeKeepVersions(body.keepVersions) } : {}),
@@ -4357,9 +4448,14 @@ async function saveManagerSettings(body) {
   if ('downloadSource' in body || 'updateSource' in body) {
     remoteCache = { at: 0, data: null }
     pluginUpdateCache.at = 0
+    appMarketClientInstance?.clear?.()
     UPDATE_SOURCE = updateSourceForDownload(stored.downloadSource)
     selfCache = { at: 0, data: null }
     pushLog(`下载源改为 ${UPDATE_SOURCE === 'mirror' ? '镜像源' : '官方源'}`)
+  }
+  if ('appMarketUrl' in body) {
+    appMarketClientInstance?.clear?.()
+    pushLog(stored.appMarketUrl ? `应用市场清单地址已更新：${stored.appMarketUrl}` : '应用市场清单地址已恢复默认')
   }
   if ('proxyMode' in body || 'proxyUrl' in body) {
     // 探测结果有缓存，改了设置要立刻重新探一次；请求那侧每次现读设置，不用重启
@@ -9143,6 +9239,10 @@ async function handleApi(req, res, url) {
     || url.pathname.startsWith('/api/plugins/')
   ) {
     if (await pluginsRouter.handle({ req, res, url })) return
+  }
+  if (url.pathname === '/api/app-market' || url.pathname.startsWith('/api/app-market/')) {
+    const appMarketRouter = await ensureAppMarketRouter()
+    if (await appMarketRouter.handle({ req, res, url })) return
   }
   if (req.method === 'POST' && url.pathname === '/api/selfcheck') {
     const body = await readJson(req)

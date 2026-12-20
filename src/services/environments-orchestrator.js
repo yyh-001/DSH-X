@@ -2188,6 +2188,8 @@ export function createEnvironmentsOrchestrator(deps) {
     createEnvironmentNow,
     updateEnvironmentNow,
     removeEnvironmentNow,
+    commitEnvironmentPluginChange,
+    syncPresetVersions,
     addEnvironmentPluginNow,
     removeEnvironmentPluginNow,
     toggleEnvironmentPluginNow,
