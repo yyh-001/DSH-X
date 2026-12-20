@@ -93,8 +93,11 @@ export function parseArgv(argv) {
         || body === 'tunnel-enabled'
         || body === 'probe'
         || body === 'fail-on-startup-error'
-      if (!isKnownBool && next !== undefined && !String(next).startsWith('-')) {
-        pushFlag(body, String(next))
+        || body === 'only-live'
+      const nextText = next === undefined ? '' : String(next)
+      const nextIsValue = next !== undefined && (!nextText.startsWith('-') || nextText === '-' || /^-\d+$/.test(nextText))
+      if (!isKnownBool && nextIsValue) {
+        pushFlag(body, nextText)
         i += 1
       } else {
         pushFlag(body, true)
@@ -125,7 +128,7 @@ export function parseArgv(argv) {
   const has = (name) => rawFlags.has(name)
 
   const groupHint = String(positionals[0] || '').trim().toLowerCase()
-  const portIsManagerPort = has('manager-port') || (has('port') && ['', 'schema', 'status', 'daemon', 'doctor', 'logs', 'api', 'settings', 'backup', 'repair', 'version', 'instance', 'data'].includes(groupHint))
+  const portIsManagerPort = has('manager-port') || (has('port') && ['', 'schema', 'status', 'daemon', 'doctor', 'logs', 'api', 'settings', 'backup', 'repair', 'version', 'instance', 'data', 'task'].includes(groupHint))
   const rawManagerPort = has('manager-port') ? getLast('manager-port') : (portIsManagerPort ? getLast('port') : undefined)
 
   const globalOpts = {

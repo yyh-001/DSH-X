@@ -105,7 +105,22 @@ export async function executeCli(argv) {
     }
 
     const { createClient } = await import('./client.js')
-    const client = await createClient(globalOpts, { autoStart: true })
+    let client
+    try {
+      client = await createClient(globalOpts, { autoStart: true })
+    } catch (error) {
+      if (group === 'task' && (error?.code === 'DAEMON_UNREACHABLE' || error?.code === 'DAEMON_START_TIMEOUT')) {
+        const { CliError } = await import('./errors.js')
+        throw new CliError({
+          code: 'MANAGER_UNREACHABLE',
+          message: error.message,
+          exitCode: EXIT_CODES.DAEMON_UNREACHABLE,
+          hint: error.hint,
+          suggestedCommands: error.suggestedCommands,
+        })
+      }
+      throw error
+    }
 
     const scopeDevice = ['instance', 'backup', 'version', 'api', 'status'].includes(group)
     const scopeLaunch = ['instance', 'backup', 'api'].includes(group)
@@ -130,6 +145,9 @@ export async function executeCli(argv) {
     } else if (group === 'launch') {
       const { runLaunch } = await import('./commands/launch.js')
       rawData = await runLaunch(client, sub, rest, flags, globalOpts)
+    } else if (group === 'task') {
+      const { runTask } = await import('./commands/task.js')
+      rawData = await runTask(client, sub, rest, flags, globalOpts)
     } else if (group === 'instance') {
       const { runInstance } = await import('./commands/instance.js')
       rawData = await runInstance(client, sub, rest, flags, globalOpts)

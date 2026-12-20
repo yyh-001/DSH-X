@@ -14,6 +14,7 @@ export function redactText(input, { preservePairingUrl = false } = {}) {
   text = text
     .replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]{6,}/giu, '$1[REDACTED]')
     .replace(/\b(authorization|cookie|set-cookie)\s*[:=]\s*[^\r\n;]+/giu, '$1=[REDACTED]')
+    .replace(/\bdsh-auth-[A-Za-z0-9_-]+=[^\s;,"'`]+/giu, 'dsh-auth-[REDACTED]')
     .replace(/\b(password|passphrase|secret|secretAccessKey|sessionToken|apiKey|api_key|launchToken|managerToken|tunnelToken)\s*[:=]\s*\S+/giu, '$1=[REDACTED]')
     .replace(/\b(sk|ak|ghp|gho|github_pat)[-_][A-Za-z0-9_-]{8,}/gu, '$1-[REDACTED]')
   if (!preservePairingUrl) {

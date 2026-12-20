@@ -73,6 +73,8 @@ export async function runLaunch(client, sub, args, flags, globalOpts) {
           updateChannel: preset.updateChannel || 'official',
           profile: preset.profile || state?.profile || 'web',
           environment: preset.environment || preset.environmentId || '',
+          ...(preset.sourceAppId ? { sourceAppId: preset.sourceAppId } : {}),
+          ...(preset.sourceAppVersion ? { sourceAppVersion: preset.sourceAppVersion } : {}),
           dshHome: preset.dshHome || '',
           remoteHome: preset.remoteHome || preset.wslHome || '',
           connectionId: preset.connectionId || '',

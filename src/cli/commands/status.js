@@ -64,6 +64,8 @@ export async function runStatus(client, globalOpts = {}) {
       version: preset.version || 'auto',
       profile: preset.profile || state?.profile || 'web',
       environment: preset.environment || preset.environmentId || '',
+      ...(preset.sourceAppId ? { sourceAppId: preset.sourceAppId } : {}),
+      ...(preset.sourceAppVersion ? { sourceAppVersion: preset.sourceAppVersion } : {}),
       home: preset.dshHome || preset.remoteHome || preset.wslHome || state?.dshHome || '',
       connectionId: preset.connectionId || '',
       port: preset.port || 0,

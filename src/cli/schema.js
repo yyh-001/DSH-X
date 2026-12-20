@@ -71,6 +71,42 @@ export const COMMAND_GROUPS = {
       log: { args: '<id|name>', flags: ['--tail <n>', '--clear'], description: 'Read or clear launch log for a preset' },
     },
   },
+  task: {
+    summary: 'Dispatch tasks, poll/wait results, cancel runs, and inspect sessions on running local DSH 0.3.x instances',
+    commands: {
+      sessions: {
+        args: '[target]',
+        flags: ['--launch <id|name|appId>', '--limit <n>', '--only-live'],
+        description: 'List sessions (and available agentPresets when supported) on a running local DSH instance',
+      },
+      send: {
+        args: '[target]',
+        flags: [
+          '--launch <id|name|appId>',
+          '--prompt <text>', '--prompt-file <path|->',
+          '--session <id>', '--cwd <dir>', '--preset <id>',
+          '--mode <queue|steer>',
+          '--auto-start', '--wait', '--wait-ms <1..25000>', '--max-messages <n>',
+        ],
+        description: 'Send a prompt to a running local DSH instance (async by default; --auto-start defaults to false)',
+      },
+      get: {
+        args: '[target]',
+        flags: ['--launch <id|name|appId>', '--session <id>', '--after-seq <n>', '--wait-ms <0..25000>', '--max-messages <n>'],
+        description: 'Poll or wait for a task session state and incremental assistant output (pauses on input_required)',
+      },
+      cancel: {
+        args: '[target]',
+        flags: ['--launch <id|name|appId>', '--session <id>'],
+        description: 'Cancel an active turn on a running local DSH session',
+      },
+      events: {
+        args: '[target]',
+        flags: ['--launch <id|name|appId>', '--session <id>', '--before-seq <n>', '--through-seq <n>', '--max-messages <n>'],
+        description: 'Read cold-safe event history pages for a session on a running local DSH instance',
+      },
+    },
+  },
   instance: {
     summary: 'Manage instances (environments) and their plugins, MCP servers, and skills',
     commands: {
@@ -238,6 +274,7 @@ export function buildSchemaPayload(group = '', sub = '') {
       'dshx status',
       'dshx launch list',
       'dshx launch start <id|name>',
+      'dshx task send --launch <id|name|appId> --prompt "..."',
       'dshx instance list',
       'dshx data sessions --limit 20',
       'dshx api GET /api/state',
