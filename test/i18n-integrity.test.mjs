@@ -88,6 +88,7 @@ test('全部桌面端前端脚本中的静态中文 t()/tr() 调用均已收录�
     ['../src/public/mcp-skills-page.js', 't'],
     ['../src/public/environments-page.js', 't'],
     ['../src/public/env-launch-config.js', 't'],
+    ['../src/public/app-market-page.js', 't'],
     ['../src/public/remote-access.js', 'tr'],
     ['../src/public/sessions-page.js', 'tr'],
   ]
