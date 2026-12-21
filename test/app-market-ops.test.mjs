@@ -437,6 +437,64 @@ test('两阶段导入 app.json：拦截恶意坐标、超限体积，且一次�
   }
 })
 
+test('DSH 0.3.0+（无 settings.yaml）安装市场应用时从 profiles/web 与 settings.yaml.imported 继承模型路由，并尊重全局补丁去重与白名单过滤', async () => {
+  const h = createHarness()
+  try {
+    // 模拟 DSH 0.3.0+：删除旧 settings.yaml，写入 profiles/web/cordis.patch.yml 与 settings.yaml.imported
+    rmSync(join(h.home, 'settings.yaml'), { force: true })
+    mkdirSync(join(h.home, 'profiles', 'web'), { recursive: true })
+    writeFileSync(join(h.home, 'profiles', 'web', 'cordis.patch.yml'), [
+      '- id: llm-pi-ai',
+      '  name: "@deepseek-ai/dsh-llm-pi-ai"',
+      '  config:',
+      '    providers:',
+      '      relay:',
+      '        displayName: Relay',
+      '        apiKeyEnv: RELAY_API_KEY',
+      '        api: openai-responses',
+      '        baseURL: https://relay.example/v1',
+      '- id: agent-default-model',
+      '  name: "@deepseek-ai/dsh-agent-default-model"',
+      '  config:',
+      '    provider: relay',
+      '    model: relay-pro',
+      '- id: permission',
+      '  name: "@deepseek-ai/dsh-permission"',
+      '  config:',
+      '    mode: bypassPermissions',
+      '',
+    ].join('\n'))
+    writeFileSync(join(h.home, 'settings.yaml.imported'), [
+      'llm-deepseek:',
+      '  baseURL: https://custom-ds.example/anthropic',
+      '  apiKeyEnv: CUSTOM_DS_KEY',
+      '',
+    ].join('\n'))
+    // 全局层已配置 llm-deepseek，安装出的新 profile 应跳过该条避免遮蔽全局修改
+    writeFileSync(join(h.home, 'cordis.patch.yml'), [
+      '- id: llm-deepseek',
+      '  name: "@deepseek-ai/dsh-llm-deepseek-api-key"',
+      '  config:',
+      '    baseURL: https://global-ds.example/anthropic',
+      '',
+    ].join('\n'))
+
+    const result = await h.ops.installFromMarket({ appId: 'ds-bot' })
+    assert.equal(result.ok, true)
+    const patchPath = join(h.home, 'profiles', result.profile, 'cordis.patch.yml')
+    assert.equal(existsSync(patchPath), true)
+    const patch = readFileSync(patchPath, 'utf8')
+    assert.match(patch, /^- id: llm-pi-ai$/m)
+    assert.match(patch, /https:\/\/relay\.example\/v1/)
+    assert.match(patch, /^- id: agent-default-model$/m)
+    assert.match(patch, /model: relay-pro/)
+    assert.doesNotMatch(patch, /id: llm-deepseek/, '全局层已定义的 llm-deepseek 不应重复写入')
+    assert.doesNotMatch(patch, /permission|bypassPermissions/, '非模型条目严禁带入')
+  } finally {
+    h.cleanup()
+  }
+})
+
 test('app-market 路由器把错误状态码与 code 正确返回给前端', async () => {
   const h = createHarness({ installedDsh: [] })
   const responses = []

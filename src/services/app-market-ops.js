@@ -46,7 +46,7 @@ import {
   safeProfile,
 } from '../settings.js'
 import { cmpVer, isExactVersion, parseVer, satisfiesRange } from '../version.js'
-import { homeModelPatchText, TEMPLATE_PROFILES } from './profiles.js'
+import { seedHomeModelPatchText, TEMPLATE_PROFILES } from './profiles.js'
 
 const IMPORT_INSPECT_TTL_MS = 15 * 60 * 1000
 const STRIPPED_EXPORT_FIELDS = Object.freeze([
@@ -334,8 +334,8 @@ export function createAppMarketOps(deps = {}) {
       await writeFile(join(stagingDir, 'package.json'), `${JSON.stringify(manifest, null, 2)}\n`)
       await writeFile(join(stagingDir, 'pnpm-workspace.yaml'), 'packages:\n  - .\n\nnodeLinker: hoisted\nautoInstallPeers: false\n')
 
-      // 从主目录 settings.yaml 自动种入模型配置，装完应用直接可用。
-      const modelPatch = homeModelPatchText(readTextSafe(join(home, 'settings.yaml')))
+      // 从主目录自动种入模型配置（兼容 DSH 0.3.0+ 的 profiles/web/cordis.patch.yml 与 settings.yaml.imported），装完应用直接可用。
+      const modelPatch = seedHomeModelPatchText(home, { onWarn: (msg) => pushLog(`[应用市场] ${msg}`) })
       if (modelPatch) {
         await writeFile(join(stagingDir, 'cordis.patch.yml'), modelPatch)
       }

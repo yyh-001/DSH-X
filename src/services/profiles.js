@@ -76,6 +76,414 @@ export function rebaseLocalDeps(manifest, fromDir, toDir) {
 }
 
 /**
+ * 新建空白配置 / 安装市场应用时允许自动继承的模型条目白名单。
+ *
+ * 精确 id 与 name 对照上游 `@deepseek-ai/dsh@0.3.0-rc.4` 的 `dsh-base/cordis.patch.yml`：
+ * - `llm-pi-ai` (`@deepseek-ai/dsh-llm-pi-ai`)：第三方/自定义模型 provider 路由（含 `providers`）
+ * - `llm-deepseek` (`@deepseek-ai/dsh-llm-deepseek-api-key`)：官方 DeepSeek API 自定义端点/凭据引用名
+ * - `agent-default-model` (`@deepseek-ai/dsh-agent-default-model`)：默认选中模型（`provider` + `model`，均必填）
+ *
+ * 严禁放行 `permission` / `sandbox-policy` / `approval` / `web-search` / `ui-chat` / `mcp` / `shell` 等条目，
+ * 也绝不读取 `.credentials.yaml` 或 `.env`。
+ */
+const SEED_MODEL_ENTRIES = Object.freeze([
+  {
+    id: 'llm-pi-ai',
+    name: '@deepseek-ai/dsh-llm-pi-ai',
+    isValidConfig: hasNonEmptyProviders,
+  },
+  {
+    id: 'llm-deepseek',
+    name: '@deepseek-ai/dsh-llm-deepseek-api-key',
+    isValidConfig: hasTopLevelMappingKey,
+  },
+  {
+    id: 'agent-default-model',
+    name: '@deepseek-ai/dsh-agent-default-model',
+    isValidConfig: hasDefaultModelSelection,
+  },
+])
+
+const SEED_MODEL_ENTRY_MAP = new Map(SEED_MODEL_ENTRIES.map((entry) => [entry.id, entry]))
+
+function leadingSpaces(line) {
+  let n = 0
+  while (n < line.length && line[n] === ' ') n += 1
+  return n
+}
+
+function hasTabIndent(line) {
+  return /^[ \t]*\t/.test(line)
+}
+
+function stripInlineComment(raw) {
+  let quote = ''
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i]
+    if (quote) {
+      if (quote === '"' && ch === '\\') { i += 1; continue }
+      if (quote === "'" && ch === "'" && raw[i + 1] === "'") { i += 1; continue }
+      if (ch === quote) quote = ''
+      continue
+    }
+    if (ch === '"' || ch === "'") { quote = ch; continue }
+    if (ch === '#' && (i === 0 || /\s/.test(raw[i - 1]))) return raw.slice(0, i)
+  }
+  return raw
+}
+
+function unquoteYamlScalar(raw) {
+  const text = stripInlineComment(String(raw ?? '')).trim()
+  if (text.length >= 2 && text.startsWith("'") && text.endsWith("'")) {
+    return text.slice(1, -1).replaceAll("''", "'")
+  }
+  if (text.length >= 2 && text.startsWith('"') && text.endsWith('"')) {
+    try { return JSON.parse(text) } catch { return text.slice(1, -1) }
+  }
+  return text
+}
+
+/** 解析单行 YAML 映射键（不处理流式对象；冒号后必须接行尾或空白）。 */
+function parseMappingLine(line) {
+  if (hasTabIndent(line)) return null
+  const indent = leadingSpaces(line)
+  const trimmed = line.slice(indent)
+  if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith('-')) return null
+  if (trimmed[0] === '"' || trimmed[0] === "'") {
+    const quote = trimmed[0]
+    let i = 1
+    while (i < trimmed.length) {
+      if (quote === '"' && trimmed[i] === '\\') { i += 2; continue }
+      if (quote === "'" && trimmed[i] === "'" && trimmed[i + 1] === "'") { i += 2; continue }
+      if (trimmed[i] === quote) break
+      i += 1
+    }
+    if (i >= trimmed.length) return null
+    const colonMatch = /^[ \t]*:(.*)$/.exec(trimmed.slice(i + 1))
+    if (!colonMatch) return null
+    if (colonMatch[1] && !/^[ \t]/.test(colonMatch[1])) return null
+    return { indent, key: unquoteYamlScalar(trimmed.slice(0, i + 1)), rest: colonMatch[1] }
+  }
+  const match = /^([^:\s][^:]*?)[ \t]*:(.*)$/.exec(trimmed)
+  if (!match) return null
+  if (match[2] && !/^[ \t]/.test(match[2])) return null
+  return { indent, key: match[1].trim(), rest: match[2] }
+}
+
+/** 将块级配置行去公共缩进、裁掉尾部属于下一项的注释和空行；遇 Tab 或越界缩进返回空串。 */
+function dedentConfigBlock(rawLines, parentIndent) {
+  const lines = [...rawLines]
+  while (lines.length > 0 && lines[0].trim() === '') lines.shift()
+  while (lines.length > 0) {
+    const last = lines[lines.length - 1]
+    if (last.trim() === '' || (last.trimStart().startsWith('#') && leadingSpaces(last) <= parentIndent)) {
+      lines.pop()
+    } else {
+      break
+    }
+  }
+  let minIndent = Infinity
+  for (const line of lines) {
+    if (line.trim() === '') continue
+    if (hasTabIndent(line)) return ''
+    if (line.trimStart().startsWith('#')) continue
+    const indent = leadingSpaces(line)
+    if (indent <= parentIndent) return ''
+    if (indent < minIndent) minIndent = indent
+  }
+  if (!Number.isFinite(minIndent)) return ''
+  return lines
+    .map((line) => {
+      if (line.trim() === '') return ''
+      const indent = leadingSpaces(line)
+      return indent >= minIndent ? line.slice(minIndent) : line.trimStart()
+    })
+    .join('\n')
+    .replace(/\n+$/, '')
+}
+
+function hasTopLevelMappingKey(body) {
+  return body.split('\n').some((line) => {
+    const parsed = parseMappingLine(line)
+    return Boolean(parsed && parsed.indent === 0)
+  })
+}
+
+function hasNonEmptyProviders(body) {
+  const lines = body.split('\n')
+  for (let i = 0; i < lines.length; i += 1) {
+    const parsed = parseMappingLine(lines[i])
+    if (!parsed || parsed.indent !== 0 || parsed.key !== 'providers') continue
+    const inline = stripInlineComment(parsed.rest).trim()
+    if (inline) return inline !== 'null' && inline !== '~'
+    for (let j = i + 1; j < lines.length; j += 1) {
+      const next = lines[j]
+      if (next.trim() === '' || next.trimStart().startsWith('#')) continue
+      return leadingSpaces(next) > 0
+    }
+    return false
+  }
+  return false
+}
+
+function hasDefaultModelSelection(body) {
+  let hasProvider = false
+  let hasModel = false
+  for (const line of body.split('\n')) {
+    const parsed = parseMappingLine(line)
+    if (!parsed || parsed.indent !== 0) continue
+    const val = stripInlineComment(parsed.rest).trim()
+    if (!val || val === 'null' || val === '~') continue
+    if (parsed.key === 'provider') hasProvider = true
+    if (parsed.key === 'model') hasModel = true
+  }
+  return hasProvider && hasModel
+}
+
+function extractInlineFlowId(text) {
+  const trimmed = String(text ?? '').trim()
+  if (!trimmed.startsWith('{')) return ''
+  try {
+    const parsed = JSON.parse(trimmed)
+    return typeof parsed?.id === 'string' ? parsed.id.trim() : ''
+  } catch { /* 非严格 JSON 的 YAML 流式对象回退到保守匹配 */ }
+  const match = /(?:^|[{,\s])(?:"id"|'id'|id)[ \t]*:[ \t]*("(?:[^"\\]|\\.)+"|'(?:[^']|'')+'|[^,\s}]+)/.exec(trimmed)
+  return match ? unquoteYamlScalar(match[1]) : ''
+}
+
+/**
+ * 解析一份 `cordis.patch.yml` 的顶层序列条目（纯文本保守子集，零外部依赖）：
+ * 返回 `ids`（顶层已声明的 override id 集合，用于全局补丁去重）与 `configs`（白名单模型条目的去缩进 config 文本）。
+ */
+function parseCordisPatchText(patchYamlText, { onWarn = null, sourceLabel = '' } = {}) {
+  const ids = new Set()
+  const configs = new Map()
+  const text = String(patchYamlText ?? '').replace(/^\uFEFF/, '')
+  if (!text.trim()) return { ids, configs }
+  const lines = text.split(/\r?\n/)
+
+  let start = 0
+  while (start < lines.length) {
+    const trimmed = lines[start].trim()
+    if (!trimmed || trimmed.startsWith('#') || /^---(?:\s|$)/.test(trimmed)) {
+      start += 1
+      continue
+    }
+    break
+  }
+  if (start >= lines.length) return { ids, configs }
+
+  const firstLine = lines[start]
+  const firstTrimmed = firstLine.trim()
+  if (firstTrimmed === '[]') return { ids, configs }
+  if (firstTrimmed.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(lines.slice(start).join('\n'))
+      if (Array.isArray(parsed)) {
+        for (const item of parsed) {
+          if (item && typeof item === 'object' && !Array.isArray(item) && !Object.hasOwn(item, 'insert') && typeof item.id === 'string' && item.id.trim()) {
+            ids.add(item.id.trim())
+          }
+        }
+      }
+    } catch {
+      onWarn?.(`跳过流式/无法解析的补丁文件：${sourceLabel || 'cordis.patch.yml'}`)
+    }
+    return { ids, configs }
+  }
+
+  if (hasTabIndent(firstLine) || !/^-(?:[ \t]|$)/.test(firstTrimmed)) {
+    onWarn?.(`补丁文件不是标准块级列表，已安全跳过：${sourceLabel || 'cordis.patch.yml'}`)
+    return { ids, configs }
+  }
+
+  const seqIndent = leadingSpaces(firstLine)
+  const items = []
+  let current = null
+  for (let i = start; i < lines.length; i += 1) {
+    const line = lines[i]
+    const trimmed = line.trim()
+    if (/^(?:\.\.\.|---)(?:\s|$)/.test(trimmed) && leadingSpaces(line) === 0) break
+    if (!hasTabIndent(line) && leadingSpaces(line) === seqIndent && /^-(?:[ \t]|$)/.test(line.slice(seqIndent))) {
+      if (current) items.push(current)
+      current = [line]
+      continue
+    }
+    if (trimmed && !trimmed.startsWith('#') && !hasTabIndent(line) && leadingSpaces(line) <= seqIndent) {
+      onWarn?.(`补丁文件存在越界顶层行，已截断安全跳过：${sourceLabel || 'cordis.patch.yml'}`)
+      break
+    }
+    if (current) current.push(line)
+  }
+  if (current) items.push(current)
+
+  for (const rawItem of items) {
+    const itemLines = [...rawItem]
+    while (itemLines.length > 0) {
+      const last = itemLines[itemLines.length - 1]
+      if (last.trim() === '' || (last.trimStart().startsWith('#') && leadingSpaces(last) <= seqIndent)) {
+        itemLines.pop()
+      } else {
+        break
+      }
+    }
+    if (!itemLines.length) continue
+    const afterDash = itemLines[0].slice(seqIndent + 1)
+    const afterTrimmed = afterDash.trim()
+    if (afterTrimmed.startsWith('{')) {
+      const flowId = extractInlineFlowId(afterTrimmed)
+      if (flowId) ids.add(flowId)
+      if (flowId && SEED_MODEL_ENTRY_MAP.has(flowId)) {
+        onWarn?.(`跳过流式写法条目 ${flowId}：${sourceLabel || 'cordis.patch.yml'}`)
+      }
+      continue
+    }
+
+    let keyIndent = -1
+    let normLines = []
+    if (!afterTrimmed || afterTrimmed.startsWith('#')) {
+      for (let i = 1; i < itemLines.length; i += 1) {
+        const line = itemLines[i]
+        if (line.trim() === '' || line.trimStart().startsWith('#')) continue
+        if (hasTabIndent(line)) { keyIndent = -1; break }
+        const ind = leadingSpaces(line)
+        if (ind > seqIndent) keyIndent = ind
+        break
+      }
+      normLines = itemLines.slice(1)
+    } else {
+      if (hasTabIndent(afterDash)) continue
+      keyIndent = seqIndent + 1 + leadingSpaces(afterDash)
+      normLines = [`${' '.repeat(keyIndent)}${afterDash.trimStart()}`, ...itemLines.slice(1)]
+    }
+    if (keyIndent <= seqIndent) continue
+
+    let id = ''
+    let name = ''
+    let hasInsert = false
+    let configBlock = null
+    let invalidItem = false
+
+    for (let i = 0; i < normLines.length; i += 1) {
+      const line = normLines[i]
+      if (line.trim() === '' || line.trimStart().startsWith('#')) continue
+      if (hasTabIndent(line)) { invalidItem = true; break }
+      const ind = leadingSpaces(line)
+      if (ind < keyIndent) { invalidItem = true; break }
+      if (ind > keyIndent) continue
+      const parsed = parseMappingLine(line)
+      if (!parsed) { invalidItem = true; break }
+      if (parsed.key === 'id') {
+        id = unquoteYamlScalar(parsed.rest)
+      } else if (parsed.key === 'name') {
+        name = unquoteYamlScalar(parsed.rest)
+      } else if (parsed.key === 'insert') {
+        hasInsert = true
+      } else if (parsed.key === 'config') {
+        const inline = stripInlineComment(parsed.rest).trim()
+        if (inline) {
+          configBlock = { inline: true, lines: [] }
+        } else {
+          const collected = []
+          let j = i + 1
+          for (; j < normLines.length; j += 1) {
+            const sub = normLines[j]
+            if (sub.trim() === '' || sub.trimStart().startsWith('#')) {
+              collected.push(sub)
+              continue
+            }
+            if (hasTabIndent(sub)) { invalidItem = true; break }
+            if (leadingSpaces(sub) > keyIndent) {
+              collected.push(sub)
+              continue
+            }
+            break
+          }
+          i = j - 1
+          configBlock = { inline: false, lines: collected }
+        }
+      }
+    }
+    if (invalidItem || hasInsert || !id) continue
+    ids.add(id)
+
+    const spec = SEED_MODEL_ENTRY_MAP.get(id)
+    if (!spec) continue
+    if (name && name !== spec.name) continue
+    if (!configBlock) continue
+    if (configBlock.inline) {
+      onWarn?.(`跳过流式 config 条目 ${id}：${sourceLabel || 'cordis.patch.yml'}`)
+      continue
+    }
+    const body = dedentConfigBlock(configBlock.lines, keyIndent)
+    if (!body || !spec.isValidConfig(body)) continue
+    // 同文件重复声明同一 id 时按 Cordis 语义以后者为准
+    configs.set(id, body)
+  }
+
+  return { ids, configs }
+}
+
+/** 从旧版 `settings.yaml` / `settings.yaml.imported` 中提取白名单模型段（块级文本搬运）。 */
+function extractModelConfigsFromSettings(settingsYamlText, allowedIds, { onWarn = null, sourceLabel = '' } = {}) {
+  const configs = new Map()
+  const text = String(settingsYamlText ?? '').replace(/^\uFEFF/, '')
+  if (!text.trim()) return configs
+  const lines = text.split(/\r?\n/)
+  const allowed = new Set(allowedIds)
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]
+    if (line.trim() === '' || line.trimStart().startsWith('#') || /^---(?:\s|$)/.test(line.trim())) continue
+    if (leadingSpaces(line) !== 0 || hasTabIndent(line)) continue
+    const parsed = parseMappingLine(line)
+    if (!parsed || parsed.indent !== 0 || !allowed.has(parsed.key)) continue
+    const spec = SEED_MODEL_ENTRY_MAP.get(parsed.key)
+    if (!spec) continue
+    const inline = stripInlineComment(parsed.rest).trim()
+    if (inline) {
+      onWarn?.(`跳过流式配置段 ${parsed.key}：${sourceLabel || 'settings.yaml'}`)
+      continue
+    }
+    const block = []
+    let j = i + 1
+    for (; j < lines.length; j += 1) {
+      const sub = lines[j]
+      if (sub.trim() === '' || sub.startsWith(' ') || sub.startsWith('#')) block.push(sub)
+      else break
+    }
+    i = j - 1
+    const body = dedentConfigBlock(block, 0)
+    if (!body || !spec.isValidConfig(body)) continue
+    configs.set(spec.id, body)
+  }
+
+  return configs
+}
+
+function renderModelPatchEntries(entries, header) {
+  if (!entries.length) return ''
+  const chunks = [header]
+  for (const { id, name, body } of entries) {
+    chunks.push(
+      `- id: ${id}`,
+      `  name: "${name}"`,
+      '  config:',
+      body.split('\n').map((line) => (line.trim() ? `    ${line}` : line)).join('\n'),
+    )
+  }
+  return `${chunks.join('\n')}\n`
+}
+
+function readTextOptional(filePath) {
+  try {
+    return readFileSync(filePath, 'utf8')
+  } catch {
+    return ''
+  }
+}
+
+/**
  * 从主目录的 settings.yaml 里把 llm-pi-ai 那一段原样抠出来，拼成一份可直接落盘的
  * cordis.patch.yml：新建空白配置时种进去，模型路由就不用每个配置重配一遍。
  *
@@ -84,29 +492,86 @@ export function rebaseLocalDeps(manifest, fromDir, toDir) {
  * 当作没这回事——种入失败不能挡住建配置。
  */
 export function homeModelPatchText(settingsYamlText) {
-  const lines = String(settingsYamlText ?? '').split(/\r?\n/)
-  const start = lines.findIndex((line) => /^llm-pi-ai:\s*$/.test(line))
-  if (start < 0) return ''
-  const block = []
-  for (let i = start + 1; i < lines.length; i++) {
-    const line = lines[i]
-    if (line.trim() === '' || line.startsWith(' ') || line.startsWith('#')) block.push(line)
-    else break
-  }
-  // 段里没有 providers 就没有可种的模型路由（空段、只有别的设置）。
-  if (!block.some((line) => /^\s+providers:\s*$/.test(line) || /^\s+providers:\s+\S/.test(line))) return ''
-  const body = block
-    .map((line) => (line.startsWith('  ') ? line.slice(2) : line))
-    .join('\n')
-    .replace(/\n+$/, '')
-  return [
+  const extracted = extractModelConfigsFromSettings(settingsYamlText, ['llm-pi-ai'])
+  const body = extracted.get('llm-pi-ai')
+  if (!body) return ''
+  return renderModelPatchEntries(
+    [{ id: 'llm-pi-ai', name: '@deepseek-ai/dsh-llm-pi-ai', body }],
     '# 从主目录 settings.yaml 种入的模型配置：新建配置时带过来的，之后在本配置的补丁层里单独改，互不影响。',
-    '- id: llm-pi-ai',
-    '  name: "@deepseek-ai/dsh-llm-pi-ai"',
-    '  config:',
-    body.split('\n').map((line) => (line.trim() ? `    ${line}` : line)).join('\n'),
-    '',
-  ].join('\n')
+  )
+}
+
+/**
+ * 从当前 DSH_HOME 采集可继承的模型配置并拼成可直接落盘的 `cordis.patch.yml`。
+ *
+ * - 仅提取白名单 3 项：`llm-pi-ai`、`llm-deepseek`、`agent-default-model`；
+ *   绝不带入 `permission` / `sandbox-policy` / `approval` / `web-search` / `ui-chat` / `mcp` / `shell` 或凭据文件。
+ * - 先读 `<home>/cordis.patch.yml`：已在全局补丁层声明的 entry `id` 跳过写入新 profile，
+ *   由 DSH 启动时自动叠加全局层，避免静态快照遮蔽后续全局修改。
+ * - 其余条目按鲜活度逐条（per-entry）回退采集：
+ *   1. `<home>/profiles/web/cordis.patch.yml`（DSH 0.3.0+ 主 Web 配置）
+ *   2. `<home>/settings.yaml`（DSH 0.2.x 兼容）
+ *   3. `<home>/settings.yaml.imported`（DSH 0.3.0+ 首次迁移归档兜底）
+ *   不跨其他非 `web` profile 扫盘，避免测试/插件专用配置的脏数据污染新建配置。
+ */
+export function seedHomeModelPatchText(home, { onWarn = null } = {}) {
+  const baseHome = String(home ?? '').trim()
+  if (!baseHome) return ''
+
+  const globalPatchPath = join(baseHome, 'cordis.patch.yml')
+  const globalIds = parseCordisPatchText(readTextOptional(globalPatchPath), {
+    onWarn,
+    sourceLabel: 'cordis.patch.yml',
+  }).ids
+
+  const wantedIds = SEED_MODEL_ENTRIES.map((entry) => entry.id).filter((id) => !globalIds.has(id))
+  if (!wantedIds.length) return ''
+
+  const collected = new Map()
+  const fillFrom = (map) => {
+    for (const id of wantedIds) {
+      if (!collected.has(id) && map.has(id)) collected.set(id, map.get(id))
+    }
+  }
+
+  const webPatchText = readTextOptional(join(baseHome, 'profiles', 'web', 'cordis.patch.yml'))
+  if (webPatchText) {
+    fillFrom(parseCordisPatchText(webPatchText, {
+      onWarn,
+      sourceLabel: 'profiles/web/cordis.patch.yml',
+    }).configs)
+  }
+
+  if (collected.size < wantedIds.length) {
+    const missing = wantedIds.filter((id) => !collected.has(id))
+    const legacySettings = readTextOptional(join(baseHome, 'settings.yaml'))
+    if (legacySettings) {
+      fillFrom(extractModelConfigsFromSettings(legacySettings, missing, {
+        onWarn,
+        sourceLabel: 'settings.yaml',
+      }))
+    }
+  }
+
+  if (collected.size < wantedIds.length) {
+    const missing = wantedIds.filter((id) => !collected.has(id))
+    const importedSettings = readTextOptional(join(baseHome, 'settings.yaml.imported'))
+    if (importedSettings) {
+      fillFrom(extractModelConfigsFromSettings(importedSettings, missing, {
+        onWarn,
+        sourceLabel: 'settings.yaml.imported',
+      }))
+    }
+  }
+
+  const ordered = SEED_MODEL_ENTRIES
+    .filter((entry) => collected.has(entry.id))
+    .map((entry) => ({ id: entry.id, name: entry.name, body: collected.get(entry.id) }))
+
+  return renderModelPatchEntries(
+    ordered,
+    '# 从主配置自动种入的模型配置：新建配置时带过来的，之后在本配置的补丁层里单独改，互不影响。',
+  )
 }
 
 /**
@@ -341,16 +806,18 @@ export function createProfilesService(deps = {}) {
         await mkdir(target)
         created = true
         await cp(staging, target, { recursive: true })
-        // 新建空白配置时把主目录 settings.yaml 里的模型路由种进来，不然每个新配置都要
-        // 重新配一遍模型（复制来源的分支上面已经连补丁层一起拷了，这里只补空白那条路）。
+        // 新建空白配置时把主配置里的模型路由与默认模型种进来（兼容 DSH 0.3.0+ 的
+        // profiles/web/cordis.patch.yml 与 settings.yaml.imported，以及 0.2.x 的 settings.yaml），
+        // 不然每个新配置都要重新配一遍模型（复制来源的分支上面已经连补丁层一起拷了，这里只补空白那条路）。
         // dsh 初始化 profile 时只在补丁层不存在才写模板，预置的这份不会被覆盖。
         if (!from) {
-          let patch = ''
-          try { patch = homeModelPatchText(readFileSync(join(home, 'settings.yaml'), 'utf8')) } catch { patch = '' }
           const patchPath = join(target, 'cordis.patch.yml')
-          if (patch && !existsSync(patchPath)) {
-            writeFileSync(patchPath, patch)
-            pushLog(`已把主目录设置里的模型配置带到「${name}」`)
+          if (!existsSync(patchPath)) {
+            const patch = seedHomeModelPatchText(home, { onWarn: (msg) => pushLog(`[模型配置种入] ${msg}`) })
+            if (patch) {
+              writeFileSync(patchPath, patch)
+              pushLog(`已把主目录里的模型配置带到「${name}」`)
+            }
           }
         }
         if (['dependencies', 'devDependencies', 'optionalDependencies'].some((key) => Object.keys(manifest[key] || {}).length)) {
