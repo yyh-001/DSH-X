@@ -22,7 +22,7 @@
     <a href="#安装"><img alt="Platforms" src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-0078D4" /></a>
     <a href="#安装"><img alt="Architecture" src="https://img.shields.io/badge/architecture-x64%20%7C%20ARM64-6F42C1" /></a>
     <br />
-    <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-MIT-0284C7" /></a>
+    <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-MITNC--1.0-D9383A" /></a>
     <a href="https://github.com/yyh-001/DSH-X/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/yyh-001/DSH-X?label=stars&color=D4A72C" /></a>
     <a href="https://github.com/yyh-001/DSH-X/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/yyh-001/DSH-X/total?label=downloads&color=2EA44F" /></a>
     <a href="https://www.npmjs.com/package/dsh-x-core"><img alt="npm dsh-x-core" src="https://img.shields.io/npm/v/dsh-x-core?logo=npm&label=dsh-x-core&color=CB3837" /></a>
@@ -221,6 +221,6 @@ dshx api GET /api/state           # 任意 /api/* 路由通用入口（自动 Be
 
 ## 许可与声明
 
-本项目基于 [MIT License](LICENSE) 开源（© 2026 yyh），按「原样」提供，不附带任何担保。
+本项目由 yyh 原创及按 MITNC-1.0 接受的贡献采用 [MITNC-1.0](LICENSE)（MIT + NO CLAUDE 源码可见许可，排除 Anthropic, PBC；© 2026 yyh），按「原样」提供，不附带任何担保。既有未签 CLA 的外部贡献与历史发布版本仍保留原 MIT 许可；第三方组件与衍生代码保留各自原始 MIT / ISC / Apache-2.0 许可，详见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。
 
 DSH-X 是独立的社区项目，**非 DeepSeek 官方产品**，与 DeepSeek 无隶属、认可或赞助关系。「DeepSeek」「DeepSeek Harness」等名称归各自权利人所有，此处仅用于说明兼容性。

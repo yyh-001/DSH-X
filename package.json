@@ -30,7 +30,7 @@
     "release:check": "node scripts/release-manifest.mjs check-tag"
   },
   "author": "yyh",
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/yyh-001/DSH-X.git"

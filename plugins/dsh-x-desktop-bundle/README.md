@@ -42,4 +42,4 @@ dsh plugin --profile web add dsh-x-desktop-bundle
 
 ## 许可
 
-MIT。
+[MITNC-1.0](LICENSE)（源码可见许可，排除 Anthropic, PBC；既有未签 CLA 的外部 MIT 贡献保留原 MIT 许可）。

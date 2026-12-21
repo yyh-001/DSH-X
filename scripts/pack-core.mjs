@@ -58,11 +58,17 @@ export async function buildCorePackage({ appDir = DEFAULT_APP, version, outDir =
     recursive: true,
     filter: (src) => src !== excludedNode,
   })
+  // 根 LICENSE 与第三方声明随 npm 核心包一起发布（不在 pack-common.mjs 的 APP_FILES 中，避免触发外壳重建或破坏源码对齐校验）
+  for (const legalFile of ['LICENSE', 'THIRD-PARTY-NOTICES.md']) {
+    const srcLegal = join(ROOT, legalFile)
+    if (existsSync(srcLegal)) await cp(srcLegal, join(staging, legalFile))
+  }
   await writeFile(join(staging, 'package.json'), `${JSON.stringify({
     name: packageName,
     productName: 'DSH',
     version: pkgVersion,
     private: false,
+    license: rootPkg.license || 'SEE LICENSE IN LICENSE',
     // npm trusted publishing 要求包里的 repository.url 和 GitHub 仓库完全一致，否则 OIDC 发布会被拒
     repository: rootPkg.repository,
     type: 'module',

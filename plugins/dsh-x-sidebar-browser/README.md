@@ -40,3 +40,7 @@ Browser tab 是按 Session 的。命令只投递给**当前屏幕上**的那个 
 ## 来源
 
 Host/Client 的结构参考了 [dsh-sidebar-browser](https://www.npmjs.com/package/dsh-sidebar-browser)（MIT，Copyright (c) 2026 The dsh-sidebar-browser authors）与 [dsh-sidebar-browser-control](https://github.com/XUFENGCHINA/dsh-sidebar-browser-control)（MIT）。本实现按 Session 隔离命令队列，ref 属性使用 `data-dsh-x-sb-ref`，与第三方插件互不干扰。
+
+## 许可
+
+本插件由 DSH-X 原创及修改的部分采用 [MITNC-1.0](LICENSE)（源码可见许可，排除 Anthropic, PBC）；上述上游及 `@yechayo/dsh-pick` 衍生部分保留原始 MIT 版权与许可声明，详见 `LICENSE`。

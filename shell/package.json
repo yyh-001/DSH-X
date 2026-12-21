@@ -6,7 +6,7 @@
   "description": "DSH-X 的 Electron 外壳：窗口、托盘、内部标签页、自更新。",
   "main": "boot.mjs",
   "author": "yyh",
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/yyh-001/DSH-X.git",

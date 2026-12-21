@@ -238,6 +238,11 @@ async function buildShellStage() {
   await copyLinuxHostNode()
   // 托盘 / 窗口图标（引导期错误窗口与兜底图标使用）
   await cp(join(ROOT, 'src', 'assets'), join(SHELL_STAGE, 'assets'), { recursive: true })
+  // 根 LICENSE 与第三方声明随外壳目录一起进安装包 resources/app
+  for (const legalFile of ['LICENSE', 'THIRD-PARTY-NOTICES.md']) {
+    const srcLegal = join(ROOT, legalFile)
+    if (existsSync(srcLegal)) await cp(srcLegal, join(SHELL_STAGE, legalFile))
+  }
   await writeFile(join(SHELL_STAGE, 'package.json'), `${JSON.stringify({
     // 这个 name 就是 deb 的包名——electron-builder 读的是 app 目录这份 package.json，
     // 不是仓库根那个，所以 apt remove 后面的名字由这里决定。
@@ -248,7 +253,7 @@ async function buildShellStage() {
     type: 'module',
     description: 'DSH-X desktop shell',
     author: 'yyh',
-    license: 'MIT',
+    license: SHELL_PKG.license || 'SEE LICENSE IN LICENSE',
     main: 'shell/boot.mjs',
     // 外壳依赖版本从根 package.json 读，避免升级依赖时两处脱节
     dependencies: { 'electron-updater': PKG.devDependencies['electron-updater'] },

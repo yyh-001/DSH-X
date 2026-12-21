@@ -50,7 +50,7 @@ DSH-X 的第二套内置实例：**把 [dsh-tauri 桌面版](https://github.com/
 
 ## 许可与出处
 
-- 这份配方本身 MIT。
+- 这份配方本身采用 MITNC-1.0（源码可见许可，排除 Anthropic, PBC；详见仓库根目录 `LICENSE`）。
 - `agent-browser`、`electron` 技能：Copyright 2025 Vercel Inc.，Apache-2.0；本副本取自 zai-org/ZCode（Apache-2.0，commit `3c5b227649371507ddc4eb46ac5133afe6db1cab`）。DSH-X 原样收录未修改，每个技能目录里附了 `NOTICE.md` 与许可全文。
 - 五个插件各自许可见对应 npm 包。
 

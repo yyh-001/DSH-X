@@ -222,7 +222,7 @@ def render_variant(lang: str, dark: bool) -> Image.Image:
             px += w + 12
 
         draw = ImageDraw.Draw(canvas)
-        draw.text((lx, 566), 'Windows · macOS · Linux · Android  ·  MIT Open Source', fill=foot_color, font=foot_font)
+        draw.text((lx, 566), 'Windows · macOS · Linux · Android  ·  MITNC-1.0', fill=foot_color, font=foot_font)
     else:
         kicker_font = load_font(36, weight=700, en=False)
         sub_font = load_font(24, weight=400, en=False)

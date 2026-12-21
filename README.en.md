@@ -22,7 +22,7 @@
     <a href="#installation"><img alt="Platforms" src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-0078D4" /></a>
     <a href="#installation"><img alt="Architecture" src="https://img.shields.io/badge/architecture-x64%20%7C%20ARM64-6F42C1" /></a>
     <br />
-    <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-MIT-0284C7" /></a>
+    <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-MITNC--1.0-D9383A" /></a>
     <a href="https://github.com/yyh-001/DSH-X/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/yyh-001/DSH-X?label=stars&color=D4A72C" /></a>
     <a href="https://github.com/yyh-001/DSH-X/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/yyh-001/DSH-X/total?label=downloads&color=2EA44F" /></a>
     <a href="https://www.npmjs.com/package/dsh-x-core"><img alt="npm dsh-x-core" src="https://img.shields.io/npm/v/dsh-x-core?logo=npm&label=dsh-x-core&color=CB3837" /></a>
@@ -221,6 +221,6 @@ Steam Workshop: [DSH-X · 大肥鱼桌面终端](https://steamcommunity.com/shar
 
 ## License & Disclaimer
 
-Released under the [MIT License](LICENSE) (© 2026 yyh), provided "as is" without warranty of any kind.
+Original portions by yyh and contributions accepted under MITNC-1.0 are released under the [MITNC-1.0](LICENSE) source-available license (MIT + NO CLAUDE, excluding Anthropic, PBC; © 2026 yyh), provided "as is" without warranty of any kind. Prior external contributions without a CLA and prior releases remain under the original MIT License; third-party components and derived files retain their respective MIT / ISC / Apache-2.0 licenses as detailed in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
 DSH-X is an independent community project and **not an official DeepSeek product**, with no affiliation, endorsement, or sponsorship from DeepSeek. "DeepSeek" and "DeepSeek Harness" are trademarks of their respective owners and are referenced solely to describe compatibility.

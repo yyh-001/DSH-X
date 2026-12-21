@@ -65,7 +65,7 @@
     "url": "git+https://github.com/yyh-001/DSH-X.git"
   },
   "author": "yyh",
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "peerDependencies": {
     "@deepseek-ai/dsh-tools": ">=0.1.6",
     "@deepseek-ai/dsh-client-ui-renderer": ">=0.1.6",

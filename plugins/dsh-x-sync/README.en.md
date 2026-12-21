@@ -56,4 +56,4 @@ The engine (`lib/engine/`) is three zero-dependency files copied from the DSH-X 
 
 ## License
 
-MIT
+[MITNC-1.0](LICENSE) (source-available license, excluding Anthropic, PBC; prior external MIT contributions without a CLA remain under MIT).

@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "description": "DSH-X native mobile app shell powered by Capacitor",
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "scripts": {
     "sync:web": "node scripts/sync-web.mjs",
     "prepare:android": "node scripts/prepare-android.mjs",

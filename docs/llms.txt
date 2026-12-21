@@ -1,8 +1,8 @@
 # DSH-X
 
-> Open-source, local-first multi-instance launcher and management console for DeepSeek Harness (`dsh`), available on Windows, macOS, Linux, Android, and headless Node.js (`dsh-x-core`).
+> Source-available, local-first multi-instance launcher and management console for DeepSeek Harness (`dsh`), available on Windows, macOS, Linux, Android, and headless Node.js (`dsh-x-core`).
 
-DSH-X does not replace or alter the official DeepSeek Harness web UI; after launching an instance, users still interact with the untouched official DSH Web interface. It is an independent community project under the MIT license and is not affiliated with DeepSeek.
+DSH-X does not replace or alter the official DeepSeek Harness web UI; after launching an instance, users still interact with the untouched official DSH Web interface. It is an independent community project under the MITNC-1.0 source-available license (excluding Anthropic, PBC; see `LICENSE` and `THIRD-PARTY-NOTICES.md`) and is not affiliated with DeepSeek.
 
 ## Core Architecture
 

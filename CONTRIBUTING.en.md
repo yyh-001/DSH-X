@@ -52,6 +52,7 @@ Full detail lives in [AGENTS.md](AGENTS.md) (Chinese). The three that matter:
 - Describe the **user-visible change**, not the implementation story.
 - Run `npm test` before opening the PR.
 - Don't bump versions in a PR — the maintainer bumps them at release time.
+- New contributions are accepted under the repository's [MITNC-1.0 license](LICENSE) (prior external MIT contributions without a CLA remain under MIT).
 
 ## Reporting bugs
 

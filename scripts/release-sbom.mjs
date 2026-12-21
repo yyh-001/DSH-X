@@ -101,8 +101,8 @@ export function buildSbom({ version, commit, builtAt, components = {}, files = [
       downloadLocation: `https://github.com/${REPO}/releases/tag/v${version}`,
       filesAnalyzed: false,
       licenseConcluded: 'NOASSERTION',
-      licenseDeclared: 'MIT',
-      copyrightText: 'NOASSERTION',
+      licenseDeclared: 'LicenseRef-MITNC-1.0',
+      copyrightText: 'Copyright (c) 2026 yyh',
       externalRefs: [
         { referenceCategory: 'PACKAGE-MANAGER', referenceType: 'purl', referenceLocator: `pkg:github/${REPO}@v${version}` },
       ],
@@ -146,17 +146,33 @@ export function buildSbom({ version, commit, builtAt, components = {}, files = [
   const nodeExe = join(dshDir, 'node', 'node.exe')
   if (existsSync(nodeExe)) addFile('DSH/node/node.exe', nodeExe, '随包发的 Node 运行时（0.1.19 及更早的包）')
 
+  const licenseFile = join(ROOT, 'LICENSE')
+  const extractedLicenseText = existsSync(licenseFile)
+    ? readFileSync(licenseFile, 'utf8').trim()
+    : 'MIT + NO CLAUDE License (MITNC-1.0). See https://github.com/the-shop/mitnc'
+
   return {
     spdxVersion: 'SPDX-2.3',
     dataLicense: 'CC0-1.0',
     SPDXID: 'SPDXRef-DOCUMENT',
     name: `DSH-X-${version}`,
     documentNamespace: namespace,
-    documentComment: '第三方运行时（Electron（内含 Node）/ npm / pnpm；0.1.19 及更早的包还有 node / corepack）按整包声明，未展开其内部依赖；启动器自身随包文件逐个列出并带 sha256。',
+    documentComment: '第三方运行时（Electron（内含 Node）/ npm / pnpm；0.1.19 及更早的包还有 node / corepack）按整包声明，未展开其内部依赖；启动器自身随包文件逐个列出并带 sha256。第三方代码与衍生组件声明见 THIRD-PARTY-NOTICES.md。',
     creationInfo: {
       created: builtAt,
       creators: ['Tool: dsh-x release-sbom (scripts/release-sbom.mjs)'],
     },
+    hasExtractedLicensingInfos: [
+      {
+        licenseId: 'LicenseRef-MITNC-1.0',
+        name: 'MIT + NO CLAUDE License (MITNC-1.0)',
+        extractedText: extractedLicenseText,
+        seeAlsos: [
+          'https://github.com/the-shop/mitnc',
+          `https://github.com/${REPO}/blob/master/LICENSE`,
+        ],
+      },
+    ],
     packages,
     files: filesOut,
     relationships,
