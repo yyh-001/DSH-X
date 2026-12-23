@@ -115,7 +115,7 @@ test('shell/env.mjs 二次加载不清除薄引导壳设置的 DSH_BUNDLED_NODE'
   assert.match(out, /ENV_IDEMPOTENT_OK/)
 })
 
-test('publish.yml 只在薄引导壳/安装包层变动时重打安装包，不把整目录 shell/ 算作外壳变更', () => {
+test('publish.yml 只在薄引导壳/安装包层变动时重打安装包，不把整目录 shell/ 与打包脚本算作外壳变更', () => {
   const workflow = read('.github/workflows/publish.yml')
   const bootPathsMatch = workflow.match(/boot_paths=\(([\s\S]*?)\)/)
   const bootRuntimeMatch = workflow.match(/boot_runtime_paths=\(([\s\S]*?)\)/)
@@ -132,9 +132,20 @@ test('publish.yml 只在薄引导壳/安装包层变动时重打安装包，不�
   for (const hotFile of ['shell/main.mjs', 'shell/tabs.mjs', 'shell/tray.mjs', 'shell/window-ipc.mjs', 'shell/browser-guests.mjs', 'shell/preload.cjs']) {
     assert.equal(bootPaths.includes(hotFile), false, `${hotFile} 应走核心热更，不触发重打安装包`)
   }
-  // 每个薄引导壳文件都必须在两个列表里，防止漏配导致新引导壳未发安装包
+  // 打包脚本属于内核/构建层，改核心包清单或随包协议文件不应触发三平台安装包
+  for (const buildFile of ['scripts/pack.mjs', 'scripts/pack-common.mjs']) {
+    assert.equal(bootPaths.includes(buildFile), false, `${buildFile} 属于内核/构建层，不应触发重打安装包`)
+  }
+  // 每个薄引导壳文件都必须在两个列表里，防止漏配导致新引导壳未发安装包；
+  // shell/package.json 例外：只比较版本号与关键字段，仅 license 等元数据变化不算外壳变更。
   for (const name of BOOT_SHELL_FILES) {
+    if (name === 'package.json') continue
     assert.equal(bootPaths.includes(`shell/${name}`), true, `boot_paths 缺少 shell/${name}`)
     assert.equal(bootRuntimePaths.includes(`shell/${name}`), true, `boot_runtime_paths 缺少 shell/${name}`)
   }
+  assert.equal(bootPaths.includes('shell/package.json'), false, 'shell/package.json 应由关键字段比较处理，不放进静态路径列表')
+  assert.match(workflow, /shell_manifest_fields_changed\(\) \{/, 'publish.yml 应定义 shell/package.json 关键字段比较函数')
+  assert.match(workflow, /shell_manifest_fields_changed "\$prev" "\$tag"/, 'prepare 应按关键字段判断外壳清单变化')
+  assert.match(workflow, /shell_manifest_fields_changed "\$prev" "\$tag" version/, '外壳版本检查应忽略版本号本身比较其余关键字段')
+  assert.match(workflow, /\["name", "version", "type", "main", "dependencies", "devDependencies"/, '关键字段应覆盖名称、版本、入口与依赖')
 })
