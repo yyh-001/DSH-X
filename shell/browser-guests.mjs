@@ -30,12 +30,16 @@ export class DesktopBrowserGuests {
    * @param {() => readonly string[]} hostOrigins 当前所有 dsh 实例的 origin，guest 不能访问。
    * @param {{ ignoreCertificateErrors?: () => boolean }} [options] 证书策略（读 settings.json 的外壳开关）。
    */
-  constructor(hostOrigins, { ignoreCertificateErrors = () => false, now = () => Date.now(), isOwnerVisible = null, guestIdleMs = 5 * 60_000 } = {}) {
+  constructor(hostOrigins, { ignoreCertificateErrors = () => false, now = () => Date.now(), isOwnerVisible = null, guestIdleMs = 5 * 60_000, onGuestContextMenu = null } = {}) {
     this.hostOrigins = hostOrigins
     this.ignoreCertificateErrors = ignoreCertificateErrors
     this.now = typeof now === 'function' ? now : () => Date.now()
     this.isOwnerVisible = typeof isOwnerVisible === 'function' ? isOwnerVisible : null
     this.guestIdleMs = guestIdleMs
+    // guest 是独立 WebContents，主窗口页面的 context-menu 收不到；由主进程注入菜单回调。
+    this.onGuestContextMenu = typeof onGuestContextMenu === 'function' ? onGuestContextMenu : null
+    // 同一 guest 只绑一次 context-menu，避免 did-attach-webview 重入时弹出多份菜单。
+    this.contextMenuBound = new WeakSet()
     this.partitions = new Map()
     this.leases = new Map()
     this.ownerActivity = new Map()
@@ -191,6 +195,16 @@ export class DesktopBrowserGuests {
     })
     owner.on('did-attach-webview', (_event, guest) => {
       let attachedLease
+      if (this.onGuestContextMenu !== null && !this.contextMenuBound.has(guest)) {
+        this.contextMenuBound.add(guest)
+        // 租约在 dom-ready 校验后才挂到 lease.guest；事件触发时再核对一次，释放/销毁后自动失配。
+        guest.on('context-menu', (event, params) => {
+          const lease = attachedLease === undefined ? undefined : this.leases.get(attachedLease)
+          if (attachedLease === undefined || lease?.guest !== guest || lease.owner !== owner || owner.isDestroyed?.()) return
+          this.onGuestContextMenu(event, params, guest)
+        })
+        guest.once('destroyed', () => { this.contextMenuBound.delete(guest) })
+      }
       // The first document is an inert about:blank carrying the approved lease.
       // Bind on the main-process event before the renderer can navigate the ready guest.
       guest.once('dom-ready', () => {
@@ -276,6 +290,21 @@ export class DesktopBrowserGuests {
   applyCertificatePolicy(browserSession) {
     if (this.ignoreCertificateErrors()) browserSession.setCertificateVerifyProc((_request, callback) => callback(0))
     else browserSession.setCertificateVerifyProc((_request, callback) => callback(-3))
+  }
+
+  /**
+   * 右键「在新标签页打开」：复用 setWindowOpenHandler 的租约、宿主与协议校验，
+   * 通过同一 IPC 让宿主（官方右侧栏 Browser）自己开新标签；租约失效时返回 false。
+   */
+  openInNewTab(guest, value) {
+    if (!guest || guest.isDestroyed?.() || !this.allowedNavigation(value)) return false
+    for (const [id, lease] of this.leases) {
+      if (lease.guest !== guest) continue
+      if (!lease.owner || lease.owner.isDestroyed?.()) return false
+      lease.owner.send(BROWSER_IPC.openRequested, { lease: id, url: new URL(value).href })
+      return true
+    }
+    return false
   }
 
   allowedNavigation(value) {

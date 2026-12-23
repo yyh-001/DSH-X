@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { BrowserTabs } from './tabs.mjs'
 import { showContentMenu } from './content-menu.mjs'
+import { safeExternalUrl, showBrowserContextMenu } from './browser-menu.mjs'
 import { InstanceViews, instanceWindowTitle, legacyWindowTarget } from './instance-views.mjs'
 import { InstanceWindow } from './instance-window.mjs'
 import { TabDetacher, TabDragFeedback, detachedBounds, draggedBounds, tabDragSupported, tabDropTarget, tabMigrationSupported, outsideTabStrip } from './tab-detach.mjs'
@@ -162,6 +163,19 @@ const browserGuests = new DesktopBrowserGuests(() => {
   // 不随外壳轮询改写已有分区；修改设置后重启启动器对所有分区生效
   ignoreCertificateErrors: () => prefs.browserIgnoreCertificate === true,
   isOwnerVisible: isOwnerTabVisible,
+  // 右侧栏浏览器 guest 是独立 WebContents，主窗口/dsh 页面的 context-menu 监听收不到它；
+  // 菜单模板在 browser-menu.mjs，这里注入 Electron 的 Menu/clipboard 与宿主能力。
+  onGuestContextMenu: (event, params, guest) => showBrowserContextMenu({
+    event, params, contents: guest, Menu, clipboard, lang: state.lang,
+    // guest 的 devTools 在 browser-guests.mjs 里只在非打包态开启，菜单里的「检查元素」保持一致。
+    devTools: !app.isPackaged,
+    openInNewTab: (url) => browserGuests.openInNewTab(guest, url),
+    // 菜单模板已做协议白名单，这里再校验一次，绝不把任意字符串交给系统。
+    openExternal: (url) => {
+      const target = safeExternalUrl(url)
+      if (target) shell.openExternal(target)
+    },
+  }),
 })
 /** 右侧栏浏览器 guest 的键盘快捷键桥：统一接管宿主标签快捷键并把 dsh 非编辑快捷键透传回宿主（#93）。 */
 const guestShortcuts = createGuestShortcutController({
