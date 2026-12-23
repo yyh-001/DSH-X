@@ -16,7 +16,49 @@ window.__ModuleLoader__.load({
     const LIST_LIMIT = 120
     const VIEWPORT_STORAGE_KEY = 'dsh-x-sidebar-browser:viewport'
     const VIEWPORT_ZOOMS = ['fit', 50, 75, 100, 125, 150, 200]
+    const VIEWPORT_MODES = ['adaptive', 'fixed']
     const VIEWPORT_STYLE_ID = 'dsh-x-sidebar-browser:viewport-style'
+    const I18N_NS = 'dsh-x-sidebar-browser'
+
+    /** 浏览器视口工具条文案：跟随 dsh 客户端 locale，缺服务时按页面语言兜底。 */
+    const zh = {
+      modeAdaptive: '自适应',
+      modeFixed: '固定大小',
+      switchToAdaptive: '切换到自适应大小',
+      switchToFixed: '切换到固定大小',
+      viewportWidth: '浏览器视口宽度',
+      viewportHeight: '浏览器视口高度',
+      viewportZoom: '浏览器缩放',
+      zoomFit: '适应窗口',
+      pickElement: '拾取元素加入聊天',
+      openBrowserFirst: '先打开右侧栏的浏览器',
+      pickTimeout: '拾取超时',
+      pickFailed: '拾取失败：',
+      pickCancelled: '已取消拾取',
+      captureTimeout: '元素截图超时',
+      composerMissing: '找不到输入框，元素信息已复制到剪贴板',
+      addedToComposer: (label) => `已加入输入框：${label}`,
+      addedToComposerText: (label) => `已加入输入框：${label}（文本）`,
+    }
+    const en = {
+      modeAdaptive: 'Adaptive',
+      modeFixed: 'Fixed size',
+      switchToAdaptive: 'Switch to adaptive size',
+      switchToFixed: 'Switch to fixed size',
+      viewportWidth: 'Browser viewport width',
+      viewportHeight: 'Browser viewport height',
+      viewportZoom: 'Browser zoom',
+      zoomFit: 'Fit window',
+      pickElement: 'Pick element into chat',
+      openBrowserFirst: 'Open the sidebar browser first',
+      pickTimeout: 'Element pick timed out',
+      pickFailed: 'Pick failed: ',
+      pickCancelled: 'Pick cancelled',
+      captureTimeout: 'Element screenshot timed out',
+      composerMissing: 'Composer not found; element details copied to clipboard',
+      addedToComposer: (label) => `Added to composer: ${label}`,
+      addedToComposerText: (label) => `Added to composer: ${label} (text)`,
+    }
 
     const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -33,6 +75,36 @@ window.__ModuleLoader__.load({
         return read()
       } catch {
         return undefined
+      }
+    }
+
+    function currentLanguage() {
+      const htmlLang = safe(() => String(document.documentElement?.lang || '').trim().toLowerCase()) || ''
+      if (htmlLang.startsWith('en')) return 'en'
+      if (htmlLang.startsWith('zh')) return 'zh'
+      const navLang = safe(() => String(globalThis.navigator?.language || '').trim().toLowerCase()) || ''
+      return navLang.startsWith('en') ? 'en' : 'zh'
+    }
+
+    /** 可选接入 dsh 客户端 locale：服务不在时静默退回内置中英词典，不阻断插件加载。 */
+    function createTranslator(ctx) {
+      const locale = safe(() => (typeof ctx.get === 'function' ? ctx.get('locale') : undefined)) ?? safe(() => ctx.locale)
+      const translate = typeof locale?.bind === 'function' ? safe(() => locale.bind(I18N_NS)) : null
+      if (typeof locale?.register === 'function' && typeof ctx.effect === 'function') {
+        ctx.effect(() => locale.register(I18N_NS, { zh, en }), 'dsh-x-sidebar-browser: locale')
+      }
+      return (key, ...args) => {
+        let value
+        try {
+          value = translate?.(key)
+        } catch {
+          value = undefined
+        }
+        if (value === undefined || value === null || value === key) {
+          const dictionary = currentLanguage() === 'en' ? en : zh
+          value = dictionary[key] ?? zh[key]
+        }
+        return typeof value === 'function' ? value(...args) : (value === undefined ? key : value)
       }
     }
 
@@ -814,29 +886,50 @@ window.__ModuleLoader__.load({
       }
     }
 
-    //#region Fixed Browser viewport
+    //#region Browser viewport: adaptive / fixed size
     /**
      * The official Browser tab fills the Sidebar and the page reflows with every
-     * drag. A fixed 1280x720 (or another preset) viewport scaled to fit keeps the
-     * page's own desktop layout stable for the operator and for the agent's refs.
+     * drag. That is the default (adaptive). A fixed 1280x720 (or another preset)
+     * viewport scaled to fit keeps the page's own desktop layout stable for the
+     * operator and for the agent's refs; users switch between the two with the
+     * toolbar button. Both modes and the fixed dimensions live in one stored
+     * preference so switching back and forth keeps the chosen size.
      */
     function readViewport() {
+      let data = {}
       try {
-        const raw = JSON.parse(String(localStorage.getItem(VIEWPORT_STORAGE_KEY) || '{}'))
-        const width = Number(raw.width)
-        const height = Number(raw.height)
-        const zoom = raw.zoom === 'fit' || VIEWPORT_ZOOMS.includes(Number(raw.zoom))
-          ? (raw.zoom === 'fit' ? 'fit' : Number(raw.zoom))
-          : 'fit'
-        if (Number.isFinite(width) && Number.isFinite(height) && width >= 320 && height >= 240 && width <= 4096 && height <= 4096) {
-          return { width, height, zoom }
-        }
+        const parsed = JSON.parse(String(localStorage.getItem(VIEWPORT_STORAGE_KEY) || '{}'))
+        if (parsed !== null && typeof parsed === 'object') data = parsed
       } catch { /* default */ }
-      return { width: 1280, height: 720, zoom: 'fit' }
+      const width = Number(data.width)
+      const height = Number(data.height)
+      const hasSize = Number.isFinite(width) && Number.isFinite(height)
+        && width >= 320 && height >= 240 && width <= 4096 && height <= 4096
+      const zoom = data.zoom === 'fit' || VIEWPORT_ZOOMS.includes(Number(data.zoom))
+        ? (data.zoom === 'fit' ? 'fit' : Number(data.zoom))
+        : 'fit'
+      // 旧版只存了宽高/缩放、没有 mode：曾经调过视口的用户继续留在固定模式，
+      // 没写过偏好的新用户默认自适应（官方原始布局）。
+      const mode = VIEWPORT_MODES.includes(data.mode)
+        ? data.mode
+        : (hasSize && data.mode === undefined ? 'fixed' : 'adaptive')
+      return {
+        mode,
+        width: hasSize ? width : 1280,
+        height: hasSize ? height : 720,
+        zoom,
+      }
     }
 
     function writeViewport(viewport) {
-      try { localStorage.setItem(VIEWPORT_STORAGE_KEY, JSON.stringify(viewport)) } catch { /* private mode */ }
+      try {
+        localStorage.setItem(VIEWPORT_STORAGE_KEY, JSON.stringify({
+          mode: viewport.mode,
+          width: viewport.width,
+          height: viewport.height,
+          zoom: viewport.zoom,
+        }))
+      } catch { /* private mode */ }
     }
 
     function ensureViewportStyle() {
@@ -898,6 +991,18 @@ webview[data-dsh-x-fixed-viewport] {
   -webkit-appearance: none;
   margin: 0;
 }
+.dsh-x-sb-mode {
+  border: 0;
+  border-radius: 5px;
+  padding: 2px 6px;
+  background: rgba(255, 255, 255, .12);
+  color: inherit;
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.dsh-x-sb-mode:hover { background: rgba(255, 255, 255, .22); }
+.dsh-x-sb-viewport-bar[data-mode="adaptive"] .dsh-x-sb-fixed-only { display: none; }
 .dsh-x-sb-times { opacity: .55; }
 .dsh-x-sb-pick {
   width: 22px;
@@ -1120,21 +1225,21 @@ webview[data-dsh-x-fixed-viewport] {
       node.__timer = setTimeout(() => { node.dataset.on = '0' }, 2600)
     }
 
-    async function pickElement(parent) {
+    async function pickElement(parent, t) {
       const frame = parent.querySelector('webview[data-sidebar-browser-frame]')
       if (frame === null) {
-        toast('先打开右侧栏的浏览器')
+        toast(t('openBrowserFirst'))
         return
       }
       let picked
       try {
-        picked = await withTimeout(frame.executeJavaScript(PICKER_SRC, true), 125000, '拾取超时')
+        picked = await withTimeout(frame.executeJavaScript(PICKER_SRC, true), 125000, t('pickTimeout'))
       } catch (error) {
-        toast('拾取失败：' + (error instanceof Error ? error.message : String(error)))
+        toast(t('pickFailed') + (error instanceof Error ? error.message : String(error)))
         return
       }
       if (picked === null || picked === undefined) {
-        toast('已取消拾取')
+        toast(t('pickCancelled'))
         return
       }
       const chip = elementChip(picked)
@@ -1147,14 +1252,14 @@ webview[data-dsh-x-fixed-viewport] {
           width: Math.max(1, Math.ceil(rect.width) + 8),
           height: Math.max(1, Math.ceil(rect.height) + 8),
         }
-        const image = await withTimeout(frame.capturePage(crop), 4000, '元素截图超时')
+        const image = await withTimeout(frame.capturePage(crop), 4000, t('captureTimeout'))
         if (image !== undefined && image !== null && !image.isEmpty()) dataUrl = image.toDataURL()
       } catch {
         // The chip still carries the DOM/text; the picture is best-effort.
       }
       const editor = composerEditor()
       if (editor === null) {
-        toast('找不到输入框，元素信息已复制到剪贴板')
+        toast(t('composerMissing'))
         try { await navigator.clipboard.writeText(chip.ref) } catch { /* ignore */ }
         return
       }
@@ -1178,13 +1283,15 @@ webview[data-dsh-x-fixed-viewport] {
           await navigator.clipboard.writeText(chip.ref).catch(() => {})
         }
       }
-      toast(chipped ? `已加入输入框：${chip.label}` : `已加入输入框：${chip.label}（文本）`)
+      toast(chipped ? t('addedToComposer', chip.label) : t('addedToComposerText', chip.label))
     }
     //#endregion
 
-    function installViewport() {
+    function installViewport(t) {
       let viewport = readViewport()
       const observed = new WeakMap()
+      const touchedParents = new Set()
+      const FRAME_VARIABLES = ['--dsh-x-sb-width', '--dsh-x-sb-height', '--dsh-x-sb-scale', '--dsh-x-sb-left', '--dsh-x-sb-top']
       let scheduled = false
       const scheduleScan = () => {
         if (scheduled) return
@@ -1201,34 +1308,55 @@ webview[data-dsh-x-fixed-viewport] {
         }
       })
 
+      function clearFixedViewport(frame) {
+        frame.removeAttribute('data-dsh-x-fixed-viewport')
+        const style = frame.style
+        if (style !== undefined && style !== null && typeof style.removeProperty === 'function') {
+          for (const name of FRAME_VARIABLES) style.removeProperty(name)
+        }
+      }
+
+      function markParent(parent) {
+        if (parent.dataset.dshXSbViewport !== '1') {
+          parent.dataset.dshXSbViewport = '1'
+          parent.__dshXSbPrevPosition = parent.style.position
+          parent.__dshXSbPrevOverflow = parent.style.overflow
+          touchedParents.add(parent)
+        }
+        // 工具条按父容器绝对定位，所以两种模式都需要 positioning context；
+        // overflow 只在固定视口里需要，自适应时还原成官方原本的内联值。
+        if (parent.style.position !== 'relative') parent.style.position = 'relative'
+      }
+
       function applyFrame(frame) {
         if (frame.isConnected !== true) return
         const parent = frame.parentElement
         if (parent === null) return
-        if (parent.dataset.dshXSbViewport !== '1') {
-          parent.dataset.dshXSbViewport = '1'
-          parent.style.position = 'relative'
+        markParent(parent)
+        if (viewport.mode === 'fixed') {
           parent.style.overflow = 'hidden'
+          frame.setAttribute('data-dsh-x-fixed-viewport', '')
+          const rect = parent.getBoundingClientRect()
+          if (rect.width >= 2 && rect.height >= 2) {
+            const scale = viewport.zoom === 'fit'
+              ? Math.min(rect.width / viewport.width, rect.height / viewport.height, 1)
+              : viewport.zoom / 100
+            const left = Math.round((rect.width - viewport.width * scale) / 2)
+            const top = Math.round((rect.height - viewport.height * scale) / 2)
+            frame.style.setProperty('--dsh-x-sb-width', `${viewport.width}px`)
+            frame.style.setProperty('--dsh-x-sb-height', `${viewport.height}px`)
+            frame.style.setProperty('--dsh-x-sb-scale', String(scale))
+            frame.style.setProperty('--dsh-x-sb-left', `${left}px`)
+            frame.style.setProperty('--dsh-x-sb-top', `${top}px`)
+          }
+        } else {
+          parent.style.overflow = parent.__dshXSbPrevOverflow ?? ''
+          clearFixedViewport(frame)
         }
-        frame.setAttribute('data-dsh-x-fixed-viewport', '')
-        const rect = parent.getBoundingClientRect()
-        if (rect.width < 2 || rect.height < 2) return
-        const scale = viewport.zoom === 'fit'
-          ? Math.min(rect.width / viewport.width, rect.height / viewport.height, 1)
-          : viewport.zoom / 100
-        const left = Math.round((rect.width - viewport.width * scale) / 2)
-        const top = Math.round((rect.height - viewport.height * scale) / 2)
-        frame.style.setProperty('--dsh-x-sb-width', `${viewport.width}px`)
-        frame.style.setProperty('--dsh-x-sb-height', `${viewport.height}px`)
-        frame.style.setProperty('--dsh-x-sb-scale', String(scale))
-        frame.style.setProperty('--dsh-x-sb-left', `${left}px`)
-        frame.style.setProperty('--dsh-x-sb-top', `${top}px`)
+        parent.__dshXSbFrame = frame
         if (!observed.has(parent)) {
-          parent.__dshXSbFrame = frame
           observed.set(parent, true)
           resizeObserver.observe(parent)
-        } else {
-          parent.__dshXSbFrame = frame
         }
         ensureViewportBar(parent)
       }
@@ -1242,44 +1370,51 @@ webview[data-dsh-x-fixed-viewport] {
         bar = document.createElement('div')
         bar.className = 'dsh-x-sb-viewport-bar'
 
+        const modeButton = document.createElement('button')
+        modeButton.type = 'button'
+        modeButton.className = 'dsh-x-sb-mode'
+        modeButton.addEventListener('click', (event) => {
+          event.preventDefault()
+          event.stopPropagation()
+          viewport = { ...viewport, mode: viewport.mode === 'fixed' ? 'adaptive' : 'fixed' }
+          writeViewport(viewport)
+          scan()
+        })
+
         const widthInput = document.createElement('input')
         widthInput.type = 'number'
         widthInput.min = '320'
         widthInput.max = '4096'
         widthInput.step = '1'
-        widthInput.className = 'dsh-x-sb-width'
-        widthInput.setAttribute('aria-label', '浏览器视口宽度')
+        widthInput.className = 'dsh-x-sb-width dsh-x-sb-fixed-only'
         const times = document.createElement('span')
-        times.className = 'dsh-x-sb-times'
+        times.className = 'dsh-x-sb-times dsh-x-sb-fixed-only'
         times.textContent = '×'
         const heightInput = document.createElement('input')
         heightInput.type = 'number'
         heightInput.min = '240'
         heightInput.max = '4096'
         heightInput.step = '1'
-        heightInput.className = 'dsh-x-sb-height'
-        heightInput.setAttribute('aria-label', '浏览器视口高度')
+        heightInput.className = 'dsh-x-sb-height dsh-x-sb-fixed-only'
 
         const zoom = document.createElement('select')
-        zoom.className = 'dsh-x-sb-zoom'
-        zoom.setAttribute('aria-label', '浏览器缩放')
+        zoom.className = 'dsh-x-sb-zoom dsh-x-sb-fixed-only'
         for (const value of VIEWPORT_ZOOMS) {
           const option = document.createElement('option')
           option.value = String(value)
-          option.textContent = value === 'fit' ? '适应窗口' : `${value}%`
+          option.textContent = value === 'fit' ? t('zoomFit') : `${value}%`
+          if (value === 'fit') zoom.__fitOption = option
           zoom.append(option)
         }
 
         const pick = document.createElement('button')
         pick.type = 'button'
         pick.className = 'dsh-x-sb-pick'
-        pick.title = '拾取元素加入聊天'
-        pick.setAttribute('aria-label', '拾取元素加入聊天')
         pick.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg>'
         pick.addEventListener('click', (event) => {
           event.preventDefault()
           event.stopPropagation()
-          void pickElement(parent)
+          void pickElement(parent, t)
         })
 
         const clampNumber = (input, min, max, fallback) => {
@@ -1306,18 +1441,42 @@ webview[data-dsh-x-fixed-viewport] {
           scan()
         })
 
-        bar.append(widthInput, times, heightInput, zoom, pick)
+        bar.append(modeButton, widthInput, times, heightInput, zoom, pick)
         parent.append(bar)
         syncViewportBar(bar)
       }
 
       function syncViewportBar(bar) {
+        bar.dataset.mode = viewport.mode
+        const modeButton = bar.querySelector('.dsh-x-sb-mode')
+        if (modeButton !== null) {
+          const actionLabel = t(viewport.mode === 'fixed' ? 'switchToAdaptive' : 'switchToFixed')
+          modeButton.textContent = t(viewport.mode === 'fixed' ? 'modeFixed' : 'modeAdaptive')
+          modeButton.title = actionLabel
+          modeButton.setAttribute('aria-label', actionLabel)
+          modeButton.setAttribute('aria-pressed', viewport.mode === 'fixed' ? 'true' : 'false')
+        }
         const widthInput = bar.querySelector('.dsh-x-sb-width')
         const heightInput = bar.querySelector('.dsh-x-sb-height')
         const zoom = bar.querySelector('.dsh-x-sb-zoom')
-        if (widthInput !== null && document.activeElement !== widthInput) widthInput.value = String(viewport.width)
-        if (heightInput !== null && document.activeElement !== heightInput) heightInput.value = String(viewport.height)
-        if (zoom !== null) zoom.value = String(viewport.zoom)
+        const pick = bar.querySelector('.dsh-x-sb-pick')
+        if (widthInput !== null) {
+          widthInput.setAttribute('aria-label', t('viewportWidth'))
+          if (document.activeElement !== widthInput) widthInput.value = String(viewport.width)
+        }
+        if (heightInput !== null) {
+          heightInput.setAttribute('aria-label', t('viewportHeight'))
+          if (document.activeElement !== heightInput) heightInput.value = String(viewport.height)
+        }
+        if (zoom !== null) {
+          zoom.setAttribute('aria-label', t('viewportZoom'))
+          if (zoom.__fitOption !== undefined) zoom.__fitOption.textContent = t('zoomFit')
+          zoom.value = String(viewport.zoom)
+        }
+        if (pick !== null) {
+          pick.title = t('pickElement')
+          pick.setAttribute('aria-label', t('pickElement'))
+        }
       }
 
       function scan() {
@@ -1335,6 +1494,14 @@ webview[data-dsh-x-fixed-viewport] {
         resizeObserver.disconnect()
         document.getElementById(VIEWPORT_STYLE_ID)?.remove()
         for (const bar of document.querySelectorAll('.dsh-x-sb-viewport-bar')) bar.remove()
+        for (const frame of document.querySelectorAll(FRAME_SELECTOR)) clearFixedViewport(frame)
+        for (const parent of touchedParents) {
+          if (parent.dataset && parent.dataset.dshXSbViewport === '1') {
+            delete parent.dataset.dshXSbViewport
+            parent.style.position = parent.__dshXSbPrevPosition ?? ''
+            parent.style.overflow = parent.__dshXSbPrevOverflow ?? ''
+          }
+        }
       }
     }
     //#endregion
@@ -1349,8 +1516,9 @@ webview[data-dsh-x-fixed-viewport] {
 
     function apply(ctx) {
       const state = { ctx, last: undefined, running: true }
+      const t = createTranslator(ctx)
 
-      ctx.effect(() => installViewport(), 'dsh-x-sidebar-browser: fixed viewport')
+      ctx.effect(() => installViewport(t), 'dsh-x-sidebar-browser: browser viewport')
 
       async function post(name, payload, signal) {
         // 有 <base href>（如反代子路径）时沿用相对解析；普通根路径页面则固定从站点根拼路径，避免子路径路由下拼错成 /sessions/dsh-x-sidebar-browser/...
