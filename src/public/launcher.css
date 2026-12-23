@@ -1130,7 +1130,7 @@ html.reduce-motion #launchAdd, html.reduce-motion #launchDialog button { transit
   .launch-edit { padding: 7px; }
 }
 label { display: block; color: var(--muted); font-size: 12px; letter-spacing: 0.08em; margin-bottom: 8px; }
-input[type=text], input[type=number], input[type=password], select {
+input[type=url], input[type=text], input[type=number], input[type=password], select {
   height: var(--control-height);
   font-size: var(--control-font-size);
   width: 100%;
@@ -1143,7 +1143,7 @@ input[type=text], input[type=number], input[type=password], select {
   font-family: var(--font-ui-control, var(--font-sans));
   font-size: var(--control-font-size);
 }
-input[type=text]:focus, input[type=number]:focus, input[type=password]:focus, select:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
+input[type=url]:focus, input[type=text]:focus, input[type=number]:focus, input[type=password]:focus, select:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
 select {
   width: 148px;
   flex: 0 0 auto;
@@ -3089,7 +3089,7 @@ html.reduce-motion .plugin-empty-spinner { animation: none; }
 .ui-select-option.selected::after { content: none; }
 html .set-row:focus-within { background: transparent; box-shadow: none; }
 .set-control .ghost { height: 36px; border-radius: 9px; font-size: 12px; }
-.set-control input[type=text], .set-control input[type=number], .set-row > input[type=number] { height: var(--control-height); padding-top: 0; padding-bottom: 0; font-size: var(--control-font-size); border-radius: var(--control-radius); }
+.set-control input[type=url], .set-control input[type=text], .set-control input[type=number], .set-row > input[type=number] { height: var(--control-height); padding-top: 0; padding-bottom: 0; font-size: var(--control-font-size); border-radius: var(--control-radius); }
 .set-control .ui-select:has(#proxyMode) { width: 160px; }
 .launch-tool-actions { display: none; }
 #recoveryHint { display: none; }
@@ -3115,7 +3115,8 @@ html .set-row:focus-within { background: transparent; box-shadow: none; }
 .version-manage-install { flex: 0 0 auto; margin: 0; padding: 12px; border-radius: 14px; background: color-mix(in srgb, var(--accent-soft) 55%, var(--card)); }
 .version-manage-install-row { display: flex; align-items: center; gap: 8px; }
 .version-manage-install-row .ui-select { flex: 1; min-width: 0; }
-.version-manage-install-row .primary { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; width: 36px; min-width: 36px; height: 36px; margin: 0; padding: 8px; border-radius: 9px; }
+.version-manage-install-row .ui-select .select-trigger { height: 36px; min-height: 36px; border-radius: 9px; }
+.version-manage-install-row .primary { box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; width: 36px; min-width: 36px; height: 36px; margin: 0; padding: 8px; border-radius: 9px; }
 .version-manage-install-row .primary svg { width: 18px; height: 18px; }
 .version-manage-install-row .primary .spin { width: 15px; height: 15px; border-width: 2px; }
 .version-manage-install-row .primary.loading { opacity: 1; cursor: wait; }
@@ -5709,44 +5710,23 @@ html[data-color-scheme="dark"] .sess-check-inline { background: #202024; border-
 html[data-color-scheme="dark"] .sess-ana-hero,
 html[data-color-scheme="dark"] .sess-ana-card { background: color-mix(in srgb, var(--card) 92%, #000); }
 
-/* ---- 数据目录总览卡片精修 ---- */
-.sess-home-card {
-  /* 固定高度会把换行后的标签裁掉：用最小高度保持单行卡片齐整，标签多时随内容长高 */
-  min-height: calc(126px * var(--font-scale, 1));
-}
-.sess-home-card-btn {
-  align-items: center;
-  height: 100%;
-  padding: 14px 54px 14px 16px;
-  gap: 13px;
-  cursor: pointer;
-}
+/* ---- 数据目录总览卡片：与实例页 pack-card 同一套双列网格紧凑卡片 ---- */
+.sess-home-card { min-height: 0; }
+.sess-home-card-btn { gap: 12px; }
 .sess-home-card-btn .pack-tile { flex-shrink: 0; }
-.sess-home-card-body {
-  display: flex; flex-direction: column; gap: 3px; min-width: 0; text-align: left;
-}
-.sess-home-card-body .pack-card-name,
-.sess-home-card-summary,
-.sess-home-card-path {
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-.sess-home-card-summary {
-  font-size: 12.5px; color: var(--muted); font-variant-numeric: tabular-nums; line-height: 1.4;
-}
-.sess-home-card-path {
-  font-family: var(--font-mono);
-  font-size: calc(11.5px * var(--font-scale)); color: var(--muted); opacity: .72;
-}
-.sess-home-card-tags {
-  /* 标签多（启动项 + 空白告警）或卡片窄时必须换行，不能再 nowrap + hidden 把末尾徽章切掉一半 */
-  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 5px; margin-top: 6px;
-}
+.sess-home-card-body { gap: 5px; }
+/* 摘要与路径收在副标题一行（pack-card-meta 负责省略号），标题行右侧放徽标，卡片高度与实例页一致 */
+.sess-home-card-meta { display: block; min-width: 0; }
+.sess-home-card-summary { font-variant-numeric: tabular-nums; }
+.sess-home-card-path { font-family: var(--font-mono); font-size: calc(11.5px * var(--font-scale)); opacity: .78; }
+.sess-home-card-tags { min-width: 0; }
 .sess-card-tag {
-  display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto;
-  font-size: 11px; line-height: 1.25; padding: 2px 7px; border-radius: 999px;
+  display: inline-flex; align-items: center; gap: 4px; flex: 0 1 auto; min-width: 0; max-width: 100%;
+  height: 20px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 11px; line-height: 1; padding: 0 8px; border-radius: 999px;
   border: 1px solid color-mix(in srgb, var(--line) 72%, transparent);
   background: color-mix(in srgb, var(--accent-soft) 72%, transparent);
-  color: var(--muted); white-space: nowrap;
+  color: var(--muted);
 }
 .sess-card-tag.is-running {
   color: var(--status-running);
@@ -5761,10 +5741,7 @@ html[data-color-scheme="dark"] .sess-ana-card { background: color-mix(in srgb, v
   border-color: color-mix(in srgb, var(--status-starting) 34%, transparent);
   background: color-mix(in srgb, var(--status-starting) 12%, transparent);
 }
-html[data-color-scheme="dark"] .sess-home-card-btn:hover {
-  border-color: rgba(255, 255, 255, 0.22);
-  background: #2c2d32;
-}
+
 
 /* ---- 本机 / WSL / SSH 设备筛选栏、分组标题与远端状态 ---- */
 .sess-device-bar {
@@ -7878,16 +7855,7 @@ html.reduce-motion .fed-adv-summary .ra-chevron { transition: none; }
   gap: 8px;
 }
 
-/* 图 2 风格统一设备条 + 融合卡片列表 */
-.remote-device-filter-row {
-  display: flex; align-items: center; justify-content: space-between; gap: 10px;
-  margin: 0 0 14px; flex-wrap: wrap;
-}
-.remote-device-filter-row .remote-device-bar { flex: 1 1 auto; min-width: 0; margin: 0; }
-.remote-device-bar {
-  margin: 0 0 14px;
-}
-.remote-device-bar[hidden] { display: none !important; }
+/* 图 2 风格融合卡片列表 */
 #remoteDevicesPanel.has-fed-peers #remoteDeviceList .remote-device-empty {
   display: none;
 }
@@ -7961,13 +7929,20 @@ a.about-release-title:hover { color: var(--accent); }
 .versions-error > span { flex: 1 1 auto; min-width: 0; word-break: break-word; }
 .versions-error .versions-retry { margin: 0; flex: 0 0 auto; }
 
-/* 安装行里的主按钮（安装 / 检测更新 / 更新到最新）统一尺寸与内边距，保证同高且窄屏对齐 */
+/* 安装行里的下拉与按钮（安装 / 检测更新 / 更新到最新）统一 38px 高、10px 圆角与文字基线，保证同高且窄屏对齐 */
+.versions-install-row .ui-select .select-trigger {
+  height: 38px; min-height: 38px; padding: 0 12px; border-radius: 10px;
+  font-size: calc(13px * var(--font-scale)); line-height: 1;
+}
+.versions-install-row .ui-select .select-value { line-height: 1; }
 .versions-install-row .versions-install-btn,
 .versions-install-row .versions-check-btn,
 .versions-install-row .versions-update-btn {
+  box-sizing: border-box;
   flex: 0 0 auto; width: auto; min-width: 108px; height: 38px; padding: 0 14px;
   display: inline-flex; align-items: center; justify-content: center;
-  border-radius: 10px; font-size: calc(13px * var(--font-scale)); gap: 6px; white-space: nowrap;
+  border-radius: 10px; font-size: calc(13px * var(--font-scale)); font-weight: 600; line-height: 1;
+  gap: 6px; white-space: nowrap;
 }
 .versions-install-row .versions-install-btn svg,
 .versions-install-row .versions-check-btn svg,
@@ -8130,7 +8105,6 @@ html.reduce-motion .versions-row.is-optimizing::after { animation: none; }
   .versions-install-row .versions-install-btn,
   .versions-install-row .versions-check-btn { flex: 1 1 0; min-width: 0; }
   .versions-install-row .versions-update-btn { flex-basis: 100%; }
-  .remote-device-filter-row { align-items: flex-start; }
 }
 @media (max-width: 480px) {
   .versions-update-btn { width: 100%; }
@@ -8499,154 +8473,150 @@ html.reduce-motion .dshx-onboarding-spark { animation: none; }
 }
 
 
-/* ---- 三段式主导航（我的应用 / 应用市场 / 管理）、启动台宫格切换与应用市场 ---- */
+/* ---- 极简主页：手机桌面式 App 图标宫格 / 紧凑列表，视图切换在设置里；应用市场改为弹窗列表 ---- */
 main { display: flex; flex-direction: column; }
 .shell { flex: 1 1 auto; height: auto; min-height: 0; }
-main.app-market-open .settings-nav { display: none; }
 
-.primary-nav {
-  display: inline-flex;
-  align-items: center;
-  align-self: center;
-  gap: 4px;
-  margin: 6px auto 10px;
-  padding: 4px;
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  background: var(--surface-card-glass, var(--card));
-  box-shadow: var(--shadow-sm);
-  backdrop-filter: blur(10px);
-  flex: 0 0 auto;
+/* 卡片宫格视图（#launchHomeCard[data-view="grid"]）：手机桌面 App 图标，不是宽卡片 */
+#pane-control .card.home[data-view="grid"] {
+  width: min(640px, 100%);
 }
-main:not(.home) .primary-nav { margin: 0 auto 10px; }
-.primary-nav-item {
-  display: inline-flex;
+.launch-presets[data-view="grid"] {
+  grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+  gap: 6px 4px;
+  padding: 2px;
+}
+.launch-presets[data-view="grid"] .launch-preset {
+  flex-direction: column;
   align-items: center;
+  justify-content: flex-start;
   gap: 6px;
-  height: 32px;
-  padding: 0 14px;
-  border: 0;
-  border-radius: 10px;
+  padding: 10px 4px 8px;
+  min-width: 0;
+  border-bottom: 0;
+  border-radius: 16px;
   background: transparent;
-  color: var(--muted);
-  font-family: inherit;
-  font-size: calc(13px * var(--font-scale));
-  font-weight: 560;
   cursor: pointer;
-  transition: background var(--motion-fast) var(--ease-standard), color var(--motion-fast) var(--ease-standard);
+  user-select: none;
+  z-index: 0;
 }
-.primary-nav-item svg { width: 15px; height: 15px; flex: 0 0 auto; }
-.primary-nav-item:hover { color: var(--text); background: var(--accent-soft); }
-.primary-nav-item.is-active {
-  background: var(--card-elevated);
-  color: var(--text);
-  box-shadow: var(--shadow-sm);
+.launch-presets[data-view="grid"] .launch-preset:only-child,
+.launch-presets[data-view="grid"][data-launch-count="1"] > .launch-preset:not([data-launch-removing]) {
+  padding: 10px 4px 8px;
+}
+.launch-presets[data-view="grid"] .launch-preset:hover {
+  background: color-mix(in srgb, var(--accent-soft) 60%, transparent);
+}
+.launch-presets[data-view="grid"] .launch-preset.is-menu-open { z-index: 20; }
+.launch-presets[data-view="grid"] .launch-app-icon {
+  flex: 0 0 auto;
+  width: 62px;
+  height: 62px;
+  border-radius: 18px;
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--line) 55%, transparent), 0 2px 6px color-mix(in srgb, var(--text) 8%, transparent);
+  cursor: pointer;
+  transition: transform var(--motion-fast) var(--ease-standard), background var(--motion-fast) var(--ease-standard);
+}
+.launch-presets[data-view="grid"] .launch-app-icon:hover {
+  background: var(--accent-dim);
+  transform: translateY(-2px) scale(1.02);
+}
+.launch-presets[data-view="grid"] .launch-app-icon svg { width: 32px; height: 32px; }
+.launch-presets[data-view="grid"] .launch-app-icon img { width: 38px; height: 38px; }
+.launch-presets[data-view="grid"] .launch-status-dot {
+  right: 1px;
+  bottom: 1px;
+  width: 11px;
+  height: 11px;
+  box-shadow: 0 0 0 2.5px var(--card-elevated);
+}
+.launch-presets[data-view="grid"] .launch-preset-copy {
+  flex: 0 1 auto;
+  width: 100%;
+  align-items: center;
+  gap: 0;
+  text-align: center;
+}
+.launch-presets[data-view="grid"] .launch-preset-heading {
+  justify-content: center;
+  width: 100%;
+  gap: 4px;
+}
+.launch-presets[data-view="grid"] .launch-preset-name {
+  max-width: 100%;
+  font-size: calc(12.5px * var(--font-scale));
+  font-weight: 560;
+  line-height: 1.35;
+  text-align: center;
+}
+.launch-presets[data-view="grid"] .launch-preset-meta,
+.launch-presets[data-view="grid"] .launch-tag,
+.launch-presets[data-view="grid"] .launch-builtin { display: none; }
+.launch-presets[data-view="grid"] .launch-preset:has(.launch-new-version.has-update) .launch-app-icon::after {
+  content: '';
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+  pointer-events: none;
 }
 
-/* 「我的应用」顶部视图切换与快捷操作条 */
-.launch-home-bar {
+/* 宫格上的操作不进卡片：直接右键弹出菜单，列表视图仍展开成一排按钮 */
+.launch-presets[data-view="grid"] .launch-actions {
+  position: absolute;
+  top: calc(100% - 4px);
+  right: 2px;
+  z-index: 30;
+  display: none;
+  width: max-content;
+  max-width: min(340px, 80vw);
+  padding: 6px;
+  gap: 4px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--card-elevated);
+  box-shadow: var(--shadow-md);
+}
+.launch-presets[data-view="grid"] .launch-preset.is-menu-open .launch-actions { display: flex; }
+.launch-presets[data-view="grid"] .launch-actions .launch-edit,
+.launch-presets[data-view="grid"] .launch-actions .icon-btn {
+  width: 30px;
+  height: 30px;
+  padding: 6px;
+}
+.launch-presets[data-view="grid"] .launch-actions .icon-btn svg,
+.launch-presets[data-view="grid"] .launch-actions .launch-edit svg { width: 16px; height: 16px; }
+.launch-presets[data-view="grid"] .launch-actions .launch-primary { width: 30px; height: 30px; }
+.launch-presets[data-view="grid"] .launch-sort-ghost { display: none; }
+
+/* 应用市场弹窗：列表展示，每行图标 / 名称 / 简介标签 / 版本与插件数 + 安装更新详情操作 */
+.app-market-card {
+  height: min(680px, calc(100dvh - var(--dialog-safe-area)));
+}
+.app-market-heading { flex: 0 0 auto; padding-right: 34px; }
+.app-market-heading .ask-title { margin: 0 0 4px; }
+.app-market-sub { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.45; }
+.app-market-toolbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
   flex-wrap: wrap;
-  margin-bottom: 14px;
-  padding-bottom: 12px;
-  border-bottom: 1px solid color-mix(in srgb, var(--line) 65%, transparent);
+  margin: 12px 0 8px;
+  flex: 0 0 auto;
 }
-.launch-view-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 3px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--surface-subtle, var(--card));
-}
-.launch-view-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 28px;
-  padding: 0 10px;
-  border: 0;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--muted);
-  font-family: inherit;
-  font-size: 12px;
-  font-weight: 540;
-  cursor: pointer;
-}
-.launch-view-btn svg { width: 14px; height: 14px; }
-.launch-view-btn.is-active { background: var(--card-elevated); color: var(--text); box-shadow: var(--shadow-sm); }
-.launch-home-quick { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.launch-quick-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 30px;
-  padding: 0 10px;
-  font-size: 12px;
-  border-radius: 9px;
-}
-.launch-quick-btn svg { width: 14px; height: 14px; }
-.launch-tag-market {
-  display: inline-flex;
-  align-items: center;
-  height: 18px;
-  padding: 0 6px;
-  border-radius: 6px;
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-size: 10.5px;
-  font-weight: 600;
-}
-
-/* 卡片宫格视图（#launchHomeCard[data-view="grid"]） */
-#pane-control .card.home[data-view="grid"] {
-  width: min(920px, 100%);
-}
-.launch-presets[data-view="grid"] {
-  grid-template-columns: repeat(auto-fill, minmax(256px, 1fr));
-  gap: 12px;
-}
-.launch-presets[data-view="grid"] .launch-preset {
-  flex-direction: column;
-  align-items: stretch;
-  gap: 12px;
-  padding: 14px;
-  border: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
-  border-radius: 16px;
-  background: var(--card-elevated);
-  box-shadow: var(--shadow-sm);
-}
-.launch-presets[data-view="grid"] .launch-preset:only-child,
-.launch-presets[data-view="grid"][data-launch-count="1"] > .launch-preset:not([data-launch-removing]) {
-  padding: 14px;
-}
-.launch-presets[data-view="grid"] .launch-app-icon {
-  cursor: default;
-}
-.launch-presets[data-view="grid"] .launch-actions {
-  justify-content: flex-end;
-  padding-top: 8px;
-  border-top: 1px solid color-mix(in srgb, var(--line) 55%, transparent);
-  flex-wrap: wrap;
-}
-
-/* 应用市场页面 */
-.app-market-page { display: flex; flex-direction: column; gap: 14px; }
-.app-market-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-.app-market-search { flex: 1 1 260px; max-width: 420px; }
-.app-market-source-hint { margin: 0; font-size: 12px; }
-.app-market-cats { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.app-market-toolbar-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.app-market-search { flex: 1 1 240px; max-width: 380px; }
+.app-market-source-hint { margin: 0 0 8px; font-size: 12px; flex: 0 0 auto; }
+.app-market-error { margin: 0 0 8px; flex: 0 0 auto; }
+.app-market-cats { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; flex: 0 0 auto; }
 .app-cat-pill {
   display: inline-flex;
   align-items: center;
@@ -8665,40 +8635,72 @@ main:not(.home) .primary-nav { margin: 0 auto 10px; }
 .app-cat-pill.is-active { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); font-weight: 600; }
 .app-cat-count { font-size: 11px; opacity: .78; }
 
-.app-market-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
-  gap: 14px;
-}
-.app-card {
+.app-market-body { gap: 8px; }
+.app-market-list { display: flex; flex-direction: column; gap: 8px; }
+.app-market-loading { margin: 12px 0; }
+.app-market-row {
   display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 16px;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 12px;
+  min-width: 0;
   border: 1px solid var(--line);
-  border-radius: 16px;
-  background: var(--card-elevated);
-  box-shadow: var(--shadow-sm);
+  border-radius: 14px;
+  background: var(--card);
+  cursor: pointer;
+  transition: border-color var(--motion-fast) var(--ease-standard), background-color var(--motion-fast) var(--ease-standard);
 }
-.app-card-head { display: flex; align-items: center; gap: 12px; min-width: 0; }
-.app-card-icon {
+.app-market-row:hover {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  background: color-mix(in srgb, var(--accent-soft) 35%, var(--card));
+}
+.app-market-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.app-market-row-icon {
   display: grid;
   place-items: center;
-  flex: 0 0 42px;
-  width: 42px;
-  height: 42px;
+  flex: 0 0 44px;
+  width: 44px;
+  height: 44px;
   border-radius: 12px;
   background: var(--accent-soft);
   color: var(--accent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--line) 55%, transparent);
 }
-.app-card-icon svg { width: 22px; height: 22px; }
-.app-card-title-wrap { min-width: 0; flex: 1; }
-.app-card-title-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.app-card-title { font-size: calc(15px * var(--font-scale)); font-weight: 620; color: var(--text); }
-.app-card-sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
-.app-card-summary { margin: 0; font-size: calc(13px * var(--font-scale)); line-height: 1.5; color: var(--text); opacity: .9; flex: 1; }
-.app-card-meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 11.5px; color: var(--muted); }
-.app-card-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding-top: 6px; border-top: 1px solid color-mix(in srgb, var(--line) 55%, transparent); }
+.app-market-row-icon svg { width: 24px; height: 24px; }
+.app-market-row-copy { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.app-market-row-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.app-market-row-name {
+  overflow: hidden;
+  color: var(--text);
+  font-size: calc(14px * var(--font-scale));
+  font-weight: 620;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.app-market-row-desc {
+  margin: 0;
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.45;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.app-market-row-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+.app-meta-sep { opacity: .5; }
+.app-market-row-actions { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; flex-wrap: wrap; justify-content: flex-end; }
+.app-market-row-actions:empty { display: none; }
+.app-market-row-btn { height: 30px; padding: 0 10px; font-size: 12px; border-radius: 9px; }
 .app-badge {
   display: inline-flex;
   align-items: center;
@@ -8771,11 +8773,72 @@ main:not(.home) .primary-nav { margin: 0 auto 10px; }
 .hint.is-error { color: var(--danger); }
 
 @media (max-width: 760px) {
-  .primary-nav { width: calc(100% - 20px); justify-content: space-between; }
-  .primary-nav-item { flex: 1; justify-content: center; padding: 0 8px; }
-  .launch-presets[data-view="grid"] { grid-template-columns: minmax(0, 1fr); }
-  .app-market-grid { grid-template-columns: minmax(0, 1fr); }
+  .launch-presets[data-view="grid"] { grid-template-columns: repeat(auto-fill, minmax(86px, 1fr)); }
 }
 @media (max-width: 820px) {
   #pane-control .card.home[data-view="grid"] { width: calc(100% - 24px); padding: 16px; }
+}
+@media (max-width: 640px) {
+  .launch-presets[data-view="grid"] .launch-app-icon { width: 58px; height: 58px; border-radius: 17px; }
+  .app-market-row { flex-wrap: wrap; align-items: flex-start; }
+  .app-market-row-actions { width: 100%; justify-content: flex-end; padding-top: 2px; }
+  .app-market-search { max-width: none; }
+}
+
+/* ---- 常规设置：默认插件源 / 应用市场清单地址 / 主页视图 ---- */
+.set-row { transition: background-color var(--motion-fast) var(--ease-standard), box-shadow var(--motion-fast) var(--ease-standard); }
+.set-row:hover { background: color-mix(in srgb, var(--card-hover) 72%, transparent); }
+.toggle.set-row:hover { background: var(--card-hover); }
+html .set-row.is-editing,
+.set-row.is-editing { background: color-mix(in srgb, var(--accent-soft) 58%, var(--card)); box-shadow: inset 3px 0 0 var(--accent); }
+#pluginMarketSourcesEdit { width: auto; height: var(--control-height); padding: 0 12px; gap: 6px; border: 1px solid var(--line); border-radius: var(--control-radius); background: var(--card); color: var(--text); font-family: var(--font-ui-control, var(--font-sans)); font-size: 12px; font-weight: 600; white-space: nowrap; }
+#pluginMarketSourcesEdit svg { width: 15px; height: 15px; flex: 0 0 auto; }
+#pluginMarketSourcesEdit:hover:not(:disabled) { background: var(--accent-soft); border-color: var(--line-strong); color: var(--accent); }
+html[data-color-scheme="dark"] #pluginMarketSourcesEdit { background-color: var(--bg-subtle); border-color: var(--line); }
+html[data-color-scheme="dark"] #pluginMarketSourcesEdit:hover:not(:disabled) { background: var(--accent-soft); border-color: var(--line-strong); color: var(--accent); }
+.set-source-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 9px; min-width: 0; }
+.set-source-count { display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-size: 11px; font-weight: 600; white-space: nowrap; }
+.set-source-list { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; max-width: 100%; max-height: 108px; overflow-y: auto; scrollbar-width: thin; }
+.set-source-item { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: min(100%, 420px); height: 26px; padding: 0 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg-subtle); color: var(--text); }
+.set-source-item svg { flex: 0 0 auto; width: 12px; height: 12px; color: var(--muted); }
+.set-source-url { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-size: calc(11.5px * var(--font-scale)); }
+.set-source-empty { color: var(--muted); font-size: calc(12px * var(--font-scale)); line-height: 1.5; }
+.set-control .set-field { position: relative; display: flex; align-items: center; width: 340px; max-width: 100%; }
+.set-field > svg { position: absolute; left: 12px; top: 50%; width: 15px; height: 15px; transform: translateY(-50%); color: var(--muted); pointer-events: none; transition: color var(--motion-fast) var(--ease-standard); }
+.set-field:focus-within > svg { color: var(--accent); }
+.set-field > input { width: 100%; padding-left: 34px; }
+.set-control .set-field input::placeholder { color: color-mix(in srgb, var(--muted) 78%, transparent); }
+.set-control .ui-select:has(#launchViewMode) { width: 152px; }
+#openAppMarketBtn { width: auto; height: var(--control-height); padding: 0 14px; gap: 7px; border-radius: var(--control-radius); font-size: var(--control-font-size); line-height: 1; white-space: nowrap; }
+#openAppMarketBtn svg { width: 16px; height: 16px; flex: 0 0 auto; }
+#pluginSourcesDialog .ask-card { --dialog-width: 540px; }
+#pluginSourcesForm { gap: 14px; }
+#pluginSourcesForm .dialog-heading { margin-bottom: 0; }
+#pluginSourcesForm .dialog-heading > div { min-width: 0; }
+#pluginSourcesForm .dialog-subtitle { margin: 6px 0 0; }
+.plugin-sources-editor { display: flex; flex-direction: column; gap: 8px; }
+.plugin-sources-editor > label { display: flex; flex-direction: row; align-items: center; justify-content: space-between; gap: 10px; margin: 0; color: var(--muted); font-size: 12px; letter-spacing: 0; }
+.plugin-sources-count { color: var(--accent); font-size: 11px; font-weight: 600; white-space: nowrap; }
+.plugin-sources-editor textarea#pluginMarketSources { width: 100%; min-height: 140px; padding: 11px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg-subtle); color: var(--text); font-family: var(--font-mono); font-size: calc(12px * var(--font-scale)); line-height: 1.7; resize: vertical; }
+.plugin-sources-editor textarea#pluginMarketSources:focus-visible { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
+.plugin-sources-editor textarea#pluginMarketSources::placeholder { color: color-mix(in srgb, var(--muted) 72%, transparent); }
+.plugin-sources-preview { display: flex; flex-direction: column; gap: 2px; max-height: 132px; overflow-y: auto; padding: 7px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); scrollbar-width: thin; }
+.plugin-source-preview-row { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 28px; padding: 3px 6px; border-radius: 7px; }
+.plugin-source-preview-row + .plugin-source-preview-row { border-top: 1px solid color-mix(in srgb, var(--line) 70%, transparent); border-radius: 0; }
+.plugin-source-preview-row svg { flex: 0 0 auto; width: 13px; height: 13px; color: var(--accent); }
+.plugin-source-preview-url { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-size: calc(11.5px * var(--font-scale)); color: var(--text); }
+.plugin-source-preview-row.is-invalid { background: var(--danger-soft); }
+.plugin-source-preview-row.is-invalid svg, .plugin-source-preview-row.is-invalid .plugin-source-preview-url { color: var(--danger); }
+.plugin-source-preview-tag { flex: 0 0 auto; color: var(--danger); font-size: 10.5px; font-weight: 600; }
+.plugin-sources-empty { margin: 0; padding: 5px 6px; color: var(--muted); font-size: 12px; line-height: 1.5; }
+#pluginSourcesReset { margin-right: auto; }
+@media (max-width: 560px) {
+  #pluginMarketSourcesRow, #appMarketUrlRow, #openAppMarketRow { flex-wrap: wrap; }
+  #pluginMarketSourcesRow .set-text, #pluginMarketSourcesRow .set-control,
+  #appMarketUrlRow .set-text, #appMarketUrlRow .set-control,
+  #openAppMarketRow .set-text, #openAppMarketRow .set-control { flex: 1 1 100%; }
+  #pluginMarketSourcesRow .set-control,
+  #openAppMarketRow .set-control { justify-content: flex-start; }
+  .set-control .set-field { width: 100%; }
+  .plugin-sources-editor textarea#pluginMarketSources { min-height: 120px; }
 }

@@ -982,13 +982,11 @@
       for (const card of remoteDeviceListEl.querySelectorAll('.remote-device-card')) {
         syncRemoteCardExpanded(card, remoteExpanded.has(card.dataset?.remoteId))
       }
-      globalThis.paintRemoteDeviceBar?.()
       return
     }
     cleanupPortaledRemoteMenus()
     remoteSettingsMarkup = markup
     remoteDeviceListEl.innerHTML = markup
-    globalThis.paintRemoteDeviceBar?.()
     for (const card of remoteDeviceListEl.querySelectorAll('.remote-device-card')) {
       syncRemoteCardExpanded(card, remoteExpanded.has(card.dataset?.remoteId))
     }

@@ -674,6 +674,7 @@ html[data-color-scheme="dark"] .font-card:has(input:checked) {
   box-shadow: 0 0 0 2px var(--accent-ring), var(--shadow-sm);
 }
 
+html[data-color-scheme="dark"] input[type=url],
 html[data-color-scheme="dark"] input[type=text],
 html[data-color-scheme="dark"] input[type=number],
 html[data-color-scheme="dark"] input[type=password],
@@ -880,6 +881,7 @@ html[data-color-scheme="dark"] .market-skeleton-bone {
 }
 html[data-color-scheme="dark"] #mcpDialog .mcp-field textarea { background: var(--bg-subtle); border-color: var(--line); color: var(--text); }
 html[data-color-scheme="dark"] .set-row:focus-within { background: transparent; box-shadow: none; }
+html[data-color-scheme="dark"] .set-row.is-editing { background: color-mix(in srgb, var(--accent-soft) 58%, var(--card)); box-shadow: inset 3px 0 0 var(--accent); }
 html[data-color-scheme="dark"] .launch-save-actions .launch-repair,
 html[data-color-scheme="dark"] .launch-save-actions .launch-delete { background: transparent; border-color: transparent; }
 html[data-color-scheme="dark"] .remote-toolbar { border-bottom-color: color-mix(in srgb, var(--line) 80%, transparent); }

@@ -303,3 +303,92 @@ test('网络代理：下拉与测试按钮固定在行尾，手动模式的地�
   assert.match(css, /#proxyRow \.set-control \{[^}]*flex-direction: column;[^}]*align-items: flex-end;/, '下拉与测试按钮靠右，地址输入在下面')
   assert.match(css, /#proxyRow \.proxy-head-actions \{[^}]*justify-content: flex-end;/, '下拉与测试按钮横向靠右对齐')
 })
+
+test('常规默认插件源：列表摘要 + 明确的编辑按钮 + 弹窗预览/恢复默认', () => {
+  assert.match(html, /id="pluginMarketSourcesRow"[\s\S]{0,1200}?id="pluginMarketSourcesList"/, '列表行带插件源摘要容器')
+  assert.match(html, /id="pluginMarketSourcesList" hidden/, '摘要初始隐藏，等设置回填')
+  assert.match(html, /id="pluginMarketSourcesCount" hidden/, '数量徽章初始隐藏')
+  assert.match(html, /id="pluginMarketSourcesEmpty"[^>]*data-i18n="未配置插件源，保存后不会读取任何插件源。"/, '空列表有明确说明')
+  assert.match(
+    html,
+    /id="pluginMarketSourcesEdit"[^>]*>[\s\S]{0,320}?<span class="set-edit-label" data-i18n="编辑">编辑<\/span>/,
+    '铅笔旁写「编辑」，不再只有图标',
+  )
+  assert.match(html, /id="pluginMarketSourcesEdit"[^>]*aria-haspopup="dialog"/, '编辑按钮声明打开弹窗')
+  assert.match(css, /#pluginMarketSourcesEdit \{[^}]*width: auto;[^}]*border: 1px solid var\(--line\);[^}]*font-size: 12px;/, '编辑按钮用主题描边按钮样式')
+  assert.match(css, /html\[data-color-scheme="dark"\] #pluginMarketSourcesEdit \{[^}]*background-color: var\(--bg-subtle\)/, '暗色下按钮底色跟随主题')
+  assert.match(css, /\.set-row\.is-editing \{[^}]*box-shadow: inset 3px 0 0 var\(--accent\)/, '编辑中的行有强调反馈')
+  assert.match(css, /\.set-source-item \{[^}]*background: var\(--bg-subtle\);[^}]*font-family: var\(--font-mono\)|.set-source-item \{[^}]*background: var\(--bg-subtle\)/, '插件源用暗色代码块式标签')
+  assert.match(css, /\.set-source-url \{[^}]*text-overflow: ellipsis;/, '长地址省略显示')
+  assert.match(css, /#pluginSourcesForm \.dialog-subtitle \{ margin: 6px 0 0; \}/, '编辑弹窗有副标题')
+  assert.match(css, /\.plugin-sources-preview \{[^}]*max-height: 132px;[^}]*overflow-y: auto;/, '多地址预览可滚动')
+  assert.match(html, /id="pluginSourcesPreview" aria-live="polite"/, '编辑弹窗内实时预览')
+  assert.match(html, /id="pluginSourcesReset" type="button" data-i18n="恢复默认"/, '弹窗提供恢复默认')
+  assert.match(html, /id="pluginSourcesHint"[^>]*data-i18n="可修改或清空；DSH 中已有配置优先。下次启动 dsh 生效。"/, '原有说明保留')
+  assert.match(html, /const parsePluginSourceLines = /, '解析逐行地址')
+  assert.match(html, /function validPluginSourceUrl\(line\)/, '校验完整 http/https 链接')
+  assert.match(html, /function paintPluginMarketSources\(list\)/, '列表摘要绘制')
+  assert.match(html, /function paintPluginSourcesPreview\(\)/, '弹窗预览绘制')
+  assert.match(html, /paintPluginMarketSources\(sources\)[\s\S]{0,120}?paintPluginSourcesPreview\(\)/, '读设置时同步摘要与预览')
+  assert.match(html, /pluginMarketSourcesRowEl\?\.classList\.add\('is-editing'\)/, '打开编辑时标记所在行')
+  assert.match(html, /pluginMarketSourcesRowEl\?\.classList\.remove\('is-editing'\)/, '关闭编辑时清掉标记')
+  assert.match(html, /pluginSourcesResetEl\?\.addEventListener\('click',[\s\S]{0,200}?pluginMarketSourcesEl\.placeholder\.trim\(\)/, '恢复默认用输入框自带的默认地址')
+  assert.match(html, /paintPluginMarketSources\(lines\)\s+queueSetting\('pluginMarketSources', lines\)/, '提交保存前立即更新摘要')
+  assert.match(html, /if \('pluginMarketSources' in patch && !pendingSettings\.has\('pluginMarketSources'\)\)/, '保存结果/失败都会回写摘要')
+  const dict = readEnDict()
+  for (const key of ['可在右侧编辑默认插件源列表。', '当前 {n} 个插件源', '未配置插件源，保存后不会读取任何插件源。', '用于插件页的应用市场索引；每行一个地址，DSH 中已有配置优先。', '共 {n} 个地址', '尚无地址，保存后将清空插件源。', '无效链接']) {
+    assert.ok(dict[key], `英文词典缺少「${key}」`)
+  }
+})
+
+test('常规应用市场清单地址与主页视图：输入框/下拉跟主题一致，自定义焦点与占位色', () => {
+  assert.match(
+    html,
+    /<div class="set-row" id="appMarketUrlRow">[\s\S]*?<div class="set-field">[\s\S]{0,160}?<svg[^>]*><use href="\/icons\.svg#lucide-globe"\/><\/svg>[\s\S]{0,500}?<input id="appMarketUrl" type="url"/,
+    '清单地址输入框带地址图标并保留原 id/type',
+  )
+  assert.match(css, /input\[type=url\], input\[type=text\], input\[type=number\], input\[type=password\], select \{/, 'type=url 与文本输入共用主题控件基础样式')
+  assert.match(css, /input\[type=url\]:focus, input\[type=text\]:focus, input\[type=number\]:focus, input\[type=password\]:focus, select:focus \{[^}]*border-color: var\(--accent\);[^}]*box-shadow: 0 0 0 3px var\(--accent-ring\)/, '输入框聚焦有主题描边与光环')
+  assert.match(css, /\.set-control \.set-field \{[^}]*width: 340px; max-width: 100%/, '输入框与设置页控件列同宽')
+  assert.match(css, /\.set-field > input \{[^}]*padding-left: 34px;/, '给左侧地址图标留位')
+  assert.match(css, /\.set-field:focus-within > svg \{[^}]*color: var\(--accent\)/, '聚焦时地址图标跟着高亮')
+  assert.match(css, /\.set-control \.set-field input::placeholder \{[^}]*color: color-mix\(in srgb, var\(--muted\) 78%, transparent\)/, '占位文字用柔和的主题 muted 色')
+  const theme = readFileSync(new URL('../src/public/theme.css', import.meta.url), 'utf8')
+  assert.match(theme, /html\[data-color-scheme="dark"\] input\[type=url\],[\s\S]{0,900}?background-color: var\(--bg-subtle\);[\s\S]{0,180}?border-color: var\(--line\)/, '暗色下输入框用主题深底与描边')
+  assert.match(theme, /html\[data-color-scheme="dark"\] \.set-row\.is-editing \{[^}]*box-shadow: inset 3px 0 0 var\(--accent\)/, '暗色保留编辑行强调')
+  assert.match(html, /document\.querySelectorAll\('[^']*#launchViewMode[^']*'\)/, '主页视图下拉走自绘下拉')
+  assert.match(css, /\.set-control \.ui-select:has\(#launchViewMode\) \{ width: 152px; \}/, '主页视图下拉宽度与窄控件一致')
+  assert.match(css, /#openAppMarketBtn \{[^}]*height: var\(--control-height\);[^}]*border-radius: var\(--control-radius\)/, '设置里的打开应用市场按钮用紧凑主题控件尺寸')
+})
+
+test('常规应用市场入口紧邻清单地址：显眼的「打开应用市场」主按钮，暗色主题沿用主题强调色', () => {
+  const start = html.indexOf('<div class="set-row" id="appMarketUrlRow">')
+  const end = html.indexOf('<div class="set-row" id="launchViewModeRow">', start)
+  const block = html.slice(start, end)
+  assert.match(block, /id="openAppMarketRow"/, '入口放在常规清单地址旁边')
+  assert.match(block, /<button class="primary app-market-open-btn" id="openAppMarketBtn"/, '应用市场入口是显眼的主按钮')
+  assert.match(block, /<use href="\/icons\.svg#lucide-package-plus"\/><\/svg><span data-i18n="打开应用市场">打开应用市场<\/span>/, '按钮带图标与明确文案')
+  assert.match(html, /document\.getElementById\('openAppMarketBtn'\)\?\.addEventListener\('click', \(\) => \{ void globalThis\.openAppMarketFromHome\?\.\(\) \}\)/, '点击绑定打开应用市场弹窗')
+  assert.match(css, /#openAppMarketBtn \{[^}]*white-space: nowrap;/, '按钮文字不折行')
+  const theme = readFileSync(new URL('../src/public/theme.css', import.meta.url), 'utf8')
+  assert.match(theme, /html\[data-color-scheme="dark"\] \.primary,[\s\S]{0,260}?background: var\(--accent\);/, '暗色主题沿用主题主按钮配色')
+})
+
+test('关于页移除许可协议行，按钮与文案一并清理，其余项保留', () => {
+  const start = html.indexOf('<section class="set-section" data-category="about"')
+  const end = html.indexOf('</section>', start)
+  const about = html.slice(start, end)
+  assert.ok(start > 0 && end > start, '找到关于分区')
+  assert.doesNotMatch(about, /许可协议|查看许可|MITNC-1\.0|THIRD-PARTY-NOTICES|blob\/master\/LICENSE/, '关于页不再有许可协议行/按钮/文案')
+  for (const key of ['当前版本', '外壳版本', '更新说明', 'GitHub']) {
+    assert.ok(about.includes(`data-i18n="${key}"`), `关于页仍保留 ${key}`)
+  }
+  assert.match(about, /id="aboutVersion"/)
+  assert.match(about, /id="aboutShellVersion"/)
+  assert.match(about, /id="aboutCheckUpdate"/)
+  assert.match(about, /id="aboutChangelogBtn"/)
+  const dict = readEnDict()
+  for (const key of ['许可协议', 'MITNC-1.0（源码可见许可，排除 Anthropic, PBC；详见 LICENSE 与 THIRD-PARTY-NOTICES.md）', '查看许可']) {
+    assert.ok(!(key in dict), `英文词典已清理废弃词条：${key}`)
+  }
+})

@@ -5345,7 +5345,8 @@ export function ensureProfileAlias(profile, root = join(homeDir(), 'profiles')) 
 /**
  * 计算给 dsh 子进程注入的 V8 老生代堆软上限（MB）：
  * - 用户已在 NODE_OPTIONS / nodeArgs / extra 中自行指定 `--max-old-space-size` 时绝不覆盖；
- * - 环境变量 `DSH_MAX_OLD_SPACE_SIZE` 优先（`0` / `off` 关闭），其次读 settings.json 的 `maxOldSpaceSize`（默认 1024 MB）。
+ * - 环境变量 `DSH_MAX_OLD_SPACE_SIZE` 优先（`0` / `off` 关闭），其次读 settings.json 的 `maxOldSpaceSize`；
+ *   默认 0 = 不注入（交给 V8 默认），旧版持久化的默认 1024 已在 settings.js 读取时迁成 0。
  */
 export function resolveMaxOldSpaceSize({ settings = null, env = process.env, nodeArgs = [], extra = [] } = {}) {
   const userFlags = [
@@ -5376,7 +5377,7 @@ export function resolveMaxOldSpaceSize({ settings = null, env = process.env, nod
 /**
  * 拉起 dsh 时的命令行参数。
  *
- * dsh 自己的开关（系统证书库、请求头上限、V8 堆软上限、两个 ESM 补丁钩子）放这里而不是 NODE_OPTIONS：
+ * dsh 自己的开关（系统证书库、请求头上限、V8 堆软上限（仅在显式设置时传）、两个 ESM 补丁钩子）放这里而不是 NODE_OPTIONS：
  * NODE_OPTIONS 会被 dsh 的所有子进程继承，agent 在 shell 里跑的 node 万一是老版本，
  * 撞上 --use-system-ca 这类新开关就直接 bad option 退出。worker 线程那份 CJS 补丁仍在
  * NODE_OPTIONS 里（worker 的 execArgv 是空的，命令行传不进去），见 dshEnv。

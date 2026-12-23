@@ -32,8 +32,14 @@ export const PACK_TYPES = Object.freeze({ PROFILE: 'profile', WHOLE_HOME: 'dshho
 export const MANIFEST_FIELDS = Object.freeze({ OFFLINE: 'offline', ENVIRONMENT: 'environment' })
 /** 包里放离线插件的目录：解析时认它（不当成「不属于整合包」报出来），里面的文件归 environment-pack.js 核对。 */
 export const OFFLINE_PACK_DIR = 'offline'
-/** 包体积上限：整合包只装清单与配置，几 MB 就够了，几十 MB 的多半是塞了别的东西。 */
-export const MAX_PACK_BYTES = 32 * 1024 * 1024
+/**
+ * 实例包 / 整合包体积上限：带一两个大本地插件的实例很容易到三四十 MB，旧上限 32 MB 会让
+ * 导出先成功打包、再被自己的导入上限拒收。放宽到 256 MB，并让导出、导入、上传共用同一个值。
+ * 上限仍然保留：导入会把整包读进内存校验，必须有界；解压后的大小另由 MAX_PACK_UNCOMPRESSED_BYTES 兜底。
+ */
+export const MAX_PACK_BYTES = 256 * 1024 * 1024
+/** 解压后的总大小上限：比压缩包上限略宽以容纳小配置文件，同时继续挡住 zip bomb。 */
+export const MAX_PACK_UNCOMPRESSED_BYTES = 320 * 1024 * 1024
 export const MAX_PACK_ENTRIES = 4000
 /** 打包时的默认市场索引（PackForge 的公开索引，采集的是打了 dsh-pack topic 的仓库）。 */
 export const MARKET_INDEX_URL = 'https://raw.githubusercontent.com/DSH-PackForge/dsh-pack-market/main/index/index.json'
@@ -333,7 +339,12 @@ export function parsePackArchive(buffer) {
   if (!Buffer.isBuffer(buffer)) buffer = Buffer.from(buffer)
   if (!buffer.length) throw new Error('整合包是空的')
   if (buffer.length > MAX_PACK_BYTES) throw new Error(`整合包太大了（${Math.round(buffer.length / 1048576)} MB，上限 ${MAX_PACK_BYTES / 1048576} MB）`)
-  const { entries } = readZip(buffer)
+  // 大包的单个离线 tarball 可能超过 readZip 默认的 64 MB 单条目上限；这里按实例包上限放宽，
+  // 解压总量仍受 MAX_PACK_UNCOMPRESSED_BYTES 约束（默认值留给其他旧 ZIP 读取场景）。
+  const { entries } = readZip(buffer, {
+    maxEntryBytes: MAX_PACK_BYTES,
+    maxTotalBytes: MAX_PACK_UNCOMPRESSED_BYTES,
+  })
   if (entries.length > MAX_PACK_ENTRIES) throw new Error(`整合包里的文件太多（${entries.length} 个，上限 ${MAX_PACK_ENTRIES}）`)
   const dspackEntry = entries.find((entry) => entry.name === 'dspack.json')
   const manifestEntry = entries.find((entry) => entry.name === 'manifest.json')

@@ -70,11 +70,13 @@ test('设置里有独立的远程页：列表、新建', () => {
   assert.doesNotMatch(page, /id="remoteDeviceSearch"/, '设备计数与搜索行已移除')
   assert.match(page, /id="remoteDeviceAdd"/)
   assert.doesNotMatch(page, /id="remoteDeviceIncomplete"/, '未完成连接区块已移除')
-  // 「新建连接」从页头移到 tab 下方的设备筛选行，与筛选 chips 同一行右对齐
-  assert.match(page, /<div class="remote-device-filter-row">[\s\S]{0,300}?id="remoteDeviceBar"[\s\S]{0,300}?id="remoteDeviceAdd"/, '新建连接按钮在设备筛选行')
+  // 顶部设备筛选条（「全部」/ 设备 chips / 「+ 添加设备」）已移除；「新建连接」在页头右上角动作区
+  assert.doesNotMatch(page, /id="remoteDeviceBar"/, '远程设备筛选条已移除')
+  assert.doesNotMatch(page, /remote-device-filter-row/, '设备筛选行已移除')
   const remoteHead = page.slice(page.indexOf('id="pane-remote"'), page.indexOf('id="remoteTabs"'))
-  assert.doesNotMatch(remoteHead, /id="remoteDeviceAdd"/, '页头不再放新建连接按钮')
-  assert.match(css, /\.remote-device-filter-row \{[^}]*display: flex;[^}]*flex-wrap: wrap;/, '筛选行与按钮同一行且窄屏可换行')
+  assert.match(remoteHead, /<div class="pane-actions">[\s\S]{0,260}?id="remoteDeviceAdd"/, '新建连接按钮在页头右上角动作区')
+  assert.match(css, /\.pane-actions \{[^}]*margin-left: auto;/, '页头动作区右对齐')
+  assert.doesNotMatch(css, /\.remote-device-filter-row|\.remote-device-bar/, '旧筛选行样式已移除')
   assert.match(page, /function paintRemoteSettings\(\)/)
   assert.match(page, /function openRemoteSettingsPage\(\)/)
   assert.match(page, /data-remote-action="restart"/)

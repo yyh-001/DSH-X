@@ -7,7 +7,7 @@
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { gunzipSync } from 'node:zlib'
-import { MANIFEST_FIELDS, MANIFEST_VERSIONS, OFFLINE_PACK_DIR, PACK_FORMAT, PACK_TYPES, bundledSpecErrors, isSensitiveFile, slugName } from './packs.js'
+import { MANIFEST_FIELDS, MANIFEST_VERSIONS, MAX_PACK_UNCOMPRESSED_BYTES, OFFLINE_PACK_DIR, PACK_FORMAT, PACK_TYPES, bundledSpecErrors, isSensitiveFile, slugName } from './packs.js'
 import { ENVIRONMENT, isLocalSpec, localSpecPath, normalizePluginList, normalizeSource, profilePluginList, safePluginName, withSkeletonBundles } from './environments.js'
 import { cmpVer, isExactVersion, isVersionRange, parseVer, satisfiesRange } from './version.js'
 
@@ -261,7 +261,9 @@ jobs:
 
 /** npm pack 出来的 tarball 里的文件（去掉 package/ 前缀）：导出前查一遍有没有混进凭据。 */
 export function tarballFiles(buffer) {
-  const data = gunzipSync(buffer)
+  // 扫描要解压整份 tar：给解压结果设上限，避免高压缩比的大 tarball 在导出扫描时把内存打满；
+  // 超限会走 offlineFileFor 的 catch，退化成「没能检查里面有没有凭据」的提醒，不阻断导出。
+  const data = gunzipSync(buffer, { maxOutputLength: MAX_PACK_UNCOMPRESSED_BYTES })
   const files = []
   // 上一条 pax / GNU 长名记录给下一个文件的真名
   let longName = ''

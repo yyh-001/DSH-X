@@ -145,8 +145,10 @@
     }
     const profile = entry.profile || 'web'
     const home = entry.dshHome || state.dshHome || ''
-    return list.find((item) => (item.targetProfile || item.name) === profile && (!item.targetHome || normalizeHomePath(item.targetHome) === normalizeHomePath(home)))
-      || list.find((item) => (item.targetProfile || item.name) === profile)
+    const profileOf = (item) => item.profileHint || item.targetProfile || item.name
+    return list.find((item) => profileOf(item) === profile && (!item.targetHome || normalizeHomePath(item.targetHome) === normalizeHomePath(home)))
+      || list.find((item) => profileOf(item) === profile)
+      || list.find((item) => item.name === profile)
       || null
   }
 
@@ -845,7 +847,7 @@
             name: nextName,
             icon: nextIcon,
             version: linkedEnv?.dshVersion || entry.version || 'auto',
-            profile: (switchingEnv && linkedEnv?.targetProfile) || entry.profile || 'web',
+            profile: (switchingEnv && (linkedEnv?.profileHint || linkedEnv?.targetProfile)) || entry.profile || 'web',
             port: nextPort ? String(nextPort) : '',
             autoLaunch: nextAutoLaunch,
             updateChannel: linkedEnv?.updateChannel || launchChannel(entry),
@@ -1000,9 +1002,9 @@
     const linkedEnv = switchingEnvironment
       ? nextEnvObj
       : (envList.find((item) => item.id === (entry.environment || nextEnvId)) || currentEnvObj || null)
-    const nextProfile = switchingEnvironment
-      ? (nextEnvObj?.targetProfile || entry.profile || 'web')
-      : (entry.profile || 'web')
+    // 实例是界面上唯一能选的入口，配置跟着实例的参考配置走；仅换名字/端口保存时也纠正旧残留的
+    // web 或旧配置名（之前换环境/复制后 profile 没同步，卡片和启动失败提示会一直显示旧名）。
+    const nextProfile = linkedEnv?.profileHint || linkedEnv?.targetProfile || entry.profile || 'web'
     const nextVersion = linkedEnv?.dshVersion || entry.version || 'auto'
     const nextChannel = linkedEnv?.updateChannel || launchChannel(entry)
     paintSaveStatus('saving')
@@ -1408,7 +1410,12 @@
     currentEnvObj = savedEnv
     const entry = liveLaunchEntry()
     if (entry && entry.environment === savedEnv.id) {
-      const synced = { ...entry, version: savedEnv.dshVersion, updateChannel: savedEnv.updateChannel }
+      const synced = {
+        ...entry,
+        version: savedEnv.dshVersion,
+        updateChannel: savedEnv.updateChannel,
+        ...((savedEnv.profileHint || savedEnv.targetProfile) ? { profile: savedEnv.profileHint || savedEnv.targetProfile } : {}),
+      }
       updateLaunchEntry(synced)
       if (activeLaunchEntry?.id === synced.id) activeLaunchEntry = synced
       if (pluginLaunchEntry?.id === synced.id) pluginLaunchEntry = synced

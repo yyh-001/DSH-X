@@ -1,15 +1,18 @@
 // 应用市场与启动台交互模块（由 LAZY_SUBPAGE_SCRIPTS.appMarket 按需懒加载）：
-// 承载「应用市场」浏览/搜索/分类/刷新、详情弹窗、安装确认与 SSE 进度、配方更新、
+// 承载「应用市场」弹窗列表 / 搜索 / 分类 / 刷新、详情弹窗、安装确认与 SSE 进度、配方更新、
 // 卸载确认（默认不清理配置与数据）、脱敏导出 app.json 与两阶段本地导入 app.json。
 ;(() => {
   const byId = (id) => document.getElementById(id)
   const el = {
+    dialog: byId('appMarketDialog'),
+    dialogClose: byId('appMarketClose'),
     grid: byId('appMarketGrid'),
     categories: byId('appMarketCategories'),
     search: byId('appMarketSearch'),
     refresh: byId('appMarketRefreshBtn'),
     importOpen: byId('appMarketImportBtn'),
     sourceHint: byId('appMarketSourceHint'),
+    error: byId('appMarketError'),
     empty: byId('appMarketEmpty'),
 
     detailDialog: byId('appMarketDetailDialog'),
@@ -96,16 +99,19 @@
     return '/icons.svg#lucide-sparkles'
   }
 
-  function openModal(dialog) {
+  function openModal(dialog, focus = null) {
     if (!dialog) return
-    if (typeof showDialog === 'function') showDialog(dialog)
+    if (typeof showPackDialog === 'function') showPackDialog(dialog, focus)
+    else if (typeof showDialog === 'function') showDialog(dialog)
     else dialog.hidden = false
+    if (typeof showPackDialog !== 'function' && focus?.focus) focus.focus()
   }
 
-  function closeModal(dialog) {
+  async function closeModal(dialog) {
     if (!dialog) return
-    if (typeof hideDialog === 'function') void hideDialog(dialog)
-    else dialog.hidden = true
+    if (typeof hidePackDialog === 'function') return hidePackDialog(dialog)
+    if (typeof hideDialog === 'function') return hideDialog(dialog)
+    dialog.hidden = true
   }
 
   function sourceLabel(source) {
@@ -145,7 +151,13 @@
     })
   }
 
-  function paintGrid() {
+  function paintLoadError(message) {
+    if (!el.error) return
+    el.error.hidden = !message
+    el.error.textContent = message || ''
+  }
+
+  function paintList() {
     if (!el.grid) return
     const apps = Array.isArray(marketData.apps) ? marketData.apps : []
     if (el.empty) el.empty.hidden = loading || apps.length > 0
@@ -154,7 +166,6 @@
       return
     }
     el.grid.innerHTML = apps.map((app) => {
-      const pluginsCount = (app.plugins || []).length
       const installed = Boolean(app.installed)
       const updateAvailable = Boolean(app.updateAvailable)
       const firstPreset = (app.installedPresets || [])[0] || null
@@ -162,62 +173,69 @@
       if (app.prerelease) badges.push(`<span class="app-badge is-warn">${escapeHtml(t('预发布'))}</span>`)
       if (installed && updateAvailable) badges.push(`<span class="app-badge is-accent">${escapeHtml(t('有更新'))}</span>`)
       else if (installed) badges.push(`<span class="app-badge is-ok">${escapeHtml(t('已安装'))}</span>`)
-      const reqCount = (app.requirements?.keys?.length || 0) + (app.requirements?.externalApps?.length || 0)
-      return `<article class="app-card" data-app-id="${escapeHtml(app.id)}">
-        <div class="app-card-head">
-          <span class="app-card-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><use href="${escapeHtml(iconHref(app.icon))}"/></svg></span>
-          <div class="app-card-title-wrap">
-            <div class="app-card-title-row">
-              <strong class="app-card-title">${escapeHtml(app.displayName || app.id)}</strong>
-              ${badges.join('')}
-            </div>
-            <div class="app-card-sub">${escapeHtml([app.categoryTitle, app.author].filter(Boolean).join(' · '))}</div>
+      const name = app.displayName || app.id
+      const pluginsCount = (app.plugins || []).length
+      const metaParts = [escapeHtml(t('{n} 个插件', { n: pluginsCount }))]
+      if (app.version) metaParts.push(`v${escapeHtml(app.version)}`)
+      if (app.dshVersion) metaParts.push(`DSH ${escapeHtml(app.dshVersion)}`)
+      if (app.categoryTitle) metaParts.unshift(escapeHtml(app.categoryTitle))
+      if (app.author) metaParts.push(escapeHtml(app.author))
+      const actions = []
+      if (installed && updateAvailable && firstPreset) {
+        actions.push(`<button type="button" class="primary app-market-row-btn" data-app-update="${escapeHtml(firstPreset.id)}" data-app-id="${escapeHtml(app.id)}">${escapeHtml(t('更新配方'))}</button>`)
+      } else if (!installed) {
+        actions.push(`<button type="button" class="primary app-market-row-btn" data-app-install="${escapeHtml(app.id)}" data-app-id="${escapeHtml(app.id)}">${escapeHtml(t('安装'))}</button>`)
+      }
+      return `<div class="app-market-row" data-app-row="${escapeHtml(app.id)}" data-app-id="${escapeHtml(app.id)}" tabindex="0">
+        <span class="app-market-row-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><use href="${escapeHtml(iconHref(app.icon))}"/></svg></span>
+        <div class="app-market-row-copy">
+          <div class="app-market-row-head">
+            <strong class="app-market-row-name">${escapeHtml(name)}</strong>
+            ${badges.join('')}
           </div>
+          <p class="app-market-row-desc">${escapeHtml(app.displaySummary || app.displayDescription || '')}</p>
+          <div class="app-market-row-meta">${metaParts.map((part) => `<span>${part}</span>`).join('<span class="app-meta-sep" aria-hidden="true">·</span>')}</div>
         </div>
-        <p class="app-card-summary">${escapeHtml(app.displaySummary || '')}</p>
-        <div class="app-card-meta">
-          <span>${escapeHtml(t('{n} 个插件', { n: pluginsCount }))}</span>
-          <span>·</span>
-          <span>DSH ${escapeHtml(app.dshVersion || '')}</span>
-          ${reqCount ? `<span>·</span><span>${escapeHtml(t('含前置提示'))}</span>` : ''}
-        </div>
-        <div class="app-card-actions">
-          <button type="button" class="ghost app-btn-detail" data-app-detail="${escapeHtml(app.id)}">${escapeHtml(t('详情'))}</button>
-          ${installed && updateAvailable && firstPreset
-            ? `<button type="button" class="primary app-btn-install" data-app-update="${escapeHtml(firstPreset.id)}">${escapeHtml(t('更新配方'))}</button>`
-            : installed && firstPreset
-              ? `<button type="button" class="ghost app-btn-install" data-app-open-home="${escapeHtml(firstPreset.id)}">${escapeHtml(t('在我的应用中查看'))}</button>`
-              : `<button type="button" class="primary app-btn-install" data-app-install="${escapeHtml(app.id)}">${escapeHtml(t('安装'))}</button>`}
-        </div>
-      </article>`
+        <div class="app-market-row-actions">${actions.join('')}</div>
+      </div>`
     }).join('')
 
-    el.grid.querySelectorAll('[data-app-detail]').forEach((btn) => {
-      btn.onclick = () => {
-        const app = apps.find((item) => item.id === btn.dataset.appDetail)
-        if (app) openDetailDialog(app)
+    // 应用市场列表行：只保留安装/更新按钮，点整行或名称打开详情弹窗。
+    el.grid.querySelectorAll('[data-app-row]').forEach((row) => {
+      const app = apps.find((item) => item.id === row.dataset.appRow)
+      if (!app) return
+      const open = () => openDetailDialog(app)
+      row.onclick = (event) => {
+        if (event.target?.closest?.('button')) return
+        open()
+      }
+      row.onkeydown = (event) => {
+        if (event.target?.closest?.('button')) return
+        if (event.key !== 'Enter' && event.key !== ' ') return
+        event.preventDefault()
+        open()
       }
     })
     el.grid.querySelectorAll('[data-app-install]').forEach((btn) => {
-      btn.onclick = () => {
+      btn.onclick = (event) => {
+        event?.stopPropagation?.()
         const app = apps.find((item) => item.id === btn.dataset.appInstall)
         if (app) openInstallDialog(app)
       }
     })
     el.grid.querySelectorAll('[data-app-update]').forEach((btn) => {
-      btn.onclick = () => { void runUpdateApp(btn.dataset.appUpdate, btn) }
-    })
-    el.grid.querySelectorAll('[data-app-open-home]').forEach((btn) => {
-      btn.onclick = () => {
-        if (typeof showPane === 'function') void showPane('control')
+      btn.onclick = (event) => {
+        event?.stopPropagation?.()
+        void runUpdateApp(btn.dataset.appUpdate, btn)
       }
     })
   }
 
   async function loadMarket({ refresh = false } = {}) {
     loading = true
+    paintLoadError('')
     if (el.refresh) el.refresh.disabled = true
-    paintGrid()
+    paintList()
     try {
       const qs = new URLSearchParams()
       if (refresh) qs.set('refresh', '1')
@@ -234,13 +252,14 @@
       }
     } catch (error) {
       marketData = { ...marketData, error: error instanceof Error ? error.message : String(error) }
+      paintLoadError(marketData.error)
       if (typeof notifyError === 'function') notifyError(error)
     } finally {
       loading = false
       if (el.refresh) el.refresh.disabled = false
       paintSourceHint()
       paintCategories()
-      paintGrid()
+      paintList()
     }
   }
 
@@ -298,6 +317,7 @@
       if (app.updateAvailable) {
         actionBtns.push(`<button type="button" class="primary" id="appDetailUpdateBtn">${escapeHtml(t('更新配方'))}</button>`)
       }
+      actionBtns.push(`<button type="button" class="ghost" id="appDetailOpenHomeBtn">${escapeHtml(t('在我的应用中查看'))}</button>`)
       actionBtns.push(`<button type="button" class="ghost danger" id="appDetailUninstallBtn">${escapeHtml(t('卸载'))}</button>`)
       actionBtns.push(`<button type="button" class="ghost" id="appDetailInstallAnotherBtn">${escapeHtml(t('再装一份独立副本'))}</button>`)
     } else {
@@ -305,20 +325,25 @@
     }
     el.detailActions.innerHTML = actionBtns.join('')
 
-    byId('appDetailInstallBtn')?.addEventListener('click', () => {
-      closeModal(el.detailDialog)
+    byId('appDetailInstallBtn')?.addEventListener('click', async () => {
+      await closeModal(el.detailDialog)
       openInstallDialog(app)
     })
-    byId('appDetailInstallAnotherBtn')?.addEventListener('click', () => {
-      closeModal(el.detailDialog)
+    byId('appDetailInstallAnotherBtn')?.addEventListener('click', async () => {
+      await closeModal(el.detailDialog)
       openInstallDialog(app)
     })
     byId('appDetailUpdateBtn')?.addEventListener('click', async (ev) => {
       await runUpdateApp(firstPreset.id, ev.currentTarget)
-      closeModal(el.detailDialog)
+      await closeModal(el.detailDialog)
     })
-    byId('appDetailUninstallBtn')?.addEventListener('click', () => {
-      closeModal(el.detailDialog)
+    byId('appDetailOpenHomeBtn')?.addEventListener('click', async () => {
+      await closeModal(el.detailDialog)
+      if (el.dialog && !el.dialog.hidden) await closeModal(el.dialog)
+      if (typeof showPane === 'function') void showPane('control')
+    })
+    byId('appDetailUninstallBtn')?.addEventListener('click', async () => {
+      await closeModal(el.detailDialog)
       openUninstallDialog(firstPreset)
     })
 
@@ -399,11 +424,10 @@
         autoInstallDsh: Boolean(el.installAutoDsh?.checked),
       })
       paintInstallProgress(null)
-      closeModal(el.installDialog)
+      await closeModal(el.installDialog)
       const hint = res.postInstallHints ? `（${res.postInstallHints}）` : ''
       if (typeof notify === 'function') notify(t('已安装「{name}」到我的应用{hint}', { name: res.preset?.name || installTarget.displayName, hint }))
-      await loadMarket()
-      if (typeof showPane === 'function') void showPane('control')
+      if (el.dialog && !el.dialog.hidden) await loadMarket()
     } catch (error) {
       paintInstallProgress(null)
       el.installError.textContent = error instanceof Error ? error.message : String(error)
@@ -614,10 +638,11 @@
         profile: el.importProfile.value.trim(),
         autoInstallDsh: Boolean(el.importAutoDsh?.checked),
       })
-      closeModal(el.importDialog)
+      await closeModal(el.importDialog)
       if (typeof notify === 'function') notify(t('已导入并安装「{name}」', { name: res.preset?.name || '' }))
       inspectedImport = null
-      if (typeof showPane === 'function') void showPane('control')
+      if (el.dialog && !el.dialog.hidden) await loadMarket()
+      else if (typeof showPane === 'function') void showPane('control')
     } catch (error) {
       el.importError.textContent = error instanceof Error ? error.message : String(error)
       el.importError.hidden = false
@@ -626,8 +651,20 @@
     }
   }
 
+  async function openMarketDialog() {
+    if (!el.dialog) return
+    openModal(el.dialog, el.search || el.dialogClose)
+    await loadMarket()
+  }
+
+  async function closeMarketDialog() {
+    if (!el.dialog) return
+    await closeModal(el.dialog)
+  }
+
   // 事件绑定
   let searchTimer = null
+  el.dialogClose?.addEventListener('click', () => { void closeMarketDialog() })
   el.search?.addEventListener('input', () => {
     searchQuery = el.search.value
     clearTimeout(searchTimer)
@@ -666,7 +703,18 @@
   el.importInspectBtn?.addEventListener('click', inspectImportContent)
   el.importApplyBtn?.addEventListener('click', applyImport)
 
+  // 子弹窗同样支持点遮罩和 Esc 关闭；它们叠在应用市场弹窗之上，关闭后回到市场列表。
+  if (typeof trapPackDialog === 'function') {
+    trapPackDialog(el.detailDialog, () => { void closeModal(el.detailDialog) })
+    trapPackDialog(el.installDialog, () => { void closeModal(el.installDialog) })
+    trapPackDialog(el.uninstallDialog, () => { void closeModal(el.uninstallDialog) })
+    trapPackDialog(el.exportDialog, () => { void closeModal(el.exportDialog) })
+    trapPackDialog(el.importDialog, () => { void closeModal(el.importDialog) })
+  }
+
   globalThis.appMarketUi = {
+    open: openMarketDialog,
+    close: closeMarketDialog,
     load: loadMarket,
     openImportDialog,
     openExportDialog,

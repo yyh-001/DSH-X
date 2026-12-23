@@ -6,9 +6,9 @@
  * 或仓库目录，以及上游 release / 市场索引的更新检查与历史回切。
  */
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { cmpVer, listPackage as defaultListPackage, packDirectory as defaultPackDirectory, parseVer } from '../registry.js'
 import { isExactVersion, satisfiesRange } from '../version.js'
 import {
@@ -104,7 +104,7 @@ import {
   updatedFromUpstream,
   upstreamUpdateReport,
 } from '../environment-upstream.js'
-import { writeZip } from '../zip.js'
+import { writeZip } from '../zipfile.js'
 import {
   DEFAULT_UPDATE_CHANNEL,
   backupSettingsOnce,
@@ -596,14 +596,28 @@ export function createEnvironmentsOrchestrator(deps) {
     return { home, profile, dir: join(home, 'profiles', profile) }
   }
 
-  /** 计算实例关联的本地参考配置（优先已写入的参考目录，其次绑定它的本机启动项，最后回退默认 web）。 */
+  /** 实例显示名/实例 id 推出来的可用配置名（只给没有真实参考配置的新建/复制实例当界面提示，不替代 targetProfile）。 */
+  function environmentProfileHintName(env) {
+    for (const candidate of [env.name, String(env.id || '').slice(0, 32)]) {
+      try { return safeProfile(candidate) } catch { /* 实例名可以带中文/空格，不能当 profile 名就跳过。 */ }
+    }
+    return ''
+  }
+
+  /**
+   * 计算实例关联的本地参考配置（优先已写入的参考目录，其次绑定它的本机启动项，最后回退默认 web）。
+   * known=false 表示 targetProfile 只是兼容旧行为的默认值（web），不是实例真正绑定/用过的配置；
+   * 界面编辑启动项时改用 profileHint（实例名/实例 id），避免把新建或复制实例的 new/old 显示成 web。
+   */
   function environmentTargetProfile(store, env, presets = safeLaunchPresets(loadSettingsSync().launchPresets), state = undefined) {
     const ref = referenceProfile(store, env, state)
-    if (ref) return { home: ref.home, profile: ref.profile, dir: ref.dir }
+    if (ref) return { home: ref.home, profile: ref.profile, dir: ref.dir, known: true }
     const firstPreset = presets.find((entry) => entry.environment === env.id && !ENVIRONMENT.REMOTE_BACKENDS.includes(entry.backend))
     const home = firstPreset?.dshHome || defaultHome()
     const profile = firstPreset?.profile || 'web'
-    return { home, profile, dir: join(home, 'profiles', safeProfile(profile)) }
+    // 旧数据里换环境/复制后可能把启动项 profile 残留成 web；实例名本身是合法配置名时视为未绑定，交给 profileHint 纠正。
+    const staleWeb = firstPreset?.profile === 'web' && !env.source && !(env.adoptedFrom || []).length && env.name !== 'web' && Boolean(environmentProfileHintName(env))
+    return { home, profile, dir: join(home, 'profiles', safeProfile(profile)), known: Boolean(firstPreset) && !staleWeb }
   }
 
   /** 随安装包发的环境配方：packs/ 下每个带 manifest.json 的目录（设计稿：两份内置配方变成内置环境）。 */
@@ -648,6 +662,7 @@ export function createEnvironmentsOrchestrator(deps) {
     const local = new Set([...Object.keys(env.delta.dependencies), ...env.delta.bundlesAdded])
     const usedPresets = presets.filter((entry) => entry.environment === env.id)
     const target = environmentTargetProfile(store, env, presets, state)
+    const profileHint = target.known ? target.profile : (environmentProfileHintName(env) || target.profile)
     let refPluginMap = profilePluginsCache.get(target.dir)
     if (!refPluginMap) {
       const refPlugins = existsSync(join(target.dir, 'package.json'))
@@ -707,6 +722,10 @@ export function createEnvironmentsOrchestrator(deps) {
       } : null,
       usedBy: usedPresets.map((entry) => ({ id: entry.id, name: entry.name })),
       targetProfile: target.profile,
+      // 没有真实参考配置（新建/复制/改过名的实例）给界面一个可用且不叫 web 的配置名提示：new/old 等实例名优先，
+      // 中文名退回实例 id。启动项编辑/显示用它，绝不改写为了让旧逻辑读 web 的 targetProfile。
+      profileHint,
+      targetProfileKnown: target.known,
       targetHome: target.home,
       // 更新前存下的旧清单（新到旧），环境页「切回之前的版本」用
       history: store.history(env.id),
@@ -1341,21 +1360,35 @@ export function createEnvironmentsOrchestrator(deps) {
     })
   }
 
-  /** Profile 改名后，收养记录和「写在哪个目录」的记录跟着改，不然下次启动会把它当成新目录。 */
+  /** Profile 改名后，收养记录、「写在哪个目录」/启动项链接和跟着旧配置名取的实例显示名一起改，不然界面还停在旧名。 */
   function renameProfileInEnvironments(home, from, to) {
     return withEnvironmentWrite(() => {
       const store = environmentStore()
       const state = store.readState()
       const before = appliedKey(home, from)
+      let stateChanged = false
       if (state.applied[before]) {
         state.applied[appliedKey(home, to)] = state.applied[before]
         delete state.applied[before]
-        store.writeState(state)
+        stateChanged = true
+      }
+      for (const [id, link] of Object.entries(state.links || {})) {
+        if (link?.home !== home || link?.profile !== from) continue
+        state.links[id] = { ...link, profile: to }
+        stateChanged = true
       }
       for (const env of store.list()) {
-        if (!env.adoptedFrom.some((item) => item.home === home && item.profile === from)) continue
-        store.save({ ...env, adoptedFrom: env.adoptedFrom.map((item) => (item.home === home && item.profile === from ? { ...item, profile: to } : item)) })
+        const adopted = env.adoptedFrom.some((item) => item.home === home && item.profile === from)
+        // 迁移/收养来的环境默认与配置同名：把配置改名后实例显示名也要跟着走，否则实例列表/下拉仍显示旧名。
+        const name = env.name === from ? to : env.name
+        if (!adopted && name === env.name) continue
+        store.save({
+          ...env,
+          name,
+          adoptedFrom: env.adoptedFrom.map((item) => (item.home === home && item.profile === from ? { ...item, profile: to } : item)),
+        })
       }
+      if (stateChanged) store.writeState(state)
     })
   }
 
@@ -1900,14 +1933,25 @@ export function createEnvironmentsOrchestrator(deps) {
     if (skillEntries.length) entries.push(...skillEntries)
     let bytes = 0
     if (target === ENVIRONMENT_PACK.TARGET_FILE) {
-      const buffer = writeZip(entries)
-      // 超过导入上限的文件这个启动器自己都导不回来（parsePackArchive 拒收），别写出去
-      if (buffer.length > MAX_PACK_BYTES) throw new Error(`导出的实例文件有 ${megabytes(buffer.length)} MB，超过导入上限 ${megabytes(MAX_PACK_BYTES)} MB：少带几个离线文件再试`)
-      await writeFile(destination, buffer)
-      bytes = buffer.length
+      // 先流式写到同目录的临时文件，再检查大小并改名：大实例不必在内存里拼出整份 ZIP；
+      // 超限时目标位置保持原样（不留下半个包，也不破坏之前导出的同名文件）。
+      const temp = join(dirname(destination), `.${basename(destination)}.export-${process.pid}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`)
+      try {
+        await writeZip(temp, entries.map((entry) => ({
+          name: entry.name,
+          buffer: Buffer.isBuffer(entry.data) ? entry.data : Buffer.from(entry.data ?? '', 'utf8'),
+        })))
+        const size = statSync(temp).size
+        // 导入端（parsePackArchive）按同一个上限拒收，自己导不回来的包别写出去
+        if (size > MAX_PACK_BYTES) throw new Error(`导出的实例文件有 ${megabytes(size)} MB，超过上限 ${megabytes(MAX_PACK_BYTES)} MB：先排除几个本地插件再导出`)
+        await rename(temp, destination)
+        bytes = size
+      } finally {
+        rmSync(temp, { force: true })
+      }
     } else {
       bytes = entries.reduce((total, entry) => total + Buffer.byteLength(entry.data), 0)
-      if (bytes > MAX_PACK_BYTES) warnings.push(`这些文件打成 release 包后约 ${megabytes(bytes)} MB，超过导入上限 ${megabytes(MAX_PACK_BYTES)} MB，别人导不进去：少带几个离线文件`)
+      if (bytes > MAX_PACK_BYTES) warnings.push(`这些文件打成 release 包后约 ${megabytes(bytes)} MB，超过上限 ${megabytes(MAX_PACK_BYTES)} MB，别人导入时会拒收：先排除几个本地插件再导出`)
       await writeEnvironmentRepository(destination, entries, { previousManifest, workflow: body.workflow === true, packName: manifest.name, warnings })
     }
     setLastExportPath(destination)

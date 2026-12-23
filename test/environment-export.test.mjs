@@ -24,8 +24,8 @@
  *   R15（变更）导回来的离线文件在 files/<sha256 前 8 位>/<名>.tgz
  *   N6 github 钉提交认三种锁文件写法（见纯规则测试）；会漂的坐标（npm: 别名带范围、没钉 40 位提交的 git 地址）原样带并点名提醒，
  *      精确别名、直链 tarball 不提醒；本地插件的离线 tarball 里有 .env / .npmrc / *.pem / *.key / id_rsa* / credentials* / .netrc /
- *      settings.yaml → 点名插件和文件提醒；两个本地插件离线文件名撞了 → 各用不同文件名，都能来回；单文件导出超过 32 MB → 报错不写文件，
- *      文件夹导出超过 32 MB 只提醒；文件夹导出先写新文件再删旧离线文件；相对路径的本地插件按参考 Profile 目录解析
+ *      settings.yaml → 点名插件和文件提醒；两个本地插件离线文件名撞了 → 各用不同文件名，都能来回；超过旧 32 MB 上限的大实例也能
+ *      导出成单文件并完整导回（不再被旧上限卡住）；文件夹导出先写新文件再删旧离线文件；相对路径的本地插件按参考 Profile 目录解析
  *   N7 plugins/add 收相对路径的本地坐标 → 400；绝对路径照收
  *
  * 设计：等价类（六类依赖坐标 × 有 / 没有参考 Profile）、边界值（version 长度 0/24/25，sha256 64 位）、
@@ -540,7 +540,7 @@ test('R14 参考 Profile 里有 .dsh-market：导出多一条提醒（那些插�
 async function roundTrip(specs, offlineNames) {
   const created = await createEnv(`来回 ${(seq += 1)}`, '1.1.0', specs)
   const original = await envById(created.id)
-  const { path, manifest } = await exportFile({ id: created.id, version: '1.0.0' })
+  const { data, path, manifest } = await exportFile({ id: created.id, version: '1.0.0' })
   const inspected = await okPost('/api/environments/import/inspect', { source: path })
   assert.equal(inspected.ok, true, `导出的包要能导回来：${JSON.stringify(inspected.errors)}`)
   const { environment } = await okPost('/api/environments/import', { token: inspected.token })
@@ -555,7 +555,7 @@ async function roundTrip(specs, offlineNames) {
     assert.equal(sha256(readFileSync(extracted)), declared.sha256, `${name} 解出来的摘要一致`)
     assert.equal(back.plugins.find((item) => item.name === name)?.spec, `file:${extracted}`)
   }
-  return { path, manifest }
+  return { data, path, manifest, id: environment.id }
 }
 
 test('R15 来回：本地 tarball 插件 + npm 插件导出再导入，版本、插件、顺序、离线文件都对得上', async () => {
@@ -726,20 +726,20 @@ test('N6 两个本地目录插件（@foo/bar 与 foo-bar 都是 1.0.0）：离�
 
 // ---------------------------------------------------------------- N6：大小上限
 
-test('N6 大小上限：单文件导出超过 32 MB → 报错、不写文件；文件夹导出超过 32 MB → 照写，只多一条提醒', async () => {
+test('N6 大实例：单文件导出超过旧 32 MB 上限仍能写出并完整导回；文件夹导出同样不再提示超限', async () => {
   const huge = join(PLUGINS, 'dsh-x-huge.tgz')
-  // 随机内容压不小：tarball 本身就超过 32 MB
-  writeFileSync(huge, makeTgz({ 'package/package.json': '{"name":"dsh-x-huge","version":"1.0.0"}\n', 'package/blob.bin': randomBytes(33 * 1024 * 1024) }))
-  assert.ok(statSync(huge).size > 32 * 1024 * 1024, '前置条件：素材超过 32 MB')
-  const created = await createEnv('超大', '1.1.0', [`dsh-x-huge@file:${huge}`])
-  await exportRejected({ id: created.id }, '超过 32 MB 的单文件导出')
+  // 随机内容压不小：tarball 本身就超过旧上限 32 MB（真实例里的大离线插件也是这样）
+  writeFileSync(huge, makeTgz({ 'package/package.json': '{"name":"dsh-x-huge","version":"1.0.0"}\n', 'package/blob.bin': randomBytes(34 * 1024 * 1024) }))
+  assert.ok(statSync(huge).size > 33 * 1024 * 1024, '前置条件：素材超过旧上限 32 MB')
+  const { data, id, manifest, path } = await roundTrip([`dsh-x-huge@file:${huge}`], ['dsh-x-huge'])
+  assert.ok(statSync(path).size > 32 * 1024 * 1024, '导出文件可以超过旧 32 MB 上限')
+  assert.ok(manifest.offline?.['dsh-x-huge'], '清单里要声明这个离线文件')
+  assert.ok(!data.warnings.some((line) => line.includes('超过上限') || line.includes('少带几个离线文件')), `大实例不该再被提示超限：${JSON.stringify(data.warnings)}`)
 
-  const small = await createEnv('不大', '1.1.0', [`dsh-x-local-tgz@file:${TGZ_PATH}`])
-  const baseline = await exportDir({ id: small.id }, outDir('small-folder'))
   const dir = outDir('huge-folder')
-  const { data, tree, manifest } = await exportDir({ id: created.id }, dir)
-  assert.ok(tree.has(manifest.offline['dsh-x-huge'].file), '文件夹导出照样写出离线文件')
-  assert.ok(data.warnings.length > baseline.data.warnings.length, `超过上限要多一条提醒：${JSON.stringify(data.warnings)}`)
+  const folder = await exportDir({ id }, dir)
+  assert.ok(folder.tree.has(folder.manifest.offline['dsh-x-huge'].file), '文件夹导出照样写出离线文件')
+  assert.ok(!folder.data.warnings.some((line) => line.includes('超过上限') || line.includes('少带几个离线文件')), `大实例的文件夹导出也不该被提示超限：${JSON.stringify(folder.data.warnings)}`)
 })
 
 // ---------------------------------------------------------------- N6：文件夹导出的先后

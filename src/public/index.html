@@ -164,20 +164,6 @@
     </div>
   </header>
   <main class="home">
-    <nav class="primary-nav" id="primaryNav" aria-label="主导航" data-i18n-aria-label="主导航">
-      <button type="button" class="primary-nav-item is-active" data-primary-tab="apps" aria-current="page">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-app-window"/></svg>
-        <span data-i18n="我的应用">我的应用</span>
-      </button>
-      <button type="button" class="primary-nav-item" data-primary-tab="market">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-package-plus"/></svg>
-        <span data-i18n="应用市场">应用市场</span>
-      </button>
-      <button type="button" class="primary-nav-item" data-primary-tab="manage">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-sliders-horizontal"/></svg>
-        <span data-i18n="管理">管理</span>
-      </button>
-    </nav>
     <div class="shell">
       <aside class="settings-nav has-pill" aria-label="设置导航" data-i18n-aria-label="设置导航">
         <div class="nav-pill" aria-hidden="true"></div>
@@ -269,19 +255,8 @@
       <div class="settings-body">
         <section class="pane active" id="pane-control">
           <div class="pane-inner">
-             <!-- 控制面板即「我的应用」启动台：支持卡片宫格与紧凑列表切换 -->
+             <!-- 控制面板即「我的应用」启动台：只保留应用图标；右侧「+」添加启动项，视图切换收进设置页常规 -->
              <div class="card home" id="launchHomeCard" data-view="grid">
-        <div class="launch-home-bar" id="launchHomeBar">
-          <div class="launch-view-toggle" role="group" aria-label="视图切换" data-i18n-aria-label="视图切换">
-            <button type="button" class="launch-view-btn is-active" id="launchViewGrid" data-launch-view="grid" title="卡片宫格" aria-label="卡片宫格" aria-pressed="true" data-i18n-title="卡片宫格" data-i18n-aria-label="卡片宫格"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-app-window"/></svg><span data-i18n="宫格">宫格</span></button>
-            <button type="button" class="launch-view-btn" id="launchViewList" data-launch-view="list" title="紧凑列表" aria-label="紧凑列表" aria-pressed="false" data-i18n-title="紧凑列表" data-i18n-aria-label="紧凑列表"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-layout-list"/></svg><span data-i18n="列表">列表</span></button>
-          </div>
-          <div class="launch-home-quick">
-            <button type="button" class="ghost launch-quick-btn" id="homeImportApp" title="导入 app.json" aria-label="导入 app.json" data-i18n-title="导入 app.json" data-i18n-aria-label="导入 app.json"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-download"/></svg><span data-i18n="导入配方">导入配方</span></button>
-            <button type="button" class="ghost launch-quick-btn" id="homeOpenMarket" title="浏览应用市场" aria-label="浏览应用市场" data-i18n-title="浏览应用市场" data-i18n-aria-label="浏览应用市场"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-package-plus"/></svg><span data-i18n="应用市场">应用市场</span></button>
-            <button type="button" class="ghost launch-quick-btn" id="homeAddLaunch" title="添加启动项" aria-label="添加启动项" data-i18n-title="添加启动项" data-i18n-aria-label="添加启动项"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-plus"/></svg><span data-i18n="添加启动项">添加启动项</span></button>
-          </div>
-        </div>
         <div class="launch-presets" id="launchPresets"></div>
         <button class="launch-add" id="launchAdd" type="button" title="添加启动项" aria-label="添加启动项" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-plus"/></svg><span class="sr-only" data-i18n="添加启动项">添加启动项</span></button>
         <p class="hint" id="hint"></p>
@@ -289,30 +264,6 @@
           <div class="progress-bar" id="progress-bar"></div>
         </div>
             </div>
-          </div>
-        </section>
-        <section class="pane" id="pane-app-market">
-          <div class="pane-inner app-market-page">
-            <div class="pane-top app-market-top">
-              <div>
-                <h1 class="pane-title" data-i18n="应用市场">应用市场</h1>
-                <p class="pane-sub" data-i18n="精选插件组合配方，一键安装到独立隔离配置，不污染现有环境。">精选插件组合配方，一键安装到独立隔离配置，不污染现有环境。</p>
-              </div>
-              <div class="pane-actions">
-                <button class="ghost pane-action" id="appMarketImportBtn" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-download"/></svg><span data-i18n="导入 app.json">导入 app.json</span></button>
-                <button class="ghost pane-action icon-only" id="appMarketRefreshBtn" type="button" title="刷新" aria-label="刷新" data-i18n-title="刷新" data-i18n-aria-label="刷新"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-refresh-cw"/></svg></button>
-              </div>
-            </div>
-            <div class="app-market-toolbar">
-              <label class="plugin-market-search app-market-search" aria-label="搜索应用" data-i18n-aria-label="搜索应用">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-search"/></svg>
-                <input id="appMarketSearch" type="search" autocomplete="off" spellcheck="false" placeholder="搜索应用、插件或标签" data-placeholder-i18n="搜索应用、插件或标签" />
-              </label>
-              <span class="hint app-market-source-hint" id="appMarketSourceHint"></span>
-            </div>
-            <div class="app-market-cats" id="appMarketCategories" role="group" aria-label="应用分类" data-i18n-aria-label="应用分类"></div>
-            <div class="app-market-grid" id="appMarketGrid"></div>
-            <p class="hint app-market-empty" id="appMarketEmpty" hidden data-i18n="没有找到匹配的应用，试试换个关键词或导入本地 app.json。">没有找到匹配的应用，试试换个关键词或导入本地 app.json。</p>
           </div>
         </section>
         <section class="pane" id="pane-plugins">
@@ -721,6 +672,9 @@
                 <h1 class="pane-title" data-i18n="远程">远程</h1>
                 <p class="pane-sub" data-i18n="管理远程设备连接，或从其他电脑、手机与公网访问本机。">管理远程设备连接，或从其他电脑、手机与公网访问本机。</p>
               </div>
+              <div class="pane-actions">
+                <button class="primary remote-device-add" id="remoteDeviceAdd" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-plus"/></svg><span data-i18n="新建连接">新建连接</span></button>
+              </div>
             </div>
             <div class="remote-toolbar">
               <div class="launch-isolation-tabs remote-tabs" id="remoteTabs" role="tablist" aria-label="远程视图" data-i18n-aria-label="远程视图" data-active="devices">
@@ -729,10 +683,6 @@
               </div>
             </div>
             <div class="remote-tab-panel" id="remoteDevicesPanel" role="tabpanel">
-              <div class="remote-device-filter-row">
-                <div class="sess-device-bar env-device-bar remote-device-bar" id="remoteDeviceBar" role="tablist" aria-label="按设备筛选" data-i18n-aria-label="按设备筛选" data-motion-indicator="pill"></div>
-                <button class="primary remote-device-add" id="remoteDeviceAdd" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-plus"/></svg><span data-i18n="新建连接">新建连接</span></button>
-              </div>
               <div class="remote-device-list" id="fedPeerList"></div>
               <div class="remote-device-list" id="remoteDeviceList"></div>
             </div>
@@ -1139,22 +1089,51 @@
               <!-- dsh 那一类已经并进常规：留一条分组小标题，不再单开一个分类 -->
               <div class="set-caption" data-i18n="dsh">dsh</div>
               <div class="set-group">
-                <div class="set-row">
+                <div class="set-row" id="pluginMarketSourcesRow">
                   <div class="set-text">
                     <span class="set-name" data-i18n="默认插件源">默认插件源</span>
-                    <span class="set-desc" data-i18n="默认 Awesome DSH Plugin，点右侧铅笔可编辑。">默认 Awesome DSH Plugin，点右侧铅笔可编辑。</span>
+                    <span class="set-desc" data-i18n="可在右侧编辑默认插件源列表。">可在右侧编辑默认插件源列表。</span>
+                    <div class="set-source-meta">
+                      <span class="set-source-count" id="pluginMarketSourcesCount" hidden></span>
+                      <span class="set-source-empty" id="pluginMarketSourcesEmpty" data-i18n="未配置插件源，保存后不会读取任何插件源。" hidden>未配置插件源，保存后不会读取任何插件源。</span>
+                      <div class="set-source-list" id="pluginMarketSourcesList" hidden></div>
+                    </div>
                   </div>
                   <div class="set-control">
-                    <button class="set-edit" id="pluginMarketSourcesEdit" type="button" title="编辑默认插件源" aria-label="编辑默认插件源" data-i18n-title="编辑默认插件源" data-i18n-aria-label="编辑默认插件源"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-pencil"/></svg></button>
+                    <button class="set-edit" id="pluginMarketSourcesEdit" type="button" title="编辑默认插件源" aria-label="编辑默认插件源" data-i18n-title="编辑默认插件源" data-i18n-aria-label="编辑默认插件源" aria-haspopup="dialog" aria-controls="pluginSourcesDialog"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-pencil"/></svg><span class="set-edit-label" data-i18n="编辑">编辑</span></button>
                   </div>
                 </div>
-                <div class="set-row">
+                <div class="set-row" id="appMarketUrlRow">
                   <div class="set-text">
                     <span class="set-name" data-i18n="应用市场清单地址">应用市场清单地址</span>
                     <span class="set-desc" data-i18n="可选远端 registry.json 地址；留空则使用官方默认清单并内置离线兜底。">可选远端 registry.json 地址；留空则使用官方默认清单并内置离线兜底。</span>
                   </div>
                   <div class="set-control">
-                    <input id="appMarketUrl" type="url" autocomplete="off" spellcheck="false" placeholder="留空使用默认官方清单" data-placeholder-i18n="留空使用默认官方清单" aria-label="应用市场清单地址" data-i18n-aria-label="应用市场清单地址" />
+                    <div class="set-field">
+                      <svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-globe"/></svg>
+                      <input id="appMarketUrl" type="url" autocomplete="off" spellcheck="false" placeholder="留空使用默认官方清单" data-placeholder-i18n="留空使用默认官方清单" aria-label="应用市场清单地址" data-i18n-aria-label="应用市场清单地址" />
+                    </div>
+                  </div>
+                </div>
+                <div class="set-row" id="openAppMarketRow">
+                  <div class="set-text">
+                    <span class="set-name" data-i18n="应用市场">应用市场</span>
+                    <span class="set-desc" data-i18n="浏览并安装精选应用，或导入 app.json 配方。">浏览并安装精选应用，或导入 app.json 配方。</span>
+                  </div>
+                  <div class="set-control">
+                    <button class="primary app-market-open-btn" id="openAppMarketBtn" type="button" title="打开应用市场" aria-label="打开应用市场" data-i18n-title="打开应用市场" data-i18n-aria-label="打开应用市场"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-package-plus"/></svg><span data-i18n="打开应用市场">打开应用市场</span></button>
+                  </div>
+                </div>
+                <div class="set-row" id="launchViewModeRow">
+                  <div class="set-text">
+                    <span class="set-name" data-i18n="主页视图">主页视图</span>
+                    <span class="set-desc" data-i18n="选择主页显示为手机图标式宫格或紧凑列表。">选择主页显示为手机图标式宫格或紧凑列表。</span>
+                  </div>
+                  <div class="set-control">
+                    <select id="launchViewMode">
+                      <option value="grid" data-i18n="宫格">宫格</option>
+                      <option value="list" data-i18n="列表">列表</option>
+                    </select>
                   </div>
                 </div>
 
@@ -1644,15 +1623,6 @@
                   </div>
                   <div class="set-control">
                     <button class="ghost" id="aboutChangelogBtn" type="button" data-i18n="查看更新说明">查看更新说明</button>
-                  </div>
-                </div>
-                <div class="set-row">
-                  <div class="set-text">
-                    <span class="set-name" data-i18n="许可协议">许可协议</span>
-                    <span class="set-desc" data-i18n="MITNC-1.0（源码可见许可，排除 Anthropic, PBC；详见 LICENSE 与 THIRD-PARTY-NOTICES.md）">MITNC-1.0（源码可见许可，排除 Anthropic, PBC；详见 LICENSE 与 THIRD-PARTY-NOTICES.md）</span>
-                  </div>
-                  <div class="set-control">
-                    <a class="star-link" href="https://github.com/yyh-001/DSH-X/blob/master/LICENSE" target="_blank" rel="noreferrer" data-i18n="查看许可">查看许可</a>
                   </div>
                 </div>
                 <div class="set-row">
@@ -2818,14 +2788,26 @@
   </div>
   <div class="ask" id="pluginSourcesDialog" hidden>
     <form class="ask-card skill-editor-card" id="pluginSourcesForm" role="dialog" aria-modal="true" aria-labelledby="pluginSourcesTitle">
-      <div class="dialog-heading"><h2 class="ask-title" id="pluginSourcesTitle" data-i18n="编辑默认插件源">编辑默认插件源</h2><button class="ghost icon-btn dialog-close" id="pluginSourcesClose" type="button" title="关闭" aria-label="关闭" data-i18n-title="关闭" data-i18n-aria-label="关闭"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-x"/></svg></button></div>
+      <div class="dialog-heading">
+        <div>
+          <h2 class="ask-title" id="pluginSourcesTitle" data-i18n="编辑默认插件源">编辑默认插件源</h2>
+          <p class="dialog-subtitle" data-i18n="用于插件页的应用市场索引；每行一个地址，DSH 中已有配置优先。">用于插件页的应用市场索引；每行一个地址，DSH 中已有配置优先。</p>
+        </div>
+        <button class="ghost icon-btn dialog-close" id="pluginSourcesClose" type="button" title="关闭" aria-label="关闭" data-i18n-title="关闭" data-i18n-aria-label="关闭"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-x"/></svg></button>
+      </div>
       <div class="dialog-body">
-        <label for="pluginMarketSources" data-i18n="索引地址（每行一个）">索引地址（每行一个）</label>
-        <textarea id="pluginMarketSources" rows="4" spellcheck="false" placeholder="https://awesome-dsh-plugin.com/index.json"></textarea>
-        <p class="hint" data-i18n="可修改或清空；DSH 中已有配置优先。下次启动 dsh 生效。">可修改或清空；DSH 中已有配置优先。下次启动 dsh 生效。</p>
+        <div class="plugin-sources-editor">
+          <label for="pluginMarketSources">
+            <span data-i18n="索引地址（每行一个）">索引地址（每行一个）</span>
+            <span class="plugin-sources-count" id="pluginSourcesCount"></span>
+          </label>
+          <textarea id="pluginMarketSources" rows="5" spellcheck="false" placeholder="https://awesome-dsh-plugin.com/index.json" aria-describedby="pluginSourcesHint"></textarea>
+          <div class="plugin-sources-preview" id="pluginSourcesPreview" aria-live="polite"></div>
+          <p class="hint" id="pluginSourcesHint" data-i18n="可修改或清空；DSH 中已有配置优先。下次启动 dsh 生效。">可修改或清空；DSH 中已有配置优先。下次启动 dsh 生效。</p>
+        </div>
         <p class="skill-form-error" id="pluginSourcesError" role="alert"></p>
       </div>
-      <div class="ask-actions"><button class="ghost" id="pluginSourcesCancel" type="button" data-i18n="取消">取消</button><button class="primary" type="submit" data-i18n="保存">保存</button></div>
+      <div class="ask-actions"><button class="ghost" id="pluginSourcesReset" type="button" data-i18n="恢复默认">恢复默认</button><button class="ghost" id="pluginSourcesCancel" type="button" data-i18n="取消">取消</button><button class="primary" type="submit" data-i18n="保存">保存</button></div>
     </form>
   </div>
   <div class="ask" id="envLaunchConfigDialog" hidden>
@@ -3017,6 +2999,32 @@
       <div class="ask-actions">
         <button type="button" class="ghost" id="sessDeleteCancel" data-i18n="取消">取消</button>
         <button type="button" class="primary is-danger" id="sessDeleteConfirm" disabled data-i18n="永久删除">永久删除</button>
+      </div>
+    </div>
+  </div>
+  <div class="ask" id="appMarketDialog" hidden>
+    <div class="ask-card app-modal-card app-market-card" role="dialog" aria-modal="true" aria-labelledby="appMarketTitle" data-dialog-size="large">
+      <button type="button" class="ask-close" id="appMarketClose" title="关闭" aria-label="关闭" data-i18n-title="关闭" data-i18n-aria-label="关闭">×</button>
+      <div class="app-market-heading">
+        <h2 class="ask-title" id="appMarketTitle" data-i18n="应用市场">应用市场</h2>
+        <p class="hint app-market-sub" data-i18n="精选插件组合配方，一键安装到独立隔离配置，不污染现有环境。">精选插件组合配方，一键安装到独立隔离配置，不污染现有环境。</p>
+      </div>
+      <div class="app-market-toolbar">
+        <label class="plugin-market-search app-market-search" aria-label="搜索应用" data-i18n-aria-label="搜索应用">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-search"/></svg>
+          <input id="appMarketSearch" type="search" autocomplete="off" spellcheck="false" placeholder="搜索应用、插件或标签" data-placeholder-i18n="搜索应用、插件或标签" />
+        </label>
+        <div class="app-market-toolbar-actions">
+          <button class="ghost pane-action" id="appMarketImportBtn" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-download"/></svg><span data-i18n="导入 app.json">导入 app.json</span></button>
+          <button class="ghost pane-action icon-only" id="appMarketRefreshBtn" type="button" title="刷新" aria-label="刷新" data-i18n-title="刷新" data-i18n-aria-label="刷新"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-refresh-cw"/></svg></button>
+        </div>
+      </div>
+      <div class="app-market-cats" id="appMarketCategories" role="group" aria-label="应用分类" data-i18n-aria-label="应用分类"></div>
+      <span class="hint app-market-source-hint" id="appMarketSourceHint"></span>
+      <p class="hint profile-error app-market-error" id="appMarketError" role="alert" hidden></p>
+      <div class="dialog-body app-market-body">
+        <div class="app-market-list" id="appMarketGrid"></div>
+        <p class="hint app-market-empty" id="appMarketEmpty" hidden data-i18n="没有找到匹配的应用，试试换个关键词或导入本地 app.json。">没有找到匹配的应用，试试换个关键词或导入本地 app.json。</p>
       </div>
     </div>
   </div>
@@ -3279,6 +3287,7 @@
         () => renderPackGrid(),
         () => { if (currentPane === 'remote') globalThis.paintRemoteSettings?.() },
         () => repaintSettingsHints(),
+        () => repaintPluginSourcesUi(),
         () => environmentState.repaint?.(),
         () => globalThis.remoteAccessUi?.repaint?.(),
         () => globalThis.sessionsUi?.repaint?.(),
@@ -3803,7 +3812,7 @@
       })
       syncUiSelect(select)
     }
-    for (const select of document.querySelectorAll('#launchDshHome, #launchHomeCustom, #launchProfile, #launchCopyHome, #launchCopyProfile, #pluginHome, #uiLang, #webBind, #downloadSource, #proxyMode, #launchProxyMode, #envLaunchProxyMode, #nodeRuntime, #versionInstallSelect, #versionsInstallSelect, #versionsInstallMethod, #openMode, #mcpTransport, #skillRoot, #skillInstallRoot, #pickHomeWslDistro, #connectionWslDistro')) createUiSelect(select)
+    for (const select of document.querySelectorAll('#launchDshHome, #launchHomeCustom, #launchProfile, #launchCopyHome, #launchCopyProfile, #pluginHome, #uiLang, #webBind, #downloadSource, #proxyMode, #launchProxyMode, #envLaunchProxyMode, #nodeRuntime, #versionInstallSelect, #versionsInstallSelect, #versionsInstallMethod, #openMode, #launchViewMode, #mcpTransport, #skillRoot, #skillInstallRoot, #pickHomeWslDistro, #connectionWslDistro')) createUiSelect(select)
     document.addEventListener('pointerdown', (event) => {
       if (openUiSelect && !openUiSelect.root.contains(event.target) && !openUiSelect.panel.contains(event.target)) closeUiSelect()
       // 环境详情的「更多操作」下拉同理：点外面就合上
@@ -4268,7 +4277,6 @@
       mcp: 'mcpSkills',
       skills: 'mcpSkills',
       environments: 'environments',
-      'app-market': 'appMarket',
       sessions: 'sessions',
     }
     let pendingEnvironmentToolTab = null
@@ -4350,9 +4358,6 @@
       if (name === 'sessions' && globalThis.sessionsUi?.load) {
         return globalThis.sessionsUi.load()
       }
-      if (name === 'app-market' && globalThis.appMarketUi?.load) {
-        return globalThis.appMarketUi.load()
-      }
       const scriptKey = lazyPaneScriptKeys[name]
       if (!scriptKey) return undefined
       const startedPane = currentPane
@@ -4365,7 +4370,6 @@
           globalThis.syncEnvironmentToolTab('plugins', null)
         }
         if (name === 'sessions') return globalThis.sessionsUi?.load?.()
-        if (name === 'app-market') return globalThis.appMarketUi?.load?.()
         if (paneLoaders[name] && paneLoaders[name] !== beforeLoader) {
           return paneLoaders[name]()
         }
@@ -4382,7 +4386,7 @@
     const panes = [...document.querySelectorAll('.pane')]
     const gearEl = document.getElementById('settingsEntry')
     // 进面板时按需加载：和以前 tab 的行为一致，不做无谓请求；切进日志面板时一次性刷出挂起期间攒下的日志
-    const paneLoaders = { plugins: loadPlugins, settings: loadSettings, log: () => logView.flush(), remote: () => globalThis.paintRemoteSettings?.(), sessions: () => globalThis.loadLazyPane?.('sessions'), mcp: () => globalThis.loadLazyPane?.('mcp'), skills: () => globalThis.loadLazyPane?.('skills'), environments: () => globalThis.loadLazyPane?.('environments'), 'app-market': () => globalThis.loadLazyPane?.('app-market'), versions: () => globalThis.versionsPage?.load?.() }
+    const paneLoaders = { plugins: loadPlugins, settings: loadSettings, log: () => logView.flush(), remote: () => globalThis.paintRemoteSettings?.(), sessions: () => globalThis.loadLazyPane?.('sessions'), mcp: () => globalThis.loadLazyPane?.('mcp'), skills: () => globalThis.loadLazyPane?.('skills'), environments: () => globalThis.loadLazyPane?.('environments'), versions: () => globalThis.versionsPage?.load?.() }
     let currentPane = 'control'
     let currentSettingsCategory = 'general'
     const settingsCategories = {
@@ -4558,11 +4562,9 @@
       currentPane = name
       // 控制是主界面：回到它就把左侧导航收起来，主页还是那张干净的控制卡片
       mainViewEl.classList.toggle('home', name === 'control')
-      mainViewEl.classList.toggle('app-market-open', name === 'app-market')
       document.body.classList.toggle('subpage-open', name !== 'control')
       document.body.classList.toggle('settings-open', name !== 'control')
       paintGear()
-      if (typeof syncPrimaryNav === 'function') syncPrimaryNav(name)
       navItems.forEach((item) => {
         const on = item.dataset.pane === name && (name !== 'settings' || item.dataset.category === currentSettingsCategory)
         item.classList.toggle('active', on)
@@ -4655,68 +4657,95 @@
       }).filter(Boolean)
     }
 
-    // ---- 三段式主导航（我的应用 / 应用市场 / 管理）与「我的应用」宫格/列表视图切换 ----
-    const primaryNavEl = document.getElementById('primaryNav')
-    const primaryNavButtons = primaryNavEl ? [...primaryNavEl.querySelectorAll('[data-primary-tab]')] : []
-    let lastManagePane = 'settings'
-    function syncPrimaryNav(paneName = currentPane) {
-      if (paneName !== 'control' && paneName !== 'app-market') lastManagePane = paneName
-      const activeTab = paneName === 'control' ? 'apps' : paneName === 'app-market' ? 'market' : 'manage'
-      document.body.dataset.primaryTab = activeTab
-      for (const btn of primaryNavButtons) {
-        const active = btn.dataset.primaryTab === activeTab
-        btn.classList.toggle('is-active', active)
-        if (active) btn.setAttribute('aria-current', 'page')
-        else btn.removeAttribute('aria-current')
-      }
-    }
-    globalThis.syncPrimaryNav = syncPrimaryNav
-    for (const btn of primaryNavButtons) {
-      btn.onclick = () => {
-        const tab = btn.dataset.primaryTab
-        window.internalTabs?.showManager?.()
-        if (tab === 'apps') void showPane('control')
-        else if (tab === 'market') void showPane('app-market')
-        else void showPane(lastManagePane || 'settings', currentSettingsCategory)
-      }
-    }
-    syncPrimaryNav(currentPane)
-
     async function runAppMarketAction(method, arg) {
       await ensureSubpageScript('appMarket')
       return globalThis.appMarketUi?.[method]?.(arg)
     }
 
+    // ---- 主页视图偏好：宫格/列表切换收进设置页常规；主页右侧「+」添加启动项，应用市场从设置入口弹出 ----
     const launchHomeCardEl = document.getElementById('launchHomeCard')
-    const launchViewGridEl = document.getElementById('launchViewGrid')
-    const launchViewListEl = document.getElementById('launchViewList')
+    const launchViewModeEl = document.getElementById('launchViewMode')
+    function closeLaunchMenus(except = null) {
+      if (!launchPresetsEl) return
+      launchPresetsEl.querySelectorAll?.('.launch-preset.is-menu-open')?.forEach?.((tile) => {
+        if (tile === except) return
+        tile.classList.remove('is-menu-open')
+      })
+    }
     function setLaunchViewMode(mode, { persist = true } = {}) {
       const next = mode === 'list' ? 'list' : 'grid'
+      closeLaunchMenus()
       if (launchHomeCardEl) launchHomeCardEl.dataset.view = next
       if (launchPresetsEl) launchPresetsEl.dataset.view = next
-      if (launchViewGridEl) {
-        launchViewGridEl.classList.toggle('is-active', next === 'grid')
-        launchViewGridEl.setAttribute('aria-pressed', String(next === 'grid'))
+      if (launchViewModeEl && launchViewModeEl.value !== next) {
+        launchViewModeEl.value = next
+        if (typeof syncUiSelect === 'function') syncUiSelect(launchViewModeEl)
       }
-      if (launchViewListEl) {
-        launchViewListEl.classList.toggle('is-active', next === 'list')
-        launchViewListEl.setAttribute('aria-pressed', String(next === 'list'))
+      if (launchAddEl) {
+        const addLabel = t('添加启动项')
+        if (launchAddEl.title !== addLabel) launchAddEl.title = addLabel
+        if (launchAddEl.ariaLabel !== addLabel) launchAddEl.ariaLabel = addLabel
       }
       if (persist) {
         try { localStorage.setItem('dsh-x-launch-view', next) } catch {}
       }
     }
     globalThis.setLaunchViewMode = setLaunchViewMode
+    globalThis.openAppMarketFromHome = async () => {
+      window.internalTabs?.showManager?.()
+      try {
+        await ensureSubpageScript('appMarket')
+        return globalThis.appMarketUi?.open?.()
+      } catch (error) {
+        console.error('[lazy] failed to open app market:', error)
+      }
+    }
+    document.getElementById('openAppMarketBtn')?.addEventListener('click', () => { void globalThis.openAppMarketFromHome?.() })
     try {
       setLaunchViewMode(localStorage.getItem('dsh-x-launch-view') || 'grid', { persist: false })
     } catch {
       setLaunchViewMode('grid', { persist: false })
     }
-    launchViewGridEl?.addEventListener('click', () => setLaunchViewMode('grid'))
-    launchViewListEl?.addEventListener('click', () => setLaunchViewMode('list'))
-    document.getElementById('homeImportApp')?.addEventListener('click', () => { void runAppMarketAction('openImportDialog') })
-    document.getElementById('homeOpenMarket')?.addEventListener('click', () => { void showPane('app-market') })
-    document.getElementById('homeAddLaunch')?.addEventListener('click', () => { launchAddEl?.click() })
+    launchViewModeEl?.addEventListener('change', () => setLaunchViewMode(launchViewModeEl.value))
+
+    // 宫格视图里整块图标就是启动按钮：点图标/名称启动或打开；操作按钮直接右键弹出菜单。
+    launchPresetsEl?.addEventListener('click', (event) => {
+      if (launchPresetsEl.dataset?.view !== 'grid') {
+        closeLaunchMenus()
+        return
+      }
+      const target = event.target
+      const tile = target?.closest?.('.launch-preset')
+      if (!tile) { closeLaunchMenus(); return }
+      if (target.closest('.launch-actions') || target.closest('.launch-link-popover')) {
+        closeLaunchMenus()
+        return
+      }
+      closeLaunchMenus()
+      const launchBtn = tile.querySelector('[data-launch-id]')
+      if (launchBtn && !launchBtn.disabled) launchBtn.click()
+      else {
+        const orphanBtn = tile.querySelector('[data-orphan-open]')
+        if (orphanBtn && !orphanBtn.disabled) orphanBtn.click()
+      }
+    })
+    launchPresetsEl?.addEventListener('contextmenu', (event) => {
+      if (launchPresetsEl.dataset?.view !== 'grid') return
+      const tile = event.target?.closest?.('.launch-preset')
+      if (!tile) return
+      event.preventDefault()
+      const open = !tile.classList.contains('is-menu-open')
+      closeLaunchMenus(tile)
+      tile.classList.toggle('is-menu-open', open)
+    })
+    document.addEventListener('pointerdown', (event) => {
+      const tile = event.target?.closest?.('.launch-preset')
+      if (tile && launchPresetsEl?.contains?.(tile)) return
+      closeLaunchMenus()
+    })
+    document.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') closeLaunchMenus()
+    })
 
     /**
      * 画一条进度条：busy 为假就收起来。相位与峰值记在条子自己身上（dataset），
@@ -6012,7 +6041,10 @@
         if (failureNote) metaParts.push(`<span class="launch-meta-note is-error">${escapeHtml(failureNote)}</span>`)
         const metaHtml = metaParts.join('<span class="launch-meta-sep" aria-hidden="true">·</span>')
         const metaTitle = [!remote && entry.dshHome ? entry.dshHome : '', automaticHint].filter(Boolean).join('\n')
-        const iconTitle = entryFailed ? `${t('上次启动失败')} · ${t('拖动或用方向键排序')}` : t('拖动或用方向键排序')
+        const gridView = launchPresetsEl?.dataset?.view === 'grid'
+        const iconTitle = gridView
+          ? (entryFailed ? `${t('上次启动失败')} · ${t('打开 {name}', { name })}` : t('打开 {name}', { name }))
+          : (entryFailed ? `${t('上次启动失败')} · ${t('拖动或用方向键排序')}` : t('拖动或用方向键排序'))
         // 仅放行 http(s) 访问地址，避免异常实例数据把非安全协议写进 href；远程模式改为当前网关的 /_dshx/open/<key>
         const inRemoteDesktop = typeof isRemoteDesktopMode === 'function' && isRemoteDesktopMode()
         const remoteLiveUrl = inRemoteDesktop && live?.status === 'running' && typeof remoteOpenUrlForInstance === 'function'
@@ -6024,11 +6056,11 @@
             : (typeof safeExternalHref === 'function' ? safeExternalHref(live.url) : (/^https?:\/\//i.test(String(live.url || '').trim()) ? String(live.url).trim() : '')))
           : ''
         return `<div class="launch-preset"${iconStatus ? ` data-status="${iconStatus}"` : ''} data-launch-key="${escapeHtml(entry.id)}">
-          <button class="launch-app-icon" type="button" data-launch-drag-handle title="${escapeHtml(iconTitle)}" aria-label="${escapeHtml(t('调整 {name} 的顺序', { name }))}">${launchIconMarkup(entry.icon)}${iconStatus ? '<span class="launch-status-dot" aria-hidden="true"></span>' : ''}</button>
+          <button class="launch-app-icon" type="button" data-launch-drag-handle title="${escapeHtml(iconTitle)}" aria-label="${escapeHtml(gridView ? t('打开 {name}', { name }) : t('调整 {name} 的顺序', { name }))}">${launchIconMarkup(entry.icon)}${iconStatus ? '<span class="launch-status-dot" aria-hidden="true"></span>' : ''}</button>
           <span class="launch-preset-copy"><span class="launch-preset-heading">
             <span class="launch-preset-name">${escapeHtml(name)}</span>${wsl ? `<span class="launch-tag launch-tag-wsl" title="${escapeHtml(entry.wslDistro || launchWslDistroOf(entry))}">WSL</span>` : entry.backend === 'ssh' ? `<span class="launch-tag launch-tag-ssh" title="${escapeHtml(launchTargetLabel(entry))}">SSH</span>` : ''}${entry.sourceAppId ? `<span class="launch-tag launch-tag-market" title="${escapeHtml(entry.sourceAppId)}">${escapeHtml(t('应用'))}</span>` : ''}${builtin ? `<span class="launch-builtin">${escapeHtml(t('内置'))}</span>` : ''}</span>
             <span class="launch-preset-meta" title="${escapeHtml(metaTitle)}">${metaHtml}</span></span>
-          <span class="launch-actions">${showUpgrade ? `<button class="launch-edit launch-new-version${activeUpgrade ? ' is-installing is-indeterminate' : ' has-update'}" type="button" data-version-id="${escapeHtml(entry.id)}" title="${escapeHtml(upgradeLabel)}" aria-label="${escapeHtml(upgradeLabel)}" ${activeUpgrade || action || state.installing ? 'disabled' : ''}>${activeUpgrade ? '<svg class="launch-progress-svg" viewBox="0 0 24 24" aria-hidden="true"><circle class="launch-progress-track" cx="12" cy="12" r="9.5"/><circle class="launch-progress-pie" cx="12" cy="12" r="3.2" pathLength="100"/><circle class="launch-progress-arc" cx="12" cy="12" r="9.5" pathLength="100"/><circle class="launch-progress-orbit" cx="12" cy="12" r="9.5" pathLength="100"/></svg>' : '<svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-arrow-up-to-line"/></svg>'}</button>` : ''}${entryFailed ? `<button class="launch-edit launch-failure-btn" type="button" data-entry-failure="${escapeHtml(entry.id)}" title="${escapeHtml(t('查看失败详情'))}" aria-label="${escapeHtml(t('查看失败详情'))}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-triangle-alert"/></svg></button>` : ''}${!remote ? `<button class="launch-edit launch-export-app" type="button" data-export-app-id="${escapeHtml(entry.id)}" title="${escapeHtml(t('脱敏导出 app.json'))}" aria-label="${escapeHtml(t('脱敏导出 app.json'))}" ${action || state.installing || ownAction || busy ? 'disabled' : ''}><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-upload"/></svg></button>` : ''}${!remote && entry.sourceAppId && !builtin ? `<button class="launch-edit launch-uninstall-app" type="button" data-uninstall-app-id="${escapeHtml(entry.id)}" title="${escapeHtml(t('卸载应用'))}" aria-label="${escapeHtml(t('卸载应用'))}" ${action || state.installing || ownAction || busy ? 'disabled' : ''}><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-trash-2"/></svg></button>` : ''}<button class="launch-edit launch-plugins"${remote && !entry.connectionId ? ' hidden' : ''} type="button" data-plugins-id="${escapeHtml(entry.id)}" title="${escapeHtml(t('管理实例'))}" aria-label="${escapeHtml(t('管理实例'))}" ${action || state.installing || ownAction || busy ? 'disabled' : ''}><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-package"/></svg></button><button class="launch-edit launch-log${issue ? ' has-issue' : ''}" type="button" data-log-id="${escapeHtml(entry.id)}" title="${escapeHtml(issue ? `${t('查看 {name} 的日志', { name })} · ${t('有插件警告')}` : t('查看 {name} 的日志', { name }))}" aria-label="${escapeHtml(t('查看 {name} 的日志', { name }))}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-file-text"/></svg></button><button class="launch-edit" type="button" data-edit-id="${escapeHtml(entry.id)}" title="${escapeHtml(t('编辑 {name}', { name }))}" aria-label="${escapeHtml(t('编辑 {name}', { name }))}" ${action || state.installing || ownAction || busy ? 'disabled' : ''}><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-pencil"/></svg></button>
+          <span class="launch-actions">${showUpgrade ? `<button class="launch-edit launch-new-version${activeUpgrade ? ' is-installing is-indeterminate' : ' has-update'}" type="button" data-version-id="${escapeHtml(entry.id)}" title="${escapeHtml(upgradeLabel)}" aria-label="${escapeHtml(upgradeLabel)}" ${activeUpgrade || action || state.installing ? 'disabled' : ''}>${activeUpgrade ? '<svg class="launch-progress-svg" viewBox="0 0 24 24" aria-hidden="true"><circle class="launch-progress-track" cx="12" cy="12" r="9.5"/><circle class="launch-progress-pie" cx="12" cy="12" r="3.2" pathLength="100"/><circle class="launch-progress-arc" cx="12" cy="12" r="9.5" pathLength="100"/><circle class="launch-progress-orbit" cx="12" cy="12" r="9.5" pathLength="100"/></svg>' : '<svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-arrow-up-to-line"/></svg>'}</button>` : ''}${entryFailed ? `<button class="launch-edit launch-failure-btn" type="button" data-entry-failure="${escapeHtml(entry.id)}" title="${escapeHtml(t('查看失败详情'))}" aria-label="${escapeHtml(t('查看失败详情'))}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-triangle-alert"/></svg></button>` : ''}${!remote && entry.sourceAppId && !builtin ? `<button class="launch-edit launch-uninstall-app" type="button" data-uninstall-app-id="${escapeHtml(entry.id)}" title="${escapeHtml(t('卸载应用'))}" aria-label="${escapeHtml(t('卸载应用'))}" ${action || state.installing || ownAction || busy ? 'disabled' : ''}><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-trash-2"/></svg></button>` : ''}<button class="launch-edit launch-plugins"${remote && !entry.connectionId ? ' hidden' : ''} type="button" data-plugins-id="${escapeHtml(entry.id)}" title="${escapeHtml(t('管理实例'))}" aria-label="${escapeHtml(t('管理实例'))}" ${action || state.installing || ownAction || busy ? 'disabled' : ''}><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-package"/></svg></button><button class="launch-edit launch-log${issue ? ' has-issue' : ''}" type="button" data-log-id="${escapeHtml(entry.id)}" title="${escapeHtml(issue ? `${t('查看 {name} 的日志', { name })} · ${t('有插件警告')}` : t('查看 {name} 的日志', { name }))}" aria-label="${escapeHtml(t('查看 {name} 的日志', { name }))}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-file-text"/></svg></button><button class="launch-edit" type="button" data-edit-id="${escapeHtml(entry.id)}" title="${escapeHtml(t('编辑 {name}', { name }))}" aria-label="${escapeHtml(t('编辑 {name}', { name }))}" ${action || state.installing || ownAction || busy ? 'disabled' : ''}><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-pencil"/></svg></button>
           ${live ? `<button class="icon-btn launch-action" type="button" data-restart-id="${escapeHtml(entry.id)}" title="${escapeHtml(t('重启'))}" aria-label="${escapeHtml(t('重启'))}" ${action || ownAction || busy ? 'disabled' : ''}>
             <svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-rotate-cw"/></svg></button>
           <button class="icon-btn launch-action launch-stop" type="button" data-stop-id="${escapeHtml(entry.id)}" title="${escapeHtml(t('停止'))}" aria-label="${escapeHtml(t('停止'))}" ${action || ownAction || busy ? 'disabled' : ''}>
@@ -6151,12 +6183,6 @@
             openLaunchEditor(entry)
           }
         })
-        launchPresetsEl.querySelectorAll('[data-export-app-id]').forEach((button) => {
-          button.onclick = () => {
-            const entry = launchEntries().find((item) => item.id === button.dataset.exportAppId)
-            if (entry) void runAppMarketAction('openExportDialog', entry)
-          }
-        })
         launchPresetsEl.querySelectorAll('[data-uninstall-app-id]').forEach((button) => {
           button.onclick = () => {
             const entry = launchEntries().find((item) => item.id === button.dataset.uninstallAppId)
@@ -6184,7 +6210,8 @@
       if (hasActiveUpgrade) paintLaunchUpgradeProgress()
       else computeLaunchUpgradeProgress(null, '')
       launchAddEl.disabled = Boolean(action) || Boolean(state.installing)
-      launchAddEl.title = launchAddEl.ariaLabel = t('添加启动项')
+      const addLabel = t('添加启动项')
+      launchAddEl.title = launchAddEl.ariaLabel = addLabel
     }
 
     // 首页升级按钮的苹果风格环形进度状态：跨 resolve → download → 收尾保持单调递增，
@@ -7976,6 +8003,13 @@
 
     const autoStartEl = document.getElementById('autoStart')
     const pluginMarketSourcesEl = document.getElementById('pluginMarketSources')
+    const pluginMarketSourcesRowEl = document.getElementById('pluginMarketSourcesRow')
+    const pluginMarketSourcesListEl = document.getElementById('pluginMarketSourcesList')
+    const pluginMarketSourcesCountEl = document.getElementById('pluginMarketSourcesCount')
+    const pluginMarketSourcesEmptyEl = document.getElementById('pluginMarketSourcesEmpty')
+    const pluginSourcesCountEl = document.getElementById('pluginSourcesCount')
+    const pluginSourcesPreviewEl = document.getElementById('pluginSourcesPreview')
+    const pluginSourcesResetEl = document.getElementById('pluginSourcesReset')
     const appMarketUrlEl = document.getElementById('appMarketUrl')
     if (appMarketUrlEl) {
       appMarketUrlEl.onchange = () => queueSetting('appMarketUrl', appMarketUrlEl.value.trim())
@@ -7984,30 +8018,114 @@
     const pluginMarketSourcesDialogEl = document.getElementById('pluginSourcesDialog')
     const pluginMarketSourcesFormEl = document.getElementById('pluginSourcesForm')
     const pluginMarketSourcesErrorEl = document.getElementById('pluginSourcesError')
+    let currentPluginMarketSources = []
+    const parsePluginSourceLines = (value) => String(value ?? '').split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
+    function validPluginSourceUrl(line) {
+      try {
+        const url = new URL(line)
+        return url.protocol === 'http:' || url.protocol === 'https:'
+      } catch {
+        return false
+      }
+    }
+    function paintPluginMarketSources(list) {
+      currentPluginMarketSources = (Array.isArray(list) ? list : []).map((item) => String(item ?? '').trim()).filter(Boolean)
+      if (!pluginMarketSourcesListEl) return
+      pluginMarketSourcesListEl.replaceChildren()
+      const total = currentPluginMarketSources.length
+      if (pluginMarketSourcesCountEl) {
+        pluginMarketSourcesCountEl.hidden = total === 0
+        pluginMarketSourcesCountEl.textContent = total ? t('当前 {n} 个插件源', { n: total }) : ''
+      }
+      if (pluginMarketSourcesEmptyEl) pluginMarketSourcesEmptyEl.hidden = total > 0
+      pluginMarketSourcesListEl.hidden = total === 0
+      for (const source of currentPluginMarketSources) {
+        const item = document.createElement('span')
+        item.className = 'set-source-item'
+        item.title = source
+        item.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-globe"/></svg><span class="set-source-url"></span>'
+        item.querySelector('.set-source-url').textContent = source
+        pluginMarketSourcesListEl.append(item)
+      }
+    }
+    function paintPluginSourcesPreview() {
+      if (!pluginSourcesPreviewEl) return
+      const lines = parsePluginSourceLines(pluginMarketSourcesEl?.value ?? '')
+      pluginSourcesPreviewEl.replaceChildren()
+      if (pluginSourcesCountEl) pluginSourcesCountEl.textContent = lines.length ? t('共 {n} 个地址', { n: lines.length }) : ''
+      if (!lines.length) {
+        const empty = document.createElement('p')
+        empty.className = 'plugin-sources-empty'
+        empty.textContent = t('尚无地址，保存后将清空插件源。')
+        pluginSourcesPreviewEl.append(empty)
+        return
+      }
+      for (const line of lines) {
+        const valid = validPluginSourceUrl(line)
+        const row = document.createElement('div')
+        row.className = `plugin-source-preview-row${valid ? '' : ' is-invalid'}`
+        row.title = line
+        const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+        icon.setAttribute('viewBox', '0 0 24 24')
+        icon.setAttribute('aria-hidden', 'true')
+        const use = document.createElementNS('http://www.w3.org/2000/svg', 'use')
+        use.setAttribute('href', `/icons.svg#${valid ? 'lucide-globe' : 'lucide-info'}`)
+        icon.append(use)
+        const url = document.createElement('span')
+        url.className = 'plugin-source-preview-url'
+        url.textContent = line
+        row.append(icon, url)
+        if (!valid) {
+          const tag = document.createElement('span')
+          tag.className = 'plugin-source-preview-tag'
+          tag.textContent = t('无效链接')
+          row.append(tag)
+        }
+        pluginSourcesPreviewEl.append(row)
+      }
+    }
+    function repaintPluginSourcesUi() {
+      paintPluginMarketSources(currentPluginMarketSources)
+      paintPluginSourcesPreview()
+    }
     function closePluginSourcesDialog() {
       pluginMarketSourcesErrorEl.textContent = ''
+      pluginMarketSourcesRowEl?.classList.remove('is-editing')
+      pluginMarketSourcesEditEl?.setAttribute('aria-expanded', 'false')
       void hidePackDialog(pluginMarketSourcesDialogEl)
     }
     pluginMarketSourcesEditEl.onclick = () => {
       pluginMarketSourcesErrorEl.textContent = ''
+      paintPluginSourcesPreview()
+      pluginMarketSourcesRowEl?.classList.add('is-editing')
+      pluginMarketSourcesEditEl.setAttribute('aria-expanded', 'true')
       showPackDialog(pluginMarketSourcesDialogEl, pluginMarketSourcesEl)
       pluginMarketSourcesEl.focus()
     }
+    pluginMarketSourcesEl.addEventListener('input', () => {
+      pluginMarketSourcesErrorEl.textContent = ''
+      paintPluginSourcesPreview()
+    })
+    pluginSourcesResetEl?.addEventListener('click', () => {
+      pluginMarketSourcesEl.value = pluginMarketSourcesEl.placeholder.trim()
+      pluginMarketSourcesErrorEl.textContent = ''
+      paintPluginSourcesPreview()
+      pluginMarketSourcesEl.focus()
+    })
     document.getElementById('pluginSourcesClose').onclick = closePluginSourcesDialog
     document.getElementById('pluginSourcesCancel').onclick = closePluginSourcesDialog
     trapPackDialog(pluginMarketSourcesDialogEl, closePluginSourcesDialog)
     pluginMarketSourcesFormEl.onsubmit = (event) => {
       event.preventDefault()
-      const lines = pluginMarketSourcesEl.value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
+      const lines = parsePluginSourceLines(pluginMarketSourcesEl.value)
       // 服务端只收完整 URL 且逐条校验；这里先挡一道，错误直接显示在弹窗里，不用等保存往返
       for (const line of lines) {
-        let url = null
-        try { url = new URL(line) } catch {}
-        if (!url || (url.protocol !== 'http:' && url.protocol !== 'https:')) {
+        if (!validPluginSourceUrl(line)) {
           pluginMarketSourcesErrorEl.textContent = t('索引地址要完整的 http:// 或 https:// 链接：{line}', { line })
           return
         }
       }
+      paintPluginMarketSources(lines)
       queueSetting('pluginMarketSources', lines)
       closePluginSourcesDialog()
     }
@@ -8560,7 +8678,12 @@
         if (multiDeviceSyncEl) multiDeviceSyncEl.checked = enabled
         syncFedDockVisibility(enabled)
       }
-      if ('pluginMarketSources' in data) pluginMarketSourcesEl.value = data.pluginMarketSources.join('\n')
+      if ('pluginMarketSources' in data) {
+        const sources = Array.isArray(data.pluginMarketSources) ? data.pluginMarketSources : []
+        pluginMarketSourcesEl.value = sources.join('\n')
+        paintPluginMarketSources(sources)
+        paintPluginSourcesPreview()
+      }
       if ('appMarketUrl' in data && appMarketUrlEl) appMarketUrlEl.value = String(data.appMarketUrl || '')
       if ('autoDisablePlugins' in data) autoDisableEl.checked = data.autoDisablePlugins !== false
       showSystemPrefs(data)
@@ -8655,6 +8778,9 @@
         const data = await post('/api/settings', patch)
         if (typeof lastSettingsSnapshot !== 'undefined' && lastSettingsSnapshot && data && typeof data === 'object') {
           lastSettingsSnapshot = { ...lastSettingsSnapshot, ...data }
+        }
+        if ('pluginMarketSources' in patch && !pendingSettings.has('pluginMarketSources')) {
+          paintPluginMarketSources(Array.isArray(data?.pluginMarketSources) ? data.pluginMarketSources : patch.pluginMarketSources)
         }
         if ('systemPath' in patch) {
           // 更新点击只保护界面意图；后续请求失败时仍要回到最近一次成功保存的值。
@@ -8754,6 +8880,9 @@
           settingsHint.textContent = ''
         }
       } catch (error) {
+        if ('pluginMarketSources' in patch && !pendingSettings.has('pluginMarketSources')) {
+          paintPluginMarketSources(Array.isArray(lastSettingsSnapshot?.pluginMarketSources) ? lastSettingsSnapshot.pluginMarketSources : [])
+        }
         if ('systemPath' in patch && !pendingSettings.has('systemPath')) {
           systemPathEl.checked = savedSystemPath
           systemPathHint.textContent = error.message
@@ -10082,7 +10211,7 @@
       const envCreateDialogEl = document.getElementById('environmentCreateDialog')
       const envLaunchConfigDialogEl = document.getElementById('envLaunchConfigDialog')
       const toolDetailDialogEl = document.getElementById('toolDetailDialog')
-      const parent = explicitParent || [profileDialogEl, packInstallDialog, packImportDialog, packExportDialog, launchPluginsDialogEl, pluginHomesDialogEl, pickHomeAddDialogEl, projectDialogEl, profilePickDialogEl, launchDialogEl, connectionDialogEl, connectionProgressDialogEl, envDialogEl, envCreateDialogEl, envLaunchConfigDialogEl, toolDetailDialogEl].find((one) => one && one !== dialog && !one.hidden && !one.dataset.dialogClosing && !one.classList.contains('is-underlay'))
+      const parent = explicitParent || [profileDialogEl, packInstallDialog, packImportDialog, packExportDialog, launchPluginsDialogEl, pluginHomesDialogEl, pickHomeAddDialogEl, projectDialogEl, profilePickDialogEl, launchDialogEl, connectionDialogEl, connectionProgressDialogEl, envDialogEl, envCreateDialogEl, envLaunchConfigDialogEl, toolDetailDialogEl, document.getElementById('appMarketDialog')].find((one) => one && one !== dialog && !one.hidden && !one.dataset.dialogClosing && !one.classList.contains('is-underlay'))
       packDialogContext.set(dialog, { parent, origin: document.activeElement })
       dialog.classList.toggle('is-child-dialog', Boolean(parent))
       if (parent) dialog.style.zIndex = Math.max(Number(getComputedStyle(dialog).zIndex), Number(getComputedStyle(parent).zIndex) + 2)
@@ -10171,6 +10300,8 @@
     trapPackDialog(packImportDialog, closeImportDialog)
     trapPackDialog(packInstallDialog, closeInstallDialog)
     trapPackDialog(packExportDialog, closeExportDialog)
+    const appMarketDialogEl = document.getElementById('appMarketDialog')
+    if (appMarketDialogEl) trapPackDialog(appMarketDialogEl, () => { void globalThis.appMarketUi?.close?.() })
     document.getElementById('launchLogClose').onclick = () => closeLaunchLog()
     for (const button of launchLogTabButtons) {
       button.onclick = () => { launchLogTab = button.dataset.logTab; paintLaunchLogTabs() }

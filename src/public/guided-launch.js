@@ -562,14 +562,16 @@
     const items = []
     const seen = new Set()
     const defaultHome = state.dshHome || ''
-    const addItem = (home, profile, realHome, remote = false, label = '', versionLabel = '') => {
+    const addItem = (home, profile, realHome, remote = false, label = '', versionLabel = '', envId = '') => {
       const cleanProfile = String(profile || '').trim()
       if (!cleanProfile) return
       const normHome = remote ? String(home || '') : normalizeHomePath(home || defaultHome)
-      const key = `${normHome}\0${cleanProfile}`
+      // 实例是独立对象：下拉按实例 id 去重，不能因为两个实例推导出同一个参考配置就吞掉其中一个
+      // （新建的空实例以前全回退成 web，下拉里只看到 web、看不到刚新建的实例）。
+      const key = envId ? `env:${envId}` : `${normHome}\0${cleanProfile}`
       if (seen.has(key)) return
       seen.add(key)
-      items.push({ home: home || '', profile: cleanProfile, label: String(label || cleanProfile), realHome: realHome || '~/.dsh', remote, versionLabel: String(versionLabel || '') })
+      items.push({ home: home || '', profile: cleanProfile, ...(envId ? { envId } : {}), label: String(label || cleanProfile), realHome: realHome || '~/.dsh', remote, versionLabel: String(versionLabel || '') })
     }
     const missingHomes = []
     const hasEnvList = typeof environmentState !== 'undefined' && Array.isArray(environmentState?.list)
@@ -586,7 +588,7 @@
             ? t('自动（{channel}）', { channel: t(channelName) })
             : String(env.dshVersion)
         }
-        addItem(home, env.targetProfile || env.name, home || '~/.dsh', false, env.name || env.targetProfile || '', versionLabel)
+        addItem(home, env.profileHint || env.targetProfile || env.name || env.id, home || '~/.dsh', false, env.name || env.profileHint || env.targetProfile || env.id, versionLabel, env.id)
       }
     } else {
       const defaultWeb = (Array.isArray(state.webProfiles) && state.webProfiles.length ? state.webProfiles : (state.profiles || [])).map(String)
@@ -780,8 +782,9 @@
           if (launchDshHomeEl) launchDshHomeEl.value = nextHome
         }
         const matchedEnv = typeof environmentState !== 'undefined' && Array.isArray(environmentState?.list)
-          ? (environmentState.list.find((env) => (env.targetProfile || env.name) === item.profile && sameHomePath(env.targetHome || state.dshHome || '', targetHome))
-            || environmentState.list.find((env) => (env.targetProfile || env.name) === item.profile))
+          ? ((item.envId && environmentState.list.find((env) => env.id === item.envId))
+            || environmentState.list.find((env) => (env.profileHint || env.targetProfile || env.name) === item.profile && sameHomePath(env.targetHome || state.dshHome || '', targetHome))
+            || environmentState.list.find((env) => (env.profileHint || env.targetProfile || env.name) === item.profile))
           : null
         if (envSelect) {
           envSelect.value = matchedEnv?.id || ''

@@ -342,24 +342,30 @@ test('P1-1 checkWebPage：bundles: false 仅校验入口页不拉取插件包；
   }
 })
 
-test('P1-1 --max-old-space-size 与设置校验：默认注入合理上限、支持调节与 0 关闭、绝不覆盖用户自定义', () => {
-  assert.equal(DEFAULTS.maxOldSpaceSize, 1024)
+test('P1-1 --max-old-space-size 与设置校验：默认不限制、显式设置生效、支持调节与 0 关闭、绝不覆盖用户自定义', () => {
+  assert.equal(DEFAULTS.maxOldSpaceSize, 0)
   assert.equal(safeMaxOldSpaceSize(512), 512)
   assert.equal(safeMaxOldSpaceSize(0), 0)
+  assert.equal(safeMaxOldSpaceSize(undefined), 0)
   assert.throws(() => safeMaxOldSpaceSize(128), /256 到 32768/)
   assert.equal(safeIdleMinutes(0, 10), 0)
   assert.equal(safeIdleMinutes(15, 10), 15)
   assert.throws(() => safeIdleMinutes(-1, 10), /0（关闭）或 1 到 1440/)
 
-  // 1. 默认注入 1024
-  const defArgs = dshArgs('1.0.0', ['web'], 'web', { env: {}, settings: { maxOldSpaceSize: 1024 } })
-  assert.ok(defArgs.includes('--max-old-space-size=1024'))
+  // 1. 默认不注入 --max-old-space-size（0 = 不限制，避免重插件实例 1GB OOM）
+  const defArgs = dshArgs('1.0.0', ['web'], 'web', { env: {}, settings: {} })
+  assert.equal(defArgs.some((a) => a.startsWith('--max-old-space-size')), false)
+  assert.equal(resolveMaxOldSpaceSize({ env: {}, settings: {} }), 0)
+  const zeroArgs = dshArgs('1.0.0', ['web'], 'web', { env: {}, settings: { maxOldSpaceSize: 0 } })
+  assert.equal(zeroArgs.some((a) => a.startsWith('--max-old-space-size')), false)
 
-  // 2. 支持用户调低/关闭
-  const lowArgs = dshArgs('1.0.0', ['web'], 'web', { env: { DSH_MAX_OLD_SPACE_SIZE: '512' }, settings: { maxOldSpaceSize: 1024 } })
+  // 2. 显式设置的值生效，环境变量仍可调低/关闭
+  const explicitArgs = dshArgs('1.0.0', ['web'], 'web', { env: {}, settings: { maxOldSpaceSize: 2048 } })
+  assert.ok(explicitArgs.includes('--max-old-space-size=2048'))
+  const lowArgs = dshArgs('1.0.0', ['web'], 'web', { env: { DSH_MAX_OLD_SPACE_SIZE: '512' }, settings: { maxOldSpaceSize: 2048 } })
   assert.ok(lowArgs.includes('--max-old-space-size=512'))
 
-  const offArgs = dshArgs('1.0.0', ['web'], 'web', { env: { DSH_MAX_OLD_SPACE_SIZE: '0' }, settings: { maxOldSpaceSize: 1024 } })
+  const offArgs = dshArgs('1.0.0', ['web'], 'web', { env: { DSH_MAX_OLD_SPACE_SIZE: 'off' }, settings: { maxOldSpaceSize: 2048 } })
   assert.equal(offArgs.some((a) => a.startsWith('--max-old-space-size')), false)
 
   // 3. 用户已在 NODE_OPTIONS / nodeArgs 中自行指定时不注入重复标志

@@ -16,6 +16,9 @@ export { crc32 } from './zipfile.js'
 const SIG_LOCAL = 0x04034b50
 const SIG_CENTRAL = 0x02014b50
 const SIG_EOCD = 0x06054b50
+/** 默认防 zip bomb 上限：单条目 64 MB、累计解压 128 MB；调用方（如实例包解析）可按自己的上限显式放宽。 */
+const DEFAULT_MAX_ENTRY_BYTES = 64 * 1024 * 1024
+const DEFAULT_MAX_TOTAL_BYTES = 128 * 1024 * 1024
 /** 32 位字段里的「见 ZIP64 扩展」标记。 */
 const ZIP64_MARK = 0xffffffff
 /** ZIP 里的文件名按规范是 UTF-8，但 Windows 老工具会写本地代码页，这里只认 UTF-8。 */
@@ -54,8 +57,12 @@ function normalizeEntryName(name) {
  * 读一个 ZIP，返回 `{ entries: [{ name, dir, size, data }] }`。
  *
  * 每个条目的内容都过一次 CRC 校验：整合包是从网上来的，静默读出半截数据比报错危险得多。
+ * maxEntryBytes / maxTotalBytes 默认按旧的 64 MB / 128 MB 防 zip bomb 上限，实例包解析会显式传更大的值。
  */
-export function readZip(input) {
+export function readZip(input, {
+  maxEntryBytes = DEFAULT_MAX_ENTRY_BYTES,
+  maxTotalBytes = DEFAULT_MAX_TOTAL_BYTES,
+} = {}) {
   const buffer = Buffer.isBuffer(input) ? input : Buffer.from(input)
   if (buffer.length < 22) throw new Error('不是 ZIP：文件太小')
   // ZIP 一定以本地文件头的 'PK' 开头：这一条就能把普通文本、图片挡在外面
@@ -104,11 +111,9 @@ export function readZip(input) {
     if (from + compressedSize > buffer.length) throw new Error(`ZIP 条目数据越界：${name}`)
     const raw = buffer.subarray(from, from + compressedSize)
     // 防 zip bomb：单条目与累计解压字节都设上限，避免小包在 inflateRawSync 里直接把进程 OOM 打崩
-    const maxEntryBytes = 64 * 1024 * 1024
-    const maxTotalBytes = 128 * 1024 * 1024
-    if (uncompressedSize > maxEntryBytes) throw new Error(`ZIP 条目过大（超过 64 MB）：${name}`)
+    if (uncompressedSize > maxEntryBytes) throw new Error(`ZIP 条目过大（超过 ${Math.round(maxEntryBytes / 1048576)} MB）：${name}`)
     totalUncompressed += uncompressedSize
-    if (totalUncompressed > maxTotalBytes) throw new Error('ZIP 解压后总大小超过 128 MB，已拒绝读取')
+    if (totalUncompressed > maxTotalBytes) throw new Error(`ZIP 解压后总大小超过 ${Math.round(maxTotalBytes / 1048576)} MB，已拒绝读取`)
     let data
     try {
       data = method === 0 ? Buffer.from(raw) : inflateRawSync(raw, { maxOutputLength: maxEntryBytes })

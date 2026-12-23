@@ -1456,6 +1456,8 @@ test('远程设备卡片：多端互通设备只展示远端日志（加载/空/
   assert.doesNotMatch(card.innerHTML, /ra-device-launch|fed-peer-launches|data-fed-action/, '卡片不再渲染远端启动项列表与打开/启动/停止/编辑动作')
   assert.match(card.textContent, /office/, '保留设备名称等设备信息')
   assert.match(card.textContent, /在线/, '保留在线状态')
+  assert.doesNotMatch(federationCode, /remoteDeviceBar|renderDeviceBar|data-remote-filter|data-remote-pill-add/, '远程页不再渲染顶部设备筛选 chips')
+  assert.equal(h.doc.getElementById('remoteDevicesPanel').classList.contains('has-fed-peers'), true, '存在互通设备时隐藏手填连接空态')
 
   // 展开卡片：加载远端日志
   card.querySelector('.remote-device-hit').click()

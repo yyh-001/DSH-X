@@ -304,8 +304,11 @@ function isZipBuffer(buf) {
 
 function remoteProxyMaxBytes(pathname, contentType) {
   if (pathname === '/api/skills/preview') return SKILL_PREVIEW_MAX_BYTES
-  if (pathname === '/api/environments/import/upload') return MAX_PACK_BYTES
   const lower = String(contentType || '').toLowerCase()
+  // JSON 上传体是 base64（约 4/3 倍），上限要和 extractUploadedPackPayload 里保持一致
+  if (pathname === '/api/environments/import/upload') {
+    return lower.includes('application/json') ? Math.ceil(MAX_PACK_BYTES * 1.4) : MAX_PACK_BYTES
+  }
   if (lower.includes('octet-stream') || lower.includes('zip') || lower.includes('multipart/form-data')) {
     return MAX_PACK_BYTES
   }
@@ -603,7 +606,7 @@ export function createRemoteProxyRouter(deps) {
   /** 从原始 `.dspack` Buffer 执行本机检查并导入，返回创建的本机环境与警告。 */
   async function importLocalPackBuffer(buffer, { name = '', autoImport = true, includeSkills = false } = {}) {
     if (!isZipBuffer(buffer)) throw new Error('上传的内容不是有效的 .dspack 压缩包')
-    if (buffer.length > MAX_PACK_BYTES) throw new Error('实例包体积超过允许上限')
+    if (buffer.length > MAX_PACK_BYTES) throw new Error(`实例包体积超过上限（${Math.round(MAX_PACK_BYTES / 1048576)} MB）`)
     const customName = name ? safeEnvironmentName(name) : ''
     // autoImport=false 时文件必须留在 packInboxDir 里，供后续 POST /api/environments/import 凭 token 二次读取
     const dir = autoImport
@@ -650,7 +653,7 @@ export function createRemoteProxyRouter(deps) {
         includeSkills: body.includeSkills === true,
       }
     }
-    const buffer = await readRawBody(req, { maxBytes: MAX_PACK_BYTES, tooLargeMessage: '上传的实例包体积超过限制' })
+    const buffer = await readRawBody(req, { maxBytes: MAX_PACK_BYTES, tooLargeMessage: `上传的实例包体积超过上限（${Math.round(MAX_PACK_BYTES / 1048576)} MB）` })
     const headerName = cleanHeaderValue(req.headers['x-dsh-pack-name'], 256)
     let decodedHeaderName = ''
     if (headerName) {

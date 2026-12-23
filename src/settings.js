@@ -914,7 +914,9 @@ export const DEFAULTS = {
   windowDiscardMinutes: 2,
   mainWindowIdleMinutes: 5,
   guestIdleMinutes: 5,
-  maxOldSpaceSize: 1024,
+  // V8 老生代堆软上限（MB）：0 = 不注入 --max-old-space-size，交给 V8 默认（按物理内存自适应）。
+  // 早先默认写死 1024，旧重插件实例加载到 ~1GB 就 V8 heap OOM（exit 134）；现在默认放开。
+  maxOldSpaceSize: 0,
   downloadSource: DEFAULT_SOURCE,
   // 启动器更新的下载源：direct（默认）/ mirror（国内加速）
   updateSource: DEFAULT_UPDATE_SOURCE,
@@ -1097,8 +1099,8 @@ export function safeIdleMinutes(value, fallback = 0, label = '空闲超时') {
   return num
 }
 
-/** dsh 子进程 V8 老生代堆软上限（MB）：0 表示不主动注入，否则允许 256 到 32768 MB。 */
-export function safeMaxOldSpaceSize(value, fallback = 1024) {
+/** dsh 子进程 V8 老生代堆软上限（MB）：0 表示不主动注入（默认），否则允许 256 到 32768 MB。 */
+export function safeMaxOldSpaceSize(value, fallback = 0) {
   if (value === undefined || value === null || value === '') return fallback
   const num = Number(value)
   if (!Number.isInteger(num) || (num !== 0 && (num < 256 || num > 32768))) {
@@ -1106,6 +1108,9 @@ export function safeMaxOldSpaceSize(value, fallback = 1024) {
   }
   return num
 }
+
+/** 旧版 DEFAULTS.maxOldSpaceSize 写进 settings.json 的值：读取时按旧默认迁成 0，不当作用户显式设置。 */
+const LEGACY_MAX_OLD_SPACE_SIZE = 1024
 
 export const LAUNCH_ICONS = ['terminal', 'code', 'globe', 'folder', 'sparkles', 'rocket']
 
@@ -1475,6 +1480,10 @@ function mergeStoredSettings(stored) {
   try { merged.windowDiscardMinutes = safeIdleMinutes(merged.windowDiscardMinutes, DEFAULTS.windowDiscardMinutes, '隐藏独立窗口释放超时') } catch { merged.windowDiscardMinutes = DEFAULTS.windowDiscardMinutes }
   try { merged.mainWindowIdleMinutes = safeIdleMinutes(merged.mainWindowIdleMinutes, DEFAULTS.mainWindowIdleMinutes, '托盘空闲释放主窗口超时') } catch { merged.mainWindowIdleMinutes = DEFAULTS.mainWindowIdleMinutes }
   try { merged.guestIdleMinutes = safeIdleMinutes(merged.guestIdleMinutes, DEFAULTS.guestIdleMinutes, '侧栏浏览器空闲释放超时') } catch { merged.guestIdleMinutes = DEFAULTS.guestIdleMinutes }
+  // 旧版会把默认值 1024 全量写进 settings.json（页面从没暴露过这个输入框，所以带 1024 的老文件
+  // 只可能是默认写入的），升级后按旧默认迁成 0（不限制）；带迁移标记的 1024 才是升级后显式设置。
+  if (stored.maxOldSpaceSizeMigrated !== true && merged.maxOldSpaceSize === LEGACY_MAX_OLD_SPACE_SIZE) merged.maxOldSpaceSize = 0
+  merged.maxOldSpaceSizeMigrated = true
   try { merged.maxOldSpaceSize = safeMaxOldSpaceSize(merged.maxOldSpaceSize, DEFAULTS.maxOldSpaceSize) } catch { merged.maxOldSpaceSize = DEFAULTS.maxOldSpaceSize }
   merged.versionInstallMethod = safeVersionInstallMethod(merged.versionInstallMethod)
   merged.nodeRuntime = safeNodeRuntime(merged.nodeRuntime)
@@ -1660,8 +1669,14 @@ async function saveSettingsNow(patch) {
   else { try { merged.mainWindowIdleMinutes = safeIdleMinutes(merged.mainWindowIdleMinutes, DEFAULTS.mainWindowIdleMinutes, '托盘空闲释放主窗口超时') } catch { merged.mainWindowIdleMinutes = DEFAULTS.mainWindowIdleMinutes } }
   if ('guestIdleMinutes' in patch) merged.guestIdleMinutes = safeIdleMinutes(patch.guestIdleMinutes, DEFAULTS.guestIdleMinutes, '侧栏浏览器空闲释放超时')
   else { try { merged.guestIdleMinutes = safeIdleMinutes(merged.guestIdleMinutes, DEFAULTS.guestIdleMinutes, '侧栏浏览器空闲释放超时') } catch { merged.guestIdleMinutes = DEFAULTS.guestIdleMinutes } }
-  if ('maxOldSpaceSize' in patch) merged.maxOldSpaceSize = safeMaxOldSpaceSize(patch.maxOldSpaceSize, DEFAULTS.maxOldSpaceSize)
-  else { try { merged.maxOldSpaceSize = safeMaxOldSpaceSize(merged.maxOldSpaceSize, DEFAULTS.maxOldSpaceSize) } catch { merged.maxOldSpaceSize = DEFAULTS.maxOldSpaceSize } }
+  if ('maxOldSpaceSize' in patch) {
+    merged.maxOldSpaceSize = safeMaxOldSpaceSize(patch.maxOldSpaceSize, DEFAULTS.maxOldSpaceSize)
+    merged.maxOldSpaceSizeMigrated = true
+  } else {
+    if (merged.maxOldSpaceSizeMigrated !== true && merged.maxOldSpaceSize === LEGACY_MAX_OLD_SPACE_SIZE) merged.maxOldSpaceSize = 0
+    merged.maxOldSpaceSizeMigrated = true
+    try { merged.maxOldSpaceSize = safeMaxOldSpaceSize(merged.maxOldSpaceSize, DEFAULTS.maxOldSpaceSize) } catch { merged.maxOldSpaceSize = DEFAULTS.maxOldSpaceSize }
+  }
   // 同 webBind：脏值顺手修回默认（回环），显式改绑定方式时才把错误抛给调用方
   try {
     merged.webBind = safeWebBind(merged.webBind)

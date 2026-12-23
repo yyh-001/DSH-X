@@ -94,8 +94,8 @@
     }
     const envs = typeof environmentState !== 'undefined' && Array.isArray(environmentState?.list) ? environmentState.list : null
     if (envs && envs.length) {
-      const chosen = envs.find((item) => (item.targetProfile || item.name) === 'web') || envs[0]
-      const profile = chosen?.targetProfile || chosen?.name || ''
+      const chosen = envs.find((item) => (item.profileHint || item.targetProfile || item.name) === 'web') || envs[0]
+      const profile = chosen?.profileHint || chosen?.targetProfile || chosen?.name || ''
       return profile ? { home: chosen.targetHome || state.dshHome || '', profile } : null
     }
     const web = (Array.isArray(state.webProfiles) && state.webProfiles.length ? state.webProfiles : (state.profiles || [])).map(String)
@@ -112,7 +112,12 @@
     const parsed = conn ? (parseSshHomeKey(home) || parseWslHomeKey(home)) : null
     const realPath = conn ? (connectionTarget(conn) || parsed?.home || '~/.dsh') : (home || state.dshHome || '~/.dsh')
     const envs = typeof environmentState !== 'undefined' && Array.isArray(environmentState?.list) ? environmentState.list : []
-    const envMatch = !conn && profile ? (envs.find((item) => (item.targetProfile || item.name) === profile && (!item.targetHome || sameHomePath(item.targetHome, home || state.dshHome || ''))) || envs.find((item) => (item.targetProfile || item.name) === profile)) : null
+    const envProfileOf = (item) => item.profileHint || item.targetProfile || item.name
+    const envMatch = !conn && profile
+      ? (envs.find((item) => envProfileOf(item) === profile && (!item.targetHome || sameHomePath(item.targetHome, home || state.dshHome || '')))
+        || envs.find((item) => envProfileOf(item) === profile)
+        || envs.find((item) => item.name === profile))
+      : null
     const displayName = envMatch?.name || profile
     const text = launchCopySource
       ? (realPath ? `${displayName} · ${realPath}` : displayName)
@@ -165,14 +170,12 @@
     const formHome = remote
       ? (launchRemoteHomeEl?.value.trim() || launchWslHomeEl?.value.trim() || '~/.dsh')
       : (launchDshHomeEl?.value.trim() || state.dshHome || '~/.dsh')
-    const formProfile = typeof launchProfile !== 'undefined' ? launchProfile : 'web'
+    const formProfile = typeof launchProfile !== 'undefined' ? launchProfile : ''
     const rawEnv = envId && !remote ? envList.find((item) => item.id === envId) : null
-    const env = rawEnv
-      && (!rawEnv.targetProfile || rawEnv.targetProfile === formProfile)
-      && (typeof sameHomePath !== 'function' || sameHomePath(rawEnv.targetHome || state.dshHome || '', formHome))
-      ? rawEnv
-      : null
-    const profile = env ? (env.targetProfile || env.name || formProfile || 'web') : (formProfile || 'web')
+    // 按 id 明确选中的实例就按它显示：以前还要求 targetProfile 跟表单里缓存的 profile 完全一致，
+    // 一旦实例改名或旧数据里的 profile 残留成 web，选中项就被丢掉、界面退回显示 web。
+    const env = rawEnv || null
+    const profile = env ? (env.profileHint || env.targetProfile || env.name || formProfile) : formProfile
     const home = env ? (env.targetHome || state.dshHome || '~/.dsh') : formHome
     const realPath = conn ? (connectionTarget(conn) || home || '~/.dsh') : (home || state.dshHome || '~/.dsh')
     let text = profile ? (realPath ? `${profile} · ${realPath}` : profile) : t('选择一个实例…')
@@ -188,7 +191,7 @@
       const versionText = env.dshVersion === 'auto'
         ? t('自动（{channel}）', { channel: t(channelName) })
         : String(env.dshVersion)
-      text = `${env.name || profile} · ${versionText}`
+      text = `${env.name || env.profileHint || env.targetProfile || profile || t('选择一个实例…')} · ${versionText}`
     }
     const iconEl = document.getElementById('launchEnvironmentPickIcon')
     iconEl?.querySelector('use')?.setAttribute('href', conn || remote ? '/icons.svg#lucide-server' : '/icons.svg#lucide-package')

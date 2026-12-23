@@ -208,7 +208,7 @@ Environment A is 11 npm plugins (68 packages in total) and Environment B is 4 of
 
 - Export: exact DSH version, `github:` commits, offline files for local plugins, no configuration; two targets.
 - Import: file, directory, direct link, GitHub and market produce an Environment; the required DSH version is installed automatically; offline files are extracted into the Environment's own directory and checked against their sha256; the configuration part of old packs can optionally be imported into a Profile.
-- The pack size limit is currently 32 MB; adjust it from measurements once local plugins are included.
+- The pack size limit was originally 32 MB; it is now 256 MB (export / import / upload share it) because instances with a couple of large local plugins routinely exceed 32 MB. Decompressed size is capped separately (320 MB) to keep zip-bomb protection.
 
 ### Phase 3: Following an upstream
 
@@ -235,7 +235,7 @@ Decisions taken while building it. Each one fills a gap the sections above left 
 - **The role bundle** `@deepseek-ai/dsh-web-app` (whether a Profile serves the web UI) belongs to the Profile and is not part of an Environment.
 - **Recovery mode** pauses both writing the Environment before launch and collecting changes after stop.
 - **Configuration import** (decision 10) is recorded as a configuration-only install record and is undone from the Profile page. It never writes the Profile's `package.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml` or `cordis.yml`.
-- **Pack size limit**: this repository's seven plugins pack to 3–187 KB each, so 32 MB stays. A single-file export over the limit is refused, because this launcher could not import it back. A folder export over the limit gets a warning.
+- **Pack size limit**: originally 32 MB because this repository's seven plugins packed to 3–187 KB each, but real instances with large offline plugins reached 34 MB and a file export over the limit was refused because the launcher could not import it back. The shared export/import/upload limit is now 256 MB (with a 320 MB decompressed cap); a folder export over the limit still gets a warning.
 - **Local plugins added on the Environments page** must use absolute paths. One Environment is written into several Profile directories, and a relative path points somewhere different in each.
 - **Update check**: Environments listed in the market read the market index (matched by market id, or by the same repository and pack name, because one repository can publish several packs). The others read the repository's releases list (`per_page=10`, enough to skip pre-releases and drafts), cached per repository for 10 minutes. Failures are cached the same way, so an unreachable GitHub does not stall every visit to the page. One check asks GitHub once per repository. "Check for updates" bypasses the cache.
 - **Which release counts**: releases without a `.dspack`/`.zip` asset are skipped. Among the rest, the highest version wins, not the most recent one, because an author can publish a fix for an older line after a newer release. An installed copy counts as a pre-release when its version looks like one or GitHub marked its release as a pre-release (the flag is stored in the Environment's source at install time).

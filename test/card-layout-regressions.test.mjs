@@ -21,12 +21,16 @@ test('远程设备卡片锁在列表宽度内，长元信息不再把卡片撑�
   assert.match(meta, /flex:\s*1 1 0/, '元信息以 0 为基准占用剩余空间，优先保留完整的设备名')
 })
 
-test('数据目录卡片标签可换行，卡片随内容长高而不是裁掉末尾徽章', () => {
+test('数据目录卡片与实例页同一套紧凑卡片：标题行右侧徽标、摘要+路径收成一行副标题', () => {
+  const pageJs = readFileSync(new URL('../src/public/sessions-page.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
   const card = rule('.sess-home-card')
-  const tags = rule('.sess-home-card-tags')
-  assert.match(card, /min-height:\s*calc\(126px \* var\(--font-scale, 1\)\)/)
-  assert.doesNotMatch(card, /(?:^|;)\s*height\s*:/, '不能再用固定高度限制多行标签')
-  assert.match(tags, /flex-wrap:\s*wrap/)
-  assert.doesNotMatch(tags, /nowrap/)
-  assert.doesNotMatch(tags, /overflow:\s*hidden/)
+  assert.doesNotMatch(card, /min-height:\s*calc\(126px/, '不再用 126px 最小高度把卡片撑成大卡')
+  assert.match(pageJs, /<div class="profile-card sess-home-card">/)
+  assert.match(pageJs, /<div class="pack-card-head">[\s\S]{0,320}?<div class="pack-card-tags sess-home-card-tags">/, '徽标放到标题行右侧')
+  assert.match(pageJs, /<div class="pack-card-meta sess-home-card-meta">/, '摘要与路径合成一行副标题')
+  assert.match(pageJs, /<span class="pack-tag sess-card-tag/, '徽标复用实例页 pack-tag 尺寸')
+  const tag = rule('.sess-card-tag')
+  assert.match(tag, /height:\s*20px/)
+  assert.match(tag, /text-overflow:\s*ellipsis/, '徽标过长时省略，不撑高卡片')
+  assert.match(css, /\.pack-card-tags \{[^}]*flex-wrap:\s*nowrap/, '右侧徽标组与实例页一致单行')
 })

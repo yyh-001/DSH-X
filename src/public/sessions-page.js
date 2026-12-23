@@ -803,7 +803,7 @@
     }
     const displayPath = homeDisplayPath(h)
     const tagsHtml = homeCardTags(h)
-      .map((tag) => `<span class="sess-card-tag${tag.cls ? ` ${tag.cls}` : ''}">${escHtml(tag.text)}</span>`)
+      .map((tag) => `<span class="pack-tag sess-card-tag${tag.cls ? ` ${tag.cls}` : ''}">${escHtml(tag.text)}</span>`)
       .join('')
     const menu = homeCardMenuHtml(h)
     return `<div class="profile-card sess-home-card">
@@ -812,10 +812,9 @@
         <div class="pack-card-body sess-home-card-body">
           <div class="pack-card-head">
             <span class="pack-card-name">${escHtml(h.label)}</span>
+            <div class="pack-card-tags sess-home-card-tags">${tagsHtml}</div>
           </div>
-          <div class="sess-home-card-summary">${escHtml(summaryLine)}</div>
-          <div class="sess-home-card-path">${escHtml(displayPath)}</div>
-          ${tagsHtml ? `<div class="sess-home-card-tags">${tagsHtml}</div>` : ''}
+          <div class="pack-card-meta sess-home-card-meta"><span class="sess-home-card-summary">${escHtml(summaryLine)}</span>${displayPath ? `<span class="sess-home-card-path"> · ${escHtml(displayPath)}</span>` : ''}</div>
         </div>
       </button>
       <details class="pack-more profile-menu"${menuOpen ? ' open' : ''}>

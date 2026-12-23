@@ -51,27 +51,70 @@ function createElement(id = '') {
   return el
 }
 
-test('index.html 与 launcher.css 具备三段式主导航、宫格/列表切换、应用市场面板与常规设置项', () => {
-  assert.match(html, /<nav class="primary-nav" id="primaryNav"/)
-  assert.match(html, /data-primary-tab="apps"[\s\S]*?我的应用/)
-  assert.match(html, /data-primary-tab="market"[\s\S]*?应用市场/)
-  assert.match(html, /data-primary-tab="manage"[\s\S]*?管理/)
-  assert.match(html, /id="launchViewGrid"[^>]*data-launch-view="grid"/)
-  assert.match(html, /id="launchViewList"[^>]*data-launch-view="list"/)
-  assert.match(html, /<section class="pane" id="pane-app-market">/)
+test('主页保留应用列表；应用市场改为弹窗列表，不再有整页视图', () => {
+  assert.doesNotMatch(html, /<nav class="primary-nav" id="primaryNav"/)
+  assert.doesNotMatch(html, /data-primary-tab=/)
+  assert.doesNotMatch(html, /id="launchHomeBar"/)
+  assert.doesNotMatch(html, /id="launchViewGrid"/)
+  assert.doesNotMatch(html, /id="launchViewList"/)
+  assert.doesNotMatch(html, /id="homeOpenMarket"/)
+  assert.doesNotMatch(html, /id="homeImportApp"/)
+  assert.doesNotMatch(html, /id="settingsOpenMarket"/)
+  assert.match(html, /<div class="launch-presets" id="launchPresets"><\/div>/)
+  assert.match(html, /id="launchAdd"/)
+  assert.match(html, /id="launchViewMode"[\s\S]*?value="grid"[\s\S]*?value="list"/)
+  assert.match(html, /<div class="ask" id="appMarketDialog" hidden>/)
+  assert.match(html, /<div class="ask-card app-modal-card app-market-card"[^>]*data-dialog-size="large"/)
+  assert.match(html, /id="appMarketClose"/)
+  assert.match(html, /id="appMarketSearch"/)
+  assert.match(html, /id="appMarketImportBtn"/)
+  assert.match(html, /id="appMarketRefreshBtn"/)
+  assert.match(html, /id="appMarketCategories"/)
+  assert.match(html, /class="app-market-list" id="appMarketGrid"/)
+  assert.match(html, /id="appMarketError"/)
+  assert.doesNotMatch(html, /id="pane-app-market"|class="app-market-grid"|id="appMarketBack"|showPane\('app-market'\)/)
+  assert.match(html, /globalThis\.openAppMarketFromHome = async \(\) => \{[\s\S]*?ensureSubpageScript\('appMarket'\)[\s\S]*?appMarketUi\?\.open\?\.\(\)/)
+  assert.match(html, /id="openAppMarketBtn"[^>]*title="打开应用市场"[^>]*>[\s\S]{0,260}?<span data-i18n="打开应用市场">打开应用市场<\/span>/)
+  assert.match(html, /document\.getElementById\('openAppMarketBtn'\)\?\.addEventListener\('click', \(\) => \{ void globalThis\.openAppMarketFromHome\?\.\(\) \}\)/)
+  assert.match(html, /id="openAppMarketRow"[\s\S]*?data-i18n="应用市场"/)
+  assert.match(html, /<button class="launch-add" id="launchAdd" type="button" title="添加启动项" aria-label="添加启动项"/)
+  assert.match(pageScript, /row\.onclick = \(event\) => \{[\s\S]*?openDetailDialog\(app\)/, '点击整行打开详情弹窗')
+  assert.doesNotMatch(pageScript, /data-app-detail/, '列表行不再渲染详情按钮')
   assert.match(html, /id="appMarketUrl"/)
   assert.match(html, /id="appMarketUninstallRemoveData" type="checkbox"/)
   assert.doesNotMatch(html, /id="appMarketUninstallRemoveData"[^>]*checked/)
   assert.match(html, /appMarket:\s*'\/app-market-page\.js\?v=__APP_ASSET_VERSION__'/)
+  assert.match(html, /setLaunchViewMode\(localStorage\.getItem\('dsh-x-launch-view'\) \|\| 'grid'/, '主页视图记住上次选择')
+  assert.match(html, /launchViewModeEl\?\.addEventListener\('change'/, '设置常规里的主页视图即时生效')
+  assert.doesNotMatch(html, /launch-more|data-launch-menu|data-pane="launches"|pane-launches|data-i18n="运行管理"/)
+  assert.doesNotMatch(html, /'app-market':\s*\(\)\s*=>|\.loadLazyPane\?\.\('app-market'\)|'app-market':\s*'appMarket'/, '整页面板加载链路已移除')
+  assert.match(html, /trapPackDialog\(appMarketDialogEl, \(\) => \{ void globalThis\.appMarketUi\?\.close\?\.\(\) \}\)/, '弹窗支持遮罩点击与 Esc 关闭')
 
-  assert.match(css, /\.primary-nav\s*\{/)
-  assert.match(css, /\.launch-presets\[data-view="grid"\]\s*\{/)
-  assert.match(css, /main\.app-market-open \.settings-nav\s*\{\s*display:\s*none;\s*\}/)
-  assert.match(css, /@media \(max-width: 760px\)[\s\S]*?\.app-market-grid/)
+  assert.doesNotMatch(css, /\.primary-nav\s*\{/)
+  assert.doesNotMatch(css, /\.launch-home-bar\s*\{/)
+  assert.doesNotMatch(css, /\.launch-more\s*\{/)
+  assert.doesNotMatch(css, /\.launch-manage-list\s*\{/)
+  assert.doesNotMatch(css, /main\.app-market-open/)
+  assert.doesNotMatch(css, /\.app-market-page\s*\{/)
+  assert.doesNotMatch(css, /\.app-market-grid\s*\{/)
+  assert.doesNotMatch(css, /\.app-card\s*\{/)
+  assert.match(css, /\.launch-presets\[data-view="grid"\]\s*\{[^}]*grid-template-columns:\s*repeat\(auto-fill,\s*minmax\(96px,\s*1fr\)\)/)
+  assert.match(css, /\.launch-presets\[data-view="grid"\] \.launch-app-icon\s*\{[^}]*width:\s*62px;[^}]*height:\s*62px/)
+  assert.match(css, /\.launch-presets\[data-view="grid"\] \.launch-actions\s*\{[^}]*display:\s*none/)
+  assert.match(css, /\.launch-presets\[data-view="grid"\] \.launch-preset\.is-menu-open \.launch-actions\s*\{\s*display:\s*flex;\s*\}/)
+  assert.match(css, /\.app-market-card\s*\{/)
+  assert.match(css, /\.app-market-list\s*\{[^}]*display:\s*flex;[^}]*flex-direction:\s*column/)
+  assert.match(css, /\.app-market-row\s*\{[^}]*display:\s*flex/)
+  assert.match(css, /\.app-market-row-icon\s*\{/)
+  assert.match(css, /\.app-market-row-desc\s*\{/)
+  assert.match(css, /\.app-market-row-actions\s*\{/)
+  assert.match(css, /\.app-market-row-actions:empty \{ display: none; \}/)
+  assert.match(css, /#openAppMarketBtn \{[^}]*height: var\(--control-height\);[^}]*border-radius: var\(--control-radius\)/)
 })
 
 test('app-market-page.js 沙箱演练：列表渲染、安装确认与进度、卸载默认不清理数据、脱敏导出与两阶段导入', async () => {
   const ids = [
+    'appMarketDialog', 'appMarketClose', 'appMarketError',
     'appMarketGrid', 'appMarketCategories', 'appMarketSearch', 'appMarketRefreshBtn',
     'appMarketImportBtn', 'appMarketSourceHint', 'appMarketEmpty',
     'appMarketDetailDialog', 'appMarketDetailClose', 'appMarketDetailTitle', 'appMarketDetailBody', 'appMarketDetailActions',
@@ -92,6 +135,8 @@ test('app-market-page.js 沙箱演练：列表渲染、安装确认与进度、�
     'appMarketImportCancel', 'appMarketImportApplyBtn',
   ]
   const nodes = Object.fromEntries(ids.map((id) => [id, createElement(id)]))
+  nodes.appMarketDialog.hidden = true
+  nodes.appMarketError.hidden = true
   // 模拟勾选框与输入框的父容器
   const autoDshWrap = createElement('autoDshWrap')
   nodes.appMarketInstallAutoDsh.closest = () => autoDshWrap
@@ -178,11 +223,36 @@ test('app-market-page.js 沙箱演练：列表渲染、安装确认与进度、�
   context.globalThis = context
   vm.runInContext(pageScript, context)
 
-  // 1. 加载应用市场列表
-  await context.appMarketUi.load()
+  // 1. 打开应用市场弹窗并加载列表（列表样式，不再是图标网格）
+  await context.appMarketUi.open()
+  assert.equal(nodes.appMarketDialog.hidden, false, '打开应用市场弹窗')
   assert.match(nodes.appMarketGrid.innerHTML, /dsh-cc/)
   assert.match(nodes.appMarketGrid.innerHTML, /预发布/)
+  assert.match(nodes.appMarketGrid.innerHTML, /<div class="app-market-row"[^>]*data-app-row="dsh-cc"/)
+  assert.match(nodes.appMarketGrid.innerHTML, /data-app-install="dsh-cc"/)
+  assert.doesNotMatch(nodes.appMarketGrid.innerHTML, /data-app-detail/, '列表行只有安装/更新操作，不再有详情按钮')
+  assert.match(nodes.appMarketGrid.innerHTML, /<strong class="app-market-row-name">dsh-cc<\/strong>/)
+  assert.match(nodes.appMarketGrid.innerHTML, /app-market-row-desc/)
+  assert.match(nodes.appMarketGrid.innerHTML, /app-market-row-meta/)
+  assert.match(nodes.appMarketGrid.innerHTML, /1 个插件/)
+  assert.doesNotMatch(nodes.appMarketGrid.innerHTML, /class="app-card"|app-card-summary|app-card-actions/)
   assert.match(nodes.appMarketSourceHint.textContent, /内置兜底清单/)
+
+  // 已安装且有更新：行内显示徽章 + 「更新配方」按钮，不再显示「安装」
+  sampleApp.installed = true
+  sampleApp.updateAvailable = true
+  sampleApp.installedPresets = [{ id: 'preset-1', name: 'dsh-cc' }]
+  await context.appMarketUi.load()
+  assert.match(nodes.appMarketGrid.innerHTML, /有更新/)
+  assert.match(nodes.appMarketGrid.innerHTML, /data-app-update="preset-1"/)
+  assert.match(nodes.appMarketGrid.innerHTML, /更新配方/)
+  assert.doesNotMatch(nodes.appMarketGrid.innerHTML, /data-app-install="dsh-cc"/)
+  assert.doesNotMatch(nodes.appMarketGrid.innerHTML, /data-app-detail/, '已安装行同样不渲染详情按钮')
+  // 已安装且无更新：行内没有操作按钮，但仍可点整行看详情
+  sampleApp.updateAvailable = false
+  await context.appMarketUi.load()
+  assert.doesNotMatch(nodes.appMarketGrid.innerHTML, /data-app-install|data-app-update|data-app-detail/)
+  assert.match(nodes.appMarketGrid.innerHTML, /class="app-market-row"[^>]*data-app-row="dsh-cc"/)
 
   // 2. SSE 进度更新
   context.onAppMarketProgress({ phase: 'install', done: 50, total: 100 })
@@ -217,5 +287,7 @@ test('app-market-page.js 沙箱演练：列表渲染、安装确认与进度、�
     url: '/api/app-market/import/apply',
     body: { token: 'tok-123', name: 'dsh-cc', profile: '', autoInstallDsh: false },
   })
-  assert.equal(shownPanes.at(-1), 'control')
+  assert.equal(shownPanes.includes('control'), false, '弹窗内操作不再跳转整页')
+  await context.appMarketUi.close()
+  assert.equal(nodes.appMarketDialog.hidden, true, '关闭按钮/关闭接口收掉弹窗')
 })

@@ -746,11 +746,12 @@ test('全功能 core.http 代理、设备路由识别与 UI 布局契约：支�
   assert.deepEqual(parseFedHomeKey(fKey), { deviceId: 'fdev_0123456789ab', home: 'C:\\Users\\demo\\.dsh' })
   assert.deepEqual(parseSessionFedHomeKey(fKey), { deviceId: 'fdev_0123456789ab', home: 'C:\\Users\\demo\\.dsh' })
 
-  // UI 布局校验：左下角账号入口、账号弹窗、统一设备胶囊条（移除独立小卡片）、数据页多端互通筛选
+  // UI 布局校验：左下角账号入口、账号弹窗、远程页头右上角新建按钮（顶部筛选条已移除）、数据页多端互通筛选
   const html = readFileSync(join(PUBLIC_DIR, 'index.html'), 'utf8')
   assert.match(html, /class="nav-fed-dock"\s+id="fedSidebarDock"/)
   assert.match(html, /id="fedAccountDialog"/)
-  assert.match(html, /id="remoteDeviceBar"/)
+  assert.doesNotMatch(html, /id="remoteDeviceBar"/, '远程页顶部设备筛选条已移除')
+  assert.match(html, /<div class="pane-actions">[\s\S]{0,260}?id="remoteDeviceAdd"/, '新建连接在远程页头右上角')
   assert.match(html, /id="sessDevPillFed"/)
   assert.doesNotMatch(html, /id="fedDevicesCard"/)
 

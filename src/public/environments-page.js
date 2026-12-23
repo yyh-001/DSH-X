@@ -3087,10 +3087,19 @@
       customOption(),
     ].join('')
     const targetProfile = entry?.profile || 'web'
+    const profileOf = (env) => env.profileHint || env.targetProfile || env.name
     const exact = localEnvironments.find((env) => env.id === current)
-    const byProfile = localEnvironments.find((env) => (env.targetProfile || env.name) === targetProfile)
+    const byProfile = localEnvironments.find((env) => profileOf(env) === targetProfile)
+      || localEnvironments.find((env) => env.name === targetProfile)
     // 新建默认走「自动新建实例」，不替用户预选一个现成环境；只有编辑老启动项才按它的 profile 回填。
     const pickedEnv = exact || (entry ? byProfile : null)
+    // 绑定的实例给出配置名提示（profileHint，缺省兼容旧服务用 targetProfile）：旧数据残留成 web/旧名时
+    // 保存会纠正成实例对应的 new/old，卡片和启动提示不再显示成 web 或旧名。
+    const pickedProfile = pickedEnv ? (pickedEnv.profileHint || pickedEnv.targetProfile) : ''
+    if (pickedProfile && pickedProfile !== launchOriginal.profile) {
+      launchOriginal = { ...launchOriginal, profile: pickedProfile }
+      if (typeof setLaunchProfile === 'function') setLaunchProfile(pickedProfile)
+    }
     launchSelect.value = pickedEnv?.id || ''
     launchSelect.dataset.saved = launchSelect.value
     syncUiSelect(launchSelect)
@@ -3104,7 +3113,8 @@
       if (typeof setLaunchProfile === 'function') setLaunchProfile(launchOriginal.profile)
     } else if (env) {
       setLaunchVersion(env.dshVersion, env.updateChannel)
-      if (env.targetProfile && typeof setLaunchProfile === 'function') setLaunchProfile(env.targetProfile)
+      const envProfile = env.profileHint || env.targetProfile
+      if (envProfile && typeof setLaunchProfile === 'function') setLaunchProfile(envProfile)
     } else if (typeof setLaunchProfile === 'function') {
       setLaunchProfile(launchOriginal.profile)
     }

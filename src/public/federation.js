@@ -46,7 +46,6 @@
     revokedList: byId('fedRevokedList'),
     hint: byId('fedHint'),
     remotePanel: byId('remoteDevicesPanel'),
-    remoteBar: byId('remoteDeviceBar'),
     peerList: byId('fedPeerList'),
     connList: byId('remoteDeviceList'),
   }
@@ -61,7 +60,6 @@
     data: null,
     hintTimer: null,
     busy: false,
-    filterId: '',
     expandedPeers: new Set(),
     peerLogs: new Map(),
   }
@@ -286,117 +284,9 @@
     }
   }
 
-  function safeManualConnections() {
-    return typeof connectionsList === 'function' ? connectionsList() : []
-  }
-
-  function manualConnectionStatus(conn) {
-    const rt = (typeof connectionRuntime !== 'undefined' && connectionRuntime && connectionRuntime[conn.id]) || {}
-    const ov = typeof globalThis.getRemoteOverviewEntry === 'function' ? globalThis.getRemoteOverviewEntry(conn.id) : null
-    return rt.status || ov?.status || (ov?.ready ? 'online' : 'offline')
-  }
-
-  function renderDeviceBar() {
-    if (!dom.remoteBar) return
-    const peers = Array.isArray(state.data?.devices) ? state.data.devices : []
-    const conns = safeManualConnections()
-    const totalCount = peers.length + conns.length
-
-    dom.remoteBar.hidden = totalCount === 0
-    if (totalCount === 0) {
-      state.filterId = ''
-      dom.remoteBar.innerHTML = ''
-      return
-    }
-
-    // 若当前选中的筛选对象已被移除，回到「全部」
-    if (state.filterId
-      && !peers.some((p) => p.deviceId === state.filterId)
-      && !conns.some((c) => c.id === state.filterId)) {
-      state.filterId = ''
-    }
-
-    const pills = []
-    const allActive = !state.filterId
-    pills.push(
-      `<button type="button" class="sess-device-pill env-device-pill${allActive ? ' is-active' : ''}" role="tab" data-remote-filter="" aria-selected="${allActive}">`
-      + `<svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-server"/></svg>`
-      + `<span>${escapeText(tr('全部'))}</span>`
-      + `<span class="sess-pill-mini">${totalCount}</span>`
-      + `</button>`,
-    )
-
-    for (const peer of peers) {
-      const active = state.filterId === peer.deviceId
-      const dotCls = peer.online ? 'is-online' : peer.error ? 'is-error' : ''
-      const count = typeof peer.counts?.instances === 'number' ? peer.counts.instances : null
-      const via = peer.online ? transportLabel(peer.transport) : tr('离线')
-      const title = [peer.name || peer.deviceId, via, peer.version ? `v${peer.version}` : ''].filter(Boolean).join(' · ')
-      pills.push(
-        `<button type="button" class="sess-device-pill env-device-pill${active ? ' is-active' : ''}" role="tab" data-remote-filter="${escapeText(peer.deviceId)}" aria-selected="${active}" title="${escapeText(title)}">`
-        + `<svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-github"/></svg>`
-        + `<span>${escapeText(peer.name || peer.deviceId)}</span>`
-        + `<span class="project-device-dot env-device-dot${dotCls ? ` ${dotCls}` : ''}" aria-hidden="true"></span>`
-        + `${count !== null ? `<span class="sess-pill-mini">${count}</span>` : ''}`
-        + `</button>`,
-      )
-    }
-
-    for (const conn of conns) {
-      const active = state.filterId === conn.id
-      const st = manualConnectionStatus(conn)
-      const dotCls = st === 'online' ? 'is-online' : (st === 'preparing' || st === 'awaiting-install') ? 'is-preparing' : st === 'error' ? 'is-error' : ''
-      const iconId = conn.kind === 'wsl' ? 'lucide-box' : 'lucide-globe'
-      const ov = typeof globalThis.getRemoteOverviewEntry === 'function' ? globalThis.getRemoteOverviewEntry(conn.id) : null
-      const count = typeof ov?.counts?.environments === 'number' ? ov.counts.environments : null
-      pills.push(
-        `<button type="button" class="sess-device-pill env-device-pill${active ? ' is-active' : ''}" role="tab" data-remote-filter="${escapeText(conn.id)}" aria-selected="${active}" title="${escapeText(conn.name || conn.id)}">`
-        + `<svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#${iconId}"/></svg>`
-        + `<span>${escapeText(conn.name || conn.wslDistro || conn.host || conn.id)}</span>`
-        + `<span class="project-device-dot env-device-dot${dotCls ? ` ${dotCls}` : ''}" aria-hidden="true"></span>`
-        + `${count !== null ? `<span class="sess-pill-mini">${count}</span>` : ''}`
-        + `</button>`,
-      )
-    }
-
-    if (typeof openConnectionDialog === 'function') {
-      pills.push(
-        `<button type="button" class="sess-device-pill env-device-add" data-remote-pill-add="1" title="${escapeText(tr('添加设备'))}">`
-        + `<svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-plus"/></svg>`
-        + `<span>${escapeText(tr('添加设备'))}</span>`
-        + `</button>`,
-      )
-    }
-
-    dom.remoteBar.innerHTML = pills.join('')
-    dom.remoteBar.querySelectorAll('[data-remote-filter]').forEach((btn) => {
-      btn.onclick = () => {
-        state.filterId = btn.dataset.remoteFilter || ''
-        if (state.filterId && peers.some((p) => p.deviceId === state.filterId)) {
-          state.expandedPeers.add(state.filterId)
-        }
-        renderDevices()
-      }
-    })
-    const addBtn = dom.remoteBar.querySelector('[data-remote-pill-add]')
-    if (addBtn) addBtn.onclick = () => { void openConnectionDialog?.() }
-  }
-
   function escapeText(value) {
     if (typeof escapeHtml === 'function') return escapeHtml(value)
     return String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])
-  }
-
-  function applyListFilters(peers) {
-    const filterId = state.filterId
-    if (dom.remotePanel) {
-      dom.remotePanel.classList.toggle('has-fed-peers', peers.length > 0 && (!filterId || peers.some((p) => p.deviceId === filterId)))
-    }
-    if (!dom.connList) return
-    for (const card of dom.connList.querySelectorAll('.remote-device-card')) {
-      const id = card.dataset?.remoteId || ''
-      card.hidden = Boolean(filterId && id !== filterId)
-    }
   }
 
   function peerLogBodyText(entry) {
@@ -441,16 +331,12 @@
   }
 
   function renderDevices() {
-    renderDeviceBar()
     if (!dom.peerList) return
 
     const allPeers = Array.isArray(state.data?.devices) ? state.data.devices : []
-    const visiblePeers = state.filterId
-      ? allPeers.filter((p) => p.deviceId === state.filterId)
-      : allPeers
 
     dom.peerList.replaceChildren()
-    for (const device of visiblePeers) {
+    for (const device of allPeers) {
       const expanded = state.expandedPeers.has(device.deviceId)
       const card = document.createElement('article')
       card.className = `remote-device-card fed-peer-card${expanded ? ' is-expanded' : ''}`
@@ -601,7 +487,7 @@
       dom.peerList.append(card)
     }
 
-    applyListFilters(allPeers)
+    if (dom.remotePanel) dom.remotePanel.classList.toggle('has-fed-peers', allPeers.length > 0)
   }
 
   function setAdvancedOpen(open) {
@@ -773,7 +659,6 @@
       await requestJson('/api/federation/leave', { method: 'POST' })
       state.identity = null
       state.data = null
-      state.filterId = ''
       state.expandedPeers.clear()
       state.peerLogs.clear()
       renderDevices()
@@ -807,8 +692,6 @@
   dom.advToggle?.addEventListener('click', () => {
     setAdvancedOpen(!dom.advanced?.classList?.contains('is-open'))
   })
-
-  globalThis.paintRemoteDeviceBar = () => renderDevices()
 
   globalThis.federationUi = {
     onViewChange(paneName, remoteTab) {
@@ -848,7 +731,6 @@
       return Boolean(state.identity?.hasIdentity && state.identity?.account && state.identity?.unlocked)
     },
     openAccountDialog,
-    paintDeviceBar: renderDevices,
     refresh: () => refresh({ discover: true }),
   }
 })()
