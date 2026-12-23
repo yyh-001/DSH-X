@@ -60,8 +60,36 @@ jobs:
             exit 0
           fi
           changed=0
-          # 薄引导壳文件（resources/app/shell/）+ 安装包图标 + 打包配置和打包脚本；
+          # 外壳清单只认影响安装包与运行时的字段：name 是 deb 包名，version / main / type / 依赖
+          # 决定外壳行为；license、author、repository 等元数据变化只随源分发，不触发重打安装包。
+          shell_manifest_fields_changed() {
+            local prev="$1" tag="$2" exclude="${3:-}"
+            node -e '
+              const { execFileSync } = require("node:child_process");
+              const [prev, tag, exclude] = process.argv.slice(1);
+              const fields = ["name", "version", "type", "main", "dependencies", "devDependencies", "optionalDependencies", "peerDependencies"];
+              const read = (ref) => {
+                try {
+                  const pkg = JSON.parse(execFileSync("git", ["show", ref + ":shell/package.json"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }));
+                  const out = {};
+                  for (const key of fields) {
+                    if (key === exclude) continue;
+                    const value = pkg[key];
+                    out[key] = value && typeof value === "object" && !Array.isArray(value)
+                      ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b)))
+                      : (value ?? null);
+                  }
+                  return JSON.stringify(out);
+                } catch {
+                  return "";
+                }
+              };
+              process.exit(read(prev) === read(tag) ? 0 : 1);
+            ' "$prev" "$tag" "$exclude"
+          }
+          # 薄引导壳文件（resources/app/shell/）+ 安装包图标 + 打包配置；
           # 其余 shell/*.mjs（窗口/标签页/托盘/内置浏览器/IPC/preload 等）随 dsh-x-core 在线热更，不触发重打安装包。
+          # scripts/pack.mjs、scripts/pack-common.mjs 属于内核/构建层（决定核心包内容），改了不触发安装包。
           boot_paths=(
             shell/boot.mjs
             shell/boot-resolve.mjs
@@ -74,20 +102,21 @@ jobs:
             shell/core-bootstrap.mjs
             shell/core-recovery.mjs
             shell/updater.mjs
-            shell/package.json
             src/assets/icon.png
             src/assets/tray.ico
             src/assets/tray.png
             src/assets/dsh.ico
             electron-builder.config.mjs
-            scripts/pack.mjs
-            scripts/pack-common.mjs
             scripts/electron-prune.mjs
           )
           if ! git diff --quiet "$prev" "$tag" -- "${boot_paths[@]}"; then
             changed=1
             echo "外壳层文件有改动："
             git diff --stat "$prev" "$tag" -- "${boot_paths[@]}" | tail -1
+          fi
+          if ! shell_manifest_fields_changed "$prev" "$tag"; then
+            changed=1
+            echo "shell/package.json 的版本或关键字段有改动"
           fi
           # 外壳层依赖的版本在根 package.json：Electron 本体或 electron-updater
           # 任一变化都要重建安装包（pack.mjs 会把 electron-updater 写进 release/shell-stage/package.json）
@@ -140,19 +169,53 @@ jobs:
             shell/core-bootstrap.mjs
             shell/core-recovery.mjs
             shell/updater.mjs
-            shell/package.json
             src/assets/icon.png
             src/assets/tray.ico
             src/assets/tray.png
             src/assets/dsh.ico
             electron-builder.config.mjs
           )
-          if git diff --quiet "$prev" "$tag" -- "${boot_runtime_paths[@]}"; then
-            # 只有打包脚本/工具链变了：不影响用户手上的外壳，不强制 bump
-            echo "只有打包脚本/工具链变化，外壳版本可以保持 $version"
+          # 与 prepare 同一套判定，但不把版本号自身算作运行时改动：只改打包脚本、
+          # 仅 bump 外壳版本号或只改 license 等元数据时不强制再次 bump。
+          shell_manifest_fields_changed() {
+            local prev="$1" tag="$2" exclude="${3:-}"
+            node -e '
+              const { execFileSync } = require("node:child_process");
+              const [prev, tag, exclude] = process.argv.slice(1);
+              const fields = ["name", "version", "type", "main", "dependencies", "devDependencies", "optionalDependencies", "peerDependencies"];
+              const read = (ref) => {
+                try {
+                  const pkg = JSON.parse(execFileSync("git", ["show", ref + ":shell/package.json"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }));
+                  const out = {};
+                  for (const key of fields) {
+                    if (key === exclude) continue;
+                    const value = pkg[key];
+                    out[key] = value && typeof value === "object" && !Array.isArray(value)
+                      ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b)))
+                      : (value ?? null);
+                  }
+                  return JSON.stringify(out);
+                } catch {
+                  return "";
+                }
+              };
+              process.exit(read(prev) === read(tag) ? 0 : 1);
+            ' "$prev" "$tag" "$exclude"
+          }
+          runtime_changed=0
+          if ! git diff --quiet "$prev" "$tag" -- "${boot_runtime_paths[@]}"; then
+            runtime_changed=1
+          fi
+          if ! shell_manifest_fields_changed "$prev" "$tag" version; then
+            runtime_changed=1
+          fi
+          if [ "$runtime_changed" = 0 ]; then
+            # 只有打包脚本/工具链、外壳版本号自身或元数据变了：不影响用户手上的外壳，不强制 bump
+            echo "只有打包脚本/工具链或外壳元数据变化，外壳版本可以保持 $version"
             exit 0
           fi
-          if git diff --quiet "$prev" "$tag" -- shell/package.json; then
+          prev_version="$(git show "$prev:shell/package.json" 2>/dev/null | node -e "const s=require('fs').readFileSync(0,'utf8'); console.log(s ? (JSON.parse(s).version || '') : '')" 2>/dev/null || true)"
+          if [ "$prev_version" = "$version" ]; then
             echo "::error::外壳层有改动，但 shell/package.json 的版本没变（还是 $version）。请 bump 后重打 tag。"
             exit 1
           fi
