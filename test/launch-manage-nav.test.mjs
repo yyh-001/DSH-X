@@ -47,7 +47,7 @@ test('移除 item27 启动项管理页与旧设置市场入口；常规保留主
   assert.match(general, /<span class="set-name" data-i18n="主页视图">主页视图<\/span>/)
   assert.match(general, /id="openAppMarketRow"[\s\S]*?<button class="primary app-market-open-btn" id="openAppMarketBtn"/)
   assert.match(general, /id="openAppMarketBtn"[\s\S]{0,260}?data-i18n="打开应用市场">打开应用市场<\/span>/)
-  assert.match(general, /<select id="launchViewMode">[\s\S]*?<option value="grid" data-i18n="宫格">宫格<\/option>[\s\S]*?<option value="list" data-i18n="列表">列表<\/option>/)
+  assert.match(general, /<select id="launchViewMode">[\s\S]*?<option value="grid" data-i18n="宫格">宫格<\/option>[\s\S]*?<option value="list" data-i18n="列表" selected>列表<\/option>/)
   // 保留原有常规设置项
   for (const key of ['开机自启', '界面语言', '打开 dsh 的方式', '多端同步', '默认插件源', '应用市场清单地址']) {
     assert.ok(general.includes(`data-i18n="${key}"`), `常规里原设置项 ${key} 仍在`)
@@ -55,7 +55,9 @@ test('移除 item27 启动项管理页与旧设置市场入口；常规保留主
 })
 
 test('主页视图持久化；主页「+」打开添加启动项，设置里的「打开应用市场」打开市场弹窗', () => {
-  assert.match(html, /localStorage\.getItem\('dsh-x-launch-view'\) \|\| 'grid'/)
+  assert.match(html, /localStorage\.getItem\('dsh-x-launch-view'\) \|\| 'list'/)
+  assert.match(html, /const next = mode === 'grid' \? 'grid' : 'list'/, '无保存偏好或非法值默认列表')
+  assert.match(html, /setLaunchViewMode\('list', \{ persist: false \}\)/, '读取偏好失败时也回退列表')
   assert.match(html, /localStorage\.setItem\('dsh-x-launch-view', next\)/)
   assert.match(html, /launchViewModeEl\?\.addEventListener\('change', \(\) => setLaunchViewMode\(launchViewModeEl\.value\)\)/)
   assert.match(html, /const addLabel = t\('添加启动项'\)/)

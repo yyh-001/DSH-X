@@ -256,7 +256,7 @@
         <section class="pane active" id="pane-control">
           <div class="pane-inner">
              <!-- 控制面板即「我的应用」启动台：只保留应用图标；右侧「+」添加启动项，视图切换收进设置页常规 -->
-             <div class="card home" id="launchHomeCard" data-view="grid">
+             <div class="card home" id="launchHomeCard" data-view="list">
         <div class="launch-presets" id="launchPresets"></div>
         <button class="launch-add" id="launchAdd" type="button" title="添加启动项" aria-label="添加启动项" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-plus"/></svg><span class="sr-only" data-i18n="添加启动项">添加启动项</span></button>
         <p class="hint" id="hint"></p>
@@ -1132,7 +1132,7 @@
                   <div class="set-control">
                     <select id="launchViewMode">
                       <option value="grid" data-i18n="宫格">宫格</option>
-                      <option value="list" data-i18n="列表">列表</option>
+                      <option value="list" data-i18n="列表" selected>列表</option>
                     </select>
                   </div>
                 </div>
@@ -4673,7 +4673,7 @@
       })
     }
     function setLaunchViewMode(mode, { persist = true } = {}) {
-      const next = mode === 'list' ? 'list' : 'grid'
+      const next = mode === 'grid' ? 'grid' : 'list'
       closeLaunchMenus()
       if (launchHomeCardEl) launchHomeCardEl.dataset.view = next
       if (launchPresetsEl) launchPresetsEl.dataset.view = next
@@ -4702,9 +4702,9 @@
     }
     document.getElementById('openAppMarketBtn')?.addEventListener('click', () => { void globalThis.openAppMarketFromHome?.() })
     try {
-      setLaunchViewMode(localStorage.getItem('dsh-x-launch-view') || 'grid', { persist: false })
+      setLaunchViewMode(localStorage.getItem('dsh-x-launch-view') || 'list', { persist: false })
     } catch {
-      setLaunchViewMode('grid', { persist: false })
+      setLaunchViewMode('list', { persist: false })
     }
     launchViewModeEl?.addEventListener('change', () => setLaunchViewMode(launchViewModeEl.value))
 
