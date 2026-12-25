@@ -118,7 +118,6 @@ export function currentRegistry() {
   return DOWNLOAD_SOURCES[name] || DOWNLOAD_SOURCES[DEFAULTS.downloadSource]
 }
 const USER_AGENT = `dsh-x/${CORE_VERSION}`
-let npmReady = null
 
 // npm/npx 的 Windows 包装。`node` 落在哪儿随安装方式变：源码运行就是系统 node；打包后
 // node/ 下只有 node.cmd（转调 Electron，见 scripts/pack.mjs），所以按文件名依次找。
@@ -373,14 +372,6 @@ function npmCli(home) {
 
 function npmHomes() {
   return [...new Set([...bundledNodeDirs(), dirname(RUNTIME_NODE)])]
-}
-
-function foundNpm() {
-  for (const home of npmHomes()) {
-    const cli = npmCli(home)
-    if (existsSync(cli)) return { home, cli }
-  }
-  return null
 }
 
 /** 内置 pnpm 的对齐版本（scripts/pack-common.mjs 的 PNPM_VERSION）；只接受 11.x。 */
@@ -926,34 +917,62 @@ async function latestCompatibleNpm() {
   return best
 }
 
-async function ensureNpmOnce(onLog) {
+async function ensureNpmOnce(onLog = () => {}, deps = {}) {
+  const {
+    homes = npmHomes(),
+    cliFor = npmCli,
+    exists = existsSync,
+    readVersion = npmVersion,
+    compatible = npmCompatible,
+    latestCompatible = latestCompatibleNpm,
+    install = installNpm,
+    localNode = LOCAL_NODE,
+    registry = currentRegistry,
+    nodeVersion = process.versions.node,
+  } = deps
   // 依次检查打包内置目录与当前 RUNTIME_NODE 旁的 npm，取第一个与当前 Node 版本兼容的；
   // 例如用户切到系统 Node 22.18 而内置 npm 面向 Node 24 时，自动回落到系统 Node 自带 npm，不盲目联网重下。
-  for (const home of npmHomes()) {
-    const cli = npmCli(home)
-    if (!existsSync(cli)) continue
-    const current = await npmVersion(cli)
-    if (npmCompatible(current)) {
-      onLog(`使用 npm ${current} · ${currentRegistry()}`)
+  let found = ''
+  let current = ''
+  for (const home of homes) {
+    const cli = cliFor(home)
+    if (!exists(cli)) continue
+    const version = await readVersion(cli)
+    if (compatible(version)) {
+      onLog(`使用 npm ${version} · ${registry()}`)
       return { home, cli }
     }
+    // 留第一个不兼容的 npm 用于下面的日志提示，和以前 foundNpm() 的语义一致
+    if (!found) {
+      found = cli
+      current = version
+    }
   }
-  const want = await latestCompatibleNpm()
+  const want = await latestCompatible()
   if (!found) onLog(`未找到 npm，正在下载 ${want}`, { phase: 'resolve' })
-  else onLog(`npm ${current} 与 Node ${process.versions.node} 不匹配，改用 ${want}`, { phase: 'resolve' })
-  await installNpm(LOCAL_NODE, want, onLog)
-  const next = { home: LOCAL_NODE, cli: npmCli(LOCAL_NODE) }
-  onLog(`npm ${await npmVersion(next.cli)} · ${currentRegistry()}`)
+  else onLog(`npm ${current} 与 Node ${nodeVersion} 不匹配，改用 ${want}`, { phase: 'resolve' })
+  await install(localNode, want, onLog)
+  const next = { home: localNode, cli: cliFor(localNode) }
+  onLog(`npm ${await readVersion(next.cli)} · ${registry()}`)
   return next
 }
 
-export function ensureNpm(onLog = () => {}) {
-  if (!npmReady) npmReady = ensureNpmOnce(onLog).catch((error) => {
-    npmReady = null
-    throw error
-  })
-  return npmReady
+/**
+ * 工厂：把 npm 探测/版本判断/下载做成可注入依赖，单测无需真实 npm 目录与网络即可覆盖
+ * 自动安装 DSH 时的 npm 探测与回退下载成功/失败路径；生产用下面的 ensureNpm 单例。
+ */
+export function createNpmEnsurer(deps = {}) {
+  let ready = null
+  return function ensureNpm(onLog = () => {}) {
+    if (!ready) ready = ensureNpmOnce(onLog, deps).catch((error) => {
+      ready = null
+      throw error
+    })
+    return ready
+  }
 }
+
+export const ensureNpm = createNpmEnsurer()
 
 function pkgFromTarballUrl(url) {
   const match = String(url).match(/\/(?:(@[^/]+)\/)?([^/]+)\/-\/\2-([^/?]+)\.tgz/)
