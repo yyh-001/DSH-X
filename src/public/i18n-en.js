@@ -1058,6 +1058,7 @@ const EN = {
   "正在读取插件市场…": "Loading plugin market…",
   "索引加载失败：{error}": "Failed to load index: {error}",
   "没有找到匹配的插件。": "No matching plugins found.",
+  "匹配 {n} 个插件": "{n} matching plugins",
   "加载更多": "Load more",
   "安装中…": "Installing…",
   "已停用": "Disabled",

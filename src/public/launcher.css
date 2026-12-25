@@ -3397,6 +3397,11 @@ html.reduce-motion .launch-icon-trigger, html.reduce-motion .launch-icon-choice,
 }
 .environment-subtab.is-active .environment-subtab-count { background: var(--accent-soft); color: var(--accent); }
 .environment-market-tools { display: flex; align-items: center; gap: 6px; flex: 1 1 220px; justify-content: flex-end; min-width: 0; }
+/* 插件页搜索在三子页签共用：搜索框放外层，索引源下拉仍由 #environmentMarketTools 控制显隐 */
+.environment-plugin-tools { display: flex; align-items: center; gap: 8px; flex: 1 1 260px; justify-content: flex-end; min-width: 0; }
+.environment-plugin-tools .environment-market-tools { flex: 0 0 auto; }
+.environment-plugin-search-count { flex: 0 0 auto; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.environment-plugin-search-count[hidden] { display: none; }
 .environment-market-tools .icon-btn {
   display: inline-flex; align-items: center; justify-content: center;
   width: 32px; height: 32px; min-width: 32px; padding: 0; flex: 0 0 auto; border-radius: 9px; color: var(--muted);
@@ -7222,6 +7227,8 @@ html[data-color-scheme="dark"] .field input:focus {
   .environment-plugin-subtabs { max-width: 100%; overflow-x: auto; scrollbar-width: none; }
   .environment-plugin-subtabs::-webkit-scrollbar { display: none; }
   .environment-market-tools { flex: 1 1 auto; width: 100%; justify-content: stretch; }
+  .environment-plugin-tools { flex: 1 1 auto; width: 100%; justify-content: stretch; }
+  .environment-plugin-tools .environment-market-tools { flex: 0 0 auto; width: auto; justify-content: flex-end; }
   .plugin-market-search { width: 100%; flex: 1 1 auto; }
   .plugin-installed-list,
   #mcpList,

@@ -424,7 +424,7 @@ async function openPage({ environments = [makeEnv('a', '甲')], nameMax = 24, ro
     dialogOrigins.delete(dialog)
   }
   const context = vm.createContext({
-    document: doc, console, setTimeout, clearTimeout, setInterval, clearInterval, setImmediate, queueMicrotask, structuredClone,
+    document: doc, console, setTimeout, clearTimeout, setInterval, clearInterval, setImmediate, queueMicrotask, structuredClone, URL, URLSearchParams,
     requestAnimationFrame: (callback) => setTimeout(callback, 0), cancelAnimationFrame: clearTimeout,
     Event: FakeEvent, KeyboardEvent: FakeEvent, CustomEvent: FakeEvent,
     getComputedStyle: () => ({ zIndex: '0', opacity: '1', transform: 'none' }),
@@ -448,6 +448,10 @@ async function openPage({ environments = [makeEnv('a', '甲')], nameMax = 24, ro
     hideDialog: async (dialog) => { dialog.hidden = true; return true },
     async getJson(url) {
       calls.push({ method: 'GET', url })
+      if (typeof routes.get === 'function') {
+        const result = await routes.get(url, state)
+        if (result !== undefined) return structuredClone(result)
+      }
       return structuredClone(state.list)
     },
     async post(url, payload) {
@@ -927,6 +931,223 @@ test('没有跟随上游的实例时点检查更新，按钮不会卡在「检�
   const button = h.$('environmentCheckUpdates')
   assert.equal(button.disabled, false)
   assert.equal(button.classList.contains('is-checking'), false)
+})
+
+test('插件页搜索框放在子标签栏上方，三个子签共用；匹配数量与文案有英文，样式沿用现有搜索框', () => {
+  const tools = byId('environmentPluginTools')
+  const search = byId('environmentAddSearch')
+  assert.ok(tools, '要有插件页工具容器')
+  assert.ok(tools.contains(search), '搜索框在插件页工具容器里')
+  assert.ok(byId('environmentPluginsBox').querySelector('.environment-plugin-subbar').contains(search), '搜索框在子标签栏/列表上方')
+  assert.equal(search.localName, 'input')
+  assert.equal(search.type, 'search')
+  assert.equal(search.getAttribute('data-placeholder-i18n'), '搜索插件')
+  const count = byId('environmentPluginSearchCount')
+  assert.ok(tools.contains(count), '匹配数量在搜索框旁边')
+  assert.equal(count.getAttribute('role'), 'status', '匹配数量用 live region 通知读屏')
+  for (const key of ['搜索插件', '没有找到匹配的插件。', '匹配 {n} 个插件']) assert.ok(EN[key], `缺英文：${key}`)
+  assert.doesNotMatch(EN['匹配 {n} 个插件'], CJK)
+  assert.match(EN['匹配 {n} 个插件'], /\{n\}/, '英文里保留数量占位符')
+  const css = readFileSync(new URL('../src/public/launcher.css', import.meta.url), 'utf8')
+  const theme = readFileSync(new URL('../src/public/theme.css', import.meta.url), 'utf8')
+  assert.match(css, /\.environment-plugin-tools\s*\{[^}]*display:\s*flex/)
+  assert.match(css, /\.environment-plugin-search-count\s*\{[^}]*color:\s*var\(--muted\)/)
+  assert.match(theme, /html\[data-color-scheme="dark"\]\s*\.plugin-market-search\s*\{/, '暗色主题沿用现有搜索框配色')
+})
+
+test('已安装插件搜索：按 @scope 名称、说明、标签实时过滤，显示匹配数/空态，清空恢复', async () => {
+  const h = await openPage({
+    environments: [makeEnv('a', 'dsh-old', {
+      plugins: [
+        { name: '@acme/dsh-notes', spec: '1.0.0', enabled: true, official: false, description: 'Quick notes wiki' },
+        { name: 'dsh-meme', spec: '0.1.0', enabled: true, official: true, description: 'Meme plugin' },
+        { name: 'dev-tool', spec: '2.0.0', enabled: false, official: false, description: 'Developer utilities' },
+      ],
+    })],
+  })
+  h.doc.querySelector('[data-environment="a"]').click()
+  await settle()
+  const list = h.$('environmentPluginList')
+  const count = h.$('environmentPluginSearchCount')
+  assert.equal(list.querySelectorAll('.plugin-installed-card').length, 3, '起初展示全部已安装插件')
+  assert.equal(count.hidden, true, '没搜时不显示匹配数')
+
+  typeInto(h, 'environmentAddSearch', '@acme')
+  assert.equal(list.querySelectorAll('.plugin-installed-card').length, 1, '@scope 包名能搜到')
+  assert.match(list.innerHTML, /@acme\/dsh-notes/)
+  assert.doesNotMatch(list.innerHTML, /dsh-meme|dev-tool/)
+  assert.equal(count.hidden, false)
+  assert.equal(count.textContent, '匹配 1 个插件')
+  assert.equal(h.$('environmentInstalledCount').textContent, '3', '已安装子签徽章仍显示总数')
+
+  typeInto(h, 'environmentAddSearch', 'utilities')
+  assert.match(list.innerHTML, /dev-tool/, '按简介/描述过滤')
+  assert.doesNotMatch(list.innerHTML, /dsh-meme|dsh-notes/)
+
+  typeInto(h, 'environmentAddSearch', '已禁用')
+  assert.match(list.innerHTML, /dev-tool/, '按状态标签过滤')
+  assert.equal(count.textContent, '匹配 1 个插件')
+
+  typeInto(h, 'environmentAddSearch', 'official')
+  assert.match(list.innerHTML, /dsh-meme/, '英文标签也能命中')
+  assert.doesNotMatch(list.innerHTML, /dev-tool|dsh-notes/)
+
+  typeInto(h, 'environmentAddSearch', 'no-such-plugin')
+  assert.equal(list.querySelectorAll('.plugin-installed-card').length, 0)
+  assert.match(list.innerHTML, /没有找到匹配的插件。/, '无匹配时显示空状态')
+  assert.equal(count.textContent, '匹配 0 个插件')
+
+  typeInto(h, 'environmentAddSearch', '')
+  assert.equal(list.querySelectorAll('.plugin-installed-card').length, 3, '清空搜索恢复全部')
+  assert.equal(count.hidden, true)
+  assert.equal(count.textContent, '')
+  assert.equal(h.$('environmentAddSearch').value, '')
+})
+
+test('已安装搜索不随刷新丢失，过滤后的移除/开关仍走原接口；换实例后清空关键词', async () => {
+  const h = await openPage({
+    environments: [
+      makeEnv('a', 'dsh-old', {
+        plugins: [
+          { name: '@acme/dsh-notes', spec: '1.0.0', enabled: true, official: false, description: 'Quick notes wiki' },
+          { name: 'dsh-meme', spec: '0.1.0', enabled: true, official: true, description: 'Meme plugin' },
+        ],
+      }),
+      makeEnv('b', 'dsh-new', {
+        plugins: [{ name: 'other-plugin', spec: '1.0.0', enabled: true, official: false, description: 'Other' }],
+      }),
+    ],
+  })
+  h.doc.querySelector('[data-environment="a"]').click()
+  await settle()
+  typeInto(h, 'environmentAddSearch', 'notes')
+  assert.match(h.$('environmentPluginList').innerHTML, /@acme\/dsh-notes/)
+  assert.doesNotMatch(h.$('environmentPluginList').innerHTML, /dsh-meme/)
+
+  // 刷新列表（toggle/remove 成功后的 load 同一条路）：关键词、输入框值和过滤结果都保留
+  await h.context.environmentState.reload()
+  await settle()
+  assert.equal(h.$('environmentAddSearch').value, 'notes')
+  assert.equal(h.$('environmentPluginSearchCount').textContent, '匹配 1 个插件')
+  assert.match(h.$('environmentPluginList').innerHTML, /@acme\/dsh-notes/)
+  assert.doesNotMatch(h.$('environmentPluginList').innerHTML, /dsh-meme/)
+
+  const toggle = h.$('environmentPluginList').querySelector('input[data-toggle-plugin]')
+  assert.equal(toggle?.getAttribute('data-toggle-plugin'), '@acme/dsh-notes', '过滤后的卡片仍有开关')
+  const remove = h.$('environmentPluginList').querySelector('[data-remove-plugin]')
+  assert.ok(remove, '过滤后的卡片仍有移除按钮')
+  remove.click()
+  await settle()
+  const removeCall = h.calls.find((call) => call.url === '/api/environments/plugins/remove')
+  assert.deepEqual(removeCall?.payload, { id: 'a', name: '@acme/dsh-notes' })
+  assert.equal(h.$('environmentAddSearch').value, 'notes', '移除刷新后搜索词还在')
+
+  click(h, 'environmentBack')
+  await settle()
+  h.doc.querySelector('[data-environment="b"]').click()
+  await settle()
+  assert.equal(h.$('environmentAddSearch').value, '', '换一个实例打开时清空搜索')
+  assert.equal(h.$('environmentPluginSearchCount').hidden, true)
+  assert.match(h.$('environmentPluginList').innerHTML, /other-plugin/)
+})
+
+test('三个子标签共用同一个关键词：DSH-X 精选和插件市场也能搜作者/描述并显示匹配数与空态', async () => {
+  const curated = {
+    curatedCategories: [{ id: 'perf', zh: '性能与效率', en: 'Performance', tone: 'indigo' }],
+    curated: [
+      { name: 'alpha', title: 'Alpha 工具', titleEn: 'Alpha Tool', description: '加速工具', descriptionEn: 'Speed kit', category: 'perf', author: 'alice' },
+      { name: 'beta', title: 'Beta', description: 'Memory helper', category: 'perf' },
+    ],
+    desktopEnhance: [],
+    marketIcons: {},
+  }
+  const allMarket = [
+    { name: 'gamma', title: 'Gamma', author: 'bob', version: '1.0.0', installSpec: 'gamma@1.0.0', description: 'Remote plugin', category: 'ext', categoryTitle: 'Extensions' },
+    { name: 'alpha', title: 'Alpha Tool', author: 'alice', version: '1.0.0', installSpec: 'alpha@1.0.0', description: 'Speed kit', category: 'perf', categoryTitle: 'Perf' },
+  ]
+  const h = await openPage({
+    environments: [makeEnv('a', 'dsh-old', {
+      plugins: [{ name: 'dsh-meme', spec: '0.1.0', enabled: true, official: false, description: 'Meme plugin' }],
+    })],
+    routes: {
+      get(url) {
+        if (!url.startsWith('/api/plugin-market')) return undefined
+        if (url.includes('scope=curated')) return curated
+        const params = new URL(url, 'http://local').searchParams
+        const q = (params.get('q') || '').trim().toLowerCase()
+        const entries = q
+          ? allMarket.filter((item) => [item.name, item.title, item.author, item.description].join('\n').toLowerCase().includes(q))
+          : allMarket
+        return {
+          sources: [], activeUrl: '', categories: [{ id: 'ext', title: 'Extensions', count: 1 }],
+          entries, marketIcons: {}, total: entries.length, nextOffset: null,
+        }
+      },
+    },
+  })
+  h.doc.querySelector('[data-environment="a"]').click()
+  await settle()
+  const subtab = (key) => h.$('environmentPluginSubtabs').querySelector(`[data-plugin-subtab="${key}"]`)
+  const search = h.$('environmentAddSearch')
+  const count = h.$('environmentPluginSearchCount')
+
+  // 已在已安装页签输入的关键词，切到精选仍然生效，且输入框不丢词
+  typeInto(h, 'environmentAddSearch', 'alpha')
+  assert.match(h.$('environmentPluginList').innerHTML, /没有找到匹配的插件。/)
+  subtab('curated').click()
+  await settle()
+  assert.equal(h.$('environmentMarketPane').hidden, false)
+  assert.equal(search.value, 'alpha', '切子标签不丢搜索词')
+  assert.match(h.$('environmentAddMarket').innerHTML, /Alpha 工具/)
+  assert.doesNotMatch(h.$('environmentAddMarket').innerHTML, /Beta/)
+  assert.equal(count.textContent, '匹配 1 个插件')
+
+  typeInto(h, 'environmentAddSearch', 'speed')
+  assert.match(h.$('environmentAddMarket').innerHTML, /Alpha 工具/, '精选按英文简介也能搜到')
+  assert.equal(count.textContent, '匹配 1 个插件')
+
+  typeInto(h, 'environmentAddSearch', 'memory')
+  assert.match(h.$('environmentAddMarket').innerHTML, /Beta/)
+  assert.doesNotMatch(h.$('environmentAddMarket').innerHTML, /Alpha 工具/)
+  assert.equal(count.textContent, '匹配 1 个插件')
+
+  typeInto(h, 'environmentAddSearch', 'zzz-no-match')
+  assert.match(h.$('environmentAddMarket').innerHTML, /没有找到匹配的插件。/)
+  assert.equal(count.textContent, '匹配 0 个插件')
+
+  typeInto(h, 'environmentAddSearch', '')
+  assert.match(h.$('environmentAddMarket').innerHTML, /Alpha 工具/)
+  assert.match(h.$('environmentAddMarket').innerHTML, /Beta/)
+  assert.equal(count.hidden, true)
+
+  // 在已安装页签里搜作者名，切到「插件市场」后触发带 q 的索引请求并按作者命中
+  subtab('installed').click()
+  await settle()
+  typeInto(h, 'environmentAddSearch', 'bob')
+  subtab('market').click()
+  await settle()
+  assert.equal(search.value, 'bob')
+  assert.match(h.$('environmentAddMarket').innerHTML, /Gamma/)
+  assert.doesNotMatch(h.$('environmentAddMarket').innerHTML, /Alpha Tool/)
+  assert.equal(count.textContent, '匹配 1 个插件')
+  assert.ok(h.calls.some((call) => call.method === 'GET' && call.url.includes('/api/plugin-market?') && call.url.includes('q=bob')), '市场索引请求带上搜索词')
+
+  // 直接改关键词：先即时客户端过滤，180ms 防抖后带 q=alice 重新请求索引
+  typeInto(h, 'environmentAddSearch', 'alice')
+  await new Promise((resolve) => setTimeout(resolve, 230))
+  await settle()
+  assert.match(h.$('environmentAddMarket').innerHTML, /Alpha Tool/)
+  assert.doesNotMatch(h.$('environmentAddMarket').innerHTML, /Gamma/)
+  assert.equal(count.textContent, '匹配 1 个插件')
+  assert.ok(h.calls.some((call) => call.method === 'GET' && call.url.includes('q=alice')))
+
+  // 清空：恢复完整市场列表（带一次无 q 的索引刷新）
+  typeInto(h, 'environmentAddSearch', '')
+  await new Promise((resolve) => setTimeout(resolve, 230))
+  await settle()
+  assert.match(h.$('environmentAddMarket').innerHTML, /Gamma/)
+  assert.match(h.$('environmentAddMarket').innerHTML, /Alpha Tool/)
+  assert.equal(count.hidden, true)
 })
 
 test('实例详情使用 插件 / MCP / 技能 / 配置 4 个主签，插件区拆出「已安装 / 市场」并把手动加插件放进顶部弹窗', () => {

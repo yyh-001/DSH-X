@@ -66,6 +66,7 @@
     addError: byId('environmentAddError'),
     addSource: byId('environmentAddSource'),
     addSearch: byId('environmentAddSearch'),
+    searchCount: byId('environmentPluginSearchCount'),
     addRefresh: byId('environmentAddRefresh'),
     addCategories: byId('environmentAddCategories'),
     addMarket: byId('environmentAddMarket'),
@@ -936,7 +937,18 @@
     const applied = Array.isArray(env.applied) ? env.applied : []
     paintChannelSwitch(el.channel, el.channelName)
     if (el.installedCount) el.installedCount.textContent = String(plugins.length)
-    el.plugins.innerHTML = plugins.map((plugin) => pluginRow(plugin, env.id)).join('') || `<div class="plugin-empty">${escapeHtml(t('这个实例还没有插件。'))}</div>`
+    // renderView 会被页面用例单独抠出来跑，过滤函数和 marketState 用 typeof 保护，
+    // 缺了它们时退化成不过滤，不把单测上下文一起拖下水。
+    const searchQuery = typeof marketState !== 'undefined' ? String(marketState.q || '').trim() : ''
+    const visiblePlugins = searchQuery && typeof filterInstalledPlugins === 'function'
+      ? filterInstalledPlugins(plugins, searchQuery)
+      : plugins
+    el.plugins.innerHTML = visiblePlugins.map((plugin) => pluginRow(plugin, env.id)).join('')
+      || `<div class="plugin-empty">${escapeHtml(t(plugins.length && searchQuery ? '没有找到匹配的插件。' : '这个实例还没有插件。'))}</div>`
+    if (el.searchCount) {
+      el.searchCount.hidden = !searchQuery
+      el.searchCount.textContent = searchQuery ? t('匹配 {n} 个插件', { n: visiblePlugins.length }) : ''
+    }
     const hasPluginUpdate = (plugin) => {
       const upgradable = plugin.upgradable ?? (!plugin.official && !plugin.local && typeof exactVersionSpec === 'function' && exactVersionSpec(plugin.spec))
       const updateInfo = (typeof pluginUpdates !== 'undefined' && env.id ? pluginUpdates[env.id]?.[plugin.name] : null) || null
@@ -1145,6 +1157,7 @@
     openedId = ''
     activeTab = 'plugins'
     pluginSubTab = 'installed'
+    resetPluginSearch()
     updates = {}
     pluginUpdates = {}
     el.editForm.dataset.environment = ''
@@ -1176,6 +1189,7 @@
         environmentState.pendingOpen = ''
         activeTab = 'plugins'
         pluginSubTab = 'installed'
+        resetPluginSearch()
         if (typeof pending === 'string') {
           openedId = pending
         } else if (pending && typeof pending === 'object') {
@@ -1289,6 +1303,7 @@
     openedId = id
     activeTab = 'plugins'
     pluginSubTab = 'installed'
+    resetPluginSearch()
     el.editForm.dataset.environment = ''
     renderView()
     if (openedId && !pluginUpdates[openedId]) void checkPluginUpdates({ silent: true, targetId: openedId })
@@ -1298,7 +1313,7 @@
 
   // 和页面上其他下拉一样换成自绘菜单（原生 select 仍存值、仍触发 change）
   for (const select of [el.version, el.history, byId('launchEnvironment')]) createUiSelect(select)
-  el.back.onclick = () => { openedId = ''; activeTab = 'plugins'; pluginSubTab = 'installed'; paint() }
+  el.back.onclick = () => { openedId = ''; activeTab = 'plugins'; pluginSubTab = 'installed'; resetPluginSearch(); paint() }
   el.importButton.onclick = () => openImportDialog()
   el.exportButton.onclick = () => exportEnvironment(opened())
   if (el.backups) {
@@ -1330,7 +1345,7 @@
       globalThis.animateSubPane?.(next === 'installed' ? el.installedPane : el.marketPane)
       if (next === 'curated' || next === 'market') {
         if (!marketState.loadedOnce) void loadPluginMarket()
-        else if (next === 'market' && !marketState.indexLoaded && !marketState.indexLoading) void loadMarketIndex()
+        else if (next === 'market' && (!marketState.indexLoaded || marketState.q.trim()) && !marketState.indexLoading) void loadMarketIndex()
       }
     }
   })
@@ -1645,6 +1660,8 @@
     loading: false,
     loadedOnce: false,
     installingSpec: '',
+    // 上一次市场索引响应对应的搜索关键词：服务端已按 q 过滤时客户端不要再二次筛掉关键词命中项
+    indexQuery: '',
     animate: false,
     curatedError: '',
     desktopEnhance: DEFAULT_DESKTOP_ENHANCE,
@@ -1718,9 +1735,82 @@
     const terms = String(q || '').trim().toLowerCase().split(/\s+/).filter(Boolean)
     if (!terms.length) return items
     return items.filter((item) => {
-      const hay = `${item.name}\n${item.title}\n${item.titleEn || ''}\n${localize ? t(item.title) : ''}\n${item.description}\n${item.descriptionEn || ''}\n${localize ? t(item.description) : ''}`.toLowerCase()
+      const tags = [
+        ...(Array.isArray(item.keywords) ? item.keywords : []),
+        ...(Array.isArray(item.tags) ? item.tags : []),
+        ...(Array.isArray(item.labels) ? item.labels : []),
+        item.author,
+        item.sourceTag,
+        item.category,
+        item.categoryTitle,
+        item.installSpec,
+        item.officialTag ? `${t('官方')} official` : '',
+        item.stars === 5 ? `${t('推荐')} recommended` : '',
+      ]
+      const hay = [
+        item.name,
+        item.title,
+        item.titleEn,
+        localize ? t(item.title) : '',
+        item.description,
+        item.descriptionEn,
+        localize ? t(item.description) : '',
+        ...tags,
+      ].filter((part) => typeof part === 'string').join('\n').toLowerCase()
       return terms.every((term) => hay.includes(term))
     })
+  }
+
+  /** 已安装插件按名称（含 @scope/）、本地化标题、说明、版本、作者/关键词与状态标签过滤。 */
+  function filterInstalledPlugins(plugins, q) {
+    const terms = String(q || '').trim().toLowerCase().split(/\s+/).filter(Boolean)
+    if (!terms.length) return plugins
+    return plugins.filter((plugin) => {
+      const disabled = !plugin.official && plugin.enabled === false
+      const tags = [
+        plugin.official ? `${t('官方组件')} official` : '',
+        plugin.local ? `${t('本地路径')} local` : '',
+        plugin.offline ? `${t('离线文件')} offline` : '',
+        plugin.origin === LOCAL_ORIGIN ? `${t('本地改动')} local change` : '',
+        plugin.bundle === false ? `${t('不挂载')} unmounted` : '',
+        disabled ? `${t('已禁用')} disabled` : '',
+        ...(Array.isArray(plugin.keywords) ? plugin.keywords : []),
+        ...(Array.isArray(plugin.tags) ? plugin.tags : []),
+      ]
+      const hay = [
+        plugin.name,
+        plugin.title,
+        plugin.displayName,
+        plugin.description,
+        plugin.descriptionEn,
+        plugin.spec,
+        plugin.author,
+        ...tags,
+      ].filter((part) => typeof part === 'string' && part).join('\n').toLowerCase()
+      return terms.every((term) => hay.includes(term))
+    })
+  }
+
+  function paintPluginSearchCount(count) {
+    if (!el.searchCount) return
+    const query = String(marketState.q || '').trim()
+    el.searchCount.hidden = !query
+    el.searchCount.textContent = query ? t('匹配 {n} 个插件', { n: count }) : ''
+  }
+
+  function resetPluginSearch() {
+    if (typeof marketState === 'undefined') return
+    clearTimeout(marketState.searchTimer)
+    // 上一轮若按关键词拉过市场索引，entries 只是命中子集：标记索引失效，下次进市场会重新拉全量
+    if (marketState.indexQuery) marketState.indexLoaded = false
+    marketState.q = ''
+    marketState.indexQuery = ''
+    if (el.addSearch) el.addSearch.value = ''
+    if (el.addError) el.addError.hidden = true
+    if (el.searchCount) {
+      el.searchCount.hidden = true
+      el.searchCount.textContent = ''
+    }
   }
   function mergeMarketIcons(nextIcons) {
     if (!nextIcons || typeof nextIcons !== 'object') return false
@@ -1803,6 +1893,7 @@
       }
     }
 
+    const query = String(marketState.q || '').trim()
     if (cat === 'market-index') {
       if (marketState.indexLoading && !marketState.indexEntries.length) {
         sections.push(globalThis.marketLoadingHtml
@@ -1811,7 +1902,10 @@
       } else if (marketState.indexError) {
         sections.push(`<p class="hint profile-error">${escapeHtml(t('索引加载失败：{error}', { error: marketState.indexError }))}</p>`)
       } else {
-        const matches = filterLocalCards(marketState.indexEntries, marketState.q)
+        // 服务端已经按同一个 q 过滤过索引时直接用返回条目，避免响应丢掉的 keywords 被客户端二次筛掉
+        const matches = query && marketState.indexQuery === query
+          ? marketState.indexEntries
+          : filterLocalCards(marketState.indexEntries, marketState.q)
         if (matches.length) {
           sections.push(`<div class="plugin-market-grid">${matches.map((item) => marketCardHtml(item, installedMap, { index: cardIdx++, source: 'market' })).join('')}</div>`)
           if (marketState.indexNextOffset !== null) {
@@ -1824,6 +1918,10 @@
     if (!sections.length) {
       sections.push(`<p class="hint">${escapeHtml(t('没有找到匹配的插件。'))}</p>`)
     }
+    const serverMatched = cat === 'market-index' && query && marketState.indexQuery === query
+      ? Math.max(0, Number(marketState.indexTotal) || 0)
+      : 0
+    paintPluginSearchCount(Math.max(cardIdx, serverMatched))
     const shouldAnimate = marketState.animate
     marketState.animate = false
     el.addMarket.classList.remove('is-entering')
@@ -1841,12 +1939,13 @@
     if (!append) marketState.indexError = ''
     if (!silent) paintMarket()
     try {
+      const qParam = pluginSubTab === 'market' ? String(marketState.q || '').trim() : ''
       const params = new URLSearchParams({
         limit: '120',
         offset: String(offset),
         ...(marketState.activeUrl ? { source: marketState.activeUrl } : {}),
         ...(marketState.indexCategory && marketState.indexCategory !== 'all' ? { category: marketState.indexCategory } : {}),
-        ...(marketState.category === 'market-index' && marketState.q.trim() ? { q: marketState.q.trim() } : {}),
+        ...(qParam ? { q: qParam } : {}),
         ...(refresh ? { refresh: '1' } : {}),
       })
       const data = await getJson(`/api/plugin-market?${params}`)
@@ -1857,6 +1956,7 @@
       if (Array.isArray(data?.entries)) {
         marketState.indexEntries = append ? [...marketState.indexEntries, ...data.entries] : data.entries
       }
+      marketState.indexQuery = qParam
       marketState.indexTotal = Number(data?.total) || 0
       marketState.indexNextOffset = data?.nextOffset ?? null
       const errText = data?.error || ''
@@ -1976,8 +2076,12 @@
     el.addSearch.oninput = () => {
       marketState.q = el.addSearch.value
       if (el.addError) el.addError.hidden = true
+      if (pluginSubTab === 'installed') {
+        renderView()
+        return
+      }
       paintMarket()
-      if (marketState.category === 'market-index') {
+      if (pluginSubTab === 'market') {
         clearTimeout(marketState.searchTimer)
         marketState.searchTimer = setTimeout(() => {
           void loadMarketIndex({ offset: 0 })
@@ -2851,6 +2955,7 @@
     openedId = ''
     activeTab = 'plugins'
     pluginSubTab = 'installed'
+    resetPluginSearch()
     updates = {}
     pluginUpdates = {}
     el.editForm.dataset.environment = ''
@@ -2876,7 +2981,7 @@
   environmentState.reload = load
   // 切语言时主脚本叫这个重画：列表和详情的文案都是 paint 里 t() 拼的
   environmentState.repaint = () => paint()
-  environmentState.closeDetail = () => { openedId = ''; activeTab = 'plugins'; pluginSubTab = 'installed'; paint() }
+  environmentState.closeDetail = () => { openedId = ''; activeTab = 'plugins'; pluginSubTab = 'installed'; resetPluginSearch(); paint() }
   environmentState.flushConfigSave = () => envAutoSave.inFlight || Promise.resolve()
   environmentState.fetchForConnection = fetchEnvironmentsForConnection
   environmentState.remoteByConnection = remoteEnvironmentsByConn
@@ -2887,6 +2992,7 @@
     openedId = nextId
     activeTab = keepTab || 'plugins'
     pluginSubTab = 'installed'
+    resetPluginSearch()
     el.editForm.dataset.environment = ''
     paint()
     if (openedId && !pluginUpdates[openedId]) void checkPluginUpdates({ silent: true, targetId: openedId })

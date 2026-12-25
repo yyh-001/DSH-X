@@ -363,12 +363,17 @@
                     <button type="button" class="environment-subtab" role="tab" data-plugin-subtab="curated" aria-selected="false"><span data-i18n="DSH-X 精选">DSH-X 精选</span></button>
                     <button type="button" class="environment-subtab" role="tab" data-plugin-subtab="market" aria-selected="false"><span data-i18n="插件市场">插件市场</span></button>
                   </div>
-                  <div class="environment-market-tools" id="environmentMarketTools" hidden>
-                    <select id="environmentAddSource" class="plugin-market-source" aria-label="插件市场索引源" data-i18n-aria-label="插件市场索引源" hidden></select>
+                  <!-- 搜索框在三个子页签下都显示：已安装按本地字段过滤，精选/市场沿用同一关键词；
+                       索引源下拉仍只在市场视图露出（#environmentMarketTools 的显隐保持原约定）。 -->
+                  <div class="environment-plugin-tools" id="environmentPluginTools">
+                    <div class="environment-market-tools" id="environmentMarketTools" hidden>
+                      <select id="environmentAddSource" class="plugin-market-source" aria-label="插件市场索引源" data-i18n-aria-label="插件市场索引源" hidden></select>
+                    </div>
                     <label class="plugin-market-search" aria-label="搜索插件" data-i18n-aria-label="搜索插件">
                       <svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-search"/></svg>
                       <input id="environmentAddSearch" type="search" autocomplete="off" spellcheck="false" data-placeholder-i18n="搜索插件" />
                     </label>
+                    <span class="environment-plugin-search-count" id="environmentPluginSearchCount" role="status" aria-live="polite" hidden></span>
                   </div>
                 </div>
                 <div class="environment-installed-pane" id="environmentInstalledPane">
