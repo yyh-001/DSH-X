@@ -9920,10 +9920,27 @@ async function handleApi(req, res, url) {
     const rawHomeStr = String(body.home || '').trim()
     const parsedRemoteKey = parseSshHomeKey(rawHomeStr) || parseWslHomeKey(rawHomeStr)
     const isRemoteOp = Boolean(requestedKind || parsedRemoteKey)
+    const customName = typeof body.name === 'string' ? body.name.trim() : ''
+    if (!removing && customName && (customName.length > 64 || /[\x00-\x1f\x7f]/.test(customName))) {
+      throw new Error('目录名称应为 1 到 64 个字符')
+    }
+    // 在设置写队列内判重，避免两个同时提交的添加互相覆盖。启动项只要求目录已登记，
+    // 保留无名请求的幂等语义；添加弹窗即使没填名字也要明确提示冲突。
+    const duplicateHome = () => {
+      if (!customName && body.exclusive !== true) return null
+      throw Object.assign(new Error('目录已存在，如需改名请使用重命名功能。'), { statusCode: 409 })
+    }
 
     if (isRemoteOp) {
       const stored = await loadSettings()
       const connections = safeConnections(stored.connections)
+      const remoteKey = (item) => {
+        const kind = item.kind || item.backend
+        if (kind === 'ssh') return sshHomeKey(item.connectionId, item.remoteHome || '~/.dsh')
+        if (kind !== 'wsl') return ''
+        const distro = connections.find((c) => c.id === item.connectionId)?.wslDistro || item.wslDistro || WSL_SETTINGS.defaultDistro
+        return wslHomeKey(distro, item.remoteHome || item.wslHome || WSL_SETTINGS.defaultHome || '~/.dsh')
+      }
       if (removing) {
         const targetKey = rawHomeStr
         if (!targetKey) throw new Error('请选择要移除的远端用户目录')
@@ -9932,23 +9949,10 @@ async function handleApi(req, res, url) {
         }
         const saved = await saveSettings((current) => {
           const presets = safeLaunchPresets(current.launchPresets)
-          if (presets.some((entry) => {
-            if (entry.backend === 'ssh') return sshHomeKey(entry.connectionId, entry.remoteHome || '~/.dsh') === targetKey
-            if (entry.backend === 'wsl') {
-              const conn = connections.find((c) => c.id === entry.connectionId)
-              const distro = conn?.wslDistro || entry.wslDistro || WSL_SETTINGS.defaultDistro
-              return wslHomeKey(distro, entry.remoteHome || entry.wslHome || WSL_SETTINGS.defaultHome || '~/.dsh') === targetKey
-            }
-            return false
-          })) {
+          if (presets.some((entry) => remoteKey(entry) === targetKey)) {
             throw new Error('启动项正在使用此目录，请先修改或删除对应启动项')
           }
-          const next = safeRemoteDshHomes(current.remoteDshHomes).filter((item) => {
-            const key = item.kind === 'ssh'
-              ? sshHomeKey(item.connectionId, item.remoteHome)
-              : wslHomeKey(connections.find((c) => c.id === item.connectionId)?.wslDistro || item.wslDistro || WSL_SETTINGS.defaultDistro, item.remoteHome)
-            return key !== targetKey
-          })
+          const next = safeRemoteDshHomes(current.remoteDshHomes).filter((item) => remoteKey(item) !== targetKey)
           return { remoteDshHomes: next }
         })
         send(res, 200, { remoteDshHomes: safeRemoteDshHomes(saved.remoteDshHomes) })
@@ -9961,19 +9965,20 @@ async function handleApi(req, res, url) {
       if (!conn) throw new Error('先选择一个有效的 WSL 或 SSH 设备连接')
       const kind = conn.kind === 'ssh' ? 'ssh' : 'wsl'
       const remoteHome = safeWslPath(body.remoteHome ?? body.home, '远端用户目录') || '~/.dsh'
-      const name = typeof body.name === 'string' ? body.name.trim() : ''
-      if (name && (name.length > 64 || /[\x00-\x1f\x7f]/.test(name))) throw new Error('目录名称应为 1 到 64 个字符')
       const entry = {
         kind,
         connectionId: conn.id,
         ...(kind === 'wsl' ? { wslDistro: conn.wslDistro, ...(conn.wslUser ? { wslUser: conn.wslUser } : {}) } : {}),
         remoteHome,
-        ...(name ? { name } : {}),
+        ...(customName ? { name: customName } : {}),
       }
-      const saved = await saveSettings((current) => ({
-        remoteDshHomes: safeRemoteDshHomes([...safeRemoteDshHomes(current.remoteDshHomes), entry]),
-      }))
-      const syntheticKey = kind === 'ssh' ? sshHomeKey(conn.id, remoteHome) : wslHomeKey(conn.wslDistro, remoteHome)
+      const syntheticKey = remoteKey(entry)
+      const saved = await saveSettings((current) => {
+        const registered = safeRemoteDshHomes(current.remoteDshHomes)
+        const matches = (item) => remoteKey(item) === syntheticKey
+        if (registered.some(matches) || safeLaunchPresets(current.launchPresets).some(matches)) return duplicateHome()
+        return { remoteDshHomes: [...registered, entry] }
+      })
       send(res, 200, { remoteDshHomes: safeRemoteDshHomes(saved.remoteDshHomes), home: syntheticKey })
       await emitState()
       return
@@ -9983,13 +9988,10 @@ async function handleApi(req, res, url) {
     const home = rawLocal ? safeDshHome(rawLocal) : (!removing ? defaultHome() : '')
     if (!home) throw new Error('请选择用户目录')
     const same = (left, right) => fileManager.samePath(left, right)
-    const customName = typeof body.name === 'string' ? body.name.trim() : ''
-    if (!removing && customName && (customName.length > 64 || /[\x00-\x1f\x7f]/.test(customName))) {
-      throw new Error('目录名称应为 1 到 64 个字符')
-    }
     if (removing && same(home, defaultHome())) throw new Error('全局目录不能移除')
     if (removing && instanceList().some((proc) => same(proc.home, home) && ['starting', 'running', 'stopping'].includes(proc.status))) throw new Error('请先停止使用此目录的实例')
     const stored = await saveSettings((current) => {
+      if (!removing && knownHomes(current).some((item) => same(item, home))) return duplicateHome()
       // 启动项仍在用的目录不能悄悄消失，也不能为了移除列表而删掉启动项。
       if (removing && safeLaunchPresets(current.launchPresets).some((entry) => entry.dshHome && same(entry.dshHome, home))) throw new Error('启动项正在使用此目录，请先修改或删除对应启动项')
       const homes = safeDshHomes(current.dshHomes).filter((item) => !same(item, home))
@@ -10000,7 +10002,7 @@ async function handleApi(req, res, url) {
         }
         : undefined
       return {
-        dshHomes: removing ? homes : (same(home, defaultHome()) ? homes : [...homes, home]),
+        dshHomes: removing ? homes : [...homes, home],
         ...(nextNames ? { dshHomeNames: nextNames } : {}),
         // 目录都不在了，钉在它上面的端口也没意义；留着会占住端口（#90）。
         ...(removing ? {

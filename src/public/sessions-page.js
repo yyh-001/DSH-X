@@ -1868,7 +1868,7 @@
     if (dom.addHomeSubmit) dom.addHomeSubmit.disabled = true
     state.busy = true
     try {
-      const res = await post('/api/dsh-homes/add', payload)
+      const res = await post('/api/dsh-homes/add', { ...payload, exclusive: true })
       closeAddHomeDialog()
       const addedKind = conn ? conn.kind : 'local'
       if (state.deviceFilter !== 'all' && state.deviceFilter !== addedKind) {
