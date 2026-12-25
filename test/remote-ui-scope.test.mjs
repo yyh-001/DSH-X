@@ -1098,6 +1098,63 @@ test('远程连接页控制中心：展示 /api/remote/overview 实时状态并�
   assert.deepEqual(jumpedSessions, [CONN_WSL.id])
 })
 
+test('会话全选仅作用于当前目录和筛选结果，已归档筛选删除时仍要求归档状态', async () => {
+  const home = '/data/a'
+  const sessions = [
+    { home, sessionId: 'active', title: '测试' },
+    { home, sessionId: 'a1', title: '测试一', archived: true },
+    { home, sessionId: 'a2', title: '测试二', archived: true },
+    { home, sessionId: 'keep', title: '保留', archived: true },
+    { home: '/data/b', sessionId: 'other', title: '测试三', archived: true },
+  ]
+  const h = createHarness({ fetchHandler: ({ url }) => {
+    if (url === '/api/sessions') return { homes: [{ home, label: 'A' }], sessions, workspaces: [] }
+    if (url === '/api/sessions/delete-preview') return { targets: [], children: [], blocked: [], targetBytes: 0 }
+    throw new Error(url)
+  } })
+  vm.runInContext(sessionsPageCode, h.context, { filename: 'sessions-page.js' })
+  await h.context.openSessionsForConnection('local')
+  const byId = (id) => h.doc.getElementById(id)
+  byId('sessHomeGrid').querySelector('[data-home]').click()
+  const select = byId('sessSelectAll')
+  const checks = () => byId('sessListHost').querySelectorAll('.sess-check').map((el) => el.checked)
+  assert.equal(select.hidden, false)
+  select.click()
+  assert.deepEqual(checks(), [true])
+  select.click()
+  assert.deepEqual(checks(), [false])
+
+  byId('sessStatusFilter').value = 'archived'
+  byId('sessStatusFilter').dispatchEvent(new FakeEvent('change'))
+  assert.deepEqual(checks(), [false, false, false])
+  const search = (value) => {
+    byId('sessSearch').value = value
+    byId('sessSearch').dispatchEvent(new FakeEvent('input'))
+  }
+  search('不存在')
+  assert.equal(select.disabled, true)
+  search('测试')
+  assert.equal(byId('sessArchiveToolbar').hidden, true)
+  select.click()
+  assert.deepEqual(checks(), [true, true])
+  assert.equal(select.textContent, '取消全选')
+  byId('sessBulkDelete').click()
+  await settle()
+  const preview = h.fetchLog.find((c) => c.url === '/api/sessions/delete-preview')
+  assert.equal(preview.body.requireArchived, true)
+  assert.deepEqual(preview.body.items.map((s) => s.sessionId).sort(), ['a1', 'a2'])
+  assert.ok(!h.fetchLog.some((c) => c.url === '/api/sessions/delete'))
+  byId('sessDeleteCancel').click()
+  search('')
+  assert.deepEqual(checks(), [false, false, false])
+  byId('sessTabs').querySelector('[data-sess-tab="archived"]').click()
+  assert.equal(byId('sessArchiveToolbar').hidden, false)
+  select.click()
+  assert.deepEqual(checks(), [true, true, true])
+  byId('sessTabs').querySelector('[data-sess-tab="workspaces"]').click()
+  assert.equal(select.hidden, true)
+})
+
 test('数据页远端同权体验：openSessionsForConnection 筛选、远端会话可点击打开、详情头可跳转该设备实例', async () => {
   const jumpedEnvs = []
   const sshHomeKey = `ssh://${CONN_SSH.id}/${encodeURIComponent('~/.dsh')}`
