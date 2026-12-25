@@ -192,6 +192,8 @@
       'opening': '启动完成，正在打开…',
       'failedTitle': '启动失败',
       'failedFallback': '实例没能起来，回到管理页可以看到完整诊断。',
+      'cancelledTitle': '已取消',
+      'cancelledHint': '已取消启动。',
       'toManager': '回到管理页',
       'retry': '重新打开这张页',
     },
@@ -215,6 +217,8 @@
       'opening': 'Ready — opening…',
       'failedTitle': 'Start failed',
       'failedFallback': 'The instance did not come up. The launcher page has the full diagnosis.',
+      'cancelledTitle': 'Cancelled',
+      'cancelledHint': 'Startup cancelled.',
       'toManager': 'Back to launcher',
       'retry': 'Reload this page',
     },
@@ -254,6 +258,7 @@
   let snapshot = null
   let opened = false
   let failed = false
+  let cancelled = false
   let offline = false
 
   els.title.textContent = version ? t('booting', { version }) : t('bootingAuto')
@@ -282,6 +287,18 @@
     if (profile && failure.profile !== profile) return null
     if (home && !samePath(failure.home, home)) return null
     return Number(failure.at) >= waitStartedAt - 2000 ? failure : null
+  }
+
+  /** 这次启动被用户取消了：与失败分开，进度页只说「已取消」不报启动失败。 */
+  function findCancellation() {
+    const rows = Array.isArray(snapshot?.cancellations)
+      ? snapshot.cancellations
+      : (snapshot?.cancelled ? [snapshot.cancelled] : [])
+    const item = rows.find((entry) => entry
+      && (!version || version === 'auto' || entry.version === version)
+      && (!profile || entry.profile === profile)
+      && (!home || samePath(entry.home, home))) || null
+    return item && Number(item.at) >= waitStartedAt - 2000 ? item : null
   }
 
   /** 阶段文案：换字的时候淡入一下，别硬切（同一句不重复播）。 */
@@ -321,6 +338,21 @@
     document.title = t('failedTitle')
   }
 
+  function showCancelled() {
+    cancelled = true
+    els.spinner.hidden = true
+    els.bar.hidden = true
+    els.title.textContent = t('cancelledTitle')
+    els.phase.textContent = ''
+    els.error.hidden = true
+    els.hint.hidden = false
+    els.hint.textContent = t('cancelledHint')
+    els.actions.hidden = false
+    els.manager.classList.add('primary')
+    els.retry.hidden = true
+    document.title = t('cancelledTitle')
+  }
+
   function openDsh(url) {
     if (opened || !url) return
     opened = true
@@ -334,7 +366,7 @@
   }
 
   function render() {
-    if (failed || opened) return
+    if (failed || cancelled || opened) return
     const live = findInstance()
     if (live?.status === 'running' && (live.url || live.remoteKey)) {
       const target = window.__DSHX_REMOTE_DESKTOP__
@@ -352,6 +384,11 @@
       els.meta.textContent = [profile, elapsedText(live.startedAt)].filter(Boolean).join(' · ')
       return
     }
+    // 失败优先于安装进度/准备：真正的启动失败要保留完整诊断。
+    const failure = findFailure()
+    if (failure) { showFailure(failure); return }
+    // 取消不是失败：只显示「已取消」，不挂错误标题和退出码。
+    if (findCancellation()) { showCancelled(); return }
     // 还没进实例列表：首次启动要先把版本/依赖装好，这一段用安装进度说话。
     const progress = snapshot?.progress
     if (progress) {
@@ -373,8 +410,6 @@
     // 页面比启动请求先打开：这段时间什么都不用报，只说在准备。
     setBar(null)
     setPhase(t('preparing'))
-    const failure = findFailure()
-    if (failure) showFailure(failure)
   }
 
   function elapsedText(startedAt) {
@@ -389,7 +424,7 @@
     clearInterval(timer)
   }
   const clockTimer = setInterval(() => {
-    if (failed || opened) { stopTimers(); return }
+    if (failed || cancelled || opened) { stopTimers(); return }
     const live = findInstance()
     const row = live?.status === 'starting' ? live : null
     const meta = row ? [profile, elapsedText(row.startedAt)].filter(Boolean).join(' · ')
@@ -399,7 +434,7 @@
   }, 250)
 
   async function poll() {
-    if (failed || opened) { stopTimers(); return }
+    if (failed || cancelled || opened) { stopTimers(); return }
     try {
       const response = await fetch('/api/state', { cache: 'no-store' })
       if (response.status === 401 && window.__DSHX_REMOTE_DESKTOP__) {
@@ -411,7 +446,7 @@
       snapshot = await response.json()
       offline = false
       render()
-      if (failed || opened) stopTimers()
+      if (failed || cancelled || opened) stopTimers()
     } catch {
       if (!offline) {
         offline = true
@@ -424,7 +459,7 @@
   // 800ms 一次：服务端的启动阶段是在日志行上推断的，不会每次都推状态，
   // 轮询比 SSE 更稳地跟住「启动进程 → 加载插件」这两级。
   const timer = setInterval(poll, 800)
-  document.addEventListener('visibilitychange', () => { if (!document.hidden && !failed && !opened) void poll() })
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && !failed && !cancelled && !opened) void poll() })
   window.addEventListener('pagehide', stopTimers, { once: true })
   void poll()
 })()

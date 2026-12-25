@@ -232,6 +232,18 @@ export async function runLaunch(client, sub, args, flags, globalOpts) {
         timeoutMs: startTimeout,
       })
 
+      if (started?.cancelled) {
+        return {
+          id: launch.id,
+          name: launch.name,
+          cancelled: true,
+          status: 'cancelled',
+          url: null,
+          version,
+          profile,
+        }
+      }
+
       if (!globalOpts.wait) {
         return {
           id: launch.id,

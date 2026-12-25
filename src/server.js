@@ -727,18 +727,24 @@ function remoteLaunchRows() {
 }
 
 async function remoteStartLaunch({ launchId, version, profile }) {
-  if (launchId) {
-    const row = trayLaunches().find((item) => item.id === launchId)
-    await trayAction({
-      id: launchId,
-      action: 'start',
-      ...(row?.target?.id ? { targetId: row.target.id } : {}),
-    })
+  try {
+    if (launchId) {
+      const row = trayLaunches().find((item) => item.id === launchId)
+      await trayAction({
+        id: launchId,
+        action: 'start',
+        ...(row?.target?.id ? { targetId: row.target.id } : {}),
+      })
+      return { started: true }
+    }
+    if (!version) throw new Error('请指定启动项或版本')
+    await start(version, profile || PROFILE_NAME)
     return { started: true }
+  } catch (error) {
+    // 远程控制里用户取消启动同样不是失败，按成功返回 cancelled 让手机端不弹启动失败。
+    if (error?.code === 'STARTUP_CANCELLED') return { started: false, cancelled: true, status: 'cancelled', code: error.code }
+    throw error
   }
-  if (!version) throw new Error('请指定启动项或版本')
-  await start(version, profile || PROFILE_NAME)
-  return { started: true }
 }
 
 async function remoteStopInstance({ key, version, profile }) {
@@ -1573,12 +1579,40 @@ function bumpAllProfileStopGens(homeFilter = '') {
   }
 }
 
+function createStartupCancelledError(message = '实例已请求停止，取消启动') {
+  const error = new Error(message)
+  error.code = 'STARTUP_CANCELLED'
+  return error
+}
+
 function assertProfileStartActive(key, stopGen) {
   if (stopGen !== undefined && currentProfileStopGen(key) !== stopGen) {
-    const error = new Error('实例已请求停止，取消启动')
-    error.code = 'STARTUP_CANCELLED'
-    throw error
+    throw createStartupCancelledError()
   }
+}
+
+/**
+ * 「用户取消启动」和真正的启动失败要分开：前者不记失败、不发通知、不弹错误。
+ * 停止可能发生在 spawn 前（代次令牌已变）或等待就绪期间（proc 被标成 stopping）。
+ */
+function startupCancelMessage(proc) {
+  if (proc?.status === 'stopping') return '实例已请求停止，取消启动'
+  const store = typeof launchScope !== 'undefined' ? launchScope?.getStore?.() : null
+  if (!store) return ''
+  if (store.profileStopKey !== undefined && store.profileStopGen !== undefined
+    && currentProfileStopGen(store.profileStopKey) !== store.profileStopGen) return '实例已请求停止，取消启动'
+  if (store.startupGeneration !== undefined && store.startupGeneration !== startupGeneration) return '启动器已退出，取消自动启动'
+  return ''
+}
+
+/** 把任意错误归一成 STARTUP_CANCELLED，或返回 null 表示这是一次真正的启动失败。 */
+function startupCancellation(error, proc) {
+  if (error?.code === 'STARTUP_CANCELLED') return error
+  const message = startupCancelMessage(proc)
+  if (!message) return null
+  const cancelled = createStartupCancelledError(message)
+  try { cancelled.cause = error } catch { /* 非 Error 对象仍可返回带 code 的取消错误 */ }
+  return cancelled
 }
 let trayInstalledCache = null
 const trayActions = new Map()
@@ -1731,6 +1765,44 @@ function clearFailureFor(version, profile, home = homeDir()) {
   if (lastFailure && lastFailure.version === version && lastFailure.profile === profile && (lastFailure.home ?? '') === (home ?? '')) {
     lastFailure = null
   }
+}
+/** 最近一次被用户取消的启动。只用于进度页显示「已取消」，不能算进 failure。 */
+let lastCancellation = null
+const lastCancellationByKey = new Map()
+
+function recordCancellation(version, profile, home = homeDir()) {
+  const record = {
+    at: Date.now(),
+    version: String(version ?? ''),
+    profile,
+    home,
+    message: '已取消启动',
+  }
+  lastCancellation = record
+  const key = failureMapKey(record.version, record.profile, record.home)
+  if (key) {
+    lastCancellationByKey.delete(key)
+    lastCancellationByKey.set(key, record)
+    while (lastCancellationByKey.size > MAX_FAILURE_ENTRIES) {
+      const oldest = lastCancellationByKey.keys().next().value
+      if (oldest === undefined) break
+      lastCancellationByKey.delete(oldest)
+    }
+  }
+  return record
+}
+
+function clearCancellationFor(version, profile, home = homeDir()) {
+  const key = failureMapKey(version, profile, home)
+  if (key) lastCancellationByKey.delete(key)
+  if (lastCancellation && lastCancellation.version === version && lastCancellation.profile === profile && (lastCancellation.home ?? '') === (home ?? '')) {
+    lastCancellation = null
+  }
+}
+
+function publicCancellation(record) {
+  if (!record) return null
+  return { at: record.at, version: record.version, profile: record.profile, home: record.home, message: record.message }
 }
 /** 最近一次启动后的页面自检结果（客户端插件包是否都拉得动）。 */
 let lastHealth = null
@@ -3217,6 +3289,8 @@ async function snapshotDefault() {
     },
     health: lastHealth,
     failure: publicFailure(lastFailure),
+    cancelled: publicCancellation(lastCancellation),
+    cancellations: [...lastCancellationByKey.values()].reverse().map(publicCancellation).filter(Boolean),
     failures: [...lastFailureByKey.values()].reverse().map((item) => publicFailure(item)).filter(Boolean),
     failuresByKey: Object.fromEntries(
       [...lastFailureByKey.entries()]
@@ -6324,8 +6398,22 @@ async function closeLanProxy(proc) {
 
 async function waitUntilReady(proc, version) {
   const label = `${version}/${proc.profile}`
+  const cancelIfRequested = () => {
+    const message = typeof startupCancelMessage === 'function'
+      ? startupCancelMessage(proc)
+      : (proc?.status === 'stopping' ? '实例已请求停止，取消启动' : '')
+    if (!message) return
+    if (typeof createStartupCancelledError === 'function') throw createStartupCancelledError(message)
+    const error = new Error(message)
+    error.code = 'STARTUP_CANCELLED'
+    throw error
+  }
+  cancelIfRequested()
   if (proc.status === 'starting') {
-    if (instances.get(proc.key) !== proc) throw new Error(`${label} 启动失败`)
+    if (instances.get(proc.key) !== proc) {
+      cancelIfRequested()
+      throw new Error(`${label} 启动失败`)
+    }
     let timer
     try {
       // 已经有 stdout 就绪事件，无需再为每次启动额外等一轮 200ms 轮询。
@@ -6341,6 +6429,8 @@ async function waitUntilReady(proc, version) {
       })])
     } finally { clearTimeout(timer) }
   }
+  // 用户停止启动时子进程会退出并唤醒 ready：这是取消，不是「启动失败」。
+  cancelIfRequested()
   if (!proc.url) throw new Error(`${label} 启动失败`)
   return { url: proc.url }
 }
@@ -6662,6 +6752,9 @@ async function bootOnce(ver, prof, onStarted) {
         else void selfCheckPage(result.url, ver)
         return result
       } catch (error) {
+        // 取消启动不记失败：否则进度页和首页会挂上「启动失败」与退出码。
+        const cancelled = typeof startupCancellation === 'function' ? startupCancellation(error, proc) : null
+        if (cancelled) throw cancelled
         const conflict = (pinned || reused) && typeof describePortConflict === 'function'
           ? describePortConflict(pinned || reused, proc)
           : ''
@@ -6852,6 +6945,8 @@ async function bootWslOnce(ver, prof, context, onStarted) {
       else void selfCheckPage(result.url, ver)
       return result
     } catch (error) {
+      const cancelled = typeof startupCancellation === 'function' ? startupCancellation(error) : null
+      if (cancelled) throw cancelled
       const failure = {
         at: Date.now(),
         version: ver,
@@ -7237,6 +7332,17 @@ async function startRemoteViaCore({ requested, profile, channel = DEFAULT_UPDATE
     body: startBody,
   })
   if (!started?.url) throw new Error('远端 core 没有返回 dsh 地址')
+  // 远端 /api/start 等待期间用户取消了启动：远端可能已经把 dsh 拉起来，立刻叫它停掉，
+  // 不能在本机建一个「运行中」影子，更不能把它记成启动失败。
+  const remoteCancelled = typeof startupCancellation === 'function' ? startupCancellation(null) : null
+  if (remoteCancelled) {
+    await core.json('/api/stop', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ version: effective, profile, home }),
+    }).catch(() => {})
+    throw remoteCancelled
+  }
   // /api/start 返回时实例已经就绪；从 core 的 state 里取实际版本（auto 时尤其需要）。
   let remote = null
   for (let attempt = 0; attempt < 6 && !remote; attempt += 1) {
@@ -7297,6 +7403,17 @@ async function startRemoteViaCore({ requested, profile, channel = DEFAULT_UPDATE
     readyAt: performance.now(),
     startupMs: 0,
     diagnosis: { report: () => ({}) },
+  }
+  // 建隧道/读状态也要时间：最后一刻仍可能被取消，别把已停止的远端实例挂成本机影子。
+  const lateCancelled = typeof startupCancellation === 'function' ? startupCancellation(null) : null
+  if (lateCancelled) {
+    try { instanceTunnel?.close?.() } catch { /* 已关闭 */ }
+    await core.json('/api/stop', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ version, profile, home }),
+    }).catch(() => {})
+    throw lateCancelled
   }
   instanceTunnel?.onClose?.(({ unexpected }) => {
     if (unexpected && instances.get(key) === proc && proc.status !== 'stopping') {
@@ -7635,8 +7752,9 @@ async function startWithRepair(version, profile = PROFILE_NAME) {
     try {
       return await startNow(version, profile)
     } catch (error) {
+      const cancelled = typeof startupCancellation === 'function' ? startupCancellation(error) : null
+      if (cancelled) throw cancelled
       assertStartupActive()
-      if (error?.code === 'STARTUP_CANCELLED') throw error
       lastError = error
       pushLog(`启动失败：${error instanceof Error ? error.message : error}`)
       const failText = `${error?.failure?.message || error?.message || ''}\n${(error?.failure?.tail || []).join('\n')}`
@@ -7689,34 +7807,45 @@ const startChains = new Map()
 async function start(version, profile) {
   const name = safeProfile(profile || PROFILE_NAME)
   const key = profileKey(name)
+  const startHome = typeof homeDir === 'function' ? homeDir() : ''
   const stopGen = typeof currentProfileStopGen === 'function' ? currentProfileStopGen(key) : 0
   if (typeof startingVersions !== 'undefined') startingVersions.set(key, version)
   const previous = startChains.get(key) || Promise.resolve()
   const run = previous.then(async () => {
-    assertStartupActive()
-    if (typeof assertProfileStartActive === 'function') assertProfileStartActive(key, stopGen)
-    if (optimizingVersion === version) throw new Error('正在优化此版本的依赖，请稍后再启动')
-    if (typeof uninstallingVersion !== 'undefined' && uninstallingVersion === version) throw new Error('正在移除此版本，请稍后再启动')
-    // 清理旧版本期间不能拉起新实例（版本目录随时会被删）。typeof 兜底同 optimizeVersion：这段函数会被切片进单测沙箱。
-    if (typeof cleanupState !== 'undefined' && cleanupState) throw new Error('正在清理旧版本，请稍后再启动')
-    // 安装占用窗口（含 plugins-packs 还没置 installing 的预留占位）同样不能拉起实例。
-    if (typeof pendingVersionInstall !== 'undefined' && pendingVersionInstall) throw new Error(`正在安装 ${pendingVersionInstall}，请稍后再启动`)
-    if (maintainingProfiles.has(key)) throw new Error(`配置「${name}」正在修改，稍后再启动`)
-    startingProfiles.add(key)
     try {
-      const executeStart = async () => {
-        // 在同一条按 profile 串行的链里套用环境：两个启动项不会同时往一个目录写清单。
-        const applied = await applyLaunchEnvironment(version, name)
-        if (typeof assertProfileStartActive === 'function') assertProfileStartActive(key, stopGen)
-        const result = await startWithRepair(version, name)
-        if (applied?.baseline) await recordBaseline(homeDir(), name, applied.baseline)
-        return result
+      if (typeof clearCancellationFor === 'function') clearCancellationFor(version, name, startHome)
+      assertStartupActive()
+      if (typeof assertProfileStartActive === 'function') assertProfileStartActive(key, stopGen)
+      if (optimizingVersion === version) throw new Error('正在优化此版本的依赖，请稍后再启动')
+      if (typeof uninstallingVersion !== 'undefined' && uninstallingVersion === version) throw new Error('正在移除此版本，请稍后再启动')
+      // 清理旧版本期间不能拉起新实例（版本目录随时会被删）。typeof 兜底同 optimizeVersion：这段函数会被切片进单测沙箱。
+      if (typeof cleanupState !== 'undefined' && cleanupState) throw new Error('正在清理旧版本，请稍后再启动')
+      // 安装占用窗口（含 plugins-packs 还没置 installing 的预留占位）同样不能拉起实例。
+      if (typeof pendingVersionInstall !== 'undefined' && pendingVersionInstall) throw new Error(`正在安装 ${pendingVersionInstall}，请稍后再启动`)
+      if (maintainingProfiles.has(key)) throw new Error(`配置「${name}」正在修改，稍后再启动`)
+      startingProfiles.add(key)
+      try {
+        const executeStart = async () => {
+          // 在同一条按 profile 串行的链里套用环境：两个启动项不会同时往一个目录写清单。
+          const applied = await applyLaunchEnvironment(version, name)
+          if (typeof assertProfileStartActive === 'function') assertProfileStartActive(key, stopGen)
+          const result = await startWithRepair(version, name)
+          if (applied?.baseline) await recordBaseline(homeDir(), name, applied.baseline)
+          return result
+        }
+        return typeof launchScope !== 'undefined' && launchScope?.run
+          ? await launchScope.run({ ...(launchScope.getStore() || {}), profileStopKey: key, profileStopGen: stopGen }, executeStart)
+          : await executeStart()
+      } finally {
+        startingProfiles.delete(key)
       }
-      return typeof launchScope !== 'undefined' && launchScope?.run
-        ? await launchScope.run({ ...(launchScope.getStore() || {}), profileStopKey: key, profileStopGen: stopGen }, executeStart)
-        : await executeStart()
-    } finally {
-      startingProfiles.delete(key)
+    } catch (error) {
+      if (error?.code === 'STARTUP_CANCELLED') {
+        if (typeof recordCancellation === 'function') recordCancellation(version, name, startHome)
+        pushLog(`启动已取消：${version}/${name}`)
+        await emitState().catch(() => {})
+      }
+      throw error
     }
   })
   const settled = run.then(() => {}, () => {}).finally(() => {
@@ -10742,6 +10871,11 @@ export async function startServer() {
       send(res, 200, await readFile(path), type, headers)
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
+      // 用户主动取消启动是正常结果，不是接口错误：前端拿到 cancelled 就不再弹「启动失败」。
+      if (error?.code === 'STARTUP_CANCELLED') {
+        send(res, 200, { ok: true, cancelled: true, status: 'cancelled', code: error.code, message })
+        return
+      }
       const status = Number.isInteger(error?.statusCode) && error.statusCode >= 400 && error.statusCode < 600 ? error.statusCode : 500
       if (status >= 500) pushLog(`错误: ${message}`)
       const failure = publicFailure(error?.failure)

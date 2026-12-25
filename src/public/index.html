@@ -4079,7 +4079,8 @@
     /** 启动这条线上的报错出口：带着 dsh 输出的走 showFailure，其余照旧只显示一句话。 */
     function notifyError(error) {
       if (error?.failure) showFailure(error.failure)
-      else notify(error.message)
+      // 用户主动取消启动是正常结果，不弹错误框，也不走「启动失败」诊断。
+      else if (error?.code !== 'STARTUP_CANCELLED' && !error?.cancelled) notify(error.message)
     }
     document.getElementById('noticeOk').onclick = () => {
       resetRepairPlan()
@@ -4220,6 +4221,8 @@
         error.status = res.status
         // 启动失败时服务端会把 dsh 的输出尾巴一起带回来（见 showFailure）
         if (data.failure) error.failure = data.failure
+        if (data.code) error.code = data.code
+        if (data.cancelled) error.cancelled = true
         if (data.repairRecord) {
           error.repairRecord = data.repairRecord
         }
@@ -6562,6 +6565,8 @@
       task.phase = 'start'
       render()
       const data = await post('/api/start', { version, profile }, { launchId })
+      // 用户取消了这次启动：进度页会显示「已取消」，这里什么都不用打开或报错。
+      if (data.cancelled) return
       if (data.url && data.remoteKey) remoteKeyByUrl.set(data.url, data.remoteKey)
       // 进度页会自己跳进 dsh；只有它没能打开（弹窗拦截、手机单页模式、外部浏览器不可用）时才在这里兜底。
       if (data.url && !(await bootPage)) await openInstance(data.url, undefined, data.remoteKey || '', entry?.name || '')
