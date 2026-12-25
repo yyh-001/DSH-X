@@ -190,6 +190,30 @@ test('编辑启动项的实例下拉按实例列出：新建/同名参考配置�
   assert.match(html, /<strong>web<\/strong>/, '原有实例照常显示')
 })
 
+test('首页添加启动项：同目录同配置的实例都可见，只勾选指定实例或新建方式', () => {
+  const envs = [
+    { id: 'env-web', name: 'web', targetProfile: 'web', dshVersion: '0.3.0-rc.1' },
+    { id: 'env-new', name: '软件逆向分析', targetProfile: 'web', dshVersion: '0.4.0-alpha.1' },
+  ]
+  const { context } = envPickerHarness({ envs, selectedId: 'env-new' })
+  context.launchCopyAnchorEl = context.launchEnvironmentPickEl
+  const selected = () => {
+    context.paintLaunchCopyList()
+    const html = context.launchCopyListEl.innerHTML
+    assert.match(html, /<strong>web<\/strong>/)
+    assert.match(html, /<strong>软件逆向分析<\/strong>/)
+    return [...html.matchAll(/aria-selected="true" (data-[\w-]+="\d+")/g)].map((m) => m[1])
+  }
+  assert.deepEqual(selected(), ['data-copy-index="1"'])
+  context.launchProfileMode = 'new'
+  assert.deepEqual(selected(), ['data-env-new="1"'])
+  context.launchProfileMode = 'copy'
+  context.launchCopySource = { home: context.state.dshHome, profile: 'web', envId: 'env-new' }
+  assert.deepEqual(selected(), ['data-env-inherit="1"'])
+  context.launchInheritPickMode = true
+  assert.deepEqual(selected(), ['data-copy-index="1"'])
+})
+
 test('编辑启动项时选中实例按实例名显示，不因 profile 残留成 web 或旧值退回显示 web', () => {
   const { context, valueEl } = envPickerHarness({
     envs: [

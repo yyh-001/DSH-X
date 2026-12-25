@@ -639,27 +639,32 @@
         : (launchDshHomeEl?.value.trim() || defaultHome)
     const activeProfile = forCustomEnv ? (typeof launchProfile !== 'undefined' ? launchProfile : 'web') : ''
     const inheritSourceMode = Boolean(forCustomEnv && typeof launchInheritPickMode !== 'undefined' && launchInheritPickMode)
+    const canAuto = forCustomEnv && !activeRemote && !(typeof editingLaunchId !== 'undefined' && editingLaunchId)
+    const mode = typeof launchProfileMode !== 'undefined' ? launchProfileMode : 'existing'
+    const newSelected = canAuto && mode === 'new'
+    const inheritSelected = canAuto && mode === 'copy'
+    // 同目录的多个实例可能共用 web。勾选跟着实例 id 走，只有旧配置或远端没有 id 时才按路径回退。
+    const current = !forCustomEnv || inheritSourceMode ? launchCopySource
+      : newSelected || inheritSelected ? null
+        : { home: activeHome, profile: activeProfile, envId: activeRemote ? '' : document.getElementById('launchEnvironment')?.value }
+    const selectedItem = current && items.find((item) => {
+      if (current.envId) return item.envId === current.envId
+      return item.profile === current.profile && (item.remote
+        ? item.home === current.home
+        : sameHomePath(item.home || defaultHome, current.home || defaultHome))
+    })
     const indexedItems = items.map((item, index) => ({ item, index }))
     const visibleItems = inheritSourceMode ? indexedItems.filter(({ item }) => !item.remote) : indexedItems
     const rowsHtml = visibleItems.map(({ item, index }) => {
-      const selected = (forCustomEnv && !inheritSourceMode)
-        ? (activeProfile === item.profile
-          && (item.remote ? activeHome === item.home : sameHomePath(activeHome || defaultHome, item.home || defaultHome)))
-        : (Boolean(launchCopySource)
-          && launchCopySource.profile === item.profile
-          && (item.remote ? launchCopySource.home === item.home : sameHomePath(launchCopySource.home || defaultHome, item.home || defaultHome)))
+      const selected = item === selectedItem
       const subtext = forCustomEnv && item.versionLabel ? `${item.versionLabel} · ${item.realHome}` : item.realHome
       return `<button class="project-device-option${selected ? ' is-selected' : ''}" type="button" role="option" aria-selected="${selected}" data-copy-index="${index}"><span class="project-device-option-icon">${item.remote ? serverIcon : packageIcon}</span><span class="project-device-option-text"><strong>${escapeHtml(item.label || item.profile)}</strong><small>${escapeHtml(subtext)}</small></span><span class="project-device-option-state">${selected ? `<span class="project-device-check">${check}</span>` : ''}</span></button>`
     }).join('')
     const manageHtml = `<button class="project-device-option is-add" type="button" role="option" data-env-manage="1"><span class="project-device-option-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-sliders-horizontal"/></svg></span><span class="project-device-option-text"><strong>${escapeHtml(t('管理实例'))}</strong></span></button>`
     // 自定义表单里，实例下拉不只是挑现成的：还能新建一个空配置，或继承（复制）已有实例。
     // 编辑已有启动项时只允许换现成实例；远端由连接 / 远端 core 管，不在这里自动建本地配置。
-    const canAuto = forCustomEnv && !activeRemote && !(typeof editingLaunchId !== 'undefined' && editingLaunchId)
     const plusIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-plus"/></svg>'
     const copyIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-copy"/></svg>'
-    const mode = typeof launchProfileMode !== 'undefined' ? launchProfileMode : 'existing'
-    const newSelected = canAuto && mode === 'new'
-    const inheritSelected = canAuto && mode === 'copy'
     const autoHtml = canAuto
       ? `<button class="project-device-option is-add${newSelected ? ' is-selected' : ''}" type="button" role="option" aria-selected="${newSelected}" data-env-new="1"><span class="project-device-option-icon">${plusIcon}</span><span class="project-device-option-text"><strong>${escapeHtml(t('自动新建'))}</strong><small>${escapeHtml(t('新建一份空配置'))}</small></span><span class="project-device-option-state">${newSelected ? `<span class="project-device-check">${check}</span>` : ''}</span></button>` +
         `<button class="project-device-option is-add${inheritSelected ? ' is-selected' : ''}" type="button" role="option" aria-selected="${inheritSelected}" data-env-inherit="1"><span class="project-device-option-icon">${copyIcon}</span><span class="project-device-option-text"><strong>${escapeHtml(t('继承已有实例'))}</strong><small>${escapeHtml(t('复制插件与配置，会话不跟过来'))}</small></span><span class="project-device-option-state">${inheritSelected ? `<span class="project-device-check">${check}</span>` : ''}</span></button>`
@@ -757,8 +762,10 @@
     const forCustomEnv = launchCopyAnchorEl === launchEnvironmentPickEl
     const sourcePick = forCustomEnv && launchInheritPickMode
     closeLaunchCopyPanel()
+    if (!forCustomEnv || sourcePick) {
+      launchCopySource = { home: item.remote ? item.home : (item.home || state.dshHome || ''), profile: item.profile, envId: item.envId }
+    }
     if (sourcePick) {
-      launchCopySource = { home: item.remote ? item.home : (item.home || state.dshHome || ''), profile: item.profile }
       applyInheritedLaunchSource()
       paintLaunchEnvironmentPick()
       paintLaunchEnvTrigger()
@@ -796,7 +803,6 @@
       paintLaunchEnvTrigger()
       return
     }
-    launchCopySource = { home: item.remote ? item.home : (item.home || state.dshHome || ''), profile: item.profile }
     paintLaunchCopy()
     fillCopyProfileName()
     fillGuidedLaunchName()
