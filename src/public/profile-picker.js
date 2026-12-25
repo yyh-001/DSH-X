@@ -96,7 +96,7 @@
     if (envs && envs.length) {
       const chosen = envs.find((item) => (item.profileHint || item.targetProfile || item.name) === 'web') || envs[0]
       const profile = chosen?.profileHint || chosen?.targetProfile || chosen?.name || ''
-      return profile ? { home: chosen.targetHome || state.dshHome || '', profile } : null
+      return profile ? { home: chosen.targetHome || state.dshHome || '', profile, envId: chosen.id } : null
     }
     const web = (Array.isArray(state.webProfiles) && state.webProfiles.length ? state.webProfiles : (state.profiles || [])).map(String)
     const profile = web.includes('web') ? 'web' : (web[0] || '')
@@ -107,14 +107,15 @@
   /** 复制来源那行按钮：选过就是「实例名 · 路径」，没选过是占位文案。 */
   function paintLaunchCopy() {
     if (!launchCopyPickEl) return
-    const { home = '', profile = '' } = launchCopySource || {}
+    const { home = '', profile = '', envId } = launchCopySource || {}
     const conn = home ? connectionForHomeKey(home) : null
     const parsed = conn ? (parseSshHomeKey(home) || parseWslHomeKey(home)) : null
     const realPath = conn ? (connectionTarget(conn) || parsed?.home || '~/.dsh') : (home || state.dshHome || '~/.dsh')
     const envs = typeof environmentState !== 'undefined' && Array.isArray(environmentState?.list) ? environmentState.list : []
     const envProfileOf = (item) => item.profileHint || item.targetProfile || item.name
     const envMatch = !conn && profile
-      ? (envs.find((item) => envProfileOf(item) === profile && (!item.targetHome || sameHomePath(item.targetHome, home || state.dshHome || '')))
+      ? ((envId && envs.find((item) => item.id === envId))
+        || envs.find((item) => envProfileOf(item) === profile && (!item.targetHome || sameHomePath(item.targetHome, home || state.dshHome || '')))
         || envs.find((item) => envProfileOf(item) === profile)
         || envs.find((item) => item.name === profile))
       : null
