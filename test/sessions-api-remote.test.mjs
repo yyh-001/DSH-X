@@ -38,6 +38,16 @@ test('远端用户目录：登记 / 归并 / 重命名 / 移除与批量操作�
     return { response, data: await response.json() }
   }
 
+  const expectDuplicate = async (body) => {
+    const { response, data } = await call('/api/dsh-homes/add', 'POST', body)
+    assert.equal(response.status, 409, JSON.stringify(data))
+    assert.match(data.error, /目录已存在/)
+  }
+  // 默认目录不一定出现在 dshHomes 中。留空和显式填入路径都不能拿「添加」改名。
+  await expectDuplicate({ kind: 'local', home: '', name: '软件测试' })
+  await expectDuplicate({ kind: 'local', home: localHome, exclusive: true })
+  assert.equal((await call('/api/sessions')).data.homes.find((h) => h.home === localHome).label, '默认目录')
+
   const wslConn = await call('/api/connections', 'POST', { kind: 'wsl', name: 'Ubuntu 开发机', wslDistro: 'Ubuntu', wslUser: 'alice' })
   const sshConn = await call('/api/connections', 'POST', {
     kind: 'ssh', name: '生产机', host: '127.0.0.1', port: 1, username: 'root', authType: 'password',
@@ -58,6 +68,8 @@ test('远端用户目录：登记 / 归并 / 重命名 / 移除与批量操作�
   // 同一设备同一目录只留一条；没有对应连接的远端目录直接报错
   const again = await call('/api/dsh-homes/add', 'POST', { kind: 'wsl', connectionId: wslConn.data.connection.id, remoteHome: '~/.dsh' })
   assert.equal(again.data.remoteDshHomes.length, 2, '去重后仍是两条（WSL + SSH）')
+  await expectDuplicate({ kind: 'wsl', connectionId: wslConn.data.connection.id, remoteHome: '', name: '重复' })
+  await expectDuplicate({ kind: 'ssh', connectionId: sshConn.data.connection.id, remoteHome: '/srv/dsh/', exclusive: true })
   const noConn = await call('/api/dsh-homes/add', 'POST', { kind: 'ssh', connectionId: '0123456789abcdef', remoteHome: '~/.dsh' })
   assert.ok(noConn.data.error && /连接/.test(noConn.data.error), '不存在的连接被拒：' + JSON.stringify(noConn.data))
 
@@ -71,7 +83,7 @@ test('远端用户目录：登记 / 归并 / 重命名 / 移除与批量操作�
     assert.ok(home.label, '有显示名')
     assert.ok(home.displayPath, '有展示用路径')
   }
-  assert.ok(remotes.some((h) => h.deviceKind === 'wsl' && h.deviceName === 'Ubuntu 开发机'))
+  assert.ok(remotes.some((h) => h.deviceKind === 'wsl' && h.deviceName === 'Ubuntu 开发机' && h.label === 'Ubuntu 主目录'))
   assert.ok(listed.data.homes.some((h) => h.deviceKind === 'local' && h.home === localHome), '本机目录照旧')
 
   // 远端连不上时给可读错误，不把栈吐给页面
@@ -128,7 +140,15 @@ test('远端用户目录：登记 / 归并 / 重命名 / 移除与批量操作�
   const localAdd = await call('/api/dsh-homes/add', 'POST', { home: extra, name: '本地别名' })
   assert.equal(localAdd.response.status, 200, JSON.stringify(localAdd.data))
   assert.equal(localAdd.data.dshHomeNames[extra], '本地别名')
+  await expectDuplicate({ home: extra + '/.', name: '覆盖别名' })
+  assert.equal((await call('/api/sessions')).data.homes.find((h) => h.home === extra).label, '本地别名')
+  const localRename = await call('/api/dsh-homes/rename', 'POST', { home: extra, name: '显式改名' })
+  assert.equal(localRename.data.dshHomeNames[extra], '显式改名')
   const localRemove = await call('/api/dsh-homes/remove', 'POST', { home: extra })
   assert.equal(localRemove.response.status, 200, JSON.stringify(localRemove.data))
   assert.deepEqual(localRemove.data.dshHomes, [])
+  const concurrent = await Promise.all(['甲', '乙'].map((name) => call('/api/dsh-homes/add', 'POST', { home: extra, name })))
+  assert.deepEqual(concurrent.map((r) => r.response.status).sort(), [200, 409])
+  const winner = concurrent.find((r) => r.response.ok).data.dshHomeNames[extra]
+  assert.equal(JSON.parse(readFileSync(join(app, 'settings.json'), 'utf8')).dshHomeNames[extra], winner)
 })

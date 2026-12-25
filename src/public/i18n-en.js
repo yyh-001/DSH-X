@@ -304,6 +304,7 @@ const EN = {
   "目标名字不能和来源「{profile}」一样，换一个实例名称。": "The target name cannot be the same as the source「{profile}」. Choose another instance name.",
   "这个目录里已经有「{name}」，换个名字再新建。": "This folder already has「{name}」. Pick another name to create a new profile.",
   "添加目录": "Add directory",
+  "目录已存在，如需改名请使用重命名功能。": "This directory already exists. Use Rename to change its name.",
   "拖动或用方向键排序": "Drag or use arrow keys to reorder",
   "调整 {name} 的顺序": "Reorder {name}",
   "启动项列表已变化，请刷新后重新排序": "The launch list has changed. Refresh and reorder again",
