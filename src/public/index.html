@@ -993,6 +993,7 @@
                       <span class="sess-tab-count" id="sessTabWorkspacesCount">0</span>
                     </button>
                   </div>
+                  <button class="ghost sess-action-btn" id="sessSelectAll" type="button" data-i18n="全选当前筛选" hidden>全选当前筛选</button>
                 </div>
                 <div class="sess-filters">
                   <label class="remote-device-search sess-search">
@@ -1002,6 +1003,7 @@
                   <select class="sess-select" id="sessWorkspaceFilter" aria-label="按工作区筛选" data-i18n-aria-label="按工作区筛选"></select>
                   <select class="sess-select" id="sessStatusFilter" aria-label="按状态筛选" data-i18n-aria-label="按状态筛选">
                     <option value="active" data-i18n="未归档">未归档</option>
+                    <option value="archived" data-i18n="已归档">已归档</option>
                     <option value="all" data-i18n="全部（含已归档）">全部（含已归档）</option>
                     <option value="blank" data-i18n="仅空白会话">仅空白会话</option>
                     <option value="orphan" data-i18n="仅未挂载孤儿">仅未挂载孤儿</option>
@@ -1019,7 +1021,6 @@
                   </select>
                 </div>
                 <div class="sess-archive-bar" id="sessArchiveToolbar" hidden>
-                  <button class="ghost sess-action-btn" id="sessArchiveSelectAll" type="button" data-i18n="全选当前筛选">全选当前筛选</button>
                   <button class="ghost sess-action-btn" id="sessArchiveUnarchiveAll" type="button" data-i18n="全部取消归档">全部取消归档</button>
                   <button class="ghost sess-action-btn is-danger" id="sessArchiveDeleteFiltered" type="button" data-i18n="永久删除筛选结果">永久删除筛选结果</button>
                 </div>

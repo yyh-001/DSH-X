@@ -68,7 +68,7 @@
     staleOnlyWrap: byId('sessStaleOnlyWrap'),
     staleOnly: byId('sessStaleOnly'),
     archiveToolbar: byId('sessArchiveToolbar'),
-    archiveSelectAll: byId('sessArchiveSelectAll'),
+    selectAll: byId('sessSelectAll'),
     archiveUnarchiveAll: byId('sessArchiveUnarchiveAll'),
     archiveDeleteFiltered: byId('sessArchiveDeleteFiltered'),
     bulkBar: byId('sessBulkBar'),
@@ -641,6 +641,11 @@
     return hay.includes(q)
   }
 
+  // 两个归档入口共用同一条件，删除预检与执行也要拒绝已被取消归档的会话。
+  function archivedOnly() {
+    return state.view === 'archived' || (state.view === 'all' && state.status === 'archived')
+  }
+
   function filteredSessions() {
     const all = homeSessions(state.activeHome)
     const q = state.search.trim().toLowerCase()
@@ -657,7 +662,7 @@
           return false
         }
       }
-      if (state.view === 'archived') {
+      if (archivedOnly()) {
         if (!s.archived) return false
       } else if (state.status === 'active') {
         if (s.archived || s.isSubagent) return false
@@ -1053,6 +1058,7 @@
       if (dom.tabAllCount) dom.tabAllCount.textContent = '0'
       if (dom.tabArchivedCount) dom.tabArchivedCount.textContent = '0'
       if (dom.tabWorkspacesCount) dom.tabWorkspacesCount.textContent = '0'
+      if (dom.selectAll) dom.selectAll.hidden = true
       if (dom.archiveToolbar) dom.archiveToolbar.hidden = true
       if (dom.bulkBar) dom.bulkBar.hidden = true
       dom.listHost.textContent = ''
@@ -1093,6 +1099,7 @@
     setSelectHidden(dom.workspaceSelect, state.view === 'workspaces')
     setSelectHidden(dom.statusSelect, state.view !== 'all')
     if (dom.staleOnlyWrap) dom.staleOnlyWrap.hidden = state.view !== 'workspaces'
+    if (dom.selectAll) dom.selectAll.hidden = state.view === 'workspaces'
     if (dom.archiveToolbar) dom.archiveToolbar.hidden = state.view !== 'archived'
 
     if (state.view === 'workspaces') {
@@ -1101,7 +1108,7 @@
       return
     }
     const list = filteredSessions()
-    paintArchiveToolbar(list)
+    paintSessionToolbar(list)
     paintBulkBar(list)
     paintSessionList(list)
   }
@@ -1393,14 +1400,17 @@
     dom.analyticsHost.appendChild(mountCard)
   }
 
-  function paintArchiveToolbar(list) {
-    if (!dom.archiveToolbar || state.view !== 'archived') return
+  function allSelected(list) {
+    return list.length > 0 && list.every((s) => state.selected.has(keyOf(s.home, s.sessionId)))
+  }
+
+  function paintSessionToolbar(list) {
     const hasItems = list.length > 0
-    if (dom.archiveSelectAll) {
-      const allSelected = hasItems && list.every((s) => state.selected.has(keyOf(s.home, s.sessionId)))
-      dom.archiveSelectAll.textContent = allSelected ? tr('取消全选') : tr('全选当前筛选 ({n})', { n: list.length })
-      dom.archiveSelectAll.disabled = !hasItems || state.busy
+    if (dom.selectAll) {
+      dom.selectAll.textContent = allSelected(list) ? tr('取消全选') : tr('全选当前筛选 ({n})', { n: list.length })
+      dom.selectAll.disabled = !hasItems || state.busy
     }
+    if (state.view !== 'archived') return
     if (dom.archiveUnarchiveAll) dom.archiveUnarchiveAll.disabled = !hasItems || state.busy
     if (dom.archiveDeleteFiltered) dom.archiveDeleteFiltered.disabled = !hasItems || state.busy
   }
@@ -1415,9 +1425,9 @@
     const hasUnarchived = selectedItems.some((s) => !s.archived)
     const hasArchived = selectedItems.some((s) => s.archived)
     const hasPinned = selectedItems.some((s) => s.pinned)
-    dom.bulkArchive.hidden = state.view === 'archived' || !hasUnarchived
+    dom.bulkArchive.hidden = archivedOnly() || !hasUnarchived
     dom.bulkUnarchive.hidden = !hasArchived
-    dom.bulkUnpin.hidden = state.view === 'archived' || !hasPinned
+    dom.bulkUnpin.hidden = archivedOnly() || !hasPinned
     dom.bulkArchive.disabled = state.busy
     dom.bulkUnarchive.disabled = state.busy
     dom.bulkUnpin.disabled = state.busy
@@ -1552,7 +1562,7 @@
     actions.appendChild(makeBtn(
       'trash-2',
       tr('永久删除'),
-      () => openDeleteDialog([sessionItemRef(s)], { requireArchived: state.view === 'archived' }),
+      () => openDeleteDialog([sessionItemRef(s)], { requireArchived: archivedOnly() }),
       { danger: true },
     ))
 
@@ -1563,7 +1573,7 @@
   function paintSessionList(list) {
     dom.listHost.textContent = ''
     if (!list.length) {
-      const msg = state.view === 'archived'
+      const msg = archivedOnly()
         ? tr('没有符合条件的已归档会话。')
         : tr('没有符合条件的会话。')
       dom.listHost.appendChild(el('div', 'sess-empty', msg))
@@ -2436,20 +2446,17 @@
     const btn = event.target.closest?.('[data-sess-tab]')
     if (btn) setView(btn.dataset.sessTab)
   })
-  dom.search?.addEventListener('input', () => { state.search = dom.search.value; paint() })
-  dom.workspaceSelect?.addEventListener('change', () => { state.workspace = dom.workspaceSelect.value; paint() })
+  dom.search?.addEventListener('input', () => { state.search = dom.search.value; state.selected.clear(); paint() })
+  dom.workspaceSelect?.addEventListener('change', () => { state.workspace = dom.workspaceSelect.value; state.selected.clear(); paint() })
   dom.statusSelect?.addEventListener('change', () => { state.status = dom.statusSelect.value; state.selected.clear(); paint() })
   dom.sortSelect?.addEventListener('change', () => { state.sort = dom.sortSelect.value; paint() })
   dom.staleOnly?.addEventListener('change', () => { state.staleOnly = dom.staleOnly.checked; paint() })
 
-  dom.archiveSelectAll?.addEventListener('click', () => {
+  dom.selectAll?.addEventListener('click', () => {
     const list = filteredSessions()
-    const allSelected = list.length > 0 && list.every((s) => state.selected.has(keyOf(s.home, s.sessionId)))
-    if (allSelected) {
-      for (const s of list) state.selected.delete(keyOf(s.home, s.sessionId))
-    } else {
-      for (const s of list) state.selected.add(keyOf(s.home, s.sessionId))
-    }
+    const clear = allSelected(list)
+    state.selected.clear()
+    if (!clear) for (const s of list) state.selected.add(keyOf(s.home, s.sessionId))
     paint()
   })
   dom.archiveUnarchiveAll?.addEventListener('click', () => {
@@ -2474,7 +2481,7 @@
   dom.bulkDelete?.addEventListener('click', () => {
     const items = selectedListItems()
     if (!items.length) return
-    void openDeleteDialog(items, { requireArchived: state.view === 'archived' })
+    void openDeleteDialog(items, { requireArchived: archivedOnly() })
   })
   dom.bulkClear?.addEventListener('click', () => { state.selected.clear(); paint() })
 
