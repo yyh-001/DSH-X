@@ -37,6 +37,7 @@
   let pendingOrder = null
   let suppressedClick = null
   let detach = { supported: false, drag: false }
+  let menuAvailable = false
   let pendingDetach = null
   let lastDetachError = null
   let en = false
@@ -184,7 +185,8 @@
   }
 
   const requestDetach = (id, source) => {
-    if (!detach.supported || pendingDetach) return
+    // 拖动拆窗仍要求迁移能力；标签菜单在不能跨窗迁移的平台上也能刷新或重启实例。
+    if ((source === 'drag' ? !detach.supported : !menuAvailable) || pendingDetach) return
     pendingDetach = { id, request: ++nextRequest }
     items.get(id)?.setAttribute('aria-busy', 'true')
     send({ action: source === 'menu' ? 'tab-menu' : 'detach-tab', ...pendingDetach, source })
@@ -360,7 +362,7 @@
   document.addEventListener('keydown', (event) => {
     if (event.key === 'Escape' && drag) { event.preventDefault(); finishDrag(true); return }
     const tab = event.target.closest?.('.internal-tab')
-    if (tab && detach.supported && (event.key === 'ContextMenu' || event.key === 'F10' && event.shiftKey)) {
+    if (tab && menuAvailable && (event.key === 'ContextMenu' || event.key === 'F10' && event.shiftKey)) {
       event.preventDefault()
       finishDrag(true)
       requestDetach(tab.dataset.id, 'menu')
@@ -397,6 +399,7 @@
     detach = { supported: state.detach?.supported === true, drag: state.detach?.supported === true && state.detach?.drag === true,
       merge: state.detach?.merge === true, live: state.detach?.supported === true && state.detach?.drag === true && state.detach?.merge === true && state.detach?.live === true,
       deferred: state.detach?.supported === true && state.detach?.drag === true && state.detach?.merge === true && state.detach?.deferred === true }
+    menuAvailable = state.tabMenu === true || detach.supported
     root.classList.toggle('tab-detach-enabled', detach.supported)
     const result = state.detachResult
     if (pendingDetach && result?.request === pendingDetach.request && result.id === pendingDetach.id) {
@@ -458,7 +461,7 @@
         item.querySelector('.internal-tab-close').onclick = () => send({ action: 'close-tab', id: tab.id })
         item.querySelector('.internal-tab-menu').onclick = () => requestDetach(tab.id, 'menu')
         item.oncontextmenu = (event) => {
-          if (!detach.supported) return
+          if (!menuAvailable) return
           event.preventDefault()
           finishDrag(true)
           requestDetach(tab.id, 'menu')
@@ -481,7 +484,7 @@
       close.title = en ? 'Close tab' : '关闭标签'
       close.setAttribute('aria-label', close.title)
       const menu = item.querySelector('.internal-tab-menu')
-      menu.hidden = !detach.supported
+      menu.hidden = !menuAvailable
       menu.disabled = !!pendingDetach
       menu.title = en ? 'Tab actions' : '标签操作'
       menu.setAttribute('aria-label', menu.title)

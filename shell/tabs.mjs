@@ -303,6 +303,21 @@ export class BrowserTabs {
     if (tab?.view) void this.sampleSurface(tab, { force: true })
   }
 
+  /** 重载指定标签页；后台标签也能单独刷新，不重建视图、不触碰实例进程。 */
+  reloadTab(id = this.selected) {
+    const tab = this.tabs.find((item) => item.target.id === id)
+    if (!tab) return false
+    if (tab.discarded || !tab.view) {
+      this.hooks.restore?.(tab)
+      return true
+    }
+    if (!tab.view.webContents?.isDestroyed?.()) {
+      tab.view.webContents.reload()
+      return true
+    }
+    return false
+  }
+
   /** 页面加载完再采一次（present 那次可能采到加载屏的颜色）；只关心正选中的那张。 */
   resample(id) {
     const tab = this.tabs.find((item) => item.target.id === id)
@@ -393,12 +408,8 @@ export class BrowserTabs {
       }
       case 'reload': {
         const tab = this.tabs.find((item) => item.target.id === this.selected)
-        if (tab) {
-          if (tab.discarded || !tab.view) this.hooks.restore?.(tab)
-          else if (!tab.view.webContents.isDestroyed?.()) tab.view.webContents.reload()
-        } else if (!this.manager.isDestroyed?.()) {
-          this.manager.reload()
-        }
+        if (tab) this.reloadTab(tab.target.id)
+        else if (!this.manager.isDestroyed?.()) this.manager.reload()
         break
       }
       case 'layout':
@@ -473,6 +484,8 @@ export class BrowserTabs {
       orderRequest: this.orderRequest,
       detach: this.hooks.detach?.() || { supported: false, drag: false },
       detachResult: this.detachResult,
+      // 新外壳有实例标签菜单（刷新页面 / 重启实例 / 移动标签）；旧外壳不发这个字段，页面仍按 detach.supported 判断。
+      tabMenu: true,
       enabled: this.active,
       // 选中那块页面顶部的底色：管理页拿它画选中的标签，标签才和下面的页面连成一片。
       surface: this.tabs.find((tab) => tab.target.id === this.selected)?.surface || '',

@@ -396,6 +396,29 @@ test('旧外壳不展示菜单，Wayland 保留菜单和排序，触摸不使用
   assert.equal(actions(h, 'detach-tab').length, 0)
 })
 
+test('不能跨窗迁移但新外壳提供标签菜单时，仍可打开标签操作菜单', () => {
+  const h = internalTabs()
+  h.update({ detach: { supported: false, drag: false }, tabMenu: true })
+  const menu = h.item('a').querySelector('.internal-tab-menu')
+  assert.equal(menu.hidden, false)
+  h.item('a').oncontextmenu(h.event('a'))
+  const request = actions(h, 'tab-menu')[0]
+  assert.equal(request.id, 'a')
+  menu.onclick()
+  assert.equal(actions(h, 'tab-menu').length, 1, '菜单忙碌时不得重复提交')
+  h.update({ detachResult: { id: 'a', request: request.request, status: 'cancelled' } })
+  menu.onclick()
+  assert.equal(actions(h, 'tab-menu').length, 2)
+})
+
+test('旧外壳既无迁移能力也无标签菜单能力时继续隐藏菜单', () => {
+  const h = internalTabs()
+  h.update({ detach: { supported: false, drag: false } })
+  assert.equal(h.item('a').querySelector('.internal-tab-menu').hidden, true)
+  h.item('a').oncontextmenu(h.event('a'))
+  assert.equal(actions(h, 'tab-menu').length, 0)
+})
+
 test('菜单按钮、右键、Shift+F10 和菜单键作用于目标标签，取消或失败解除忙碌', () => {
   for (const method of ['button', 'contextmenu', 'F10', 'ContextMenu']) {
     const h = internalTabs()

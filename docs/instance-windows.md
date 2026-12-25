@@ -24,7 +24,7 @@
 - Escape、blur、pointercancel、失去捕获与页面关闭取消手势。取消不需要反向迁移。主进程在 hide/minimize/close/closed、顶栏导航/崩溃/销毁和退出时使事务失效，并请求顶栏释放 pointer capture；顶栏另监听 visibilitychange，show 时再次清理隐藏期间的捕获。原生 hide→show 后能否重新拖动必须单独验收，不能由令牌清零推断。
 - 被拖页面的内容 renderer 退出时先取消该页手势，再按原策略恢复崩溃页；其他页的退出回调不直接取消当前页会话，但恢复若造成顶栏真实失焦，仍安全取消，用户需重新拖动。正常迁移不重新导航；崩溃恢复本身会重载，不承诺崩溃前草稿保持。
 - `TabDragSession` 仅保存一次手势的源宿主、record、epoch 与一次性 token；唯一登记仍在 `InstanceViews`。提交前检查归属、关闭状态、overlay 与目标可用性，失败沿用登记器回挂原 WCV/guest。结束释放 dragHold，移空的独立窗口关闭，启动器保留首页。没有透明捕获空壳或持久窗口布局。
-- 标签按钮、右键、Shift+F10/菜单键共用原生菜单，可移到新窗口、其他窗口或启动器；Window 菜单按焦点宿主分派。关闭独立窗口隐藏整组，quitting 才真正释放页面；关闭单个标签不停止实例。
+- 标签按钮、右键、Shift+F10/菜单键共用原生菜单：实例标签可刷新实例页面（只重载该标签页面，不重启进程）、重启实例（复用窗口启动项的 stop + start，重启中显示禁用态并防重复提交），以及移到新窗口、其他窗口或启动器；非实例标签不显示实例操作。重启完成后由实例状态同步自动加载新页面；Window 菜单按焦点宿主分派。关闭独立窗口隐藏整组，quitting 才真正释放页面；关闭单个标签不停止实例。
 - Ctrl/⌘+Tab 和 Ctrl/⌘+Shift+Tab 在当前宿主内循环。标签焦点支持方向键、Home/End、Enter/空格和 Alt+左右键排序；触摸继续排序，拆分使用菜单。
 - 能力位 `detach: { supported, drag, merge, deferred }` 控制单次提交路径。`tab-drag` 开始/结束，`tab-drag-move` 传有限局部坐标，结束消息可带唯一 id 顺序及 request。外壳核验受管顶栏 WebContents、顶层 frame、页面来源与源标签归属，不接受页面指定原生窗口或 URL。
 - 旧核心无 deferred 能力时保留 40ms 落点轮询，仅 `detach-tab` 或旧 live 明确松手消息提交，普通 end 按取消处理；`detachResult` 保留请求回执。新核心仍兼容旧外壳 live 协议。缺少 `tab-window.html` 的旧核心使用外壳内置菜单顶栏。

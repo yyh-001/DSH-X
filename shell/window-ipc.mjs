@@ -648,38 +648,108 @@ export function shortcutAction(input, inTab) {
   return null
 }
 
-/** 标签顶栏右键 / 按钮菜单：支持拆到新窗口或移到已有窗口，取消时补发结果回执解锁菜单。 */
+/** 正在重启的实例：按实例标签身份挡住重复点击，跨宿主也生效，直到这次重启请求落定。 */
+const pendingRestarts = new Set()
+
+function isRestarting(id) {
+  return pendingRestarts.has(id)
+}
+
+function setRestarting(id, value) {
+  if (value) pendingRestarts.add(id)
+  else pendingRestarts.delete(id)
+}
+
+/**
+ * 标签顶栏右键 / 按钮菜单：实例标签可刷新页面、重启实例、拆到新窗口或移到已有窗口；
+ * 取消或执行非移动操作时补发 cancelled 回执，解锁页面上的菜单忙碌态。
+ */
 export function showTabMenu({ id, request = null }, activeLabel = false, host, {
   Menu,
   getState,
   getTabs,
   tabHosts,
+  getInstanceViews,
+  trayAction,
 }) {
   const targetHost = host ?? getTabs()
-  if (!targetHost?.detacher?.available(id)) {
+  const unavailable = () => {
     if (targetHost && request !== null) {
       targetHost.detachResult = { id, request, status: 'cancelled' }
       targetHost.render(false)
     }
+  }
+  if (!targetHost?.detacher?.available(id)) {
+    unavailable()
     return
   }
+  const state = getState()
+  const en = state.lang === 'en'
   let chosen = false
-  const en = getState().lang === 'en'
   const move = (destination) => {
     chosen = true
     targetHost.detacher.detach({ id, request, source: 'menu', destination })
   }
   const tabs = getTabs()
   const destinations = tabHosts().filter((target) => target !== targetHost)
-  Menu.buildFromTemplate([{
-    label: activeLabel ? (en ? 'Move Active Tab to New Window' : '将当前标签移到新窗口') : (en ? 'Move to New Window' : '移到新窗口'),
-    enabled: targetHost.detacher.canCreateWindow(id),
-    click: () => move(),
-  }, ...destinations.map((destination) => ({
-    label: destination === tabs ? (en ? 'Move to Launcher Window' : '移到启动器窗口')
-      : `${en ? 'Move to' : '移到'} ${destination.window.getTitle()}`,
-    click: () => move(destination),
-  }))]).popup({
+  const tab = targetHost.tabs?.find((item) => item?.target?.id === id)
+  const record = tab ?? getInstanceViews?.()?.targets?.get(id)
+  // 只给受管理的 DSH 实例标签增加实例操作；启动器、外部网页或应用市场等非实例标签不显示。
+  const instance = Boolean(record) && record.target?.managed !== false
+  const launches = Array.isArray(state.launches) ? state.launches : []
+  const row = instance ? launches.find((item) => item && (item.target?.id === id || (!item.target && item.viewId === id))) : null
+  const restarting = instance && isRestarting(id)
+  const restartBody = row && !restarting ? launchActionRequest(row, 'restart') : null
+  const canRestart = !restarting && Boolean(restartBody) && typeof trayAction === 'function'
+  const canReload = instance && typeof targetHost.reloadTab === 'function'
+  const template = []
+  if (instance) {
+    template.push({
+      label: en ? 'Reload Instance Page' : '刷新实例页面',
+      enabled: canReload,
+      click: () => { if (canReload) targetHost.reloadTab(id) },
+    })
+    template.push({
+      label: restarting ? (en ? 'Restarting Instance…' : '正在重启实例…') : (en ? 'Restart Instance' : '重启实例'),
+      enabled: canRestart,
+      click: () => {
+        if (!canRestart || isRestarting(id)) return
+        const body = launchActionRequest(row, 'restart')
+        if (!body) return
+        setRestarting(id, true)
+        // 同步发起请求占住入口，再等它落定释放防重入标记；失败提示由 trayAction 自己处理。
+        let pending
+        try {
+          pending = trayAction(body)
+        } catch {
+          setRestarting(id, false)
+          return
+        }
+        void Promise.resolve(pending).catch(() => {}).finally(() => {
+          setRestarting(id, false)
+        })
+      },
+    })
+  }
+  // 不能跨窗迁移时（例如当前 Linux 运行时）仍保留实例操作，不展示点了也只会失败的移动项。
+  const canMove = targetHost.detacher.migrationSupported?.() !== false
+  if (canMove) {
+    if (template.length) template.push({ type: 'separator' })
+    template.push({
+      label: activeLabel ? (en ? 'Move Active Tab to New Window' : '将当前标签移到新窗口') : (en ? 'Move to New Window' : '移到新窗口'),
+      enabled: targetHost.detacher.canCreateWindow(id),
+      click: () => move(),
+    }, ...destinations.map((destination) => ({
+      label: destination === tabs ? (en ? 'Move to Launcher Window' : '移到启动器窗口')
+        : `${en ? 'Move to' : '移到'} ${destination.window.getTitle()}`,
+      click: () => move(destination),
+    })))
+  }
+  if (!template.length) {
+    unavailable()
+    return
+  }
+  Menu.buildFromTemplate(template).popup({
     window: targetHost.window,
     callback: () => {
       if (chosen || request === null) return
