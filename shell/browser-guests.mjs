@@ -30,12 +30,18 @@ export class DesktopBrowserGuests {
    * @param {() => readonly string[]} hostOrigins 当前所有 dsh 实例的 origin，guest 不能访问。
    * @param {{ ignoreCertificateErrors?: () => boolean }} [options] 证书策略（读 settings.json 的外壳开关）。
    */
-  constructor(hostOrigins, { ignoreCertificateErrors = () => false, now = () => Date.now(), isOwnerVisible = null, guestIdleMs = 5 * 60_000, onGuestContextMenu = null } = {}) {
+  constructor(hostOrigins, { ignoreCertificateErrors = () => false, now = () => Date.now(), isOwnerVisible = null, guestIdleMs = 5 * 60_000, onGuestContextMenu = null, log = () => {}, setTimeoutImpl = null, guestCrashDelays = [400, 1500] } = {}) {
     this.hostOrigins = hostOrigins
     this.ignoreCertificateErrors = ignoreCertificateErrors
     this.now = typeof now === 'function' ? now : () => Date.now()
     this.isOwnerVisible = typeof isOwnerVisible === 'function' ? isOwnerVisible : null
     this.guestIdleMs = guestIdleMs
+    this.log = typeof log === 'function' ? log : () => {}
+    // 单测可能把类源码放进精简 vm 上下文（没有 setTimeout），这时退回立即重载而不是构造就报错。
+    this.setTimeoutImpl = typeof setTimeoutImpl === 'function' ? setTimeoutImpl : (typeof setTimeout === 'function' ? setTimeout : null)
+    this.guestCrashDelays = guestCrashDelays
+    // guest 渲染进程崩溃次数（按 lease）：只重载有限次，之后释放租约让侧栏重建，不无限黑屏。
+    this.guestCrashes = new Map()
     // guest 是独立 WebContents，主窗口页面的 context-menu 收不到；由主进程注入菜单回调。
     this.onGuestContextMenu = typeof onGuestContextMenu === 'function' ? onGuestContextMenu : null
     // 同一 guest 只绑一次 context-menu，避免 did-attach-webview 重入时弹出多份菜单。
@@ -244,6 +250,27 @@ export class DesktopBrowserGuests {
       })
       guest.on('will-attach-webview', (event) => { event.preventDefault() })
       guest.on('login', (event, _details, _authInfo, callback) => { event.preventDefault(); callback() })
+      // 侧栏浏览器 guest 渲染进程崩溃：重新加载有限次；仍失败就释放租约，交回宿主重建。
+      guest.on('render-process-gone', (_event, details = {}) => {
+        const reason = String(details.reason || 'unknown')
+        if (reason === 'clean-exit' || reason === 'killed') return
+        const leaseId = attachedLease
+        const lease = leaseId === undefined ? undefined : this.leases.get(leaseId)
+        const key = leaseId ?? 'unattached'
+        const count = (this.guestCrashes.get(key) || 0) + 1
+        this.guestCrashes.set(key, count)
+        try { this.log(`侧栏浏览器页面进程退出 reason=${reason} 次数=${count}`) } catch { /* ignore */ }
+        const delay = this.guestCrashDelays[Math.min(count - 1, this.guestCrashDelays.length - 1)]
+        if (count <= this.guestCrashDelays.length && guest && !guest.isDestroyed?.()) {
+          const run = () => { if (!guest.isDestroyed?.()) { try { guest.reload() } catch { /* 窗口已关 */ } } }
+          if (this.setTimeoutImpl) this.setTimeoutImpl(run, Math.max(0, Number(delay) || 0))
+          else run()
+          return
+        }
+        this.guestCrashes.delete(key)
+        if (leaseId !== undefined && lease?.owner === owner) void this.release(owner, leaseId).catch(() => {})
+      })
+      guest.once('destroyed', () => { if (attachedLease !== undefined) this.guestCrashes.delete(attachedLease) })
     })
     const releaseAll = () => {
       for (const [id, lease] of this.leases) {

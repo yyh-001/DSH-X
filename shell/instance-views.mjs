@@ -1,5 +1,6 @@
 // 实例页面由登记器持有；宿主只借用视图，迁移不能触发 WebContents 的销毁。
 import { dataUrl, idlePage, stoppedPage, tabBaseColor } from './pages.mjs'
+import { crashPage } from './crash-guard.mjs'
 import { PAGE_TITLE_MAX, followAction, isBootingUrl, parseTabTarget, sameOrigin } from './model.mjs'
 import { sessionLinkTarget } from './desktop.mjs'
 
@@ -31,6 +32,19 @@ export function legacyWindowTarget(url, managerUrl, instances) {
     }
   }
   return { id: `unmanaged:${parsed.origin}`, title: 'DSH', url, status: 'running', managed: false }
+}
+
+/** 取登记记录里仍存活的 WebContents；原生视图已销毁时不能直接读 webContents 属性（会抛）。 */
+function liveContents(record) {
+  const view = record?.view
+  if (!view) return null
+  try {
+    const contents = view.webContents
+    if (!contents || contents.isDestroyed?.()) return null
+    return contents
+  } catch {
+    return null
+  }
 }
 
 export function launchForView(record, launches) {
@@ -148,7 +162,7 @@ export class InstanceViews {
   restoreView(viewIdOrRecord) {
     const record = typeof viewIdOrRecord === 'string' ? this.views.get(viewIdOrRecord) : viewIdOrRecord
     if (!record || record.pendingClose) return false
-    if (!record.discarded && record.view && !record.view.webContents?.isDestroyed?.()) {
+    if (!record.discarded && record.view && liveContents(record)) {
       this.touch(record)
       return false
     }
@@ -164,6 +178,38 @@ export class InstanceViews {
     record.lastActiveAt = this.now()
     record.host?.mountView?.(record)
     this.update(record, record.target)
+    return true
+  }
+
+  /**
+   * 渲染进程反复崩溃后的降级：不再自动 reload（否则就是黑屏死循环），改为本地崩溃页。
+   * 页面里嵌一个重新加载按钮指向实例地址，用户点了才再试一次；实例 URL 变（重启/换端口）时
+   * update() 会自动清掉 crashed 标记回到正常跟随。
+   */
+  markCrashed(viewIdOrRecord) {
+    const record = typeof viewIdOrRecord === 'string' ? this.views.get(viewIdOrRecord) : viewIdOrRecord
+    if (!record || record.pendingClose || record.discarded || !record.view) return false
+    const contents = liveContents(record)
+    if (!contents) return false
+    const page = dataUrl(crashPage(this.lang, this.dark, { retryUrl: record.target?.url || '' }))
+    record.crashed = true
+    record.crashedUrl = record.target?.url || ''
+    record.loaded = ''
+    this.load(record, page, true)
+    record.host?.changed?.(record)
+    return true
+  }
+
+  /** 页面成功导航到真实实例地址（用户点了崩溃页的重载）后清掉降级标记。 */
+  notePageLoaded(viewIdOrRecord) {
+    const record = typeof viewIdOrRecord === 'string' ? this.views.get(viewIdOrRecord) : viewIdOrRecord
+    if (!record || !record.crashed) return false
+    const contents = liveContents(record)
+    if (!contents) return false
+    if (record.localUrl && contents.getURL?.() === record.localUrl) return false
+    record.crashed = false
+    record.crashedUrl = ''
+    record.host?.changed?.(record)
     return true
   }
 
@@ -309,8 +355,8 @@ export class InstanceViews {
     record.host?.disposeEmpty?.()
     // Electron 退出时先发 destroyed，再清理宿主；此时视图的 webContents getter 可能已为空。
     // 禁用 waitForBeforeUnload：页面挂着 beforeunload 确认框时 close() 会永远阻塞，导致渲染进程泄漏。
-    const contents = record.view?.webContents
-    if (contents && !contents.isDestroyed()) contents.close({ waitForBeforeUnload: false })
+    const contents = liveContents(record)
+    if (contents) contents.close({ waitForBeforeUnload: false })
   }
 
   dispose() {
@@ -333,7 +379,9 @@ export class InstanceViews {
   load(record, url, local = false) {
     record.surface = ''
     record.localUrl = local ? url : ''
-    record.view.webContents.loadURL(url).catch(() => {})
+    const contents = liveContents(record)
+    if (!contents) return
+    try { contents.loadURL(url).catch(() => {}) } catch { /* 视图刚被销毁 */ }
   }
 
   placeholder(record) {
@@ -350,7 +398,33 @@ export class InstanceViews {
       record.host?.changed?.(record)
       return
     }
-    const action = followAction(record, target, record.view.webContents.getURL())
+    // 降级崩溃页：同一实例地址保持崩溃页（等用户点重载），URL 变了（重启/换端口）自动恢复跟随。
+    if (record.crashed) {
+      const changed = (target.url || '') !== (record.crashedUrl || '')
+      record.target = target
+      if (!changed) {
+        record.host?.changed?.(record)
+        return
+      }
+      record.crashed = false
+      record.crashedUrl = ''
+      record.loaded = ''
+    }
+    // 原生对象可能已被销毁（窗口被系统收走 / 渲染进程崩溃后视图失效）：拿不到就就地重建，
+    // 绝不能把 getURL() 的异常抛给状态轮询或托盘回调。
+    const contents = liveContents(record)
+    if (!contents) {
+      record.target = target
+      record.view = null
+      record.discarded = true
+      record.loaded = ''
+      record.localUrl = ''
+      record.appliedGeometry = ''
+      this.restoreView(record)
+      record.host?.changed?.(record)
+      return
+    }
+    const action = followAction(record, target, contents.getURL())
     record.target = target
     if (action === 'adopt') {
       record.loaded = target.url
@@ -399,7 +473,7 @@ export class InstanceViews {
     this.lang = lang
     this.dark = dark
     for (const record of this.targets.values()) {
-      record.view?.setBackgroundColor(tabBaseColor(dark))
+      try { record.view?.setBackgroundColor(tabBaseColor(dark)) } catch { /* 视图已销毁 */ }
       if (record.localUrl && record.view) this.load(record, this.placeholder(record), true)
     }
   }
@@ -425,10 +499,14 @@ export class InstanceViews {
   recover(viewId) {
     const record = this.views.get(viewId)
     if (!record || record.pendingClose) return
-    if (record.discarded || !record.view) {
+    if (record.discarded || !record.view || !liveContents(record)) {
+      record.view = null
+      record.discarded = true
       this.restoreView(record)
       return
     }
+    record.crashed = false
+    record.crashedUrl = ''
     this.load(record, record.loaded || this.placeholder(record), !record.loaded)
   }
 

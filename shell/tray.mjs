@@ -20,6 +20,10 @@ export const TRAY_IN_PROCESS_POLL_MS = 10_000
 export const TRAY_REQUEST_TIMEOUT_MS = 2000
 /** 托盘里的启动 / 修复可能很慢，后台等它，不卡菜单。 */
 export const TRAY_ACTION_TIMEOUT_MS = 120_000
+/** 托盘图标被系统移除后重建的最小间隔：避免 Windows 把图标收进溢出区时来回重建。 */
+export const TRAY_HEAL_MIN_MS = 30_000
+/** 连续自动重建托盘的上限：达到后不再折腾，交给窗口/重新启动兜底。 */
+export const TRAY_HEAL_MAX_ATTEMPTS = 4
 
 /**
  * 构造 macOS 应用菜单。
@@ -84,19 +88,89 @@ export function createTrayController({
   inProcessPollMs = TRAY_IN_PROCESS_POLL_MS,
   requestTimeoutMs = TRAY_REQUEST_TIMEOUT_MS,
   actionTimeoutMs = TRAY_ACTION_TIMEOUT_MS,
+  shouldHealTray = () => false,
   log = console.log,
+  now = () => Date.now(),
 }) {
   let tray = null
+  // 托盘菜单必须保留强引用：Electron 在 Windows 上只弱持有 setContextMenu 传入的 Menu，
+  // 被 GC 后菜单会失效（部分版本还会连带图标异常）。
+  let trayMenu = null
   let trayMenuKey = ''
   let lastTrayText = ''
   let pollTimer = null
   let stopped = false
+  // 曾经成功创建过托盘：只有这种状态下才自动重建，避免无托盘桌面环境每轮重试 + 刷日志。
+  let trayEverCreated = false
+  let sawVisibleIcon = false
+  let lastHealAt = 0
+  let healAttempts = 0
+
+  function trayAlive() {
+    return Boolean(tray && !(typeof tray.isDestroyed === 'function' && tray.isDestroyed()))
+  }
 
   function hasTray() {
-    return Boolean(tray)
+    return trayAlive()
+  }
+
+  /**
+   * 托盘图标当前可不可见。
+   * - 'ok'：查得到有效矩形（或测试替身没有 getBounds，按可用处理）；
+   * - 'hidden'：能查到但矩形为零（被系统收进溢出区 / 通知区未注册）；
+   * - 'missing'：Tray 对象不存在、已销毁或 getBounds 抛错。
+   */
+  function trayIconState() {
+    if (!trayAlive()) return 'missing'
+    if (typeof tray.getBounds !== 'function') return 'ok'
+    try {
+      const bounds = tray.getBounds()
+      if (!bounds || typeof bounds !== 'object') return 'ok'
+      const width = Number(bounds.width) || 0
+      const height = Number(bounds.height) || 0
+      if (width > 0 && height > 0) {
+        sawVisibleIcon = true
+        return 'ok'
+      }
+      return 'hidden'
+    } catch {
+      return 'missing'
+    }
+  }
+
+  /** 图标消失后要不要尝试重建：只有「以前确实显示过」且未超过重建上限才动手。 */
+  function needsHeal() {
+    if (!trayEverCreated) return false
+    if (stopped || isQuitting()) return false
+    const state = trayIconState()
+    if (state === 'ok') return false
+    if (state === 'hidden' && !sawVisibleIcon) return false
+    if (healAttempts >= TRAY_HEAL_MAX_ATTEMPTS) return false
+    return now() - lastHealAt >= TRAY_HEAL_MIN_MS
+  }
+
+  function recreateTray() {
+    if (tray && typeof tray.destroy === 'function') {
+      try { tray.destroy() } catch { /* 已经销毁 */ }
+    }
+    tray = null
+    trayMenu = null
+    trayMenuKey = ''
+    return createTray()
+  }
+
+  /** 托盘图标丢失时重建（带限流）；返回是否尝试了重建。 */
+  function healTray() {
+    if (!needsHeal()) return false
+    lastHealAt = now()
+    healAttempts += 1
+    log(`系统托盘图标不可用，重建托盘（第 ${healAttempts} 次）`)
+    const created = recreateTray()
+    return Boolean(created)
   }
 
   function createTray() {
+    if (trayAlive()) return tray
     const image = trayImage()
     // Linux 缺 appindicator / 桌面环境没有托盘时 Tray 会抛：别让整个外壳起不来，
     // 记成没有托盘（关窗口就真退出，见 main.mjs 的 close 处理）
@@ -107,16 +181,37 @@ export function createTrayController({
       log(`系统托盘不可用，关窗口将直接退出：${error?.message || error}`)
       return null
     }
+    trayEverCreated = true
     tray.setToolTip('DSH-X')
     // Windows 托盘点左键叫回管理页（右键才是菜单）；macOS 点菜单栏图标默认弹菜单，不抢。
     if (isWindows) tray.on('click', () => showManager())
+    // 重建托盘时状态文本可能没变，必须把旧 key 清掉才能给新 Tray 装上菜单。
+    trayMenuKey = ''
     syncTrayMenu()
     return tray
   }
 
+  /**
+   * 确保托盘可用：关窗口隐藏到托盘前调用。
+   * 托盘对象还在就用它（图标在溢出区也算可用）；真丢了/从没建成才尝试（重建）创建。
+   */
+  function ensureTray() {
+    if (trayAlive()) {
+      healTray()
+      return true
+    }
+    // 托盘真没了（或从没建成）：带限流重试创建，避免无托盘桌面每 30s 刷一条失败日志。
+    const current = now()
+    if (lastHealAt > 0 && current - lastHealAt < TRAY_HEAL_MIN_MS) return false
+    lastHealAt = current
+    trayEverCreated = true
+    const created = createTray()
+    return Boolean(created) && trayAlive()
+  }
+
   /** 菜单只在内容变化时重建，轮询不会把用户正展开的子菜单拆掉。 */
   function syncTrayMenu() {
-    if (!tray) return
+    if (!trayAlive()) return
     const state = getState()
     const en = state.lang === 'en'
     const key = JSON.stringify([
@@ -126,7 +221,7 @@ export function createTrayController({
     if (key === trayMenuKey) return
     trayMenuKey = key
     tray.setToolTip('DSH-X')
-    tray.setContextMenu(Menu.buildFromTemplate([
+    trayMenu = Menu.buildFromTemplate([
       { label: en ? 'Open DSH-X' : '打开启动器', click: () => showManager() },
       { type: 'separator' },
       ...state.launches.map((row) => ({
@@ -142,13 +237,19 @@ export function createTrayController({
       })),
       { type: 'separator' },
       { label: en ? 'Quit' : '退出', click: () => quit() },
-    ]))
+    ])
+    tray.setContextMenu(trayMenu)
   }
 
   /** 每隔一会儿取一次状态：托盘文案、标签页、独立窗口都跟着它走。 */
   async function pollTray() {
     pollTimer = null
     if (stopped || isQuitting()) return
+    // 托盘图标被系统收走（Explorer 重启、通知区异常）时尽量自己补回来；
+    // 只在没有可见窗口时做，避免用户正用着窗口时图标位置来回跳。
+    try {
+      if (shouldHealTray()) healTray()
+    } catch { /* 托盘自愈失败不影响轮询 */ }
     // 设置页改完就落盘：文件变了才重读，硬件加速之外的开关都实时生效
     refreshPrefs()
     let inProcess = false
@@ -217,6 +318,11 @@ export function createTrayController({
 
   return {
     hasTray,
+    isHealthy: () => trayAlive() && trayIconState() !== 'missing',
+    trayIconState,
+    trayIconEverVisible: () => sawVisibleIcon,
+    ensureTray,
+    healTray,
     createTray,
     syncTrayMenu,
     pollTray,

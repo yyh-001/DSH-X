@@ -20,6 +20,7 @@ import { readPrefs } from './prefs.mjs'
 import { createMainWindowIdleController, readIdleMemoryConfig } from './idle-memory.mjs'
 import { shellRelaunchOptions } from './relaunch.mjs'
 import { dataUrl, errorPage, nativeThemeSource, resolveDark, tabBaseColor, tabWindowFallbackPage, tabDragPreviewPage } from './pages.mjs'
+import { crashPage, createCrashGuard, createCrashJournal, createRendererRecovery } from './crash-guard.mjs'
 import { createAutoUpdateController } from './auto-update.mjs'
 import {
   clearBrowserData as clearBrowserPartitionData,
@@ -138,6 +139,8 @@ let tabDrag = null
 let windowFocusSerial = 0
 let state = parseTrayState('')
 let quitting = false
+/** 用户已经发起退出（confirm 可能还在等回答）：window-all-closed 等回调里不要再把窗口重新叫出来。 */
+let quitRequested = false
 /** 正在等管理页回答「还有实例在运行，要退出吗」：{ promise, settle }；没有就是 null。 */
 let quitConfirm = null
 /** 正在做退出前的任务检查 / 原生确认；连点托盘退出时不要叠第二个框。 */
@@ -262,6 +265,59 @@ function shellLog(line) {
   } catch { /* 日志写不进去不影响运行 */ }
 }
 
+/**
+ * 崩溃日志：摘要写进 manager.log（和核心日志同一份时间线），完整堆栈追加到 shell-crash.log。
+ * 安装版 Windows 应用没有控制台，主进程异常与渲染/GPU 进程崩溃必须落盘才查得到。
+ */
+const CRASH_LOG = join(APP_DIR, 'shell-crash.log')
+const crashJournal = createCrashJournal({
+  file: CRASH_LOG,
+  append: appendFileSync,
+  statSize: (file) => { try { return statSync(file).size } catch { return 0 } },
+})
+function crashLog(kind, error, extra = '') {
+  try {
+    const line = crashJournal.record(kind, error, extra)
+    shellLog(`[崩溃] ${line}`)
+    return line
+  } catch {
+    return ''
+  }
+}
+
+/**
+ * 主进程异常后的降级恢复：托盘还在不在？管理页窗口还在不在？
+ * 异常可能发生在窗口/托盘回调里（例如 #117 那种已销毁原生对象），不能只记日志等下次崩溃。
+ */
+function recoverAfterCrash() {
+  if (quitting) return
+  try {
+    if (!trayController?.isHealthy?.()) {
+      shellLog('主进程异常后检查托盘：尝试恢复托盘图标')
+      trayController?.ensureTray?.()
+    }
+  } catch (error) {
+    shellLog(`异常恢复：托盘恢复失败：${error?.message || error}`)
+  }
+  try {
+    if ((!mainWindow || mainWindow.isDestroyed()) && managerBase && !quitting) {
+      shellLog('主进程异常后管理页窗口不在，重新叫出管理页')
+      showManager()
+    }
+  } catch (error) {
+    shellLog(`异常恢复：重建管理页窗口失败：${error?.message || error}`)
+  }
+}
+
+const crashGuard = createCrashGuard({
+  journal: crashJournal,
+  log: (line) => shellLog(line),
+  recover: recoverAfterCrash,
+  recoverDelayMs: 1500,
+})
+// 越早挂越好：start() 与启动期的异常同样要落盘并走恢复，而不是弹完错误框留下一个残缺进程。
+crashGuard.install(process)
+
 /** 保住系统不进入空闲休眠的 blocker 句柄；null = 没开。 */
 let powerBlocker = null
 
@@ -299,6 +355,11 @@ const trayController = createTrayController({
   showManager,
   getMainWindow: () => mainWindow,
   quit,
+  // 没有任何可见窗口时才自动重建丢失的托盘图标：用户正用着窗口时不折腾图标位置。
+  shouldHealTray: () => !tabHosts().some((host) => {
+    try { return host.window.isVisible() } catch { return false }
+  }),
+  log: (line) => shellLog(String(line)),
 })
 
 /** settings.json 变了才重读：mtime 没变直接跳过，避免无谓读盘解析。 */
@@ -333,7 +394,7 @@ function desktopInfo() {
 const mainWindowIdle = createMainWindowIdleController({
   getMainWindow: () => mainWindow,
   getTabs: () => tabs,
-  hasTray: () => trayController.hasTray(),
+  hasTray: () => trayController.isHealthy(),
   isQuitting: () => quitting || exiting,
   isQuitConfirmActive: () => Boolean(quitConfirm || quitPreparing),
   isTabDragActive: () => Boolean(tabDrag),
@@ -342,6 +403,35 @@ const mainWindowIdle = createMainWindowIdleController({
   log: shellLog,
 })
 
+/**
+ * 周期性确认外壳「还能被用户叫回来」：没有任何可见窗口时，托盘必须可用；
+ * 托盘真的不可用（创建失败/被销毁）就重新叫出管理页窗口，绝不留下无窗口无托盘的隐身进程。
+ */
+let trayLostSightings = 0
+function ensureShellReachable() {
+  if (quitting || quitRequested || exiting || !managerBase) return
+  let visible = false
+  for (const host of tabHosts()) {
+    try { if (host.window.isVisible()) { visible = true; break } } catch { /* 窗口已销毁 */ }
+  }
+  if (visible) { trayLostSightings = 0; return }
+  const iconState = trayController.trayIconState?.() || 'ok'
+  // 托盘对象在、图标也可见（或一直只在系统溢出区里）：视为可用，正常驻留托盘。
+  const iconLost = iconState === 'missing' || (iconState === 'hidden' && trayController.trayIconEverVisible?.())
+  if (!iconLost) { trayLostSightings = 0; return }
+  // 图标曾显示过却突然不可见：连续两次巡检（约 60s）仍补不回来就重新叫出管理页，
+  // 不把用户困在「关了窗口又点不到托盘」的隐身状态（托盘对象直接消失则立即处理）。
+  trayLostSightings += 1
+  if (iconState !== 'missing' && trayLostSightings < 2) return
+  const ready = trayController.ensureTray()
+  const after = trayController.trayIconState?.() || 'ok'
+  if (ready && after === 'ok') { trayLostSightings = 0; return }
+  if (ready && after === 'hidden' && !trayController.trayIconEverVisible?.()) { trayLostSightings = 0; return }
+  trayLostSightings = 0
+  shellLog('没有可见窗口且托盘不可用，重新打开管理页窗口')
+  showManager()
+}
+
 let idleSweepTimer = null
 function startIdleSweepLoop() {
   if (idleSweepTimer !== null) return
@@ -349,6 +439,7 @@ function startIdleSweepLoop() {
     if (quitting || exiting) return
     instanceViews?.sweepIdleViews()
     void browserGuests.sweepIdleGuests({ idleMs: idleConfig.guestIdleMs })
+    try { ensureShellReachable() } catch (error) { shellLog(`窗口可达性检查失败：${error?.message || error}`) }
   }, 30_000)
   idleSweepTimer.unref?.()
 }
@@ -586,7 +677,8 @@ async function start() {
   syncKeepAwake()
   // 自动更新（核心 npm 层）：文件顶部没有实例时会立刻检查/安装；之后每分钟看一眼
   autoUpdate.start()
-  trayController.createTray()
+  const createdTray = trayController.createTray()
+  shellLog(createdTray ? '系统托盘已创建' : '系统托盘创建失败，关闭窗口将直接退出')
   void trayController.startPolling()
   startIdleSweepLoop()
 }
@@ -617,14 +709,18 @@ function createMainWindow() {
     webPreferences: managerPreferences(),
   })
   mainWindow = window
+  shellLog('管理页窗口已创建')
   window.once('ready-to-show', () => { if (!window.isDestroyed()) window.show() })
+  window.on('unresponsive', () => shellLog('管理页窗口无响应'))
+  window.on('responsive', () => shellLog('管理页窗口回复响应'))
   window.on('close', (event) => {
     // 关窗口不退出：托盘还在、dsh 照常跑，需要时从托盘或程序坞再叫回来。
-    // 设置里关掉「关闭窗口时隐藏到托盘」、或者托盘根本没建起来时，关窗口就是真退出。
+    // 设置里关掉「关闭窗口时隐藏到托盘」、或者托盘不可用（创建失败/图标丢失无法重建）时，关窗口就是真退出，
+    // 绝不默默把窗口藏到一个点不到的托盘后面。
     if (quitting) return
     event.preventDefault()
-    if (prefs.closeToTray && trayController.hasTray()) window.hide()
-    else void quit()
+    if (prefs.closeToTray && trayController.ensureTray()) { window.hide(); return }
+    void quit()
   })
   window.on('resize', () => tabs?.layout())
   window.on('focus', () => { mainWindowIdle.onShow(); if (tabs) tabs.focusOrder = ++windowFocusSerial; syncTabDetachMenu() })
@@ -659,7 +755,16 @@ function createMainWindow() {
     tabDetacher = null
     instanceViews?.dropHost(host)
   })
-  guardManager(window.webContents)
+  const windowRecovery = createRendererRecovery({
+    log: (line) => shellLog(String(line)),
+    recover: () => { if (!window.isDestroyed() && !window.webContents.isDestroyed()) window.webContents.reload() },
+    fallback: () => {
+      if (window.isDestroyed() || window.webContents.isDestroyed()) return
+      shellLog('管理页渲染进程连续崩溃，显示本地恢复页')
+      const page = dataUrl(crashPage(state.lang === 'en' ? 'en' : 'zh', resolveDark(state.theme, nativeTheme.shouldUseDarkColors), { retryUrl: managerPageUrl() }))
+      void window.loadURL(page).catch(() => {})
+    },
+  })
   const host = new BrowserTabs(window, {
     retire: (record) => instanceViews.retire(record),
     dispose: (id) => instanceViews.disposeView(id),
@@ -675,6 +780,7 @@ function createMainWindow() {
     },
   })
   tabs = host
+  guardManager(window.webContents, () => tabs, windowRecovery)
   // 登记器只建一次：窗口重建时独立窗口里的视图还归它管，不能换一份新的把它们丢掉。
   instanceViews ??= new InstanceViews({
     canTransfer: canMigrateTabs,
@@ -977,7 +1083,7 @@ function remotePreferences(target = null) {
  * 选了内部标签 / 桌面窗口时，「运行地址」要进外壳而不是浏览器。就地导航会把窗口导走、
  * 连红绿灯旁边的顶栏一起弄丢，所以一律拦下。
  */
-function guardManager(contents, getHost = () => tabs) {
+function guardManager(contents, getHost = () => tabs, recovery = null) {
   // 旧核心没有菜单按钮：在顶栏右键仍能移动当前标签；新核心会 preventDefault 并传准确 id。
   contents.on('context-menu', (event, params) => {
     const host = getHost()
@@ -1005,8 +1111,23 @@ function guardManager(contents, getHost = () => tabs) {
       host.action({ action })
     }
   })
-  contents.on('render-process-gone', (_event, details) => {
-    if (!CLEAN_EXITS.has(details.reason)) contents.reload()
+  contents.on('render-process-gone', (_event, details = {}) => {
+    if (CLEAN_EXITS.has(details.reason)) {
+      if (typeof shellLog === 'function') shellLog(`窗口渲染进程正常退出 reason=${details.reason}`)
+      return
+    }
+    if (typeof crashLog === 'function') crashLog('窗口渲染进程退出', details.reason || 'unknown', `exitCode=${details.exitCode ?? '-'}`)
+    // 有恢复器时按次数退避重载，连续崩溃改用本地降级页；不再无脑 reload 黑屏循环。
+    if (recovery && typeof recovery.gone === 'function') {
+      recovery.gone('window-renderer', details)
+      return
+    }
+    contents.reload()
+  })
+  contents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
+    if (!isMainFrame || errorCode === -3) return
+    if (typeof crashLog === 'function') crashLog('窗口页面加载失败', `${errorDescription || 'load failed'} (${errorCode})`, `url=${String(validatedURL || '').slice(0, 160)}`)
+    if (recovery && typeof recovery.gone === 'function') recovery.gone('window-load-failed', { reason: `load-failed:${errorCode}`, exitCode: errorCode })
   })
 }
 
@@ -1057,6 +1178,7 @@ function createTabView(id, target = null) {
   // 采完选中的标签才和它下面那块页面同色。
   contents.on('did-stop-loading', () => {
     const record = instanceViews.views.get(id)
+    instanceViews?.notePageLoaded?.(id)
     record?.host?.resample(record.target.id)
     // Electron 的 did-finish-load 回调里 isLoading() 仍为 true；真正落定在 did-stop-loading，
     // 通知点击先到、页面后加载完的会话深链在这里交付；已加载页面的后续点击不受影响。
@@ -1075,11 +1197,21 @@ function createTabView(id, target = null) {
     }
   })
   // 页面进程崩了只恢复这一页，登记器沿用当前实例的认证地址。
-  contents.on('render-process-gone', (_event, details) => {
+  contents.on('render-process-gone', (_event, details = {}) => {
     // 崩溃恢复会重新导航；先结束这一页的手势，不能让旧捕获在恢复后继续提交。
     // 按 viewId 而不是宿主匹配，不直接取消其他页会话；恢复造成真实失焦仍由顶栏安全取消。
     if (tabDrag?.session.session?.record.viewId === id) stopTabDrag()
-    if (!CLEAN_EXITS.has(details.reason)) instanceViews.recover(id)
+    if (CLEAN_EXITS.has(details.reason)) return
+    // 短时间连续崩溃的计数记在 WebContents 上（不引新全局，vm 单测也能跑）：前两次退避重载，
+    // 之后改成本地崩溃页，避免黑屏死循环。
+    const now = Date.now()
+    const times = (Array.isArray(contents.__dshCrashTimes) ? contents.__dshCrashTimes : []).filter((at) => now - at < 60_000)
+    times.push(now)
+    contents.__dshCrashTimes = times
+    if (typeof crashLog === 'function') crashLog('实例页面渲染进程退出', details.reason || 'unknown', `id=${id} exitCode=${details.exitCode ?? '-'} 次数=${times.length}`)
+    if (times.length <= 2) instanceViews.recover(id)
+    else if (typeof instanceViews?.markCrashed === 'function') instanceViews.markCrashed(id)
+    else instanceViews.recover(id)
   })
   return view
 }
@@ -1206,7 +1338,8 @@ function createDshWindow(bounds) {
     detach: () => ({ supported: canMigrateTabs(), drag: canDragTabs(), merge: canMigrateTabs(), deferred: canDragTabs() }),
     reducedMotion: () => prefs.reduceMotion,
     hidden: () => {
-      if (!trayController.hasTray() && !tabHosts().some((item) => item.window.isVisible())) showManager()
+      // 隐藏后如果没有可用的托盘能叫回来，就把管理页重新叫到前台，避免无窗口无托盘隐身。
+      if (!trayController.ensureTray() && !tabHosts().some((item) => item.window.isVisible())) showManager()
     },
   })
   host.detacher = createTabDetacher(host)
@@ -1220,13 +1353,18 @@ function createDshWindow(bounds) {
   window.on('focus', () => { host.focusOrder = ++windowFocusSerial; syncTabDetachMenu() })
   window.on('blur', syncTabDetachMenu)
   bindWindowBackgroundThrottling(window, () => host)
-  guardManager(window.webContents, () => host)
   const fallback = () => {
     if (window.isDestroyed() || host.chromeUrl.startsWith('data:')) return
     host.chromeUrl = dataUrl(tabWindowFallbackPage())
     host.chromeFallback = true
     window.loadURL(host.chromeUrl).catch(() => {})
   }
+  const hostRecovery = createRendererRecovery({
+    log: (line) => shellLog(String(line)),
+    recover: () => { if (!window.isDestroyed() && !window.webContents.isDestroyed()) window.webContents.reload() },
+    fallback: () => fallback(),
+  })
+  guardManager(window.webContents, () => host, hostRecovery)
   window.webContents.on('did-navigate', (_event, url, status) => { if (url === host.chromeUrl && status >= 400) fallback() })
   window.loadURL(host.chromeUrl).catch(fallback)
   return host
@@ -1396,6 +1534,7 @@ async function quit() {
   // 已经在等回答就不再叠一个确认框；用户答完由第一次调用接着走
   if (quitConfirm || quitPreparing) return
   quitPreparing = true
+  quitRequested = true
   let allowed = false
   try {
     let risk = null
@@ -1411,7 +1550,10 @@ async function quit() {
   } finally {
     quitPreparing = false
   }
-  if (!allowed) return
+  if (!allowed) {
+    quitRequested = false
+    return
+  }
   quitting = true
   await fetch(`${managerUrl()}api/quit`, { method: 'POST', body: '{}', signal: AbortSignal.timeout(TRAY_REQUEST_TIMEOUT_MS) })
     .then((res) => { if (!res.ok) throw new Error(`HTTP ${res.status}`) })
@@ -1512,12 +1654,41 @@ app.on('before-quit', (event) => {
   event.preventDefault()
   quit()
 })
-// 窗口全关了也不退：托盘还在（默认行为在 macOS 上本来就不退，这里写明白）
-app.on('window-all-closed', () => {})
+// 窗口全关了也不退：托盘还在（默认行为在 macOS 上本来就不退，这里写明白）。
+// 但托盘真不可用时不能留下无窗口无托盘的隐身进程：托盘补不回来就重新叫出管理页，或干净退出。
+app.on('window-all-closed', () => {
+  if (quitting || exiting || quitRequested) return
+  if (trayController.ensureTray()) return
+  if (managerBase) {
+    shellLog('所有窗口已关闭且托盘不可用，重新打开管理页窗口')
+    showManager()
+  } else {
+    void quit()
+  }
+})
 app.on('will-quit', () => {
   quitting = true
   cleanupShellResources()
   stopTabDrag()
   instanceViews?.dispose()
   if (typeof fileDrag !== 'undefined') void fileDrag?.dispose?.().catch(() => {})
+})
+// 渲染/GPU/网络等子进程崩溃：写崩溃日志；GPU 进程重启后强制重绘所有窗口，避免整片黑屏。
+function repaintShellWindows() {
+  try { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.invalidate?.() } catch { /* 窗口已销毁 */ }
+  for (const host of tabHosts()) {
+    try { host.window.webContents?.invalidate?.() } catch { /* 窗口已销毁 */ }
+  }
+}
+app.on('child-process-gone', (_event, details = {}) => {
+  const type = String(details.type || '')
+  const reason = String(details.reason || 'unknown')
+  const exitCode = details.exitCode
+  if (CLEAN_EXITS.has(reason)) return
+  crashLog('子进程退出', reason, `type=${type} name=${details.name || '-'} exitCode=${exitCode ?? '-'}`)
+  if (type === 'GPU') {
+    // Chromium 会自动拉起新的 GPU 进程；等它回来后再请求一次完整重绘，别让窗口停在最后一帧黑屏。
+    setTimeout(() => repaintShellWindows(), 800)
+    setTimeout(() => repaintShellWindows(), 2500)
+  }
 })
