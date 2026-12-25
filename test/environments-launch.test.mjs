@@ -3,7 +3,8 @@
  *
  * 需求（只按需求写预期，不读实现）：
  *   - 带启动项 id 启动、启动项绑了环境 E：拉起 dsh 之前把 Profile 的 package.json 里 dependencies 与 dsh.profile.bundles
- *     换成 E 的有效列表（其余字段不动）；只有列表变了才跑 `dsh plugin … install`，没变化的第二次启动不再装
+ *     换成 E 的有效列表（其余字段不动），目录里原有、E 里没有的第三方插件（含本地 file: 插件）先折进 E、不丢；
+ *     只有列表变了才跑 `dsh plugin … install`，没变化的第二次启动不再装
  *   - 装依赖失败 → 启动失败（HTTP 报错），package.json 按字节还原
  *   - 并发：同目录同 Profile 已有实例在跑、插件列表不同 → 另一个环境的启动项被拒；列表相同只版本不同 → 允许，两个都跑
  *   - 实例停止 / 退出后：运行期间 Profile 里插件的增删并进当时应用的那个环境（GET /api/environments 可见）
@@ -80,7 +81,7 @@ function editInDsh(home, profile, { add = {}, drop = [] }) {
 
 // ---------------------------------------------------------------- 启动前写清单
 
-test('启动前写清单：Profile 的插件列表换成环境的，其余字段不动；先写清单再装依赖再启动', async () => {
+test('启动前写清单：环境的插件写进 Profile，目录里原有的插件折进实例不丢；先写清单再装依赖再启动', async () => {
   const profile = 'wbl'
   seedProfile(env.home, profile, profileManifest(profile, { dependencies: { 'dsh-x-old': '1.0.0' }, bundles: [BASE, WEB, 'dsh-x-old'] }))
   const before = readJson(profileManifestPath(env.home, profile))
@@ -88,8 +89,9 @@ test('启动前写清单：Profile 的插件列表换成环境的，其余字段
   const entry = await savePreset({ name: '写清单', version: '1.0.0', profile, environment: target.id })
   await mustStart(entry)
 
-  const expected = { dependencies: { 'dsh-x-new': '2.0.0' }, bundles: [BASE, WEB, 'dsh-x-new'] }
-  assert.deepEqual(listIn(env.home, profile), expected, 'Profile 里的插件列表要换成环境的')
+  const expected = { dependencies: { 'dsh-x-new': '2.0.0', 'dsh-x-old': '1.0.0' }, bundles: [BASE, WEB, 'dsh-x-new', 'dsh-x-old'] }
+  assert.deepEqual(listIn(env.home, profile), expected, '环境的插件写进去，目录里原有的插件也留着')
+  assert.deepEqual(depsOf(await envView(target.id)), { 'dsh-x-new': '2.0.0', 'dsh-x-old': '1.0.0' }, '目录里原有的插件要折进这次套用的实例')
   const after = readJson(profileManifestPath(env.home, profile))
   for (const key of ['name', 'private', 'marker', 'pnpm']) assert.deepEqual(after[key], before[key], `${key} 要原样保留`)
   assert.equal(after.dsh.profile.patchReload, true, 'dsh.profile 里的其他键原样保留')
@@ -158,12 +160,12 @@ test('装依赖失败：启动报错、package.json 按字节还原、dsh 没被
   assert.equal(readFileSync(profileManifestPath(env.home, profile), 'utf8'), original, 'package.json 要按字节还原')
   assert.equal(bootCalls(env.home, profile).length, 0, '装失败就不该拉起 dsh（否则插件静默加载不了）')
   assert.deepEqual(await live(env.home, profile), [], '不能留下在跑的实例')
-  assert.deepEqual(depsOf(await envView(target.id)), { 'dsh-x-broken': '1.0.0' }, '环境本身不受失败影响')
+  assert.deepEqual(depsOf(await envView(target.id)), { 'dsh-x-broken': '1.0.0', 'dsh-x-old': '1.0.0' }, '目录里原有的插件折进实例；装失败不影响环境的插件清单')
 
   const installs = installCalls(env.home, profile).length
   await mustStart(entry)
   assert.equal(installCalls(env.home, profile).length, installs + 1, '列表仍不一致，修好后要重新装')
-  assert.deepEqual(listIn(env.home, profile), { dependencies: { 'dsh-x-broken': '1.0.0' }, bundles: [BASE, WEB, 'dsh-x-broken'] })
+  assert.deepEqual(listIn(env.home, profile), { dependencies: { 'dsh-x-broken': '1.0.0', 'dsh-x-old': '1.0.0' }, bundles: [BASE, WEB, 'dsh-x-broken', 'dsh-x-old'] })
   assert.equal(bootCalls(env.home, profile).length, 1)
   await stopEntry(entry)
 })
@@ -276,4 +278,55 @@ test('不带启动项 id 的启动（只带目录）不改写 Profile，也不�
   const after = await envView(target.id)
   assert.deepEqual(depsOf(after), depsOf(before), '没应用环境的实例停止后不能把 Profile 的列表并进别的环境')
   assert.deepEqual(after.bundles, before.bundles)
+})
+
+// ---------------------------------------------------------------- 本地插件不被实例清单吞掉
+
+test('目录没有应用记录（记录丢了 / 外部建好的）：本地插件折进这次要套用的实例，不被覆盖', async () => {
+  const profile = 'unrecorded-local'
+  const localPlugin = join(env.root, 'local-plugin-adopt')
+  seedProfile(env.home, profile, profileManifest(profile, {
+    dependencies: { 'dsh-x-old': '1.0.0', 'dsh-x-local': `file:${localPlugin}` },
+    bundles: [BASE, WEB, 'dsh-x-old', 'dsh-x-local'],
+  }))
+  const target = await createEnv('没记录', '1.0.0', ['dsh-x-new@2.0.0'])
+  const entry = await savePreset({ name: '没记录', version: '1.0.0', profile, environment: target.id })
+  await mustStart(entry)
+
+  const kept = listIn(env.home, profile)
+  assert.equal(kept.dependencies['dsh-x-local'], `file:${localPlugin}`, '目录里的本地插件不能被实例清单覆盖掉')
+  assert.equal(kept.dependencies['dsh-x-old'], '1.0.0', '目录里别的第三方插件也一并收进去')
+  assert.equal(kept.dependencies['dsh-x-new'], '2.0.0', '实例自己的插件照常写进去')
+  assert.ok(kept.bundles.includes('dsh-x-local'), '本地插件照常挂载')
+  assert.deepEqual(depsOf(await envView(target.id)), { 'dsh-x-local': `file:${localPlugin}`, 'dsh-x-old': '1.0.0', 'dsh-x-new': '2.0.0' }, '插件要折进这个实例本身，不能只落在别的环境里')
+  await stopEntry(entry)
+
+  const installs = installCalls(env.home, profile).length
+  await mustStart(entry)
+  assert.equal(installCalls(env.home, profile).length, installs, '再启动清单已一致，不必重装')
+  assert.equal(listIn(env.home, profile).dependencies['dsh-x-local'], `file:${localPlugin}`, '再启动本地插件还在')
+  await stopEntry(entry)
+})
+
+test('目录有应用记录：停下后手工加的本地插件，再启动被收进实例并保留在目录里', async () => {
+  const profile = 'recorded-local'
+  seedProfile(env.home, profile, profileManifest(profile, { dependencies: { 'dsh-x-old': '1.0.0' }, bundles: [BASE, WEB, 'dsh-x-old'] }))
+  const target = await createEnv('有记录', '1.0.0', ['dsh-x-new@2.0.0'])
+  const entry = await savePreset({ name: '有记录', version: '1.0.0', profile, environment: target.id })
+  await mustStart(entry)
+  await stopEntry(entry)
+
+  const localPlugin = join(env.root, 'local-plugin-recorded')
+  const file = profileManifestPath(env.home, profile)
+  const manifest = readJson(file)
+  manifest.dependencies['dsh-x-local'] = `file:${localPlugin}`
+  manifest.dsh.profile.bundles.push('dsh-x-local')
+  writeFileSync(file, `${JSON.stringify(manifest, null, 2)}\n`)
+
+  await mustStart(entry)
+  const after = listIn(env.home, profile)
+  assert.equal(after.dependencies['dsh-x-local'], `file:${localPlugin}`, '手工加的本地插件要留在目录里')
+  assert.ok(after.bundles.includes('dsh-x-local'), '本地插件挂载也留着')
+  assert.equal(depsOf(await envView(target.id))['dsh-x-local'], `file:${localPlugin}`, '本地插件要记进实例')
+  await stopEntry(entry)
 })

@@ -375,33 +375,31 @@ export function createEnvironmentsOrchestrator(deps) {
   }
 
   /**
-   * 目录里没有「写过哪个环境」的记录（dsh 命令行新建的、启动器之外拷来的）却装着环境里没有的第三方
-   * 插件：覆盖之前先把它们收进环境，不然这些插件就哪儿都没有了（设计稿：不提示、不丢）。从这个目录
-   * 收养过的环境还在，就折进那个环境；没有就按迁移的规则给这个目录生成一个。
+   * 目录里没有「写过哪个环境」的记录（dsh 命令行新建的、启动器之外拷来的、记录丢了的）却装着
+   * 这次要套用的环境里没有的第三方插件：覆盖之前先把它们收进那个环境，不然这些插件哪儿都没有了
+   * （设计稿：不提示、不丢）。只把目录里多出来 / 坐标不同的收进去（本地 file: / link: 插件也算），
+   * 目录里比环境缺的不动——那份环境可能还给别的目录用着。
+   * @returns 收完之后的这份环境，调用方据此算要写进目录的清单（不然会把刚收进去的又覆盖掉）
    */
-  function preserveUnrecordedProfile(home, profile, target) {
+  function preserveUnrecordedProfile(home, profile, env) {
     return withEnvironmentWrite(() => {
       const store = environmentStore()
       const state = store.readState()
       const key = appliedKey(home, profile)
       const list = profileListIn(home, profile)
-      if (state.applied[key] || !list) return
+      if (state.applied[key] || !list) return env
+      const target = effectiveList(env)
       const extra = Object.keys(list.dependencies).filter((name) => !isOfficialPackage(name) && target.dependencies[name] !== list.dependencies[name])
-      if (!extra.length) return
-      const adopted = store.list().find((env) => env.adoptedFrom.some((item) => item.home === home && item.profile === profile))
-      if (adopted) {
-        state.applied[key] = { environment: adopted.id, list: effectiveList(adopted) }
-        collectChangesNow(store, state, home, profile)
-      } else {
-        const plan = planAdoption({ presets: [], profiles: [{ home, profile, list }], environments: store.list(), state, defaultHome: defaultHome(), defaultChannel: DEFAULT_UPDATE_CHANNEL })
-        for (const env of plan.environments) store.save(env)
-        Object.assign(state, plan.state)
-        for (const line of plan.log) pushLog(`[实例] ${line}`)
+      if (!extra.length) return env
+      const extraDeps = Object.fromEntries(extra.map((name) => [name, list.dependencies[name]]))
+      const after = {
+        dependencies: { ...target.dependencies, ...extraDeps },
+        bundles: [...target.bundles, ...list.bundles.filter((name) => extra.includes(name) && !target.bundles.includes(name))],
       }
-      // 这次启动马上要写另一个环境进去，「写的是哪个」由套用之后再记
-      delete state.applied[key]
-      store.writeState(state)
-      pushLog(`[实例] 配置「${profile}」里有不在实例里的插件（${extra.join('、')}），覆盖前已收进实例`)
+      const folded = foldPluginChanges(env, withoutRoleBundles(target), withoutRoleBundles(after))
+      if (folded.changed) store.save(folded.env)
+      pushLog(`[实例] 配置「${profile}」里有不在实例里的插件（${extra.join('、')}），覆盖前已收进实例「${env.name}」`)
+      return folded.changed ? folded.env : env
     })
   }
 
@@ -532,9 +530,10 @@ export function createEnvironmentsOrchestrator(deps) {
     }
     await waitStoppingInstances(home, profile)
     await collectProfileChanges(home, profile)
-    const env = environmentStore().get(preset.environment)
-    if (!env) throw new Error(`启动项「${preset.name}」用的实例已不存在，请编辑启动项重新选择实例`)
-    await preserveUnrecordedProfile(home, profile, effectiveList(env))
+    const storedEnv = environmentStore().get(preset.environment)
+    if (!storedEnv) throw new Error(`启动项「${preset.name}」用的实例已不存在，请编辑启动项重新选择实例`)
+    // 没收进环境的插件可能刚被折进去，后面算目标清单要用收完后的那份
+    const env = await preserveUnrecordedProfile(home, profile, storedEnv)
     const current = readProfileManifest(home, profile)
     const list = profilePluginList(current.manifest, dirname(current.file))
     const target = listForProfile(effectiveList(env), list)
