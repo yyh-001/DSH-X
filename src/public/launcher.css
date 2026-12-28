@@ -3350,6 +3350,7 @@ html.reduce-motion .launch-icon-trigger, html.reduce-motion .launch-icon-choice,
 .environment-tab-actions { display: flex; align-items: center; gap: 4px; flex: 0 0 auto; margin-left: auto; }
 .environment-tab-actions .plugin-actions { gap: 4px; }
 .environment-tab-actions, #environmentPluginActions { flex-wrap: wrap; max-width: 100%; }
+#environmentPluginCommonActions, #environmentPluginActions { width: auto; margin-left: 0; }
 #environmentUpgrade { min-height: 30px; padding: 4px 9px; color: var(--accent); background: var(--accent-soft); }
 .environment-tab-actions .action-icon {
   width: 30px; height: 30px; margin: 0; padding: 0; border-radius: 8px;
@@ -3457,11 +3458,16 @@ html.reduce-motion .plugin-installed-card .plugin-installed-desc { transition: n
   min-width: 0; margin-top: 2px; overflow: visible;
 }
 .plugin-installed-sub .plugin-version { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
-.plugin-installed-sub button.plugin-version { display: inline-flex; align-items: center; gap: 3px; padding: 1px 5px; min-height: 0; color: var(--accent); background: var(--accent-soft); }
+.plugin-installed-sub button.plugin-version {
+  display: inline-flex; align-items: center; gap: 3px; padding: 1px 5px; min-height: 0;
+  font: inherit; cursor: pointer; border-radius: 5px; color: var(--accent); background: var(--accent-soft);
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
+}
 .plugin-installed-sub button.plugin-version svg { width: 12px; height: 12px; }
-#pluginVersionSection:not([hidden]) { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+#pluginVersionSection:not([hidden]) { display: flex; flex: 0 0 auto; flex-direction: row; flex-wrap: wrap; gap: 8px; align-items: center; }
 #pluginVersionSection .ui-select { flex: 1 1 160px; min-width: 0; }
-#pluginVersionStatus { overflow-wrap: anywhere; }
+#pluginVersionStatus { flex-basis: 100%; overflow-wrap: anywhere; }
+#pluginVersionStatus:empty { display: none; }
 .plugin-installed-sub .plugin-market-tag { height: 17px; padding: 0 6px; border-radius: 5px; font-size: 10px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .plugin-installed-sub .plugin-update {
   display: inline-flex; align-items: center; justify-content: center;
@@ -3471,6 +3477,7 @@ html.reduce-motion .plugin-installed-card .plugin-installed-desc { transition: n
   background: color-mix(in srgb, var(--accent) 12%, transparent);
   color: var(--accent);
 }
+.plugin-installed-sub button.plugin-version:is(:hover, :focus-visible):not(:disabled),
 .plugin-installed-sub .plugin-update:hover:not(:disabled) {
   background: color-mix(in srgb, var(--accent) 22%, transparent);
   border-color: color-mix(in srgb, var(--accent) 48%, transparent);

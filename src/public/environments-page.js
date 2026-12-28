@@ -2490,6 +2490,7 @@
         select.parentElement.hidden = false
         select.disabled = false
         apply.hidden = false
+        apply.className = 'primary'
         apply.textContent = t('应用版本')
         const populate = (current, latest) => {
           select.replaceChildren(...data.versions.map((version) => {
@@ -2528,6 +2529,7 @@
         if (!active()) return
         status.textContent = t('加载版本信息失败：{message}', { message: error.message })
         apply.hidden = apply.disabled = false
+        apply.className = 'ghost'
         apply.textContent = t('重试')
         apply.onclick = loadVersions
         if (focusVersion) apply.focus()

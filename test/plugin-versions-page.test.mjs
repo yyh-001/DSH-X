@@ -6,6 +6,16 @@ import vm from 'node:vm'
 const page = readFileSync(new URL('../src/public/environments-page.js', import.meta.url), 'utf8')
 const plugin = { name: 'demo', spec: '1.0.0', upgradable: true, versionEditable: true }
 
+test('插件详情：版本选择位于标题下方、标签栏上方，不随信息面板隐藏', () => {
+  const html = readFileSync(new URL('../src/public/index.html', import.meta.url), 'utf8')
+  const head = html.indexOf('class="tool-detail-head"')
+  const version = html.indexOf('id="pluginVersionSection"')
+  const tabs = html.indexOf('id="toolDetailTabsBar"')
+  const info = html.indexOf('id="toolDetailInfoPane"')
+  assert.ok(head >= 0 && head < version && version < tabs, '版本选择应在标题和标签栏之间')
+  assert.ok(html.lastIndexOf('id="pluginVersionSection"') < info, '信息面板内不应包含版本选择')
+})
+
 function render(plugins, updates = {}) {
   const el = { plugins: { querySelectorAll: () => [] }, upgrade: { hidden: true } }
   const row = page.match(/function pluginRow\([\s\S]*?\n  }/)[0]

@@ -2713,6 +2713,12 @@
           <button class="ghost icon-btn dialog-close" id="toolDetailClose" type="button" title="关闭" aria-label="关闭" data-i18n-title="关闭" data-i18n-aria-label="关闭"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-x"/></svg></button>
         </div>
       </div>
+      <div class="tool-detail-section" id="pluginVersionSection" hidden>
+        <label class="tool-detail-section-title" for="pluginVersionTrigger" data-i18n="版本">版本</label>
+        <select id="pluginVersion" aria-label="版本" data-i18n-aria-label="版本"></select>
+        <button type="button" id="pluginVersionApply"></button>
+        <span id="pluginVersionStatus" role="status"></span>
+      </div>
       <div class="tool-detail-tabs-bar" id="toolDetailTabsBar" hidden>
         <div class="tool-detail-tabs" id="toolDetailTabs" role="tablist" aria-label="详情标签页" data-i18n-aria-label="详情标签页">
           <button type="button" role="tab" class="tool-detail-tab is-active" id="toolDetailTabDoc" data-detail-tab="doc" aria-selected="true">README</button>
@@ -2749,12 +2755,6 @@
         <div class="tool-detail-info-pane" id="toolDetailInfoPane">
           <p class="tool-detail-desc" id="toolDetailDesc" hidden></p>
           <div class="tool-detail-meta-grid" id="toolDetailMeta" hidden></div>
-          <div class="tool-detail-section" id="pluginVersionSection" hidden>
-            <label class="tool-detail-section-title" for="pluginVersionTrigger" data-i18n="版本">版本</label>
-            <span id="pluginVersionStatus" role="status"></span>
-            <select id="pluginVersion" aria-label="版本" data-i18n-aria-label="版本"></select>
-            <button type="button" id="pluginVersionApply"></button>
-          </div>
           <div class="tool-detail-section" id="toolDetailProbeSection" hidden></div>
           <div class="tool-detail-section" id="toolDetailHighlights" hidden></div>
           <div class="tool-detail-section" id="toolDetailConfigHints" hidden></div>
