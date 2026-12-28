@@ -61,6 +61,17 @@ they are **not** relicensed under MITNC-1.0.
 
 ---
 
+## 7. ZipZipPipe character designs (fan re-creations)
+- **Character designs**: ZipZipPipe (Pixiv artwork 148186519)
+- **Files in this repository**:
+  - `src/public/mascot/style-amber-daisy.svg`
+  - `src/public/mascot/style-star-cat.svg`
+  - `src/public/mascot/style-snow-dragon.svg`
+- **Attribution**: These unofficial fan re-creations were redrawn as vectors for non-commercial use. They were neither made nor endorsed by the artist.
+- **Licence**: The artist has publicly stated that their images may be used for re-creation, but no standard licence was found. These three files are **NOT** covered by this repository’s MITNC-1.0 grant or by any other licence grant here. For any other use, especially commercial use, ask the artist for permission.
+
+---
+
 ## Standard License Texts Referenced Above
 
 ### MIT License
