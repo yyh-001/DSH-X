@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { existsSync, lstatSync, readFileSync, statSync } from 'node:fs'
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
-import { isIPv4 } from 'node:net'
+import { isIP, isIPv4 } from 'node:net'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -694,6 +694,8 @@ export const DEFAULT_REMOTE_ACCESS = {
     edgeIPVersion: 'auto',
     protocol: '',
     region: '',
+    // 自定义 DNS 解析器（逗号分隔的 IP:端口）。cloudflared 只在 `tunnel run` 上认
+    // --dns-resolver-addrs，所以只有 token / worker 模式生效，quick 模式会被忽略（Issue #173）。
     dnsResolvers: '',
   },
 }
@@ -718,6 +720,52 @@ function safeOptionalHttpUrl(value, label, { strict = false } = {}) {
     return ''
   }
   return parsed.href.replace(/\/+$/, '')
+}
+
+/** cloudflared 的 parseResolverAddrPorts 硬性上限：静态 DNS 解析器最多 10 条。 */
+const DNS_RESOLVER_MAX = 10
+
+/** 解析单条 `IP:端口`（IPv6 必须写方括号），不合法返回 null。 */
+function parseResolverAddrPort(text) {
+  const bracketed = /^\[([^\]]+)\]:(\d{1,5})$/.exec(text)
+  const plain = bracketed ? null : /^([^\s:]+):(\d{1,5})$/.exec(text)
+  const match = bracketed || plain
+  if (!match) return null
+  const host = match[1]
+  const family = isIP(host)
+  // cloudflared 用 Go 的 netip.ParseAddrPort：IPv6 必须带方括号，裸 IPv6 会被判成非法
+  if (bracketed ? family !== 6 : family !== 4) return null
+  const port = Number(match[2])
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return null
+  return bracketed ? `[${host.toLowerCase()}]:${port}` : `${host.toLowerCase()}:${port}`
+}
+
+/**
+ * 自定义 DNS 解析器（remoteAccess.tunnel.dnsResolvers）：cloudflared 走 Go 的
+ * `netip.ParseAddrPort`，只认 `IPv4:端口` 或 `[IPv6]:端口`，写域名或漏端口会让 cloudflared
+ * 直接报 `invalid dns-resolver-addrs provided` 起不来（Issue #173），所以保存和读盘都按同一
+ * 规则收口，顺手规整空白、去重并卡住 10 条上限。
+ */
+function safeDnsResolvers(value, { strict = false } = {}) {
+  const rawList = Array.isArray(value) ? value : String(value ?? '').split(',')
+  const resolved = []
+  for (const item of rawList) {
+    const text = String(item ?? '').trim()
+    if (!text) continue
+    const addr = parseResolverAddrPort(text)
+    if (!addr) {
+      if (strict) {
+        throw new Error('自定义 DNS 解析器要写成 IP:端口，例如 223.5.5.5:53 或 [2400:3200::1]:53（IPv6 需加方括号）')
+      }
+      return ''
+    }
+    if (!resolved.includes(addr)) resolved.push(addr)
+    if (resolved.length > DNS_RESOLVER_MAX) {
+      if (strict) throw new Error(`自定义 DNS 解析器最多 ${DNS_RESOLVER_MAX} 条`)
+      return ''
+    }
+  }
+  return resolved.join(',')
 }
 
 /**
@@ -800,11 +848,7 @@ export function safeRemoteAccess(value, { strict = false } = {}) {
   }
 
   const rawDns = String(rawTunnel.dnsResolvers ?? '').trim()
-  let dnsResolvers = ''
-  if (rawDns) {
-    if (rawDns.length <= 512 && !/[\x00-\x1f\x7f]/.test(rawDns)) dnsResolvers = rawDns
-    else if (strict) throw new Error('自定义 DNS 解析器格式无效')
-  }
+  const dnsResolvers = rawDns ? safeDnsResolvers(rawDns, { strict }) : ''
 
   return {
     enabled: source.enabled === true,

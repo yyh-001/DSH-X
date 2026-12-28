@@ -284,6 +284,25 @@ test('safeRemoteAccess：默认关闭、严格校验非法值并始终剥离 tun
   assert.equal(safeRemoteAccess({ lanHost: '127.0.0.1' }).lanHost, '')
   assert.equal(safeRemoteAccess({ lanHost: 'localhost' }).lanHost, '')
   assert.throws(() => safeRemoteAccess({ lanHost: '0.0.0.0' }, { strict: true }), /局域网地址/)
+
+  // 自定义 DNS 解析器：cloudflared 只认 address:port（IPv6 需方括号），漏端口会直接起不来（Issue #173）
+  const dns = (value, strict = true) => safeRemoteAccess({ tunnel: { dnsResolvers: value } }, { strict }).tunnel.dnsResolvers
+  assert.equal(dns('223.5.5.5:53,119.29.29.29:53'), '223.5.5.5:53,119.29.29.29:53')
+  assert.equal(dns(' 223.5.5.5:53 ,  119.29.29.29:53 '), '223.5.5.5:53,119.29.29.29:53')
+  assert.equal(dns('1.1.1.1:53,1.1.1.1:53'), '1.1.1.1:53')
+  assert.equal(dns('[2400:3200::1]:53'), '[2400:3200::1]:53')
+  assert.equal(dns('   '), '')
+  // 漏端口 / 写域名 / 裸 IPv6 / 端口越界：保存时报错，读盘时退回系统 DNS
+  assert.throws(() => dns('223.5.5.5'), /DNS 解析器/)
+  assert.throws(() => dns('dns.alidns.com:53'), /DNS 解析器/)
+  assert.throws(() => dns('2400:3200::1:53'), /DNS 解析器/)
+  assert.throws(() => dns('223.5.5.5:70000'), /DNS 解析器/)
+  assert.equal(dns('223.5.5.5', false), '')
+  assert.equal(dns('223.5.5.5:53,dns.alidns.com:53', false), '')
+  // 超过 cloudflared 的 10 条上限
+  const eleven = Array.from({ length: 11 }, (_, i) => `223.5.5.${i + 1}:53`).join(',')
+  assert.throws(() => dns(eleven), /最多 10 条/)
+  assert.equal(dns(eleven, false), '')
 })
 
 test('端到端离线集成：配对扫码 → 多实例切换与认证桥接 → 胶囊注入 → WS 短票据 → 吊销即断 → 静态壳与隧道托管', async () => {

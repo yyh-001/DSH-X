@@ -871,6 +871,35 @@ export async function ensureCloudflaredBinary(appDir, {
 const VALID_EDGE_IP_VERSIONS = new Set(['4', '6', 'auto'])
 const VALID_PROTOCOLS = new Set(['http2', 'quic', 'auto'])
 
+/** 归一化自定义 DNS 解析器列表（数组或逗号分隔字符串）为 cloudflared 认的逗号串。 */
+function normalizeDnsResolverAddrs(value) {
+  return Array.isArray(value)
+    ? value.map((item) => String(item).trim()).filter(Boolean).join(',')
+    : String(value ?? '').trim()
+}
+
+/**
+ * 该隧道模式是否支持自定义 DNS 解析器（`--dns-resolver-addrs`）。
+ *
+ * cloudflared 只在 `tunnel run` 子命令上注册了这个 flag
+ * （cloudflare/cloudflared: cmd/cloudflared/tunnel/subcommands.go 的 buildRunCommand 挂
+ * dnsResolverAddrsFlag），而 quick 模式的命令行是顶层 `tunnel --url ...`，顶层 `tunnel`
+ * 的 flag 表来自 cmd/cloudflared/tunnel/cmd.go 的 tunnelFlags()，并不含该 flag——拼上去
+ * cloudflared 直接 `Incorrect Usage. flag provided but not defined: -dns-resolver-addrs`
+ * 退出（Issue #173）。
+ *
+ * 也没有别的通道能把它喂给 quick 隧道：`tunnel run` 必须给隧道 ID/名字而不能做 quick
+ * tunnel（`tunnel run --url` 报 requires the ID or name）；`prepareTunnelConfig` 读取
+ * resolver 用的就是当前命令的 cli.Context，flag 未在当前命令注册时永远读到空值，
+ * 环境变量 `TUNNEL_DNS_RESOLVER_ADDRS` 同理只在 `run` 子命令上生效。
+ *
+ * 所以只有命令形如 `tunnel ... run ...` 的 token / worker 模式能用，quick 模式只能忽略。
+ */
+export function supportsCustomDnsResolvers(mode) {
+  const normalized = String(mode || 'quick').toLowerCase()
+  return normalized === 'token' || normalized === 'worker'
+}
+
 /**
  * 拼装 cloudflared 命令行参数。
  *
@@ -897,10 +926,10 @@ export function buildTunnelArgs(options = {}) {
     postRunFlags.push('--protocol', protocol)
   }
 
-  const resolvers = Array.isArray(options.dnsResolverAddrs)
-    ? options.dnsResolverAddrs.map((item) => String(item).trim()).filter(Boolean).join(',')
-    : String(options.dnsResolverAddrs ?? '').trim()
-  if (resolvers) {
+  // `--dns-resolver-addrs` 只属于 `tunnel run` 子命令，quick 模式（顶层 `tunnel --url`）带上它
+  // 会让 cloudflared 直接 Incorrect Usage 退出（Issue #173），因此只给 run 系模式拼。
+  const resolvers = normalizeDnsResolverAddrs(options.dnsResolverAddrs)
+  if (resolvers && supportsCustomDnsResolvers(mode)) {
     postRunFlags.push('--dns-resolver-addrs', resolvers)
   }
 
@@ -1050,6 +1079,10 @@ export class CloudflareTunnelManager {
       const port = Number(config.targetPort)
       if (!Number.isInteger(port) || port < 1 || port > 65535) {
         throw new Error(`Quick 模式需要有效的本地端口（targetPort）`)
+      }
+      // 自定义 DNS 解析器只有 `tunnel run` 认，quick 模式带上会直接启动失败，这里明确告知被忽略
+      if (normalizeDnsResolverAddrs(config.dnsResolverAddrs) && !supportsCustomDnsResolvers(mode)) {
+        this._appendLog('warn', '自定义 DNS 解析器（--dns-resolver-addrs）只在 token / worker 模式生效，Quick 模式已忽略该配置')
       }
     }
 

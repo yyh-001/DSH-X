@@ -24,6 +24,7 @@ import {
   parseRegisteredLine,
   probeCloudflareEdge,
   registerOrFetchWorkerTunnel,
+  supportsCustomDnsResolvers,
 } from '../src/tunnel-cloudflare.js'
 import workerHandler from '../docs/cloudflare-worker/worker.js'
 
@@ -529,6 +530,26 @@ test('buildTunnelArgs: 正确放置前置/后置参数且绝不将 token 放入 
     '--protocol', 'http2',
   ])
 
+  // Issue #173：quick 模式走顶层 `tunnel --url`，cloudflared 只在 `tunnel run` 上定义了
+  // --dns-resolver-addrs，拼进去会直接 Incorrect Usage 退出，所以必须忽略该配置。
+  assert.equal(supportsCustomDnsResolvers('quick'), false)
+  assert.equal(supportsCustomDnsResolvers('token'), true)
+  assert.equal(supportsCustomDnsResolvers('worker'), true)
+  const quickWithDns = buildTunnelArgs({
+    mode: 'quick',
+    targetPort: 3781,
+    edgeIPVersion: 'auto',
+    protocol: 'http2',
+    dnsResolverAddrs: '223.5.5.5:53,119.29.29.29:53',
+  })
+  assert.deepEqual(quickWithDns, [
+    'tunnel',
+    '--edge-ip-version', 'auto',
+    '--url', 'http://127.0.0.1:3781',
+    '--protocol', 'http2',
+  ])
+  assert.equal(quickWithDns.includes('--dns-resolver-addrs'), false)
+
   assert.throws(() => buildTunnelArgs({ mode: 'quick', targetPort: 0 }), /targetPort/)
   assert.throws(() => buildTunnelArgs({ mode: 'unknown' }), /不支持/)
 })
@@ -646,6 +667,72 @@ test('CloudflareTunnelManager: Quick 模式解析临时域名 + IPv6 TLS EOF 自
   assert.deepEqual(st.locations, ['nrt01'])
 
   await manager.stop()
+})
+
+test('CloudflareTunnelManager: Quick 模式配置 dnsResolvers 时不拼 --dns-resolver-addrs 并给出提示', async (t) => {
+  const dir = makeTempDir(t)
+  const spawns = []
+
+  const manager = new CloudflareTunnelManager({
+    appDir: dir,
+    ensureBinaryFn: async () => '/fake/bin/cloudflared',
+    probeFn: async () => ({ v4RttMs: 50, v6RttMs: null, polluted: [], chosen: '4', fakeIPDetected: false }),
+    spawnFn: (bin, args, opts) => {
+      const child = createFakeChild({ pid: 6000 + spawns.length })
+      spawns.push({ bin, args, opts, child })
+      return child
+    },
+  })
+
+  await manager.start({
+    mode: 'quick',
+    targetPort: 3781,
+    dnsResolverAddrs: '223.5.5.5:53,119.29.29.29:53',
+  })
+
+  assert.equal(spawns.length, 1)
+  assert.deepEqual(spawns[0].args, [
+    'tunnel',
+    '--edge-ip-version', '4',
+    '--url', 'http://127.0.0.1:3781',
+    '--protocol', 'http2',
+  ])
+  assert.equal(spawns[0].args.includes('--dns-resolver-addrs'), false)
+
+  const logs = manager.getLogs(50)
+  assert.ok(
+    logs.some((entry) => entry.level === 'warn' && entry.text.includes('--dns-resolver-addrs')),
+    '应当提示自定义 DNS 解析器在 Quick 模式下被忽略',
+  )
+
+  await manager.stop()
+
+  // token 模式仍然把该 flag 放在 run 子命令之后（cloudflared 只在 run 上定义它）
+  const tokenSpawns = []
+  const tokenManager = new CloudflareTunnelManager({
+    appDir: makeTempDir(t),
+    ensureBinaryFn: async () => '/fake/bin/cloudflared',
+    spawnFn: (bin, args, opts) => {
+      const child = createFakeChild({ pid: 6100 + tokenSpawns.length })
+      tokenSpawns.push({ bin, args, opts, child })
+      return child
+    },
+  })
+  await tokenManager.start({
+    mode: 'token',
+    token: 'tok-abc',
+    publicUrl: 'https://my.example.com',
+    edgeIPVersion: '4',
+    dnsResolverAddrs: '223.5.5.5:53,119.29.29.29:53',
+  })
+  assert.deepEqual(tokenSpawns[0].args, [
+    'tunnel',
+    '--edge-ip-version', '4',
+    'run',
+    '--protocol', 'http2',
+    '--dns-resolver-addrs', '223.5.5.5:53,119.29.29.29:53',
+  ])
+  await tokenManager.stop()
 })
 
 test('CloudflareTunnelManager: 意外崩溃指数退避重拉与 stop() 超时强杀不留孤儿', async (t) => {
