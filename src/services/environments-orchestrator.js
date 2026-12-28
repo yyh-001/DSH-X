@@ -1334,29 +1334,35 @@ export function createEnvironmentsOrchestrator(deps) {
 
   async function checkEnvironmentPluginUpdates(id, only = '') {
     const { specs, dir } = pluginSnapshot(id)
-    const current = Object.fromEntries(Object.entries(specs)
-      .filter(([name]) => !only || name === only)
-      .map(([name, spec]) => [name, pluginVersionInfo(dir, name, spec).current])
-      .filter(([, version]) => version))
-    const names = Object.keys(current)
+    const plugins = []
+    const skipped = []
+    for (const [name, spec] of Object.entries(specs)) {
+      if (only && name !== only) continue
+      const { current, versionEditable } = pluginVersionInfo(dir, name, spec)
+      if (current) plugins.push({ name, current })
+      else if (versionEditable) skipped.push(name)
+    }
+    const names = plugins.map(({ name }) => name)
     if (only && !names.length) throw new Error(`${only} 不是实例里可以升级的 npm 插件`)
     const found = []
     const failed = []
-    const updates = {}
-    for (const name of names) {
+    const results = await Promise.all(plugins.map(async ({ name, current }) => {
       try {
         const { tags, versions } = await listPackage(name, { force: true })
-        const latest = tags.latest || versions[0] || current[name]
-        const available = Boolean(latest) && cmpVer(parseVer(latest), parseVer(current[name])) > 0
-        updates[name] = { current: current[name], latest, available }
-        if (available) found.push({ name, from: current[name], to: latest })
+        const latest = tags.latest || versions[0] || current
+        return { current, latest, available: cmpVer(parseVer(latest), parseVer(current)) > 0 }
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error)
-        failed.push({ name, error: message })
-        updates[name] = { current: current[name], latest: '', available: false, error: message }
+        return { current, latest: '', available: false, error: error instanceof Error ? error.message : String(error) }
       }
-    }
-    return { names, updates, found, failed, specs }
+    }))
+    const updates = {}
+    names.forEach((name, index) => {
+      const item = results[index]
+      updates[name] = item
+      if ('error' in item) failed.push({ name, error: item.error })
+      if (item.available) found.push({ name, from: item.current, to: item.latest })
+    })
+    return { names, updates, found, failed, skipped, specs }
   }
 
   /** 主动检查实例里各插件的新版本：走 registry 实时查询，并把结果返回给详情页标记。 */
@@ -1370,8 +1376,9 @@ export function createEnvironmentsOrchestrator(deps) {
    * 查版本在队列外；写的时候只升「查的时候是什么版本、现在还是那个版本」的，中间被改过的不动。
    */
   async function upgradeEnvironmentPluginsNow(id, only = '') {
-    const { specs, found, failed } = await checkEnvironmentPluginUpdates(id, only)
-    return writePluginVersions(id, specs, found, failed)
+    const { specs, found, failed, skipped } = await checkEnvironmentPluginUpdates(id, only)
+    const result = await writePluginVersions(id, specs, found, failed)
+    return { ...result, skipped }
   }
 
   function writePluginVersions(id, specs, found, failed, explicit = false) {

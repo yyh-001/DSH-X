@@ -417,6 +417,7 @@ test('批量升级：范围依赖按实装版本升级，实装版本未知的�
   const data = await okPost(upgradePath, { id })
   assert.deepEqual(data.upgraded.map((item) => item.name), [foo])
   assert.deepEqual(depsOf(await envById(id)), { [foo]: '2.0.0', [bar]: '^2.1.0' })
+  assert.deepEqual(data.skipped, [bar])
 })
 
 test('升级插件：latest 比预发布版旧，单个和全部升级都不能降级', async () => {
@@ -427,24 +428,61 @@ test('升级插件：latest 比预发布版旧，单个和全部升级都不能�
   }
 })
 
+async function useRegistry(t, handler) {
+  const server = createServer(handler)
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => {
+    process.env.npm_config_registry = registry.url
+    return new Promise((resolve) => server.close(resolve))
+  })
+  process.env.npm_config_registry = `http://127.0.0.1:${server.address().port}`
+}
+
+test('批量升级：并发查询 registry，单包失败不阻断，升级结果按清单而非回包顺序排列', async (t) => {
+  const first = 'dsh-x-slow'
+  const second = 'dsh-x-fast'
+  const failed = 'dsh-x-broken'
+  const from = '1.0.0'
+  const to = '2.0.0'
+  const id = await versionFixture({ [first]: from, [failed]: from, [second]: from })
+  const replies = []
+  const pending = new Map()
+  await useRegistry(t, (req, res) => {
+    const name = req.url.split('/')[1]
+    const reply = () => {
+      replies.push(name)
+      res.setHeader('content-type', 'application/json')
+      if (name === failed) return res.writeHead(404).end('{}')
+      res.end(JSON.stringify({ name, version: to, 'dist-tags': { latest: to }, versions: { [to]: { name, version: to } } }))
+    }
+    if (name === failed) return reply()
+    // 两个成功请求必须同时在途，先回第二个；超时只为让串行实现也能结束并报告失败。
+    const timer = setTimeout(reply, 2000)
+    pending.set(name, () => { clearTimeout(timer); if (!res.writableEnded) reply() })
+    if (pending.has(first) && pending.has(second)) {
+      pending.get(second)()
+      setImmediate(pending.get(first))
+    }
+  })
+  const data = await okPost(upgradePath, { id })
+  assert.ok(replies.includes(failed))
+  assert.deepEqual(data.upgraded, [{ name: first, from, to }, { name: second, from, to }])
+  assert.deepEqual(depsOf(await envById(id)), { [first]: to, [failed]: from, [second]: to })
+  assert.deepEqual(replies.filter((name) => name !== failed), [second, first], '第二个成功请求必须在第一个结束前完成')
+})
+
 test('指定插件版本：等 registry 时另一请求改了 spec，旧请求不能覆盖它', async (t) => {
   const name = 'dsh-x-race'
   const id = await versionFixture({ [name]: '1.0.0' })
   const version = '2.0.0'
   // 用 registry 回包作屏障，保证第二次写入在查询之后、第一次写入之前，不靠延时猜时序。
-  const slow = createServer(async (req, res) => {
+  await useRegistry(t, async (req, res) => {
     if (req.url === `/${name}`) {
       await env.call('/api/environments/plugins/add', { id, spec: `${name}@1.5.0` })
     }
     res.setHeader('content-type', 'application/json')
     res.end(JSON.stringify({ name, 'dist-tags': { latest: version }, versions: { [version]: { name, version } } }))
   })
-  await new Promise((resolve) => slow.listen(0, '127.0.0.1', resolve))
-  t.after(() => {
-    process.env.npm_config_registry = registry.url
-    return new Promise((resolve) => slow.close(resolve))
-  })
-  process.env.npm_config_registry = `http://127.0.0.1:${slow.address().port}`
   await rejected(versionPath, { id, name, version }, '过期的换版请求')
   assert.equal(specOf(await envById(id), name), '1.5.0')
 })

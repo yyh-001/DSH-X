@@ -960,7 +960,7 @@
     if (el.upgrade) {
       const checked = typeof pluginUpdates !== 'undefined' && pluginUpdates[env.id]
       el.upgrade.hidden = !plugins.some((plugin) => plugin.versionEditable ?? plugin.upgradable)
-      el.upgrade.textContent = t('全部升级到最新') + (checked ? ` (${updatableCount})` : '')
+      el.upgrade.textContent = el.upgrade.dataset?.upgrading ? t('正在升级…') : t('全部升级到最新') + (checked ? ` (${updatableCount})` : '')
       el.upgrade.disabled = busy
       el.upgrade.classList?.toggle('is-update', updatableCount > 0)
     }
@@ -1414,7 +1414,15 @@
   if (el.upgrade) {
     el.upgrade.onclick = () => {
       const env = opened()
-      if (!env) return
+      void run(async () => {
+        el.upgrade.dataset.upgrading = 'true'
+        el.upgrade.textContent = t('正在升级…')
+        try {
+          return await post('/api/environments/plugins/upgrade', { id: env.id })
+        } finally {
+          delete el.upgrade.dataset.upgrading
+        }
+      }, {
       void run(() => post('/api/environments/plugins/upgrade', { id: env.id }), {
         after: (result) => {
           if (pluginUpdates[env.id]) {
@@ -1424,6 +1432,7 @@
           }
           const lines = result.upgraded.map(({ name, from, to }) => `${name} ${from} → ${to}`)
           for (const item of result.failed) lines.push(t('升级失败：{message}', { message: `${item.name}：${item.error}` }))
+          for (const name of result.skipped || []) lines.push(t('已跳过 {name}：无法确定已安装版本', { name }))
           notifyLiveChange(result, lines.join('\n') || t('都已经是最新版本'))
         },
       })

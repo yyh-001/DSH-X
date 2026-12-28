@@ -1106,6 +1106,8 @@ const EN = {
   "更新实例（有新版本 {version}）": "Update instance (new version {version})",
   "升级插件": "Upgrade plugins",
   "全部升级到最新": "Upgrade all to latest",
+  "正在升级…": "Upgrading…",
+  "已跳过 {name}：无法确定已安装版本": "Skipped {name}: installed version unknown",
   "选择插件版本": "Choose plugin version",
   "应用版本": "Apply version",
   "没有可用版本": "No versions available",
