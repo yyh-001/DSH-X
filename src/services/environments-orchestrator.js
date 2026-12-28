@@ -82,6 +82,7 @@ import {
   installedSatisfies,
   isEnvironmentRepository,
   isFloatingSpec,
+  isRegistryVersionSpec,
   declaredOfflineFiles,
   offlineFileName,
   offlineFilePath,
@@ -1301,10 +1302,13 @@ export function createEnvironmentsOrchestrator(deps) {
 
   function pluginVersionInfo(target, name, spec) {
     const { kind } = exportKind(spec)
-    const versionEditable = !isOfficialPackage(name) && (kind === EXPORT_KIND.EXACT || kind === EXPORT_KIND.NPM)
+    // git 简写（octo/plugin#main、git@github.com:…）没有协议前缀，exportKind 会落成 NPM；
+    // 只有真正的 registry 版本选择器才能按版本改写，否则会把 git 来源换成 registry 包。
+    const registrySpec = kind === EXPORT_KIND.NPM && isRegistryVersionSpec(spec)
+    const versionEditable = !isOfficialPackage(name) && (kind === EXPORT_KIND.EXACT || registrySpec)
     // 未绑定实例回退的 web 目录可能属于另一个实例。
     let version = kind === EXPORT_KIND.EXACT && versionEditable ? spec : ''
-    if (versionEditable && kind === EXPORT_KIND.NPM && target.known) version = installedVersion(target.dir, name)
+    if (versionEditable && registrySpec && target.known) version = installedVersion(target.dir, name)
     const current = isExactVersion(version) ? version : ''
     return { versionEditable, current, upgradable: Boolean(current) }
   }

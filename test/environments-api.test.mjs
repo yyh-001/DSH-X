@@ -419,7 +419,8 @@ test('插件版本：不存在的实例、未安装、官方包及非 registry �
   const { id } = await create({ name: '没有依赖' })
   await rejectBoth(id, foo)
   await rejectBoth(id, WEB)
-  for (const spec of [`link:${join(env.root, 'local')}`, `file:${join(env.root, 'local.tgz')}`, 'github:octo/plugin#main', 'npm:other@1.0.0']) {
+  // git 简写没有协议前缀，exportKind 会把它当 NPM；不能被当成可按 registry 版本改写的依赖。
+  for (const spec of [`link:${join(env.root, 'local')}`, `file:${join(env.root, 'local.tgz')}`, 'github:octo/plugin#main', 'octo/plugin#main', 'git@github.com:octo/plugin.git#main', 'npm:other@1.0.0']) {
     const localId = await versionFixture({ [foo]: spec })
     await rejectBoth(localId, foo)
     assert.equal(specOf(await envById(localId), foo), spec)

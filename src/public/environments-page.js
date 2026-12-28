@@ -1375,7 +1375,8 @@
     if (typeof showPane === 'function') void showPane('versions')
   }
   el.checkCompatibility.onclick = () => { void checkCompatibility() }
-  function recordPluginUpgrade(id, { upgraded, failed }, name = '') {
+  // 旧核心的回包可能没有 upgraded / failed，缺字段时按空数组处理（原来用 ?. 兜底）。
+  function recordPluginUpgrade(id, { upgraded = [], failed = [] } = {}, name = '') {
     if (!upgraded.length && (!name || failed.length)) return
     const next = { ...pluginUpdates[id] }
     for (const item of upgraded) {
@@ -1442,8 +1443,8 @@
       }, {
         after: (result) => {
           recordPluginUpgrade(env.id, result)
-          const lines = result.upgraded.map(({ name, from, to }) => `${name} ${from} → ${to}`)
-          for (const item of result.failed) lines.push(t('升级失败：{message}', { message: `${item.name}：${item.error}` }))
+          const lines = (result.upgraded || []).map(({ name, from, to }) => `${name} ${from} → ${to}`)
+          for (const item of result.failed || []) lines.push(t('升级失败：{message}', { message: `${item.name}：${item.error}` }))
           for (const name of result.skipped || []) lines.push(t('已跳过 {name}：无法确定已安装版本', { name }))
           notifyLiveChange(result, lines.join('\n') || t('都已经是最新版本'))
         },
