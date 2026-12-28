@@ -970,14 +970,7 @@
         const name = button.dataset.upgradePlugin
         void run(() => post('/api/environments/plugins/upgrade', { id: env.id, name }), {
           after: (result) => {
-            if (typeof pluginUpdates !== 'undefined' && pluginUpdates[env.id]) {
-              for (const item of result?.upgraded || []) {
-                pluginUpdates[env.id][item.name] = { current: item.to, latest: item.to, available: false }
-              }
-              if (!(result?.upgraded?.length) && !(result?.failed?.length) && pluginUpdates[env.id][name]) {
-                pluginUpdates[env.id][name] = { ...pluginUpdates[env.id][name], available: false }
-              }
-            }
+            recordPluginUpgrade(env.id, result, name)
             const failed = (result?.failed || []).map((item) => `${item.name}：${item.error}`).join('\n')
             if (failed) notify('', t('升级结果'), failed)
             notifyLiveChange(result)
@@ -1377,6 +1370,18 @@
     if (typeof showPane === 'function') void showPane('versions')
   }
   el.checkCompatibility.onclick = () => { void checkCompatibility() }
+  function recordPluginUpgrade(id, { upgraded, failed }, name = '') {
+    // 替换对象，令升级前发出的自动检查结果失效。
+    const next = { ...pluginUpdates[id] }
+    for (const item of upgraded) {
+      next[item.name] = { current: item.to, latest: item.to, available: false }
+    }
+    if (name && !upgraded.length && !failed.length && next[name]) {
+      next[name] = { ...next[name], available: false }
+    }
+    pluginUpdates[id] = next
+  }
+
   async function checkPluginUpdates({ silent = false, targetId = '' } = {}) {
     const env = targetId ? environments.find((item) => item.id === targetId) : opened()
     if (!env || (!silent && (busy || checkingPlugins))) return
@@ -1414,6 +1419,7 @@
   if (el.upgrade) {
     el.upgrade.onclick = () => {
       const env = opened()
+      if (!env) return
       void run(async () => {
         el.upgrade.dataset.upgrading = 'true'
         el.upgrade.textContent = t('正在升级…')
@@ -1423,13 +1429,8 @@
           delete el.upgrade.dataset.upgrading
         }
       }, {
-      void run(() => post('/api/environments/plugins/upgrade', { id: env.id }), {
         after: (result) => {
-          if (pluginUpdates[env.id]) {
-            for (const item of result?.upgraded || []) {
-              pluginUpdates[env.id][item.name] = { current: item.to, latest: item.to, available: false }
-            }
-          }
+          recordPluginUpgrade(env.id, result)
           const lines = result.upgraded.map(({ name, from, to }) => `${name} ${from} → ${to}`)
           for (const item of result.failed) lines.push(t('升级失败：{message}', { message: `${item.name}：${item.error}` }))
           for (const name of result.skipped || []) lines.push(t('已跳过 {name}：无法确定已安装版本', { name }))
@@ -2422,14 +2423,7 @@
               upgradeBtn.disabled = true
               await run(() => post('/api/environments/plugins/upgrade', { id: env.id, name: pkgName }), {
                 after: (result) => {
-                  if (typeof pluginUpdates !== 'undefined' && pluginUpdates[env.id]) {
-                    for (const item of result?.upgraded || []) {
-                      pluginUpdates[env.id][item.name] = { current: item.to, latest: item.to, available: false }
-                    }
-                    if (!(result?.upgraded?.length) && !(result?.failed?.length) && pluginUpdates[env.id][pkgName]) {
-                      pluginUpdates[env.id][pkgName] = { ...pluginUpdates[env.id][pkgName], available: false }
-                    }
-                  }
+                  recordPluginUpgrade(env.id, result, pkgName)
                   const failed = (result?.failed || []).map((item) => `${item.name}：${item.error}`).join('\n')
                   if (failed) showModalError(failed)
                   notifyLiveChange(result)
@@ -2483,7 +2477,7 @@
     const apply = byId('pluginVersionApply')
     const status = byId('pluginVersionStatus')
     let request = 0
-    async function loadVersions() {
+    async function loadVersions(message = '') {
       if (source !== 'installed' || !currentInstalled()?.versionEditable) return
       const ticket = ++request
       const active = () => modal.isCurrent(seq) && ticket === request && opened()?.id === id
@@ -2495,7 +2489,7 @@
         const data = await post('/api/environments/plugins/versions', { id, name: pkgName })
         if (!active()) return
         if (!data.versions.length) throw new Error(t('没有可用版本'))
-        status.textContent = ''
+        status.textContent = message
         select.parentElement.hidden = false
         select.disabled = false
         apply.hidden = false
@@ -2519,16 +2513,26 @@
           status.textContent = ''
           apply.disabled = select.disabled = true
           syncUiSelect(select)
-          await run(() => post('/api/environments/plugins/version', { id, name: pkgName, version: select.value }), {
+          let conflict = false
+          await run(() => post('/api/environments/plugins/version', { id, name: pkgName, version: select.value, expectedSpec: data.spec }), {
             after: (result) => {
               pluginUpdates[id] = { ...pluginUpdates[id], [pkgName]: result.update }
               if (!active()) return
+              if (result.changed) data.spec = result.update.current
               populate(result.update.current, result.update.latest)
               notifyLiveChange(result)
             },
-            onError: (error) => { if (active()) status.textContent = error.message },
+            onError: (error) => {
+              if (!active()) return
+              status.textContent = error.message
+              conflict = error.message.includes('插件已被移除或版本已变化')
+            },
           })
           if (!active()) return
+          if (conflict) {
+            paintPluginDetail()
+            return loadVersions(status.textContent)
+          }
           select.disabled = false
           select.onchange()
           syncUiSelect(select)
@@ -2540,7 +2544,7 @@
         apply.hidden = apply.disabled = false
         apply.className = 'ghost'
         apply.textContent = t('重试')
-        apply.onclick = loadVersions
+        apply.onclick = () => loadVersions()
         if (focusVersion) apply.focus()
       }
     }

@@ -16,14 +16,14 @@ test('插件详情：版本选择位于标题下方、标签栏上方，不随�
   assert.ok(html.lastIndexOf('id="pluginVersionSection"') < info, '信息面板内不应包含版本选择')
 })
 
-function render(plugins, updates = {}) {
+function render(plugins, updates) {
   const el = { plugins: { querySelectorAll: () => [] }, upgrade: { hidden: true } }
   const row = page.match(/function pluginRow\([\s\S]*?\n  }/)[0]
   const start = page.indexOf('const searchQuery =', page.indexOf('function renderView('))
   const end = page.indexOf("el.plugins.querySelectorAll('[data-upgrade-plugin]')", start)
   assert.ok(start >= 0 && end > start)
   vm.runInNewContext(`${row}\n${page.slice(start, end)}`, {
-    el, plugins, env: { id: 'work', plugins }, pluginUpdates: { work: updates },
+    el, plugins, env: { id: 'work', plugins }, pluginUpdates: updates ? { work: updates } : {},
     busy: false, LOCAL_ORIGIN: 'local', escapeHtml: String,
     t: (text, values = {}) => text.replace(/\{(\w+)\}/g, (_, key) => values[key] ?? ''),
   })
@@ -48,7 +48,7 @@ test('全部升级到最新：检查前可用，检查后显示可升级数量',
   const before = render(plugins).upgrade
   assert.equal(before.hidden, false)
   assert.equal(before.disabled, false)
-  assert.match(before.textContent || before.innerHTML || '', /全部升级到最新/)
+  assert.equal(before.textContent, '全部升级到最新')
   const after = render(plugins, { demo: { available: true, latest: '2.0.0' } }).upgrade
   assert.equal(after.hidden, false)
   assert.match(after.textContent || after.innerHTML || '', /全部升级到最新.*1/)
