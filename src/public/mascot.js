@@ -4,16 +4,28 @@
   const scriptSrc = doc.currentScript?.src || (typeof location !== 'undefined' ? location.href : 'http://localhost/mascot.js');
   const assetRoot = new URL('./mascot/', scriptSrc);
 
-  // 6 套看板娘样式注册表：classic 保留原版 v8/v9 双耳分层骨骼，其余 5 套对接 Krea 2 无描边软色块立绘；
+  // 看板娘样式注册表：classic 保留原版 v8/v9 双耳分层骨骼，其余使用 WebP 或 SVG 立绘；
   // 全部动态层（角色位图、腮红、视线、圆角胶囊眼、几何上睑裁切与笑眼/睡眼矢量弧容器）均由 HTML GPU 合成层驱动，
   // 运行期仅更新 CSS transform / opacity，实现 Blink 逐帧 0 Layout、0 位图重绘的丝滑 60fps 表现。
-  const STYLE_IDS = Object.freeze(['classic', 'big-fish', 'whale', 'sakura-cat', 'kitsune', 'cyber-fish']);
+  const STYLE_IDS = Object.freeze(['classic', 'big-fish', 'whale', 'sakura-cat', 'kitsune', 'cyber-fish', 'amber-daisy', 'star-cat', 'snow-dragon']);
   const DEFAULT_STYLE = 'classic';
   const VIEWBOX = 1254;
   const CLASSIC_FILES = Object.freeze([
     'head-v8.webp', 'tuft-v8.webp', 'bow-v8.webp', 'ear-v8.webp',
     'head-v9.webp', 'tuft-v9.webp', 'bow-v9.webp', 'ear-v9.webp',
   ]);
+
+  // 三款 SVG 按茶狐的眼位绘制，共用同一套定位和缩略图裁框。
+  const KITSUNE_GEOMETRY = {
+    imageBox: { x: -205, y: -30, width: 1465, height: 1465 },
+    headPivot: { x: 395, y: 1385 },
+    leftEye: { x: 224, y: 916, rx: 48, ry: 84, rot: 13 },
+    rightEye: { x: 588, y: 998, rx: 47, ry: 82, rot: 13 },
+    blushLeft: { x: 96, y: 1082, rx: 78, ry: 48, rot: 13 },
+    blushRight: { x: 566, y: 1170, rx: 80, ry: 50, rot: 13 },
+    blushBase: 0,
+    thumbViewBox: '-239 3 1496 1458',
+  };
 
   const STYLES = {
     classic: {
@@ -97,14 +109,7 @@
       id: 'kitsune',
       kind: 'portrait',
       file: 'style-kitsune.webp',
-      imageBox: { x: -205, y: -30, width: 1465, height: 1465 },
-      headPivot: { x: 395, y: 1385 },
-      leftEye: { x: 224, y: 916, rx: 48, ry: 84, rot: 13 },
-      rightEye: { x: 588, y: 998, rx: 47, ry: 82, rot: 13 },
-      blushLeft: { x: 96, y: 1082, rx: 78, ry: 48, rot: 13 },
-      blushRight: { x: 566, y: 1170, rx: 80, ry: 50, rot: 13 },
-      blushBase: 0,
-      thumbViewBox: '-239 3 1496 1458',
+      ...KITSUNE_GEOMETRY,
       palette: {
         eyeTop: '#2c1d19',
         eyeBottom: '#3d2822',
@@ -128,6 +133,29 @@
         eyeBottom: '#232a47',
         blushColor: '#ff80c4',
       },
+    },
+    'amber-daisy': {
+      id: 'amber-daisy',
+      kind: 'portrait',
+      file: 'style-amber-daisy.svg',
+      ...KITSUNE_GEOMETRY,
+      palette: { eyeTop: '#3a1d10', eyeBottom: '#7a3c14', blushColor: '#ff9682' },
+    },
+    'star-cat': {
+      id: 'star-cat',
+      kind: 'portrait',
+      file: 'style-star-cat.svg',
+      ...KITSUNE_GEOMETRY,
+      blushLeft: { x: 172, y: 1112, rx: 70, ry: 44, rot: 13 },
+      palette: { eyeTop: '#33256b', eyeBottom: '#6a55c8', blushColor: '#ff8fc0' },
+      rightEyePalette: { eyeTop: '#7a4208', eyeBottom: '#d98a1c' },
+    },
+    'snow-dragon': {
+      id: 'snow-dragon',
+      kind: 'portrait',
+      file: 'style-snow-dragon.svg',
+      ...KITSUNE_GEOMETRY,
+      palette: { eyeTop: '#2e2550', eyeBottom: '#5a4a8c', blushColor: '#ff9ab8' },
     },
   };
 
@@ -233,7 +261,11 @@
   }
 
   /** 构造单只 GPU 零布局胶囊眼：纯圆角胶囊（柔和压扁+微倾）+ 柔和上眼睑圆头细弧（犯困/思考）+ 静态轻量矢量笑眼/睡眼弧。 */
-  function buildGpuEyeMarkup(side, eye, geom, palette) {
+  function buildGpuEyeMarkup(side, eye, geom, palette, fixedPalette) {
+    // 异色右眼不跟随明暗色板，省去换色时会覆盖它的 data-pal 标记。
+    const pillAttr = fixedPalette ? '' : ' data-pal-pill="true"';
+    const strokeAttr = fixedPalette ? '' : ' data-pal-stroke="eyeTop"';
+    palette = fixedPalette || palette;
     const { rx, ry, lidHalf, lidStroke, droopHalf, droopStroke, vbW, vbH } = geom;
     const smileD = `M${fmt(-lidHalf)} ${fmt(ry * 0.16)}Q0 ${fmt(-ry * 0.48)} ${fmt(lidHalf)} ${fmt(ry * 0.16)}`;
     const sleepD = `M${fmt(-lidHalf)} ${fmt(ry * 0.04)}Q0 ${fmt(ry * 0.26)} ${fmt(lidHalf)} ${fmt(ry * 0.04)}`;
@@ -246,24 +278,24 @@
     return `
       <div class="mascot-socket" data-part="socket-${side}" style="left:${pct(eye.x)};top:${pct(eye.y)};width:${pct(rx * 2)};height:${pct(ry * 2)};transform:translate(-50%,-50%) rotate(${fmt(eye.rot)}deg)">
         <div class="mascot-eye" data-part="eye-${side}">
-          <div class="mascot-pill" data-part="pill-${side}" data-pal-pill="true" style="background:${eyeGradientCss(palette)}"></div>
+          <div class="mascot-pill" data-part="pill-${side}"${pillAttr} style="background:${eyeGradientCss(palette)}"></div>
         </div>
         <div class="mascot-droop-lid" data-part="lid-droop-${side}" style="${lidBoxStyle}">
           <svg class="mascot-face-svg" viewBox="${vb}" aria-hidden="true">
-            <path d="${droopD}" fill="none" stroke="${palette.eyeTop}" data-pal-stroke="eyeTop"
+            <path d="${droopD}" fill="none" stroke="${palette.eyeTop}"${strokeAttr}
               stroke-width="${fmt(droopStroke)}" stroke-linecap="round" stroke-linejoin="round"/>
           </svg>
         </div>
         <div class="mascot-lid" data-part="lid-${side}" style="${lidBoxStyle}">
           <div class="mascot-lid-layer" data-part="lid-smile-${side}" style="opacity:0">
             <svg class="mascot-face-svg" viewBox="${vb}" aria-hidden="true">
-              <path d="${smileD}" fill="none" stroke="${palette.eyeTop}" data-pal-stroke="eyeTop"
+              <path d="${smileD}" fill="none" stroke="${palette.eyeTop}"${strokeAttr}
                 stroke-width="${fmt(lidStroke)}" stroke-linecap="round" stroke-linejoin="round"/>
             </svg>
           </div>
           <div class="mascot-lid-layer" data-part="lid-sleep-${side}" style="opacity:1">
             <svg class="mascot-face-svg" viewBox="${vb}" aria-hidden="true">
-              <path d="${sleepD}" fill="none" stroke="${palette.eyeTop}" data-pal-stroke="eyeTop"
+              <path d="${sleepD}" fill="none" stroke="${palette.eyeTop}"${strokeAttr}
                 stroke-width="${fmt(lidStroke)}" stroke-linecap="round" stroke-linejoin="round"/>
             </svg>
           </div>
@@ -301,7 +333,7 @@
             ${buildGpuBlushMarkup(style, palette)}
             <div class="mascot-gaze" data-part="gaze">
               ${buildGpuEyeMarkup('left', style.leftEye, leftGeom, palette)}
-              ${buildGpuEyeMarkup('right', style.rightEye, rightGeom, palette)}
+              ${buildGpuEyeMarkup('right', style.rightEye, rightGeom, palette, style.rightEyePalette)}
             </div>
           </div>
         </div>`,
@@ -336,7 +368,7 @@
       <image href="${assetRoot}${style.file}" x="${fmt(box.x)}" y="${fmt(box.y)}" width="${fmt(box.width)}" height="${fmt(box.height)}" preserveAspectRatio="xMidYMid meet"/>`;
   }
 
-  /** 为外观页 6 张选择器缩略图生成零动画静态胶囊眼 SVG（与 icon.png 家族视觉完全统一，独立 defs ID 前缀）。 */
+  /** 为外观页 9 张选择器缩略图生成零动画静态胶囊眼 SVG（与 icon.png 家族视觉完全统一，独立 defs ID 前缀）。 */
   function buildStaticThumbSvg(style) {
     const idPrefix = `mt-${style.id}`;
     const palette = resolvePalette(style);
@@ -345,9 +377,14 @@
     const lRot = bl.rot ?? style.leftEye.rot ?? 0;
     const rRot = br.rot ?? style.rightEye.rot ?? 0;
     const vb = style.thumbViewBox || '0 0 1254 1254';
-    const thumbEye = (eye) => `
+    const right = style.rightEyePalette;
+    const gradient = (colors, suffix = '') => `          <linearGradient id="${idPrefix}${suffix}-eye-grad" x1="0" y1="0" x2="0.35" y2="1">
+            <stop${suffix ? '' : ' data-pal="eyeTop"'} offset="0%" stop-color="${colors.eyeTop}"/>
+            <stop${suffix ? '' : ' data-pal="eyeBottom"'} offset="100%" stop-color="${colors.eyeBottom}"/>
+          </linearGradient>`;
+    const thumbEye = (eye, suffix = '') => `
       <g transform="translate(${fmt(eye.x)} ${fmt(eye.y)}) rotate(${fmt(eye.rot)})">
-        <rect x="${fmt(-eye.rx)}" y="${fmt(-eye.ry)}" width="${fmt(eye.rx * 2)}" height="${fmt(eye.ry * 2)}" rx="${fmt(eye.rx)}" ry="${fmt(eye.rx)}" fill="url(#${idPrefix}-eye-grad)"/>
+        <rect x="${fmt(-eye.rx)}" y="${fmt(-eye.ry)}" width="${fmt(eye.rx * 2)}" height="${fmt(eye.ry * 2)}" rx="${fmt(eye.rx)}" ry="${fmt(eye.rx)}" fill="url(#${idPrefix}${suffix}-eye-grad)"/>
       </g>`;
     return `
       <svg class="mascot-thumb-svg" data-thumb-style="${style.id}" viewBox="${vb}" preserveAspectRatio="xMidYMax meet" aria-hidden="true">
@@ -357,10 +394,7 @@
             <stop data-pal="blushColor" offset="58%" stop-color="${palette.blushColor}" stop-opacity="0.28"/>
             <stop data-pal="blushColor" offset="100%" stop-color="${palette.blushColor}" stop-opacity="0"/>
           </radialGradient>
-          <linearGradient id="${idPrefix}-eye-grad" x1="0" y1="0" x2="0.35" y2="1">
-            <stop data-pal="eyeTop" offset="0%" stop-color="${palette.eyeTop}"/>
-            <stop data-pal="eyeBottom" offset="100%" stop-color="${palette.eyeBottom}"/>
-          </linearGradient>
+${gradient(palette)}${right ? '\n' + gradient(right, '-right') : ''}
         </defs>
         <g>
           ${buildThumbArtLayers(style)}
@@ -372,7 +406,7 @@
           </g>
           <g>
             ${thumbEye(style.leftEye)}
-            ${thumbEye(style.rightEye)}
+            ${thumbEye(style.rightEye, right ? '-right' : '')}
           </g>
         </g>
       </svg>`;
@@ -637,7 +671,7 @@
     return false;
   }
 
-  /** 首屏若 #mascotStyleGrid 隐藏，延迟到外观页展开或滚动进入视口时再注入 6 套静态缩略图 SVG，避免首屏解码全部立绘。 */
+  /** 首屏若 #mascotStyleGrid 隐藏，延迟到外观页展开或滚动进入视口时再注入 9 套静态缩略图 SVG，避免首屏解码全部立绘。 */
   function setupLazyStyleThumbnails() {
     const grid = doc.querySelector?.('#mascotStyleGrid');
     if (!grid) return;

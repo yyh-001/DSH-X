@@ -1,0 +1,98 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- 角色设计：ZipZipPipe，详见 THIRD-PARTY-NOTICES.md。 -->
+  <!-- 眼睛由应用动态绘制，嘴部按看板娘风格留白。 -->
+  <defs>
+    <linearGradient id="snow-dragon-hair" x1="0.4" y1="0" x2="0.2" y2="1">
+      <stop offset="0%" stop-color="#E2DCF5"/>
+      <stop offset="33%" stop-color="#F9F7FF"/>
+      <stop offset="67%" stop-color="#F1EDFA"/>
+      <stop offset="100%" stop-color="#CFC6EA"/>
+    </linearGradient>
+    <linearGradient id="snow-dragon-skin" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFE1D3"/>
+      <stop offset="50%" stop-color="#FFEDE3"/>
+      <stop offset="100%" stop-color="#FCEAE2"/>
+    </linearGradient>
+    <radialGradient id="snow-dragon-blush">
+      <stop stop-color="#FFB7BA" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#FFB7BA" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="snow-dragon-cheeks">
+      <path d="M160 626C199 410 408 340 654 516C751 586 688 797 607 905C551 983 396 972 265 910C166 863 126 807 160 626Z"/>
+    </clipPath>
+    <clipPath id="snow-dragon-rib">
+      <path d="M185 20C138 60 122 115 139 178C156 249 220 327 294 364L351 243C233 193 170 125 185 20Z"/>
+    </clipPath>
+  </defs>
+  <g id="snow-dragon-back-hair">
+    <path fill="#B9AEDD" d="M550 841Q675 1073 876 931L760 632Z"/>
+    <path fill="#B9AEDD" d="M116 543C47 742 147 868 7 829C41 951 176 947 173 819Q189 913 94 947Q221 988 259 852Z"/>
+    <path fill="#CFC6EA" d="M738 494C980 575 787 909 1004 817C969 957 804 905 815 788C795 946 948 964 985 902C969 1035 741 1045 708 906Z"/>
+    <path fill="#F6F1EA" d="M185 20C138 60 122 115 139 178C156 249 220 327 294 364L351 243C233 193 170 125 185 20Z"/>
+    <g clip-path="url(#snow-dragon-rib)">
+      <path fill="#CFC3D0" d="M132 54Q163 49 199 69L197 78Q165 60 130 63ZM116 105Q155 83 207 98L211 109Q160 96 116 118ZM115 173Q155 133 222 126L228 139Q163 146 119 189ZM132 242Q158 178 255 154L266 166Q182 185 139 261ZM171 305Q192 218 300 180L313 193Q206 240 180 323Z"/>
+      <path opacity="0.4" fill="#A590B0" d="M185 20C126 137 193 252 320 315L383 204L214 14Z"/>
+    </g>
+    <g transform="translate(1105 90) rotate(-6) scale(-1 1)">
+      <path fill="#F6F1EA" d="M185 20C138 60 122 115 139 178C156 249 220 327 294 364L351 243C233 193 170 125 185 20Z"/>
+      <g clip-path="url(#snow-dragon-rib)">
+        <path fill="#CFC3D0" d="M132 54Q163 49 199 69L197 78Q165 60 130 63ZM116 105Q155 83 207 98L211 109Q160 96 116 118ZM115 173Q155 133 222 126L228 139Q163 146 119 189ZM132 242Q158 178 255 154L266 166Q182 185 139 261ZM171 305Q192 218 300 180L313 193Q206 240 180 323Z"/>
+        <path opacity="0.4" fill="#A590B0" d="M185 20C126 137 193 252 320 315L383 204L214 14Z"/>
+      </g>
+    </g>
+    <path fill="#CFC6EA" d="M434 256C327 58 573 -65 649 119C545 8 400 149 536 259Z"/>
+    <path fill="#F1EDFA" d="M457 248C364 91 566 -31 649 119C545 8 400 149 536 259Z"/>
+    <path fill="#FFDECD" d="M175 616Q77 616 6 531Q26 691 156 721ZM718 643Q877 677 1016 564Q980 759 741 775Z"/>
+    <path fill="#F6B0B3" d="M144 648L48 597Q78 666 144 683ZM798 694Q862 694 955 636Q887 716 797 738Z"/>
+  </g>
+  <g id="snow-dragon-face">
+    <path fill="url(#snow-dragon-skin)" d="M160 626C199 410 408 340 654 516C751 586 688 797 607 905C551 983 396 972 265 910C166 863 126 807 160 626Z"/>
+    <g clip-path="url(#snow-dragon-cheeks)">
+      <ellipse fill="url(#snow-dragon-blush)" cx="210" cy="777" rx="146" ry="112"/>
+      <ellipse fill="url(#snow-dragon-blush)" cx="540" cy="839" rx="146" ry="112"/>
+      <path fill="#FACFBE" d="M474 236C252 178 60 427 95 606Q99 716 23 723Q93 796 191 737Q179 639 331 466Q317 544 368 569Q360 520 389 477Q386 580 464 629Q455 585 504 501Q520 569 602 606Q575 546 587 495Q679 651 626 797Q610 897 523 993Q754 1031 821 836Q960 330 474 236Z" transform="translate(-3 21)"/>
+    </g>
+  </g>
+  <g id="snow-dragon-fringe">
+    <path fill="url(#snow-dragon-hair)" d="M474 236C252 178 60 427 95 606Q99 716 23 723Q93 796 191 737Q179 639 331 466Q317 544 368 569Q360 520 389 477Q386 580 464 629Q455 585 504 501Q520 569 602 606Q575 546 587 495Q679 651 626 797Q610 897 523 993Q754 1031 821 836Q960 330 474 236Z"/>
+    <path fill="#CFC6EA" d="M331 466Q349 356 403 298C250 380 159 639 191 737Q179 639 331 466ZM587 495L604 401Q637 520 757 603Q789 806 651 941C710 772 659 588 587 495Z"/>
+    <path fill="#CFC6EA" d="M95 606C60 427 252 178 474 236C259 227 107 450 95 606ZM474 236Q960 330 821 836Q898 336 474 236Z"/>
+    <path fill="#FAF9FF" d="M153 405Q263 214 464 249C311 273 261 357 153 405ZM614 284Q792 294 823 467Q772 391 614 284Z"/>
+    <path fill="#CFC6EA" d="M389 477Q384 394 460 336Q374 474 464 629Q386 580 389 477ZM504 501Q536 445 534 389Q536 522 602 606Q520 569 504 501Z"/>
+    <g transform="translate(281 375) rotate(13)">
+      <path fill="#FFFFFF" d="M-39 2C-36 -44 26 -60 38 -16C54 33 -42 60 -39 2Z"/>
+      <circle fill="#FFFFFF" cx="94" cy="3" r="26"/>
+      <circle fill="#FFFFFF" cx="148" cy="6" r="13"/>
+    </g>
+    <path fill="#F5F2FD" d="M193 355Q235 235 361 238Q259 275 193 355ZM686 321Q781 297 833 419Q775 360 686 321Z"/>
+  </g>
+  <g id="snow-dragon-accessories">
+    <g transform="translate(845 468) rotate(8)">
+        <path fill="#DAC1A8" d="M-9 76H10V166H-9Z"/>
+        <path fill="#E8CCAC" d="M-22 165Q-23 246 -52 270Q-15 294 43 277Q21 238 22 165Z"/>
+        <path fill="#FFF4DA" d="M-15 173Q-15 239 -52 270L-13 283Q4 250 3 173Z"/>
+        <circle fill="#9684CD" cx="0" cy="153" r="28"/>
+        <circle fill="#DDCFFF" cx="-6" cy="146" r="13"/>
+      <path fill="#B2A4CA" d="M-35 1V-63C-35 -110 35 -110 35 -63V1H12V-62C12 -81 -12 -81 -12 -62V1Z" transform="translate(-6 11) rotate(0)"/>
+      <path fill="#B2A4CA" d="M-35 1V-63C-35 -110 35 -110 35 -63V1H12V-62C12 -81 -12 -81 -12 -62V1Z" transform="translate(-6 11) rotate(90)"/>
+      <path fill="#B2A4CA" d="M-35 1V-63C-35 -110 35 -110 35 -63V1H12V-62C12 -81 -12 -81 -12 -62V1Z" transform="translate(-6 11) rotate(180)"/>
+      <path fill="#B2A4CA" d="M-35 1V-63C-35 -110 35 -110 35 -63V1H12V-62C12 -81 -12 -81 -12 -62V1Z" transform="translate(-6 11) rotate(270)"/>
+      <path fill="#E8CDA3" d="M-35 1V-63C-35 -110 35 -110 35 -63V1H12V-62C12 -81 -12 -81 -12 -62V1Z" transform="rotate(0)"/>
+      <path fill="#E8CDA3" d="M-35 1V-63C-35 -110 35 -110 35 -63V1H12V-62C12 -81 -12 -81 -12 -62V1Z" transform="rotate(90)"/>
+      <path fill="#E8CDA3" d="M-35 1V-63C-35 -110 35 -110 35 -63V1H12V-62C12 -81 -12 -81 -12 -62V1Z" transform="rotate(180)"/>
+      <path fill="#E8CDA3" d="M-35 1V-63C-35 -110 35 -110 35 -63V1H12V-62C12 -81 -12 -81 -12 -62V1Z" transform="rotate(270)"/>
+      <path fill="#FFF5D5" d="M-35 1V-63C-35 -110 35 -110 35 -63V1H16V-62C16 -86 -16 -86 -16 -62V1Z" transform="rotate(0)"/>
+      <path fill="#FFF5D5" d="M-35 1V-63C-35 -110 35 -110 35 -63V1H16V-62C16 -86 -16 -86 -16 -62V1Z" transform="rotate(90)"/>
+      <path fill="#FFF5D5" d="M-35 1V-63C-35 -110 35 -110 35 -63V1H16V-62C16 -86 -16 -86 -16 -62V1Z" transform="rotate(180)"/>
+      <path fill="#FFF5D5" d="M-35 1V-63C-35 -110 35 -110 35 -63V1H16V-62C16 -86 -16 -86 -16 -62V1Z" transform="rotate(270)"/>
+      <path fill="#C59E77" d="M-42 -35H-8V-12H-42Z" transform="rotate(0)"/>
+      <path fill="#C59E77" d="M-42 -35H-8V-12H-42Z" transform="rotate(90)"/>
+      <path fill="#C59E77" d="M-42 -35H-8V-12H-42Z" transform="rotate(180)"/>
+      <path fill="#C59E77" d="M-42 -35H-8V-12H-42Z" transform="rotate(270)"/>
+      <path fill="#FFF9DD" d="M-35 -46H-12V-3H-35Z" transform="rotate(0)"/>
+      <path fill="#FFF9DD" d="M-35 -46H-12V-3H-35Z" transform="rotate(90)"/>
+      <path fill="#FFF9DD" d="M-35 -46H-12V-3H-35Z" transform="rotate(180)"/>
+      <path fill="#FFF9DD" d="M-35 -46H-12V-3H-35Z" transform="rotate(270)"/>
+    </g>
+  </g>
+</svg>

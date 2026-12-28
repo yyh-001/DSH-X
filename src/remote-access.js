@@ -89,7 +89,7 @@ const UNPAIRED_DESKTOP_STATIC_FILES = new Set([
 const SAFE_PUBLIC_ROOT_JS_RE = /^[a-z0-9._-]+\.js$/i
 const SAFE_MASCOT_ASSET_RE = /^[a-z0-9._-]+\.(?:webp|png|svg)$/i
 const VALID_VISUAL_THEMES = new Set(['light', 'dark', 'system'])
-const VALID_MASCOT_STYLES = new Set(['classic', 'big-fish', 'whale', 'sakura-cat', 'kitsune', 'cyber-fish'])
+const VALID_MASCOT_STYLES = new Set(['classic', 'big-fish', 'whale', 'sakura-cat', 'kitsune', 'cyber-fish', 'amber-daisy', 'star-cat', 'snow-dragon'])
 
 function sanitizeVisual(raw) {
   if (!raw || typeof raw !== 'object') return null

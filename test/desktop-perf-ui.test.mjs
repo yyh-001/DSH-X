@@ -10,7 +10,8 @@ const waterJs = readFileSync(join(ROOT, 'src/public/water.js'), 'utf8')
 const idleJs = readFileSync(join(ROOT, 'src/public/idle.js'), 'utf8')
 const mascotJs = readFileSync(join(ROOT, 'src/public/mascot.js'), 'utf8')
 
-const EXPECTED_STYLES = ['classic', 'big-fish', 'whale', 'sakura-cat', 'kitsune', 'cyber-fish']
+const SVG_STYLES = ['amber-daisy', 'star-cat', 'snow-dragon']
+const EXPECTED_STYLES = ['classic', 'big-fish', 'whale', 'sakura-cat', 'kitsune', 'cyber-fish', ...SVG_STYLES]
 
 function createClassList(initial = []) {
   const set = new Set(initial)
@@ -773,7 +774,7 @@ function createMascotLazyHarness({
   for (const styleId of EXPECTED_STYLES) {
     const card = makeNode('label', { class: 'mascot-card', 'data-mascot-option': styleId })
     const thumb = makeNode('span', { class: 'mascot-thumb' })
-    thumb.innerHTML = `<img class="mascot-thumb-img" src="/mascot/${styleId === 'classic' ? 'head-v8.webp' : `style-${styleId}.webp`}" loading="lazy"/>`
+    thumb.innerHTML = `<img class="mascot-thumb-img" src="/mascot/${styleId === 'classic' ? 'head-v8.webp' : `style-${styleId}.${SVG_STYLES.includes(styleId) ? 'svg' : 'webp'}`}" loading="lazy"/>`
     card.append(thumb)
     grid.append(card)
   }
@@ -913,7 +914,7 @@ function createMascotLazyHarness({
 test('mascot.js：#mascotStyleGrid 隐藏时首屏延迟水合，进入常规设置不误触，切入外观页后立即懒水合并断开观察器', () => {
   const h = createMascotLazyHarness({ settingsPaneActive: false, appearanceHidden: true })
 
-  // 首屏：6 张缩略图均保持原始 lazy <img>，0 张水合为 <svg>
+  // 首屏：9 张缩略图均保持原始 lazy <img>，0 张水合为 <svg>
   assert.equal(h.hydratedCount(), 0, '外观页未打开时首屏不应水合任何缩略图 SVG')
   assert.equal(h.grid.querySelectorAll('svg').length, 0)
   assert.equal(h.intersectionObservers.length, 1, '应挂载 IntersectionObserver 监听可见性')
@@ -931,11 +932,11 @@ test('mascot.js：#mascotStyleGrid 隐藏时首屏延迟水合，进入常规设
   h.notifyMutation(h.root, 'data-color-scheme')
   assert.equal(h.hydratedCount(), 0)
 
-  // 切入「外观」分类：appearance 分区取消 hidden → 立即水合全部 6 套并断开懒加载观察器
+  // 切入「外观」分类：appearance 分区取消 hidden → 立即水合全部 9 套并断开懒加载观察器
   h.appearanceSection.hidden = false
   h.notifyMutation(h.appearanceSection, 'hidden')
-  assert.equal(h.hydratedCount(), 6, '外观分区显示后应一次性水合全部 6 套缩略图')
-  assert.equal(h.grid.querySelectorAll('svg.mascot-thumb-svg').length, 6)
+  assert.equal(h.hydratedCount(), EXPECTED_STYLES.length, '外观分区显示后应一次性水合全部 9 套缩略图')
+  assert.equal(h.grid.querySelectorAll('svg.mascot-thumb-svg').length, EXPECTED_STYLES.length)
   assert.equal(h.intersectionObservers[0].disconnected, true, '水合完成后应立即断开 IntersectionObserver')
 
   const thumbMutObs = h.mutationObservers.find((obs) => obs.targets.some((t) => t.target === h.appearanceSection))
@@ -958,7 +959,7 @@ test('mascot.js：IntersectionObserver 触发水合、无观察器环境兜底�
   io.intersectionObservers[0].trigger([{ target: io.grid, isIntersecting: false, intersectionRatio: 0 }])
   assert.equal(io.hydratedCount(), 0, '非相交回调不得提前水合')
   io.intersectionObservers[0].trigger([{ target: io.grid, isIntersecting: true, intersectionRatio: 0.25 }])
-  assert.equal(io.hydratedCount(), 6, '进入视口相交后立即水合全部 6 套缩略图')
+  assert.equal(io.hydratedCount(), EXPECTED_STYLES.length, '进入视口相交后立即水合全部 9 套缩略图')
   assert.equal(io.intersectionObservers[0].disconnected, true)
 
   // 2) 无 IntersectionObserver 但有 MutationObserver 且分区隐藏：仍延迟到可见时再水合
@@ -972,7 +973,7 @@ test('mascot.js：IntersectionObserver 触发水合、无观察器环境兜底�
   noIo.settingsPane.classList.add('active')
   noIo.appearanceSection.hidden = false
   noIo.notifyMutation(noIo.appearanceSection, 'hidden')
-  assert.equal(noIo.hydratedCount(), 6)
+  assert.equal(noIo.hydratedCount(), EXPECTED_STYLES.length)
 
   // 3) 既无 IntersectionObserver 也无 MutationObserver（极简环境）：立即水合兜底
   const minimal = createMascotLazyHarness({
@@ -981,11 +982,11 @@ test('mascot.js：IntersectionObserver 触发水合、无观察器环境兜底�
     withIntersectionObserver: false,
     withMutationObserver: false,
   })
-  assert.equal(minimal.hydratedCount(), 6, '无任何观察器可用时应安全回退立即水合')
+  assert.equal(minimal.hydratedCount(), EXPECTED_STYLES.length, '无任何观察器可用时应安全回退立即水合')
 
   // 4) 初始已可见时立即水合且不创建多余观察器
   const visible = createMascotLazyHarness({ settingsPaneActive: true, appearanceHidden: false })
-  assert.equal(visible.hydratedCount(), 6)
+  assert.equal(visible.hydratedCount(), EXPECTED_STYLES.length)
   assert.equal(visible.intersectionObservers.length, 0)
 
   // 5) 在外观页从未打开前 classic 丢图触发 teardownToStaticFallback：全部观察器干净断开

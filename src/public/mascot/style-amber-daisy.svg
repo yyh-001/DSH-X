@@ -1,0 +1,110 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- 角色设计：ZipZipPipe，详见 THIRD-PARTY-NOTICES.md。 -->
+  <!-- 眼睛由应用动态绘制，嘴部按看板娘风格留白。 -->
+  <defs>
+    <linearGradient id="amber-daisy-hair" x1="0.4" y1="0" x2="0.2" y2="1">
+      <stop offset="0%" stop-color="#F9AA5C"/>
+      <stop offset="50%" stop-color="#F08A3C"/>
+      <stop offset="100%" stop-color="#FFA652"/>
+    </linearGradient>
+    <linearGradient id="amber-daisy-skin" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFE1D3"/>
+      <stop offset="50%" stop-color="#FFEDE3"/>
+      <stop offset="100%" stop-color="#FCEAE2"/>
+    </linearGradient>
+    <radialGradient id="amber-daisy-blush">
+      <stop stop-color="#FFB7BA" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#FFB7BA" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="amber-daisy-cheeks">
+      <path d="M160 626C199 410 408 340 654 516C751 586 688 797 607 905C551 983 396 972 265 910C166 863 126 807 160 626Z"/>
+    </clipPath>
+    <linearGradient id="amber-daisy-petal" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFD17B"/>
+      <stop offset="50%" stop-color="#FFB04D"/>
+      <stop offset="100%" stop-color="#FF9A2E"/>
+    </linearGradient>
+    <linearGradient id="amber-daisy-gold" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFDD82"/>
+      <stop offset="50%" stop-color="#FFB84D"/>
+      <stop offset="100%" stop-color="#FF9831"/>
+    </linearGradient>
+  </defs>
+  <g id="amber-daisy-back-hair">
+    <path fill="#B9501C" d="M113 494C1 740 45 942 279 911L595 951C854 1082 1006 847 873 545C786 248 282 134 113 494Z"/>
+    <path fill="#D96A26" d="M122 526C-5 687 176 868 9 840C39 938 185 918 157 775C212 886 94 936 62 915C157 1021 301 897 252 768L211 543Z"/>
+    <path fill="url(#amber-daisy-hair)" d="M738 494C980 575 787 909 1004 817C969 957 804 905 815 788C795 946 948 964 985 902C969 1035 741 1045 708 906Z"/>
+    <path fill="#D96A26" d="M548 991C731 963 561 721 749 589C661 729 856 951 548 991Z"/>
+    <path fill="#B9501C" d="M660 490C934 579 718 894 868 929C735 944 738 802 648 764Z"/>
+  </g>
+  <g id="amber-daisy-face">
+    <path fill="url(#amber-daisy-skin)" d="M160 626C199 410 408 340 654 516C751 586 688 797 607 905C551 983 396 972 265 910C166 863 126 807 160 626Z"/>
+    <g clip-path="url(#amber-daisy-cheeks)">
+      <ellipse fill="url(#amber-daisy-blush)" cx="210" cy="777" rx="146" ry="112"/>
+      <ellipse fill="url(#amber-daisy-blush)" cx="540" cy="839" rx="146" ry="112"/>
+      <path fill="#FACFBE" d="M469 177Q419 150 340 194C130 236 47 443 76 641C96 746 16 766 34 703C-27 831 173 862 205 687C224 569 294 554 325 435C321 559 389 628 461 669C450 593 515 559 503 424C546 543 652 545 641 713C747 658 870 605 875 493C878 334 740 212 548 186Q502 159 469 177Z" transform="translate(-3 21)"/>
+    </g>
+    <path fill="#FFDDCC" d="M650 699C678 610 784 626 762 714C749 767 688 796 620 766Z"/>
+    <path fill="#F9B6A6" d="M688 717C682 665 751 648 738 698Q718 679 688 717Z"/>
+  </g>
+  <g id="amber-daisy-fringe">
+    <path fill="url(#amber-daisy-hair)" d="M469 177Q419 150 340 194C130 236 47 443 76 641C96 746 16 766 34 703C-27 831 173 862 205 687C224 569 294 554 325 435C321 559 389 628 461 669C450 593 515 559 503 424C546 543 652 545 641 713C747 658 870 605 875 493C878 334 740 212 548 186Q502 159 469 177Z"/>
+    <path fill="#D96A26" d="M325 435Q320 325 401 273C329 349 347 558 461 669Q332 599 325 435Z"/>
+    <path fill="#D96A26" d="M503 424Q481 347 501 308C512 487 728 447 704 640L641 713C652 545 546 543 503 424Z"/>
+    <path fill="#F9A95C" d="M84 605Q94 357 316 252C166 353 230 464 84 605Z"/>
+    <path fill="#F9A95C" d="M329 435Q346 285 464 224C397 343 463 452 408 536Q348 514 329 435Z"/>
+    <g transform="translate(254 337) rotate(13)">
+      <path fill="#FFD192" d="M-39 2C-36 -44 26 -60 38 -16C54 33 -42 60 -39 2Z"/>
+      <circle fill="#FFD192" cx="94" cy="3" r="26"/>
+      <circle fill="#FFD192" cx="148" cy="6" r="13"/>
+    </g>
+    <path fill="#FDC47C" d="M470 186Q409 152 307 237Q396 188 470 186ZM470 186Q531 150 631 237Q537 192 470 186Z"/>
+  </g>
+  <g id="amber-daisy-accessories">
+    <path fill="#4A332E" d="M777 444C921 317 996 373 954 503C929 580 832 517 777 530ZM770 475C806 618 781 746 751 845L850 862Q837 708 850 472ZM832 476Q867 663 904 764L990 731Q903 599 881 459Z"/>
+    <path fill="#6A4A42" d="M822 462Q970 343 955 470Q937 420 822 462ZM836 498L808 745Q804 576 791 515ZM864 505Q885 631 951 724Q907 605 894 500Z"/>
+    <path fill="#FFF0C2" d="M759 817L848 832L849 842L756 827ZM894 737L974 706L980 715L898 747Z"/>
+    <g transform="translate(749 424) rotate(9)">
+      <g opacity="0.4" transform="translate(-10 17)">
+        <path fill="#AE4615" d="M0 -18C-26 -30 -56 -154 0 -154C56 -154 26 -30 0 -18Z" transform="rotate(0)"/>
+        <path fill="#AE4615" d="M0 -18C-26 -30 -56 -154 0 -154C56 -154 26 -30 0 -18Z" transform="rotate(40)"/>
+        <path fill="#AE4615" d="M0 -18C-26 -30 -56 -154 0 -154C56 -154 26 -30 0 -18Z" transform="rotate(80)"/>
+        <path fill="#AE4615" d="M0 -18C-26 -30 -56 -154 0 -154C56 -154 26 -30 0 -18Z" transform="rotate(120)"/>
+        <path fill="#AE4615" d="M0 -18C-26 -30 -56 -154 0 -154C56 -154 26 -30 0 -18Z" transform="rotate(160)"/>
+        <path fill="#AE4615" d="M0 -18C-26 -30 -56 -154 0 -154C56 -154 26 -30 0 -18Z" transform="rotate(200)"/>
+        <path fill="#AE4615" d="M0 -18C-26 -30 -56 -154 0 -154C56 -154 26 -30 0 -18Z" transform="rotate(240)"/>
+        <path fill="#AE4615" d="M0 -18C-26 -30 -56 -154 0 -154C56 -154 26 -30 0 -18Z" transform="rotate(280)"/>
+        <path fill="#AE4615" d="M0 -18C-26 -30 -56 -154 0 -154C56 -154 26 -30 0 -18Z" transform="rotate(320)"/>
+      </g>
+      <path fill="url(#amber-daisy-petal)" d="M0 -18C-26 -30 -56 -154 0 -154C56 -154 26 -30 0 -18Z" transform="rotate(0)"/>
+      <path fill="url(#amber-daisy-gold)" d="M0 -18C-26 -30 -56 -154 0 -154C56 -154 26 -30 0 -18Z" transform="rotate(40)"/>
+      <path fill="url(#amber-daisy-petal)" d="M0 -18C-26 -30 -56 -154 0 -154C56 -154 26 -30 0 -18Z" transform="rotate(80)"/>
+      <path fill="url(#amber-daisy-gold)" d="M0 -18C-26 -30 -56 -154 0 -154C56 -154 26 -30 0 -18Z" transform="rotate(120)"/>
+      <path fill="url(#amber-daisy-petal)" d="M0 -18C-26 -30 -56 -154 0 -154C56 -154 26 -30 0 -18Z" transform="rotate(160)"/>
+      <path fill="url(#amber-daisy-gold)" d="M0 -18C-26 -30 -56 -154 0 -154C56 -154 26 -30 0 -18Z" transform="rotate(200)"/>
+      <path fill="url(#amber-daisy-petal)" d="M0 -18C-26 -30 -56 -154 0 -154C56 -154 26 -30 0 -18Z" transform="rotate(240)"/>
+      <path fill="url(#amber-daisy-gold)" d="M0 -18C-26 -30 -56 -154 0 -154C56 -154 26 -30 0 -18Z" transform="rotate(280)"/>
+      <path fill="url(#amber-daisy-petal)" d="M0 -18C-26 -30 -56 -154 0 -154C56 -154 26 -30 0 -18Z" transform="rotate(320)"/>
+      <path fill="#FF982D" d="M-13 -24Q-23 -53 -7 -81Q12 -73 13 -26Z" transform="rotate(0)"/>
+      <path fill="#FF982D" d="M-13 -24Q-23 -53 -7 -81Q12 -73 13 -26Z" transform="rotate(40)"/>
+      <path fill="#FF982D" d="M-13 -24Q-23 -53 -7 -81Q12 -73 13 -26Z" transform="rotate(80)"/>
+      <path fill="#FF982D" d="M-13 -24Q-23 -53 -7 -81Q12 -73 13 -26Z" transform="rotate(120)"/>
+      <path fill="#FF982D" d="M-13 -24Q-23 -53 -7 -81Q12 -73 13 -26Z" transform="rotate(160)"/>
+      <path fill="#FF982D" d="M-13 -24Q-23 -53 -7 -81Q12 -73 13 -26Z" transform="rotate(200)"/>
+      <path fill="#FF982D" d="M-13 -24Q-23 -53 -7 -81Q12 -73 13 -26Z" transform="rotate(240)"/>
+      <path fill="#FF982D" d="M-13 -24Q-23 -53 -7 -81Q12 -73 13 -26Z" transform="rotate(280)"/>
+      <path fill="#FF982D" d="M-13 -24Q-23 -53 -7 -81Q12 -73 13 -26Z" transform="rotate(320)"/>
+      <circle fill="#E98426" cx="0" cy="6" r="46"/>
+      <circle fill="#FFF0C2" cx="0" cy="0" r="43"/>
+      <circle fill="#FFFFE8" cx="-12" cy="-14" r="15"/>
+    </g>
+    <g transform="translate(686 765)">
+      <path fill="#FF882C" d="M0 0C-61 -62 58 -62 0 0" transform="rotate(0)"/>
+      <path fill="#FF882C" d="M0 0C-61 -62 58 -62 0 0" transform="rotate(72)"/>
+      <path fill="#FF882C" d="M0 0C-61 -62 58 -62 0 0" transform="rotate(144)"/>
+      <path fill="#FF882C" d="M0 0C-61 -62 58 -62 0 0" transform="rotate(216)"/>
+      <path fill="#FF882C" d="M0 0C-61 -62 58 -62 0 0" transform="rotate(288)"/>
+      <circle fill="#FFF0BA" cx="0" cy="0" r="16"/>
+    </g>
+  </g>
+</svg>
