@@ -707,7 +707,7 @@ export function createEnvironmentsOrchestrator(deps) {
           enabled,
           official,
           local: localSpec,
-          ...pluginVersionInfo(target.dir, name, spec),
+          ...pluginVersionInfo(target, name, spec),
           offline: Boolean(env.files[name]),
           origin: local.has(name) ? ENVIRONMENT.PLUGIN_ORIGIN.LOCAL : ENVIRONMENT.PLUGIN_ORIGIN.UPSTREAM,
         }
@@ -1299,10 +1299,12 @@ export function createEnvironmentsOrchestrator(deps) {
     return { ok: true, enabled, live }
   }
 
-  function pluginVersionInfo(dir, name, spec) {
+  function pluginVersionInfo(target, name, spec) {
     const { kind } = exportKind(spec)
     const versionEditable = !isOfficialPackage(name) && (kind === EXPORT_KIND.EXACT || kind === EXPORT_KIND.NPM)
-    const version = !versionEditable ? '' : kind === EXPORT_KIND.EXACT ? spec : installedVersion(dir, name)
+    // 未绑定实例回退的 web 目录可能属于另一个实例。
+    let version = kind === EXPORT_KIND.EXACT && versionEditable ? spec : ''
+    if (versionEditable && kind === EXPORT_KIND.NPM && target.known) version = installedVersion(target.dir, name)
     const current = isExactVersion(version) ? version : ''
     return { versionEditable, current, upgradable: Boolean(current) }
   }
@@ -1310,35 +1312,35 @@ export function createEnvironmentsOrchestrator(deps) {
   function pluginSnapshot(id) {
     const store = environmentStore()
     const env = requireEnvironment(store, id)
-    return { specs: effectivePlugins(env).dependencies, dir: environmentTargetProfile(store, env).dir }
+    return { specs: effectivePlugins(env).dependencies, target: environmentTargetProfile(store, env) }
   }
 
   async function environmentPluginVersions({ id, name }) {
-    const { specs, dir } = pluginSnapshot(id)
+    const { specs, target } = pluginSnapshot(id)
     if (typeof name !== 'string' || !Object.hasOwn(specs, name)) throw new Error('实例中没有这个插件')
     const spec = specs[name]
-    const { versionEditable, current } = pluginVersionInfo(dir, name, spec)
+    const { versionEditable, current } = pluginVersionInfo(target, name, spec)
     if (!versionEditable) throw new Error('只能切换非官方 npm 插件的版本，不支持本地路径、GitHub 或别名')
     const { tags, versions } = await listPackage(name, { force: true })
     return { ok: true, id, name, spec, current, latest: tags.latest || '', tags, versions }
   }
 
-  async function setEnvironmentPluginVersion({ id, name, version }) {
+  async function setEnvironmentPluginVersion({ id, name, version, expectedSpec }) {
     if (typeof version !== 'string' || !isExactVersion(version)) throw new Error('请指定精确版本号，例如 1.2.3')
     const { spec, current, versions, latest } = await environmentPluginVersions({ id, name })
     if (!versions.includes(version)) throw new Error(`npm 仓库中不存在版本 ${version}`)
-    const result = await writePluginVersions(id, { [name]: spec }, [{ name, from: current, to: version }], [], true)
+    const result = await writePluginVersions(id, { [name]: spec }, [{ name, from: current, to: version }], [], true, expectedSpec)
     const available = Boolean(latest) && cmpVer(parseVer(latest), parseVer(version)) > 0
     return { ...result, changed: Boolean(result.upgraded.length), update: { current: version, latest, available } }
   }
 
   async function checkEnvironmentPluginUpdates(id, only = '') {
-    const { specs, dir } = pluginSnapshot(id)
+    const { specs, target } = pluginSnapshot(id)
     const plugins = []
     const skipped = []
     for (const [name, spec] of Object.entries(specs)) {
       if (only && name !== only) continue
-      const { current, versionEditable } = pluginVersionInfo(dir, name, spec)
+      const { current, versionEditable } = pluginVersionInfo(target, name, spec)
       if (current) plugins.push({ name, current })
       else if (versionEditable) skipped.push(name)
     }
@@ -1381,16 +1383,17 @@ export function createEnvironmentsOrchestrator(deps) {
     return { ...result, skipped }
   }
 
-  function writePluginVersions(id, specs, found, failed, explicit = false) {
+  function writePluginVersions(id, specs, found, failed, explicit = false, expectedSpec = undefined) {
     return withEnvironmentWrite(async () => {
       const store = environmentStore()
       collectAllNow(store)
       const env = requireEnvironment(store, id)
       const now = effectivePlugins(env).dependencies
-      const dir = environmentTargetProfile(store, env).dir
+      const target = environmentTargetProfile(store, env)
       const upgraded = found.filter(({ name, from, to }) => {
         // 范围不变时，pnpm 也可能已装上更新的版本，不能用旧查询覆盖。
-        if (now[name] !== specs[name] || pluginVersionInfo(dir, name, now[name]).current !== from) {
+        if ((expectedSpec !== undefined && expectedSpec !== now[name]) || now[name] !== specs[name]
+          || pluginVersionInfo(target, name, now[name]).current !== from) {
           const error = '插件已被移除或版本已变化，请刷新后重试'
           if (explicit) throw new Error(error)
           failed.push({ name, error })

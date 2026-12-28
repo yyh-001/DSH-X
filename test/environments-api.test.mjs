@@ -318,18 +318,52 @@ const foo = 'dsh-x-foo'
 const bar = '@acme/dsh-bar'
 const beta = '3.0.0-beta.1'
 
-// 从 Profile 派生，保留 add 会自动解析掉的范围、别名，以及不在 bundles 里的依赖。
-async function versionFixture(dependencies, bundles = [BASE, WEB, ...Object.keys(dependencies)], installed = {}) {
-  const profile = freshProfile('versions', { dependencies, bundles })
+function seedInstalled(profile, installed) {
   for (const [name, version] of Object.entries(installed)) {
     const dir = join(profileDir(env.home, profile), 'node_modules', name)
     mkdirSync(dir, { recursive: true })
     writeFileSync(join(dir, 'package.json'), JSON.stringify({ name, version }))
   }
-  const { environment: id } = await savePreset({ name: profile, profile, version: '1.0.0' })
-  assert.deepEqual(depsOf(await envById(id)), dependencies)
+}
+
+// 从 Profile 派生，保留 add 会自动解析掉的范围、别名，以及不在 bundles 里的依赖。
+async function versionFixture(dependencies, bundles = [BASE, WEB, ...Object.keys(dependencies)], installed = {}) {
+  const profile = freshProfile('versions', { dependencies, bundles })
+  seedInstalled(profile, installed)
+  const { environment: id, id: presetId } = await savePreset({ name: profile, profile, version: '1.0.0' })
+  const view = await envById(id)
+  assert.deepEqual(view.usedBy, [{ id: presetId, name: profile }])
+  assert.deepEqual(depsOf(view), dependencies)
   return id
 }
+
+test('未绑定实例：不借用默认 web 的实装版本，跳过升级但允许手选', async () => {
+  const spec = '^3.0.0'
+  const from = await versionFixture({ [foo]: spec })
+  const { id } = await create({ name: '未绑定副本', from })
+  assert.deepEqual((await envById(id)).usedBy, [])
+  seedProfile(env.home, 'web', profileManifest('web', { dependencies: { [foo]: '1.5.0' }, bundles: [BASE, WEB, foo] }))
+  seedInstalled('web', { [foo]: '1.5.0' })
+  const list = await okPost(versionsPath, { id, name: foo })
+  assert.equal(list.spec, spec)
+  assert.equal(list.latest, '2.0.0')
+  const data = await okPost(upgradePath, { id })
+  assert.deepEqual(data.upgraded, [])
+  assert.deepEqual(data.skipped, [foo])
+  assert.equal(specOf(await envById(id), foo), spec)
+  assert.ok(!list.current, `未绑定实例不应显示实装版本 ${list.current}`)
+  await okPost(versionPath, { id, name: foo, expectedSpec: spec, version: '2.0.0' })
+  assert.equal(specOf(await envById(id), foo), '2.0.0')
+})
+
+test('指定插件版本：另一标签页已换版，旧选择器的 expectedSpec 不能覆盖新版本', async () => {
+  const id = await versionFixture({ [foo]: '1.0.0' })
+  const { spec: expectedSpec } = await okPost(versionsPath, { id, name: foo })
+  await okPost(versionPath, { id, name: foo, version: '1.5.0' })
+  const { data } = await rejected(versionPath, { id, name: foo, expectedSpec, version: '2.0.0' }, '过期的选择器')
+  assert.match(data.error, /插件已被移除或版本已变化/)
+  assert.equal(specOf(await envById(id), foo), '1.5.0')
+})
 
 test('插件版本列表：当前版本、latest 和最高预发布版分开，查询不改清单', async () => {
   const id = await versionFixture({ [foo]: '1.5.0' })
