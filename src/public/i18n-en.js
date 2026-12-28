@@ -2114,7 +2114,7 @@ const EN = {
   "幻紫星猫": "Star Cat",
   "异色瞳丸子头星猫": "Odd-eyed violet cat with twin buns",
   "霜雪白龙": "Snow Dragon",
-  "雪花绳结白角小龙": "White-horned dragon with a snowflake clip",
+  "绳结流苏白角小龙": "White dragon with a knotted tassel",
   "当前已开启「关闭大肥鱼」，取消下方开关后即可在主页看到新形象。": "“Hide mascot” is currently on — turn it off below to see your new companion on the home screen.",
   "退出远程配对": "Unpair remote device",
   "退出当前设备的远程配对？下次访问需要重新扫码或输入配对码。": "Unpair this device from remote access? You will need to scan the QR code or enter a pairing code next time.",
