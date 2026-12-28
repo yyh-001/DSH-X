@@ -958,9 +958,14 @@
     }
     const updatableCount = plugins.filter(hasPluginUpdate).length
     if (el.upgrade) {
-      const checked = typeof pluginUpdates !== 'undefined' && pluginUpdates[env.id]
+      const upgrading = Boolean(el.upgrade.dataset?.upgrading)
       el.upgrade.hidden = !plugins.some((plugin) => plugin.versionEditable ?? plugin.upgradable)
-      el.upgrade.textContent = el.upgrade.dataset?.upgrading ? t('正在升级…') : t('全部升级到最新') + (checked ? ` (${updatableCount})` : '')
+      const label = upgrading ? t('正在升级…') : updatableCount
+        ? t('把所有插件升级到最新（{n} 个可更新）', { n: updatableCount }) : t('把所有插件升级到最新')
+      el.upgrade.title = label
+      el.upgrade.setAttribute('aria-label', label)
+      el.upgrade.setAttribute('aria-busy', String(upgrading))
+      el.upgrade.classList?.toggle('is-checking', upgrading)
       el.upgrade.disabled = busy
       el.upgrade.classList?.toggle('is-update', updatableCount > 0)
     }
@@ -1419,10 +1424,9 @@
   if (el.upgrade) {
     el.upgrade.onclick = () => {
       const env = opened()
-      if (!env) return
+      if (!env || busy) return
+      el.upgrade.dataset.upgrading = 'true'
       void run(async () => {
-        el.upgrade.dataset.upgrading = 'true'
-        el.upgrade.textContent = t('正在升级…')
         try {
           return await post('/api/environments/plugins/upgrade', { id: env.id })
         } finally {

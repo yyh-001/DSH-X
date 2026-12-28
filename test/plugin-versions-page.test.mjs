@@ -17,7 +17,12 @@ test('插件详情：版本选择位于标题下方、标签栏上方，不随�
 })
 
 function render(plugins, updates) {
-  const el = { plugins: { querySelectorAll: () => [] }, upgrade: { hidden: true } }
+  const upgrade = {
+    hidden: true, dataset: {}, textContent: '',
+    setAttribute(name, value) { this[name] = String(value) },
+    removeAttribute(name) { delete this[name] },
+  }
+  const el = { plugins: { querySelectorAll: () => [] }, upgrade }
   const row = page.match(/function pluginRow\([\s\S]*?\n  }/)[0]
   const start = page.indexOf('const searchQuery =', page.indexOf('function renderView('))
   const end = page.indexOf("el.plugins.querySelectorAll('[data-upgrade-plugin]')", start)
@@ -43,13 +48,19 @@ test('已安装插件：只读版本保留纯文本', () => {
   assert.doesNotMatch(html, /<button\b/)
 })
 
-test('全部升级到最新：检查前可用，检查后显示可升级数量', () => {
+test('批量升级图标：检查前可用，仅在有更新时提示数量', () => {
   const plugins = [plugin, { ...plugin, name: 'other' }]
-  const before = render(plugins).upgrade
-  assert.equal(before.hidden, false)
-  assert.equal(before.disabled, false)
-  assert.equal(before.textContent, '全部升级到最新')
-  const after = render(plugins, { demo: { available: true, latest: '2.0.0' } }).upgrade
-  assert.equal(after.hidden, false)
-  assert.match(after.textContent || after.innerHTML || '', /全部升级到最新.*1/)
+  const label = '把所有插件升级到最新'
+  for (const [updates, expected] of [
+    [undefined, label],
+    [{}, label],
+    [{ demo: { available: true, latest: '2.0.0' } }, label + '（1 个可更新）'],
+  ]) {
+    const button = render(plugins, updates).upgrade
+    assert.equal(button.hidden, false)
+    assert.equal(button.disabled, false)
+    assert.equal(button.textContent, '')
+    assert.equal(button.title, expected)
+    assert.equal(button['aria-label'], expected)
+  }
 })

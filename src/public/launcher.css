@@ -2436,6 +2436,7 @@ html.reduce-motion #connectionWslFields, html.reduce-motion #connectionSshFields
 .environment-form .icon-btn svg { width: 18px; height: 18px; }
 .environment-compatibility { margin: 0 0 10px; padding: 10px 14px; border: 1px solid var(--line); border-radius: 13px; background: var(--card); }
 /* 上游有新版本：「更新实例」右上角一个小圆点，标签上那句「有新版本」之外再给一眼能看到的提示 */
+#environmentUpgrade.is-update::after,
 .pack-tool.has-update::after { content: ''; position: absolute; top: 4px; right: 4px; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
 /* 整行统一到控件高：.ghost 默认 30px、更新药丸 28px、返回键 36px，混着排上下沿对不齐 */
 .pack-detail-actions .ghost { height: var(--control-height); padding: 0 var(--control-padding); border-radius: var(--control-radius); font-size: var(--control-font-size); transition: border-color var(--motion-instant) var(--ease-standard), background var(--motion-instant) var(--ease-standard); }
@@ -3349,9 +3350,8 @@ html.reduce-motion .launch-icon-trigger, html.reduce-motion .launch-icon-choice,
 .environment-tabs[data-active="config"]::after { transform: translateX(300%); }
 .environment-tab-actions { display: flex; align-items: center; gap: 4px; flex: 0 0 auto; margin-left: auto; }
 .environment-tab-actions .plugin-actions { gap: 4px; }
-.environment-tab-actions, #environmentPluginActions { flex-wrap: wrap; max-width: 100%; }
 #environmentPluginCommonActions, #environmentPluginActions { width: auto; margin-left: 0; }
-#environmentUpgrade { min-height: 30px; padding: 4px 9px; color: var(--accent); background: var(--accent-soft); }
+#environmentUpgrade.is-update { position: relative; }
 .environment-tab-actions .action-icon {
   width: 30px; height: 30px; margin: 0; padding: 0; border-radius: 8px;
   border-color: transparent; background: transparent; color: var(--muted);
