@@ -82,6 +82,7 @@ import {
   installedSatisfies,
   isEnvironmentRepository,
   isFloatingSpec,
+  isRegistryVersionSpec,
   declaredOfflineFiles,
   offlineFileName,
   offlineFilePath,
@@ -707,7 +708,7 @@ export function createEnvironmentsOrchestrator(deps) {
           enabled,
           official,
           local: localSpec,
-          upgradable: !official && !localSpec && isExactVersion(spec),
+          ...pluginVersionInfo(target, name, spec),
           offline: Boolean(env.files[name]),
           origin: local.has(name) ? ENVIRONMENT.PLUGIN_ORIGIN.LOCAL : ENVIRONMENT.PLUGIN_ORIGIN.UPSTREAM,
         }
@@ -1299,36 +1300,81 @@ export function createEnvironmentsOrchestrator(deps) {
     return { ok: true, enabled, live }
   }
 
-  /**
-   * 查实例里的 npm 插件在远端有没有新版本（官方组件和非精确版本号跳过），供检查更新与按需升级共用。
-   */
-  async function checkEnvironmentPluginUpdates(current, only = '') {
-    const names = Object.keys(current).filter((name) => (!only || name === only) && !isOfficialPackage(name) && isExactVersion(current[name]))
+  function pluginVersionInfo(target, name, spec) {
+    const { kind } = exportKind(spec)
+    // git 简写（octo/plugin#main、git@github.com:…）没有协议前缀，exportKind 会落成 NPM；
+    // 只有真正的 registry 版本选择器才能按版本改写，否则会把 git 来源换成 registry 包。
+    const registrySpec = kind === EXPORT_KIND.NPM && isRegistryVersionSpec(spec)
+    const versionEditable = !isOfficialPackage(name) && (kind === EXPORT_KIND.EXACT || registrySpec)
+    // 未绑定实例回退的 web 目录可能属于另一个实例。
+    let version = kind === EXPORT_KIND.EXACT && versionEditable ? spec : ''
+    if (versionEditable && registrySpec && target.known) version = installedVersion(target.dir, name)
+    const current = isExactVersion(version) ? version : ''
+    return { versionEditable, current, upgradable: Boolean(current) }
+  }
+
+  function pluginSnapshot(id) {
+    const store = environmentStore()
+    const env = requireEnvironment(store, id)
+    return { specs: effectivePlugins(env).dependencies, target: environmentTargetProfile(store, env) }
+  }
+
+  async function environmentPluginVersions({ id, name }) {
+    const { specs, target } = pluginSnapshot(id)
+    if (typeof name !== 'string' || !Object.hasOwn(specs, name)) throw new Error('实例中没有这个插件')
+    const spec = specs[name]
+    const { versionEditable, current } = pluginVersionInfo(target, name, spec)
+    if (!versionEditable) throw new Error('只能切换非官方 npm 插件的版本，不支持本地路径、GitHub 或别名')
+    const { tags, versions } = await listPackage(name, { force: true })
+    return { ok: true, id, name, spec, current, latest: tags.latest || '', tags, versions }
+  }
+
+  async function setEnvironmentPluginVersion({ id, name, version, expectedSpec }) {
+    if (typeof version !== 'string' || !isExactVersion(version)) throw new Error('请指定精确版本号，例如 1.2.3')
+    const { spec, current, versions, latest } = await environmentPluginVersions({ id, name })
+    if (!versions.includes(version)) throw new Error(`npm 仓库中不存在版本 ${version}`)
+    const result = await writePluginVersions(id, { [name]: spec }, [{ name, from: current, to: version }], [], true, expectedSpec)
+    const available = Boolean(latest) && cmpVer(parseVer(latest), parseVer(version)) > 0
+    return { ...result, changed: Boolean(result.upgraded.length), update: { current: version, latest, available } }
+  }
+
+  async function checkEnvironmentPluginUpdates(id, only = '') {
+    const { specs, target } = pluginSnapshot(id)
+    const plugins = []
+    const skipped = []
+    for (const [name, spec] of Object.entries(specs)) {
+      if (only && name !== only) continue
+      const { current, versionEditable } = pluginVersionInfo(target, name, spec)
+      if (current) plugins.push({ name, current })
+      else if (versionEditable) skipped.push(name)
+    }
+    const names = plugins.map(({ name }) => name)
     if (only && !names.length) throw new Error(`${only} 不是实例里可以升级的 npm 插件`)
     const found = []
     const failed = []
-    const updates = {}
-    for (const name of names) {
+    const results = await Promise.all(plugins.map(async ({ name, current }) => {
       try {
         const { tags, versions } = await listPackage(name, { force: true })
-        const latest = tags.latest || versions[0] || current[name]
-        const available = Boolean(latest) && cmpVer(parseVer(latest), parseVer(current[name])) > 0
-        updates[name] = { current: current[name], latest, available }
-        if (available) found.push({ name, from: current[name], to: latest })
+        const latest = tags.latest || versions[0] || current
+        return { current, latest, available: cmpVer(parseVer(latest), parseVer(current)) > 0 }
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error)
-        failed.push({ name, error: message })
-        updates[name] = { current: current[name], latest: '', available: false, error: message }
+        return { current, latest: '', available: false, error: error instanceof Error ? error.message : String(error) }
       }
-    }
-    return { names, updates, found, failed }
+    }))
+    const updates = {}
+    names.forEach((name, index) => {
+      const item = results[index]
+      updates[name] = item
+      if ('error' in item) failed.push({ name, error: item.error })
+      if (item.available) found.push({ name, from: item.current, to: item.latest })
+    })
+    return { names, updates, found, failed, skipped, specs }
   }
 
   /** 主动检查实例里各插件的新版本：走 registry 实时查询，并把结果返回给详情页标记。 */
   async function checkEnvironmentPluginUpdatesNow(id) {
-    const current = effectivePlugins(requireEnvironment(environmentStore(), id)).dependencies
-    const { names, updates, failed } = await checkEnvironmentPluginUpdates(current)
-    return { ok: true, id, updates, checkedCount: names.length, failed }
+    const { names, updates, failed, skipped } = await checkEnvironmentPluginUpdates(id)
+    return { ok: true, id, updates, checkedCount: names.length, failed, skipped }
   }
 
   /**
@@ -1336,14 +1382,29 @@ export function createEnvironmentsOrchestrator(deps) {
    * 查版本在队列外；写的时候只升「查的时候是什么版本、现在还是那个版本」的，中间被改过的不动。
    */
   async function upgradeEnvironmentPluginsNow(id, only = '') {
-    const current = effectivePlugins(requireEnvironment(environmentStore(), id)).dependencies
-    const { found, failed } = await checkEnvironmentPluginUpdates(current, only)
+    const { specs, found, failed, skipped } = await checkEnvironmentPluginUpdates(id, only)
+    const result = await writePluginVersions(id, specs, found, failed)
+    return { ...result, skipped }
+  }
+
+  function writePluginVersions(id, specs, found, failed, explicit = false, expectedSpec = undefined) {
     return withEnvironmentWrite(async () => {
       const store = environmentStore()
       collectAllNow(store)
       const env = requireEnvironment(store, id)
       const now = effectivePlugins(env).dependencies
-      const upgraded = found.filter((item) => now[item.name] === item.from)
+      const target = environmentTargetProfile(store, env)
+      const upgraded = found.filter(({ name, from, to }) => {
+        // 范围不变时，pnpm 也可能已装上更新的版本，不能用旧查询覆盖。
+        if ((expectedSpec !== undefined && expectedSpec !== now[name]) || now[name] !== specs[name]
+          || pluginVersionInfo(target, name, now[name]).current !== from) {
+          const error = '插件已被移除或版本已变化，请刷新后重试'
+          if (explicit) throw new Error(error)
+          failed.push({ name, error })
+          return false
+        }
+        return from !== to
+      })
       let next = env
       // bundle: false = 挂载状态保持原样（只进依赖表的插件升级后也不会被顺手挂上）
       for (const item of upgraded) next = setEnvironmentPlugin(next, item.name, item.to, { bundle: false })
@@ -1353,7 +1414,7 @@ export function createEnvironmentsOrchestrator(deps) {
         const committed = await commitEnvironmentPluginChange(store, env, next)
         saved = committed.environment
         live = committed.live
-        pushLog(`[实例] 实例「${env.name}」升级 ${upgraded.map((item) => `${item.name} ${item.from} → ${item.to}`).join('、')}${liveOutcomeSuffix(live, '（下次用它启动时生效）')}`)
+        pushLog(`[实例] 实例「${env.name}」切换插件版本 ${upgraded.map((item) => `${item.name} ${item.from} → ${item.to}`).join('、')}${liveOutcomeSuffix(live, '（下次用它启动时生效）')}`)
       }
       return { ok: true, environment: saved, upgraded, failed, live }
     })
@@ -2202,6 +2263,8 @@ export function createEnvironmentsOrchestrator(deps) {
     '/api/environments/plugins/remove': (body) => removeEnvironmentPluginNow(body.id, body.name),
     '/api/environments/plugins/toggle': (body) => toggleEnvironmentPluginNow(body),
     '/api/environments/plugins/updates': (body) => checkEnvironmentPluginUpdatesNow(body.id),
+    '/api/environments/plugins/versions': environmentPluginVersions,
+    '/api/environments/plugins/version': setEnvironmentPluginVersion,
     '/api/environments/plugins/upgrade': (body) => upgradeEnvironmentPluginsNow(body.id, body.name ? String(body.name) : ''),
     '/api/environments/import/inspect': (body) => inspectEnvironmentImport(body),
     '/api/environments/import': (body) => importEnvironmentNow(body),

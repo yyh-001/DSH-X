@@ -319,8 +319,10 @@ test('environments-orchestrator.js: 路由表、创建/加插件/删环境、kno
     )
     assert.equal(synced[0].version, '0.2.5')
 
-    // 15 条环境写路由全部齐备
-    assert.equal(Object.keys(orch.ENVIRONMENT_ROUTES).length, 15)
+    // 17 条环境路由全部齐备
+    assert.equal(Object.keys(orch.ENVIRONMENT_ROUTES).length, 17)
+    assert.equal(typeof orch.ENVIRONMENT_ROUTES['/api/environments/plugins/versions'], 'function')
+    assert.equal(typeof orch.ENVIRONMENT_ROUTES['/api/environments/plugins/version'], 'function')
     assert.equal(typeof orch.ENVIRONMENT_ROUTES['/api/environments/create'], 'function')
     assert.equal(typeof orch.ENVIRONMENT_ROUTES['/api/environments/history/restore'], 'function')
 

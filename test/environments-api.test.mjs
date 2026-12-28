@@ -19,11 +19,12 @@
  * Profile 有没有清单）、状态迁移（新建 → 绑定 → 删除被拒 → 解绑 → 删除成功）。
  */
 import assert from 'node:assert/strict'
-import { existsSync } from 'node:fs'
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
 import { join } from 'node:path'
 import test from 'node:test'
 import { packumentOf, startChannelServer } from './update-channel-fixture.mjs'
-import { BASE, ENV_ID_RE, WEB, profileManifest, seedProfile, startPluginRegistry } from './environments-fixture.mjs'
+import { BASE, ENV_ID_RE, WEB, profileDir, profileManifest, seedProfile, snapshotDir, startPluginRegistry } from './environments-fixture.mjs'
 
 // 注意：src/settings.js（以及 server.js）在导入时就按 HOME 定下设置目录，绝不能在夹具隔离 HOME 之前静态导入，
 // 否则整个用例会读写本机真实的启动器设置与数据目录。要用里面的东西就从夹具返回的模块上取。
@@ -308,6 +309,219 @@ test('升级插件：不带 name 全部升到 latest 并回 from/to；带 name �
   assert.equal(check.updates['dsh-x-foo']?.latest, '2.0.0')
   assert.equal(check.updates['@acme/dsh-bar']?.available, false)
   assert.equal(check.updates['@acme/dsh-bar']?.latest, '2.3.0')
+})
+
+const versionsPath = '/api/environments/plugins/versions'
+const versionPath = '/api/environments/plugins/version'
+const upgradePath = '/api/environments/plugins/upgrade'
+const foo = 'dsh-x-foo'
+const bar = '@acme/dsh-bar'
+const beta = '3.0.0-beta.1'
+
+function seedInstalled(profile, installed) {
+  for (const [name, version] of Object.entries(installed)) {
+    const dir = join(profileDir(env.home, profile), 'node_modules', name)
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name, version }))
+  }
+}
+
+// 从 Profile 派生，保留 add 会自动解析掉的范围、别名，以及不在 bundles 里的依赖。
+async function versionFixture(dependencies, bundles = [BASE, WEB, ...Object.keys(dependencies)], installed = {}) {
+  const profile = freshProfile('versions', { dependencies, bundles })
+  seedInstalled(profile, installed)
+  const { environment: id, id: presetId } = await savePreset({ name: profile, profile, version: '1.0.0' })
+  const view = await envById(id)
+  assert.deepEqual(view.usedBy, [{ id: presetId, name: profile }])
+  assert.deepEqual(depsOf(view), dependencies)
+  return id
+}
+
+test('未绑定实例：不借用默认 web 的实装版本，跳过升级但允许手选', async () => {
+  const spec = '^3.0.0'
+  const from = await versionFixture({ [foo]: spec })
+  const { id } = await create({ name: '未绑定副本', from })
+  assert.deepEqual((await envById(id)).usedBy, [])
+  seedProfile(env.home, 'web', profileManifest('web', { dependencies: { [foo]: '1.5.0' }, bundles: [BASE, WEB, foo] }))
+  seedInstalled('web', { [foo]: '1.5.0' })
+  const list = await okPost(versionsPath, { id, name: foo })
+  assert.equal(list.spec, spec)
+  assert.equal(list.latest, '2.0.0')
+  const data = await okPost(upgradePath, { id })
+  assert.deepEqual(data.upgraded, [])
+  assert.deepEqual(data.skipped, [foo])
+  assert.equal(specOf(await envById(id), foo), spec)
+  assert.ok(!list.current, `未绑定实例不应显示实装版本 ${list.current}`)
+  await okPost(versionPath, { id, name: foo, expectedSpec: spec, version: '2.0.0' })
+  assert.equal(specOf(await envById(id), foo), '2.0.0')
+})
+
+test('指定插件版本：另一标签页已换版，旧选择器的 expectedSpec 不能覆盖新版本', async () => {
+  const id = await versionFixture({ [foo]: '1.0.0' })
+  const { spec: expectedSpec } = await okPost(versionsPath, { id, name: foo })
+  await okPost(versionPath, { id, name: foo, version: '1.5.0' })
+  const { data } = await rejected(versionPath, { id, name: foo, expectedSpec, version: '2.0.0' }, '过期的选择器')
+  assert.match(data.error, /插件已被移除或版本已变化/)
+  assert.equal(specOf(await envById(id), foo), '1.5.0')
+})
+
+test('插件版本列表：当前版本、latest 和最高预发布版分开，查询不改清单', async () => {
+  const id = await versionFixture({ [foo]: '1.5.0' })
+  const before = snapshotDir(manifestDir(id))
+  const data = await okPost(versionsPath, { id, name: foo })
+  assert.equal(data.ok, true)
+  assert.equal(data.id, id)
+  assert.equal(data.name, foo)
+  assert.equal(data.spec, '1.5.0')
+  assert.equal(data.current, '1.5.0')
+  assert.equal(data.latest, '2.0.0')
+  assert.deepEqual(data.tags, { latest: '2.0.0', next: beta })
+  assert.deepEqual(data.versions, [beta, '2.0.0', '1.5.0', '1.0.0'])
+  assert.deepEqual(snapshotDir(manifestDir(id)), before)
+})
+
+test('指定插件版本：降级、升级、预发布、同版不变，未挂载依赖换版不会被挂载', async () => {
+  const bundles = [BASE, WEB, foo]
+  const dependencies = { [foo]: '1.5.0', [bar]: '2.1.0' }
+  const id = await versionFixture(dependencies, bundles)
+  for (const [name, version] of [[foo, '1.0.0'], [foo, '2.0.0'], [foo, beta], [foo, beta], [bar, '2.3.0']]) {
+    const changed = dependencies[name] !== version
+    const before = snapshotDir(manifestDir(id))
+    const data = await okPost(versionPath, { id, name, version })
+    assert.equal(data.ok, true)
+    assert.equal(data.changed, changed)
+    if (!changed) assert.deepEqual(snapshotDir(manifestDir(id)), before)
+    dependencies[name] = version
+    assert.equal(data.environment.id, id)
+    // 写接口返回清单，列表才是包含继承依赖的生效视图。
+    const view = await envById(id)
+    assert.deepEqual(depsOf(view), dependencies)
+    assert.deepEqual(view.bundles, bundles)
+  }
+})
+
+test('指定插件版本：只接受 registry 中存在的精确版本，失败不改清单', async () => {
+  const id = await versionFixture({ [foo]: '1.0.0' })
+  const before = snapshotDir(manifestDir(id))
+  for (const version of [undefined, '', 'latest', '^1.0.0', '1.5', '1.5.0-', '1.5.1']) {
+    await rejected(versionPath, { id, name: foo, version }, `非法或未发布：${version}`)
+  }
+  assert.deepEqual(snapshotDir(manifestDir(id)), before)
+})
+
+async function rejectBoth(id, name) {
+  await rejected(versionsPath, { id, name }, `查版本 ${id}/${name}`)
+  await rejected(versionPath, { id, name, version: '2.0.0' }, `换版本 ${id}/${name}`)
+}
+
+test('插件版本：不存在的实例、未安装、官方包及非 registry 来源不能查或改', async () => {
+  await rejectBoth('no-such-env', foo)
+  const { id } = await create({ name: '没有依赖' })
+  await rejectBoth(id, foo)
+  await rejectBoth(id, WEB)
+  // git 简写没有协议前缀，exportKind 会把它当 NPM；不能被当成可按 registry 版本改写的依赖。
+  for (const spec of [`link:${join(env.root, 'local')}`, `file:${join(env.root, 'local.tgz')}`, 'github:octo/plugin#main', 'octo/plugin#main', 'git@github.com:octo/plugin.git#main', 'npm:other@1.0.0']) {
+    const localId = await versionFixture({ [foo]: spec })
+    await rejectBoth(localId, foo)
+    assert.equal(specOf(await envById(localId), foo), spec)
+  }
+})
+
+test('插件版本：registry 查不到已装包时不能换版', async () => {
+  const name = 'dsh-x-unpublished'
+  const id = await versionFixture({ [name]: '1.0.0' })
+  const before = snapshotDir(manifestDir(id))
+  await rejectBoth(id, name)
+  assert.ok(registry.asked(name))
+  assert.deepEqual(snapshotDir(manifestDir(id)), before)
+})
+
+test('插件版本：范围依赖按 Profile 实装版本显示，手选其他版本钉成精确值', async () => {
+  const spec = '^2.1.0'
+  const id = await versionFixture({ [bar]: spec }, undefined, { [bar]: '2.1.0' })
+  const list = await okPost(versionsPath, { id, name: bar })
+  assert.equal(list.spec, spec)
+  assert.equal(list.current, '2.1.0')
+  const data = await okPost(versionPath, { id, name: bar, version: '2.3.0' })
+  assert.equal(data.changed, true)
+  assert.equal(specOf(await envById(id), bar), '2.3.0')
+})
+
+test('批量升级：范围依赖按实装版本升级，实装版本未知的跳过', async () => {
+  const id = await versionFixture({ [foo]: '^1.0.0', [bar]: '^2.1.0' }, undefined, { [foo]: '1.5.0' })
+  const check = await okPost('/api/environments/plugins/updates', { id })
+  assert.deepEqual(check.skipped, [bar])
+  const data = await okPost(upgradePath, { id })
+  assert.deepEqual(data.upgraded.map((item) => item.name), [foo])
+  assert.deepEqual(depsOf(await envById(id)), { [foo]: '2.0.0', [bar]: '^2.1.0' })
+  assert.deepEqual(data.skipped, [bar])
+})
+
+test('升级插件：latest 比预发布版旧，单个和全部升级都不能降级', async () => {
+  const id = await versionFixture({ [foo]: beta })
+  for (const body of [{ id, name: foo }, { id }]) {
+    assert.deepEqual((await okPost(upgradePath, body)).upgraded, [])
+    assert.equal(specOf(await envById(id), foo), beta)
+  }
+})
+
+async function useRegistry(t, handler) {
+  const server = createServer(handler)
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => {
+    process.env.npm_config_registry = registry.url
+    return new Promise((resolve) => server.close(resolve))
+  })
+  process.env.npm_config_registry = `http://127.0.0.1:${server.address().port}`
+}
+
+test('批量升级：并发查询 registry，单包失败不阻断，升级结果按清单而非回包顺序排列', async (t) => {
+  const first = 'dsh-x-slow'
+  const second = 'dsh-x-fast'
+  const failed = 'dsh-x-broken'
+  const from = '1.0.0'
+  const to = '2.0.0'
+  const id = await versionFixture({ [first]: from, [failed]: from, [second]: from })
+  const replies = []
+  const pending = new Map()
+  await useRegistry(t, (req, res) => {
+    const name = req.url.split('/')[1]
+    const reply = () => {
+      replies.push(name)
+      res.setHeader('content-type', 'application/json')
+      if (name === failed) return res.writeHead(404).end('{}')
+      res.end(JSON.stringify({ name, version: to, 'dist-tags': { latest: to }, versions: { [to]: { name, version: to } } }))
+    }
+    if (name === failed) return reply()
+    // 两个成功请求必须同时在途，先回第二个；超时只为让串行实现也能结束并报告失败。
+    const timer = setTimeout(reply, 2000)
+    pending.set(name, () => { clearTimeout(timer); if (!res.writableEnded) reply() })
+    if (pending.has(first) && pending.has(second)) {
+      pending.get(second)()
+      setImmediate(pending.get(first))
+    }
+  })
+  const data = await okPost(upgradePath, { id })
+  assert.ok(replies.includes(failed))
+  assert.deepEqual(data.upgraded, [{ name: first, from, to }, { name: second, from, to }])
+  assert.deepEqual(depsOf(await envById(id)), { [first]: to, [failed]: from, [second]: to })
+  assert.deepEqual(replies.filter((name) => name !== failed), [second, first], '第二个成功请求必须在第一个结束前完成')
+})
+
+test('指定插件版本：等 registry 时另一请求改了 spec，旧请求不能覆盖它', async (t) => {
+  const name = 'dsh-x-race'
+  const id = await versionFixture({ [name]: '1.0.0' })
+  const version = '2.0.0'
+  // 用 registry 回包作屏障，保证第二次写入在查询之后、第一次写入之前，不靠延时猜时序。
+  await useRegistry(t, async (req, res) => {
+    if (req.url === `/${name}`) {
+      await env.call('/api/environments/plugins/add', { id, spec: `${name}@1.5.0` })
+    }
+    res.setHeader('content-type', 'application/json')
+    res.end(JSON.stringify({ name, 'dist-tags': { latest: version }, versions: { [version]: { name, version } } }))
+  })
+  await rejected(versionPath, { id, name, version }, '过期的换版请求')
+  assert.equal(specOf(await envById(id), name), '1.5.0')
 })
 
 // ---------------------------------------------------------------- 启动项绑定

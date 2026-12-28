@@ -405,8 +405,8 @@
       const refreshBtn = document.createElement('button')
       refreshBtn.type = 'button'
       refreshBtn.className = 'conn-quick-btn'
-      refreshBtn.title = tr('刷新')
-      refreshBtn.setAttribute('aria-label', tr('刷新'))
+      refreshBtn.title = tr('刷新设备状态')
+      refreshBtn.setAttribute('aria-label', tr('刷新设备状态'))
       refreshBtn.append(makeIcon('lucide-refresh-cw'))
       refreshBtn.onclick = () => void refreshDevice(device.deviceId)
 
@@ -424,8 +424,11 @@
       const chevronBtn = document.createElement('button')
       chevronBtn.type = 'button'
       chevronBtn.className = 'remote-device-chevron-btn'
-      chevronBtn.setAttribute('aria-expanded', String(expanded))
-      chevronBtn.setAttribute('aria-label', tr('展开'))
+      function setChevron(open) {
+        chevronBtn.setAttribute('aria-expanded', String(open))
+        chevronBtn.setAttribute('aria-label', tr(open ? '收起设备详情' : '展开设备详情'))
+      }
+      setChevron(expanded)
       chevronBtn.append(makeIcon('lucide-chevron-right'))
 
       const detailWrap = document.createElement('div')
@@ -467,7 +470,7 @@
         else state.expandedPeers.delete(device.deviceId)
         card.classList.toggle('is-expanded', next)
         hit.setAttribute('aria-expanded', String(next))
-        chevronBtn.setAttribute('aria-expanded', String(next))
+        setChevron(next)
         detailWrap.inert = !next
         if (next) {
           detailWrap.removeAttribute('aria-hidden')

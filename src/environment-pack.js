@@ -121,6 +121,17 @@ export function exportKind(spec) {
 }
 
 /**
+ * 一个坐标是不是 npm registry 的版本选择器（精确版本 / 范围 / dist-tag）。
+ * 不能只看 exportKind：`octo/plugin#main` 和 `git@github.com:octo/plugin.git#main` 这类 git 简写
+ * 不带协议前缀，会落进 EXPORT_KIND.NPM；拿 registry 版本去改它会把 git 来源静默丢掉。
+ */
+export function isRegistryVersionSpec(spec) {
+  const value = String(spec ?? '').trim()
+  if (!value) return false
+  return isExactVersion(value) || isVersionRange(value) || NPM_TAG_RE.test(value)
+}
+
+/**
  * 原样导出的其他坐标里，哪些在别人那边装到的东西会变：npm: 别名带范围、git 地址没钉提交。
  * 直链 tarball 地址本身就是一个固定文件，不算。
  */
