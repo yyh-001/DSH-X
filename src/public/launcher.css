@@ -3459,13 +3459,15 @@ html.reduce-motion .plugin-installed-card .plugin-installed-desc { transition: n
 }
 .plugin-installed-sub .plugin-version { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
 .plugin-installed-sub button.plugin-version {
-  display: inline-flex; align-items: center; gap: 3px; padding: 1px 5px; min-height: 0;
-  font: inherit; cursor: pointer; border-radius: 5px; color: var(--accent); background: var(--accent-soft);
+  display: inline-flex; align-items: center; gap: 3px; padding: 1px 5px; height: 18px;
+  font-family: inherit; line-height: inherit; cursor: pointer; border-radius: 5px; color: var(--accent); background: var(--accent-soft);
   border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
 }
 .plugin-installed-sub button.plugin-version svg { width: 12px; height: 12px; }
 #pluginVersionSection:not([hidden]) { display: flex; flex: 0 0 auto; flex-direction: row; flex-wrap: wrap; gap: 8px; align-items: center; }
-#pluginVersionSection .ui-select { flex: 1 1 160px; min-width: 0; }
+#pluginVersionSection label { margin: 0; }
+#pluginVersionSection .ui-select { flex: 1 1 0; min-width: 0; }
+#pluginVersionApply { width: auto; flex: 0 0 auto; height: var(--control-height); margin: 0; padding-block: 0; }
 #pluginVersionStatus { flex-basis: 100%; overflow-wrap: anywhere; }
 #pluginVersionStatus:empty { display: none; }
 .plugin-installed-sub .plugin-market-tag { height: 17px; padding: 0 6px; border-radius: 5px; font-size: 10px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
