@@ -9,9 +9,26 @@
  * 第一个参数是版本目录里的 `lib/bin.js`：用它当锚点解析出 dsh 包，所以启动器装的版本和
  * 系统里那份 dsh 都能找到各自的那份 profile-boot。
  */
+import { realpathSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+
+/**
+ * 解析锚点必须落在实体的 dsh 目录里：pnpm 会把 `node_modules/@deepseek-ai/dsh` 做成指向
+ * `node_modules/.pnpm/@deepseek-ai+dsh@…/node_modules/@deepseek-ai/dsh` 的链接，而 CJS 解析
+ * 是顺着锚点路径字面向上一层一层找 node_modules 的 —— 走链接路径就只能看见版本目录根部那几个
+ * 链接（#169 里那 649 个 hoisted 链接没建出来，于是 `@deepseek-ai/dsh-app-boot` 一个也找不到）。
+ * realpath 之后锚点旁边的 `.pnpm` 实体目录里就有 dsh 自己的那份依赖。realpath 失败（路径不存在、
+ * 链接悬空）就用回原路径，让后面的解析报出原本那个错。
+ */
+const realAnchor = (path) => {
+  try {
+    return realpathSync(path)
+  } catch {
+    return path
+  }
+}
 
 const [anchor, ...argv] = process.argv.slice(2)
 const args = [...argv]
@@ -21,7 +38,7 @@ if (!anchor || !profile) {
   process.exit(2)
 }
 
-const require = createRequire(anchor)
+const require = createRequire(realAnchor(anchor))
 /** 解析一个包，解析不到就用退路（老版本 dsh 没把 profile-boot 写进 exports 表）。 */
 const resolveIn = (id, fallback) => {
   try {

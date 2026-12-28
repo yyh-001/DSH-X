@@ -2158,6 +2158,21 @@ function binPath(version) {
   return managedBin(version)
 }
 
+/**
+ * 给 `createRequire` 用的解析锚点：`binPath` 返回的路径会穿过 pnpm 的
+ * `node_modules/@deepseek-ai/dsh` 链接，而 CJS 解析是顺着锚点路径字面向上一层层找 node_modules 的。
+ * 版本目录根部的 hoisted 链接缺失时（#169），走链接路径连 dsh 自己的依赖都解析不到；realpath 之后
+ * 锚点落进 `.pnpm` 实体目录，那儿有 dsh 这一份完整的依赖。realpath 失败就用回原路径，让调用方的
+ * 报错保持原样。
+ */
+function realAnchorPath(path) {
+  try {
+    return realpathSync(path)
+  } catch {
+    return path
+  }
+}
+
 function scanInstalled() {
   const found = []
   const root = join(DATA, 'versions')
@@ -3174,7 +3189,7 @@ const diagnosticRepairs = new DiagnosticRepairs({
     return { ...verificationSummary(ready, alive, report), message, observationMs: REPAIR_OBSERVATION_MS, limitation: '仅复验启动和初始插件诊断；未验证登录、工作区或模型业务。' }
   },
   async installationExclusive(target, operation) {
-    const require = createRequire(target.harnessEntry)
+    const require = createRequire(realAnchorPath(target.harnessEntry))
     const { withFileLock } = await import(pathToFileURL(require.resolve('@deepseek-ai/dsh-atomic-write')))
     return withFileLock(join(target.home, 'profiles', target.profile, 'package.json'), operation)
   },

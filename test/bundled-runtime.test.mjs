@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { delimiter, dirname, isAbsolute, join } from 'node:path'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
 
 import { decodeProcessOutput, describePluginFailure, dshArgs, dshEnv, nodeOptionsPath, orderRuntimePaths, pathWithEntry, pickPnpmDir, pnpmCandidates, profileStoreVersion, withBundledRuntime, withVersionBin, writeDshShims } from '../src/server.js'
 
@@ -210,6 +213,55 @@ test('CLI 保留的 profile 换绕行入口，其余 profile 仍走官方 bin.js
 
   // 不传 profile 的老调用（插件命令那条路）行为不变
   assert.deepEqual(dshArgs('0.1.7-rc.1', ['plugin', 'list']), dshArgs('0.1.7-rc.1', ['plugin', 'list'], ''))
+})
+
+// #169：pnpm 把 `node_modules/@deepseek-ai/dsh` 做成指向 `.pnpm/…` 实体的链接，而 CJS 解析是顺着
+// 锚点路径字面向上一层一层找 node_modules 的 —— 版本目录根部的 hoisted 链接没建出来时，绕行入口
+// 拿 `lib/bin.js` 当锚点就找不到 `@deepseek-ai/dsh-app-boot`（desktop 启动失败的那条报错）。
+// 锚点必须先 realpath 落进实体目录。这里用一个最小 pnpm 布局 fixture 把两头都钉住。
+test('保留 profile 的绕行入口：pnpm 布局下靠 realpath 锚点解析出 dsh-app-boot（#169）', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'dsh-pnpm-anchor-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+
+  const entity = join(root, 'node_modules', '.pnpm', '@deepseek-ai+dsh@1.0.0', 'node_modules', '@deepseek-ai')
+  const dsh = join(entity, 'dsh')
+  mkdirSync(join(dsh, 'lib'), { recursive: true })
+  writeFileSync(join(dsh, 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh', version: '1.0.0', type: 'module', main: 'lib/bin.js' }))
+  writeFileSync(join(dsh, 'lib', 'bin.js'), '')
+  // 假的 profile-boot：只把收到的参数打到 stdout，让断言看得见绕行入口真的跑起来了
+  writeFileSync(join(dsh, 'lib', 'profile-boot.js'), `export async function runProfile(options) {
+  process.stdout.write(JSON.stringify({ profile: options.profile, args: options.args, patchFiles: options.patchFiles, env: options.environment }) + '\\n')
+}
+`)
+  const appBoot = join(entity, 'dsh-app-boot')
+  mkdirSync(appBoot, { recursive: true })
+  writeFileSync(join(appBoot, 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh-app-boot', version: '1.0.0', type: 'module', main: 'index.js' }))
+  writeFileSync(join(appBoot, 'index.js'), 'export function loadLayeredEnv(name) { return { layered: name } }\n')
+
+  // 版本目录根部的 node_modules 里只有 `@deepseek-ai/dsh` 这一个链接 —— issue 里缺的正是其余 hoisted 链接
+  const link = join(root, 'node_modules', '@deepseek-ai', 'dsh')
+  mkdirSync(dirname(link), { recursive: true })
+  try {
+    symlinkSync(dsh, link, process.platform === 'win32' ? 'junction' : 'dir')
+  } catch (error) {
+    t.skip(`这台机器建不了目录链接：${error.code || error.message}`)
+    return
+  }
+  const anchor = join(link, 'lib', 'bin.js')
+
+  // 先钉住这条陷阱：链接路径当锚点解析不到 app-boot，realpath 之后才解析得到
+  assert.throws(() => createRequire(anchor).resolve('@deepseek-ai/dsh-app-boot'), { code: 'MODULE_NOT_FOUND' })
+  assert.equal(createRequire(realpathSync(anchor)).resolve('@deepseek-ai/dsh-app-boot'), join(appBoot, 'index.js'))
+
+  // 再用启动器真实的 argv 形状起一次绕行入口：锚点是链接路径，profile 名与 app 参数原样跟上
+  const boot = fileURLToPath(new URL('../src/reserved-profile-boot.mjs', import.meta.url))
+  const run = spawnSync(process.execPath, [boot, anchor, 'desktop', '--host', '127.0.0.1'], { encoding: 'utf8' })
+  assert.equal(run.status, 0, `绕行入口应正常退出：${run.stderr}`)
+  const received = JSON.parse(run.stdout.trim().split('\n').at(-1))
+  assert.equal(received.profile, 'desktop')
+  assert.deepEqual(received.args, ['--host', '127.0.0.1'])
+  assert.deepEqual(received.patchFiles, [], '空 patch 列表与官方 CLI 一致')
+  assert.deepEqual(received.env, { layered: 'dsh' }, 'app-boot 也是从同一个锚点解析出来的')
 })
 
 // #12 的 store 错配：profile 的 .modules.yaml 记着建它那次用的是哪个 store（v3/v10/v11…），

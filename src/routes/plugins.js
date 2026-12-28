@@ -1,5 +1,19 @@
+import { realpathSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dispatchRoutes } from './http.js'
+
+/**
+ * `binPath(version)` 会穿过 pnpm 的 `node_modules/@deepseek-ai/dsh` 链接，而 CJS 解析是顺着锚点路径
+ * 字面向上一层层层找 node_modules 的 —— 版本目录根部缺 hoisted 链接时（#169），走链接路径连 dsh 自己
+ * 的依赖都解析不到。realpath 之后锚点落进 `.pnpm` 实体目录；realpath 失败就用回原路径。
+ */
+function realAnchorPath(path) {
+  try {
+    return realpathSync(path)
+  } catch {
+    return path
+  }
+}
 
 /**
  * 过滤掉 packs 卡片里内嵌插件的 icon 字段，配合 `/api/plugins?icons=0` 瘦身首屏响应。
@@ -122,7 +136,7 @@ export function createPluginsRouter(deps = {}) {
           let semver
           for (const installed of [version, ...scanInstalled()]) {
             try {
-              const require = createRequire(binPath(installed))
+              const require = createRequire(realAnchorPath(binPath(installed)))
               // pnpm 的严格依赖布局不会把 app-boot 的 semver 提升到 CLI 旁边。
               try { semver = createRequire(require.resolve('@deepseek-ai/dsh-app-boot'))('semver') }
               catch { semver = require('semver') }
