@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updatedAt": "2026-12-16",
+  "updatedAt": "2026-12-28",
   "categories": [
     {
       "id": "manage",
@@ -613,6 +613,171 @@
       "stars": 4,
       "installSpec": "dsh-pet",
       "icon": "lucide-sparkles"
+    },
+    {
+      "name": "dsh-auto-review",
+      "title": "AI 自动复核",
+      "titleEn": "AI Auto Review",
+      "description": "审批请求的二次模型只读复核：结构化 allow/deny 裁决、默认 fail-closed，可从会话日志完整审计。",
+      "descriptionEn": "Read-only second-model review for approval requests: structured allow/deny verdicts, fail-closed by default, fully auditable from the session log.",
+      "category": "ext",
+      "stars": 4,
+      "installSpec": "dsh-auto-review",
+      "icon": "lucide-shield-check"
+    },
+    {
+      "name": "dsh-industry-research",
+      "title": "行业研究",
+      "titleEn": "Industry Research",
+      "description": "行业/公司研究领域包：研究技能、产业链梳理、公开信息跟踪、公司研究卡片与可审计报告；仅研究，不构成投资建议。",
+      "descriptionEn": "Industry and company research pack: methodology skills, industry-chain mapping, public-source tracking, research cards and auditable reports. Research only.",
+      "category": "ext",
+      "stars": 3,
+      "installSpec": "dsh-industry-research",
+      "icon": "lucide-search"
+    },
+    {
+      "name": "dsh-research-report",
+      "title": "可核验研究报告",
+      "titleEn": "Verifiable Research Report",
+      "description": "可核验研究报告引擎：内容寻址证据账本、逐条声明核验与版本化封存报告。",
+      "descriptionEn": "Verifiable research-report engine with a content-addressed evidence ledger, per-claim verification and versioned sealed reports.",
+      "category": "ext",
+      "stars": 4,
+      "installSpec": "dsh-research-report",
+      "icon": "lucide-file-text"
+    },
+    {
+      "name": "dsh-memento",
+      "title": "跨会话记忆",
+      "titleEn": "Cross-session Memory",
+      "description": "有界、带审批门的跨会话记忆：ctx.memory 服务、零依赖 SQLite 存储、memory 工具与冻结快照注入。",
+      "descriptionEn": "Bounded, approval-gated cross-session memory: a ctx.memory seam with a zero-dependency SQLite provider, a memory tool, and frozen snapshot injection.",
+      "category": "memory",
+      "stars": 4,
+      "installSpec": "dsh-memento",
+      "icon": "lucide-book-open"
+    },
+    {
+      "name": "dsh-permission-rules",
+      "title": "权限规则",
+      "titleEn": "Permission Rules",
+      "description": "Claude Code 风格的声明式权限规则：按序 allow/deny/ask 的 YAML 规则，匹配工具名、参数与工作区路径，带会话日志审计与热重载。",
+      "descriptionEn": "Claude Code-style declarative permission rules: ordered allow/deny/ask YAML rules matching tool names, arguments and workspace paths, with session-log audit and hot reload.",
+      "category": "ext",
+      "stars": 4,
+      "installSpec": "dsh-permission-rules",
+      "icon": "lucide-shield-check"
+    },
+    {
+      "name": "dsh-fund-research",
+      "title": "公募基金研究",
+      "titleEn": "Fund Research",
+      "description": "中国公募基金确定性研究报告：业绩拆解、持仓穿透、风格归因与明确的数据缺口声明。",
+      "descriptionEn": "Deterministic research reports for Chinese public mutual funds: performance decomposition, holdings penetration, style attribution and explicit data-gap declarations.",
+      "category": "ext",
+      "stars": 3,
+      "installSpec": "dsh-fund-research",
+      "icon": "lucide-star"
+    },
+    {
+      "name": "dsh-plugin-guide",
+      "title": "插件开发指南",
+      "titleEn": "Plugin Developer Guide",
+      "description": "DSH 插件质量实践指南：ENTRY 检查、FLOW 旅程与 BOOST 实践；社区指南，非认证或排名。",
+      "descriptionEn": "A practical guide to DSH plugin quality: ENTRY checks, FLOW journeys and BOOST practices. Community guide, not certification or ranking.",
+      "category": "ext",
+      "stars": 3,
+      "installSpec": "dsh-plugin-guide",
+      "icon": "lucide-book-open"
+    },
+    {
+      "name": "dsh-doublecheck",
+      "title": "交付双重检查",
+      "titleEn": "Delivery Double-check",
+      "description": "交付前双重检查：需求拷问、实现验证、交付证明的工程纪律套件。",
+      "descriptionEn": "Double-check before you ship: requirements review, implementation testing and delivery proof in an engineering-discipline bundle.",
+      "category": "ext",
+      "stars": 3,
+      "installSpec": "dsh-doublecheck",
+      "icon": "lucide-square-check"
+    },
+    {
+      "name": "dsh-data-quality",
+      "title": "数据质量",
+      "titleEn": "Data Quality",
+      "description": "DeepSeek Harness 的确定性数据画像、清洗与验证。",
+      "descriptionEn": "Deterministic data profiling, cleaning and verification for DeepSeek Harness.",
+      "category": "ext",
+      "stars": 3,
+      "installSpec": "dsh-data-quality",
+      "icon": "lucide-wrench"
+    },
+    {
+      "name": "dsh-lsp-actions",
+      "title": "LSP 动作",
+      "titleEn": "LSP Actions",
+      "description": "基于语言服务器的诊断、格式化、补全、代码动作、符号、签名帮助、内联提示与重命名工具。",
+      "descriptionEn": "Language Server Protocol actions: diagnostics, formatting, completion, code actions, symbols, signature help, inlay hints and rename.",
+      "category": "ext",
+      "stars": 3,
+      "installSpec": "dsh-lsp-actions",
+      "icon": "lucide-code-xml"
+    },
+    {
+      "name": "dsh-session-sync",
+      "title": "会话同步",
+      "titleEn": "Session Sync",
+      "description": "跨设备 DSH 会话同步：专用 Git 镜像、追加式保留冲突解决、/sync 命令与 sync_* 工具。",
+      "descriptionEn": "Cross-device DSH session sync with a dedicated Git mirror, append-only keep-both conflict resolution, /sync command and sync_* tools.",
+      "category": "ext",
+      "stars": 3,
+      "installSpec": "dsh-session-sync",
+      "icon": "lucide-refresh-cw"
+    },
+    {
+      "name": "dsh-claude-move",
+      "title": "会话迁移向导",
+      "titleEn": "Session Migration Wizard",
+      "description": "面向 Claude Code、Codex、OpenCode 与 Hermes 的迁移向导：把会话、记忆、技能、指令与斜杠命令迁入 DSH，/move 向导可续聊。",
+      "descriptionEn": "Migration wizard for Claude Code, Codex, OpenCode and Hermes: move sessions, memories, skills, instructions and slash commands into DSH with a resumable /move wizard.",
+      "category": "ext",
+      "stars": 3,
+      "installSpec": "dsh-claude-move",
+      "icon": "lucide-upload"
+    },
+    {
+      "name": "dsh-checkpoint-rewind",
+      "title": "检查点回退",
+      "titleEn": "Checkpoint Rewind",
+      "description": "git-first 工作区快照、轮次边界会话分叉与一次性 /rewind 恢复。",
+      "descriptionEn": "Git-first workspace snapshots, turn-boundary session forks and one-shot /rewind restore.",
+      "category": "ext",
+      "stars": 4,
+      "installSpec": "dsh-checkpoint-rewind",
+      "icon": "lucide-rotate-ccw"
+    },
+    {
+      "name": "dsh-mcp-panel",
+      "title": "MCP 管理面板",
+      "titleEn": "MCP Management Panel",
+      "description": "官方 DSH MCP 客户端的管理控制台：/mcp 命令提供健康诊断与流水线试调用，设置页的 MCP 页签管理服务器；写入需审批并自动备份。",
+      "descriptionEn": "Management console for the official DSH MCP client: /mcp command with health diagnostics and pipeline trial calls, plus a Settings MCP tab; configuration writes are approval-gated and backed up.",
+      "category": "ext",
+      "stars": 4,
+      "installSpec": "dsh-mcp-panel",
+      "icon": "lucide-server"
+    },
+    {
+      "name": "dsh-library",
+      "title": "本地文档知识库",
+      "titleEn": "Local Document Library",
+      "description": "本地文档知识库：混合语义+关键词检索、多样性重排、引用注入、引用核验与存储域 SQLite 索引。",
+      "descriptionEn": "Local document knowledge base: hybrid semantic and keyword search, diversity re-ranking, citation-aware injection and citation checking.",
+      "category": "memory",
+      "stars": 4,
+      "installSpec": "dsh-library",
+      "icon": "lucide-book-open"
     }
   ]
 }
