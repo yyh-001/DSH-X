@@ -1,0 +1,98 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- 眼睛由应用动态绘制，嘴部按看板娘风格留白。 -->
+  <defs>
+    <linearGradient id="star-cat-hair" x1="0.4" y1="0" x2="0.2" y2="1">
+      <stop offset="0%" stop-color="#6F6BEB"/>
+      <stop offset="25%" stop-color="#7971F0"/>
+      <stop offset="50%" stop-color="#9574F0"/>
+      <stop offset="75%" stop-color="#C77BE8"/>
+      <stop offset="100%" stop-color="#DD93EC"/>
+    </linearGradient>
+    <linearGradient id="star-cat-skin" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFE1D3"/>
+      <stop offset="50%" stop-color="#FFEDE3"/>
+      <stop offset="100%" stop-color="#FCEAE2"/>
+    </linearGradient>
+    <radialGradient id="star-cat-blush">
+      <stop stop-color="#FFB7BA" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#FFB7BA" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="star-cat-cheeks">
+      <path d="M160 626C199 410 408 340 654 516C751 586 688 797 607 905C551 983 396 972 265 910C166 863 126 807 160 626Z"/>
+    </clipPath>
+    <linearGradient id="star-cat-ends" x2="0" y2="1">
+      <stop offset="0%" stop-color="#775BD1"/>
+      <stop offset="33%" stop-color="#A763D5"/>
+      <stop offset="67%" stop-color="#C77BE8"/>
+      <stop offset="100%" stop-color="#DD93EC"/>
+    </linearGradient>
+    <linearGradient id="star-cat-wrap" x2="0" y2="1">
+      <stop offset="0%" stop-color="#9482FF"/>
+      <stop offset="50%" stop-color="#7466DD"/>
+      <stop offset="100%" stop-color="#A178EA"/>
+    </linearGradient>
+    <linearGradient id="star-cat-tuft" x1="1" y1="0.2" x2="0.2" y2="0.8">
+      <stop offset="0%" stop-color="#ABA1FF"/>
+      <stop offset="100%" stop-color="#6F6BEB"/>
+    </linearGradient>
+  </defs>
+  <g id="star-cat-back-hair">
+    <path fill="url(#star-cat-ends)" d="M127 516C-19 679 174 897 10 855C65 1021 278 925 244 770Z"/>
+    <path fill="url(#star-cat-ends)" d="M721 602C944 656 739 946 1007 863C929 1033 731 1027 683 838Z"/>
+    <path fill="url(#star-cat-ends)" d="M159 439C89 617 32 873 284 907L584 952Q747 997 817 876Q895 765 799 477Z"/>
+    <path fill="url(#star-cat-tuft)" d="M449 261C336 66 596 -57 652 119C553 12 426 146 531 253Z"/>
+    <path fill="#6863DC" d="M135 412C107 308 141 68 196 49C240 34 443 196 461 304Z"/>
+    <path fill="#F4A6C4" d="M171 388C150 284 183 101 206 103Q241 99 356 267Z"/>
+    <path fill="#FFF8FB" d="M166 366Q136 307 184 216L199 258Q215 219 273 232L251 258Q292 241 310 325Z"/>
+    <g transform="translate(1118 191) rotate(23) scale(-1 1)">
+      <path fill="#6863DC" d="M135 412C107 308 141 68 196 49C240 34 443 196 461 304Z"/>
+      <path fill="#F4A6C4" d="M171 388C150 284 183 101 206 103Q241 99 356 267Z"/>
+      <path fill="#FFF8FB" d="M166 366Q136 307 184 216L199 258Q215 219 273 232L251 258Q292 241 310 325Z"/>
+    </g>
+    <g transform="translate(127 474) scale(-0.8 0.9)">
+      <path fill="#CA81ED" d="M-36 54C-85 201 89 248 112 145C52 200 7 127 45 89Z"/>
+      <circle fill="url(#star-cat-wrap)" cx="0" cy="0" r="126"/>
+      <path fill="#9379EE" d="M100 -10Q125 29 152 48Q120 54 96 41Z"/>
+      <path fill="#6354BE" d="M-20 12C-64 -70 31 -120 96 -81C32 -103 -29 -60 -20 12ZM-20 12C-102 8 -76 107 12 125C-110 123 -122 -29 -20 12ZM-20 12C19 94 119 46 120 -34C144 65 2 121 -20 12Z"/>
+      <circle fill="#B6A4FF" cx="-60" cy="-70" r="18"/>
+      <circle fill="#B6A4FF" cx="-22" cy="-86" r="10"/>
+    </g>
+  </g>
+  <g id="star-cat-face">
+    <path fill="url(#star-cat-skin)" d="M160 626C199 410 408 340 654 516C751 586 688 797 607 905C551 983 396 972 265 910C166 863 126 807 160 626Z"/>
+    <g clip-path="url(#star-cat-cheeks)">
+      <ellipse fill="url(#star-cat-blush)" cx="210" cy="777" rx="146" ry="112"/>
+      <ellipse fill="url(#star-cat-blush)" cx="540" cy="839" rx="146" ry="112"/>
+      <path fill="#FACFBE" d="M117 645C93 416 243 208 483 217C727 220 902 424 808 691C771 803 739 947 572 996C643 905 605 843 653 682Q545 635 512 480Q487 586 424 603Q408 595 400 561L387 592Q315 584 266 520Q194 676 215 815C134 782 119 698 117 645Z" transform="translate(-3 21)"/>
+    </g>
+  </g>
+  <g id="star-cat-fringe">
+    <path fill="url(#star-cat-hair)" d="M117 645C93 416 243 208 483 217C727 220 902 424 808 691C771 803 739 947 572 996C643 905 605 843 653 682Q545 635 512 480Q487 586 424 603Q408 595 400 561L387 592Q315 584 266 520Q194 676 215 815C134 782 119 698 117 645Z"/>
+    <path fill="url(#star-cat-ends)" d="M266 520Q267 365 410 280C269 418 325 557 387 592Q315 584 266 520ZM512 480Q539 396 514 314Q579 541 707 578C683 751 784 892 572 996C643 905 605 843 653 682Q545 635 512 480Z"/>
+    <g transform="translate(331 354) rotate(13)">
+      <path fill="#A599FF" d="M-39 2C-36 -44 26 -60 38 -16C54 33 -42 60 -39 2Z"/>
+      <circle fill="#A599FF" cx="94" cy="3" r="26"/>
+      <circle fill="#A599FF" cx="148" cy="6" r="13"/>
+    </g>
+    <g transform="translate(872 620) scale(0.9)">
+      <path fill="#CA81ED" d="M-36 54C-85 201 89 248 112 145C52 200 7 127 45 89Z"/>
+      <circle fill="url(#star-cat-wrap)" cx="0" cy="0" r="126"/>
+      <path fill="#9379EE" d="M100 -10Q125 29 152 48Q120 54 96 41Z"/>
+      <path fill="#6354BE" d="M-20 12C-64 -70 31 -120 96 -81C32 -103 -29 -60 -20 12ZM-20 12C-102 8 -76 107 12 125C-110 123 -122 -29 -20 12ZM-20 12C19 94 119 46 120 -34C144 65 2 121 -20 12Z"/>
+      <circle fill="#B6A4FF" cx="-60" cy="-70" r="18"/>
+      <circle fill="#B6A4FF" cx="-22" cy="-86" r="10"/>
+    </g>
+    <path fill="#987DF7" d="M122 627Q121 353 330 272Q187 373 185 537Z"/>
+  </g>
+  <g id="star-cat-accessories">
+    <g transform="translate(677 477) rotate(13) scale(0.9)">
+      <path fill="#6251BB" d="M0 -144Q33 -36 131 0Q32 26 0 146Q-30 31 -130 0Q-32 -35 0 -144Z" transform="translate(-7 18)"/>
+      <path fill="#FFC567" d="M0 -144Q33 -36 131 0Q32 26 0 146Q-30 31 -130 0Q-32 -35 0 -144Z"/>
+      <path fill="#FFFFFF" d="M0 -144Q33 -36 131 0Q32 26 0 146Q-30 31 -130 0Q-32 -35 0 -144Z" transform="scale(0.8)"/>
+      <path fill="#D1C7FF" d="M0 0L0 -115Q12 -77 47 -46Z" transform="rotate(0)"/>
+      <path fill="#D1C7FF" d="M0 0L0 -115Q12 -77 47 -46Z" transform="rotate(90)"/>
+      <path fill="#D1C7FF" d="M0 0L0 -115Q12 -77 47 -46Z" transform="rotate(180)"/>
+      <path fill="#D1C7FF" d="M0 0L0 -115Q12 -77 47 -46Z" transform="rotate(270)"/>
+    </g>
+  </g>
+</svg>
