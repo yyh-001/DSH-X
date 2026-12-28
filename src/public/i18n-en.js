@@ -639,6 +639,7 @@ const EN = {
   "下载失败": "Download failed",
   "更新到 {latest}（约 {size} MB）": "Update to {latest} (about {size} MB)",
   "更新到 {latest}": "Update to {latest}",
+  "（清单 {spec} 待安装）": " (manifest {spec} pending install)",
   "正在重启…": "Restarting…",
   "核心更新没能开始：{message}": "The core update could not start: {message}",
   "更新已就绪": "Update ready",

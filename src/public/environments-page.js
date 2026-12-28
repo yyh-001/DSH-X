@@ -815,6 +815,12 @@
     const iconHtml = typeof renderPluginIconHtml === 'function'
       ? renderPluginIconHtml({ realIcon: safeRealIcon, fallbackIcon: visual.icon, tone: visual.tone })
       : `<div class="plugin-market-icon tone-blue">${safeRealIcon ? `<img src="${escapeHtml(safeRealIcon)}" alt="" loading="lazy" referrerPolicy="no-referrer" />` : '<svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-package"/></svg>'}</div>`
+    // 徽标显示服务端给的 current（磁盘上真装着的版本）：清单写成新版却没装上时不能冒充已升级，
+    // 服务端标了 pendingInstall 就在徽标旁边挂一个标签，把还等着装的清单版本写出来
+    // （徽标按钮恒高一行、超出的字会被省略，提示不能塞在它里面）
+    const pendingHint = plugin.pendingInstall
+      ? `<span class="plugin-status plugin-market-tag plugin-pending-version">${escapeHtml(t('（清单 {spec} 待安装）', { spec: plugin.spec }))}</span>`
+      : ''
     const versionBadge = plugin.versionEditable
       ? `<button class="plugin-version plugin-market-sub" type="button" data-plugin-version title="${escapeHtml(t('选择插件版本'))}" ${busy ? 'disabled' : ''}>${escapeHtml(plugin.current || plugin.spec)}<svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-chevron-down"/></svg></button>`
       : !plugin.local && plugin.spec
@@ -829,7 +835,7 @@
       disabled ? t('已禁用') : '',
     ].filter(Boolean)
     const updateButton = hasUpdate ? `<button class="plugin-update" type="button" data-upgrade-plugin="${escapeHtml(plugin.name)}" aria-label="${escapeHtml(`${plugin.name} ${t('更新到 {latest}', { latest: updateInfo.latest })}`)}" ${busy ? 'disabled' : ''}><span class="update-label">${escapeHtml(t('更新到 {latest}', { latest: updateInfo.latest }))}</span></button>` : ''
-    const subMeta = `${versionBadge}${updateButton}${tags.map((tag) => `<span class="plugin-status plugin-market-tag${tag === t('官方组件') ? ' is-official' : ''}">${escapeHtml(tag)}</span>`).join('')}`
+    const subMeta = `${versionBadge}${pendingHint}${updateButton}${tags.map((tag) => `<span class="plugin-status plugin-market-tag${tag === t('官方组件') ? ' is-official' : ''}">${escapeHtml(tag)}</span>`).join('')}`
     // 双列卡片排版：上区放图标、名称/版本标签与开关/移除，下区展示插件简介，有更新时把升级胶囊并入版本行；整卡可点击打开详情弹窗
     return `<div class="plugin-item"><div class="toggle plugin-row pack-row plugin-market-card plugin-installed-card is-clickable${disabled ? ' off' : ''}" tabindex="0" data-plugin-detail="${escapeHtml(plugin.name)}" title="${escapeHtml(`${plugin.name}${plugin.description ? `\n${plugin.description}` : ''}`)}">
       <div class="plugin-installed-head">
@@ -975,7 +981,7 @@
         const name = button.dataset.upgradePlugin
         void run(() => post('/api/environments/plugins/upgrade', { id: env.id, name }), {
           after: (result) => {
-            recordPluginUpgrade(env.id, result, name)
+            recordPluginUpgrade(env.id, result)
             const failed = (result?.failed || []).map((item) => `${item.name}：${item.error}`).join('\n')
             if (failed) notify('', t('升级结果'), failed)
             notifyLiveChange(result)
@@ -1375,18 +1381,17 @@
     if (typeof showPane === 'function') void showPane('versions')
   }
   el.checkCompatibility.onclick = () => { void checkCompatibility() }
-  // 旧核心的回包可能没有 upgraded / failed，缺字段时按空数组处理（原来用 ?. 兜底）。
-  function recordPluginUpgrade(id, { upgraded = [], failed = [] } = {}, name = '') {
-    if (!upgraded.length && (!name || failed.length)) return
+  // 旧核心的回包可能没有 upgraded，缺字段时按空数组处理（原来用 ?. 兜底）。
+  function recordPluginUpgrade(id, { upgraded = [] } = {}) {
+    // 不把升级结果手工写成「已是最新」：升没升上以服务端按磁盘实际版本重查的结果为准，
+    // 不然装失败或被拒绝时更新按钮先消失，要等下次手动检查才回来。
+    // 一次都没改（失败 / 被跳过）时连缓存都不动，在途的检查结果也留着。
+    if (!upgraded.length) return
     const next = { ...pluginUpdates[id] }
-    for (const item of upgraded) {
-      next[item.name] = { current: item.to, latest: item.to, available: false }
-    }
-    if (!upgraded.length && next[name]) {
-      next[name] = { ...next[name], available: false }
-    }
+    for (const item of upgraded) delete next[item.name]
     pluginUpdates[id] = next
     bumpPluginRevision(id)
+    void checkPluginUpdates({ silent: true, targetId: id })
   }
 
   // 同一实例的自动检查和手动检查可以重叠，只有写入版本才让在途检查失效。
@@ -2435,7 +2440,7 @@
               upgradeBtn.disabled = true
               await run(() => post('/api/environments/plugins/upgrade', { id: env.id, name: pkgName }), {
                 after: (result) => {
-                  recordPluginUpgrade(env.id, result, pkgName)
+                  recordPluginUpgrade(env.id, result)
                   const failed = (result?.failed || []).map((item) => `${item.name}：${item.error}`).join('\n')
                   if (failed) showModalError(failed)
                   notifyLiveChange(result)

@@ -853,7 +853,20 @@ export function createEnvironmentsOrchestrator(deps) {
   }
 
   /**
-   * 把 afterEnv 对应的插件清单写进一个正在运行的 profile 目录。
+   * 清单里的依赖换成目录里实际装着的版本（只换原本写着精确版本、且 node_modules 里读得到版本的项）：
+   * 环境清单被写成了新版、包还是旧的时，靠它发现「说好的版本其实没装上」。
+   */
+  function withInstalledDeps(list, dir) {
+    const installed = new Map(listPlugins(dir, { includeIcons: false }).plugins.map((item) => [item.name, item.version]))
+    const dependencies = Object.fromEntries(Object.entries(list.dependencies).map(([name, spec]) => {
+      const version = installed.get(name)
+      return [name, isExactVersion(spec) && version && isExactVersion(version) ? version : spec]
+    }))
+    return { ...list, dependencies }
+  }
+
+  /**
+   * 把 afterEnv 对应的插件清单写进一个 profile 目录（正在跑的按热加载写，停了的一样写盘安装）。
    * 顺序是踩过坑的：
    * 1. 要卸的挂载先去掉：HMR 一看到 bundles 少了行就停掉、卸载这些插件；
    * 2. 依赖先按新清单写、挂载暂时还是旧列表（去掉要卸的）：HMR 只认 bundles 变化，
@@ -861,9 +874,11 @@ export function createEnvironmentsOrchestrator(deps) {
    * 3. 最后才把要新增 / 调序的挂载写进去，让 HMR 在依赖已就位后重新组合；
    * 4. 挂载表没变（只是换了版本 / 改了依赖坐标）HMR 不会重算，再戳一下 DSH-X 的 --patch 叠层。
    * 任一步失败都按原字节还原清单与锁文件并装回原依赖，运行中的实例最多经历一次回弹。
+   * hotReload：false 表示目录对应的实例没在跑（给停着的目录装新版本），写完不戳全局的叠层标记；
+   * verifyInstalled：按 node_modules 里实际装着的版本算「写之前是什么版本」，清单超前于磁盘时也重新装一遍。
    * @returns 记录（含 targetList 和还原所需信息）；record.applied 表示真实写过目录
    */
-  async function applyEnvironmentToTarget(target, afterEnv) {
+  async function applyEnvironmentToTarget(target, afterEnv, { hotReload = true, verifyInstalled = false } = {}) {
     return launchScope.run({ home: target.home }, async () => {
       const dir = profileDirOf(target.profile)
       const manifestPath = join(dir, 'package.json')
@@ -871,7 +886,9 @@ export function createEnvironmentsOrchestrator(deps) {
       const originalText = readFileSync(manifestPath, 'utf8')
       const originalManifest = JSON.parse(originalText)
       const lockText = existsSync(lockPath) ? readFileSync(lockPath) : null
-      const fromList = profilePluginList(originalManifest, dir)
+      const currentList = profilePluginList(originalManifest, dir)
+      // verifyInstalled：清单本身写着目标版本、node_modules 里却是旧版本时也要重新装一遍
+      const fromList = verifyInstalled ? withInstalledDeps(currentList, dir) : currentList
       const targetList = listForProfile(effectiveList(afterEnv), fromList)
       const record = {
         home: target.home,
@@ -909,7 +926,8 @@ export function createEnvironmentsOrchestrator(deps) {
             steps += 1
           }
           // 挂载表没变，HMR 看 package.json 不会重算；换过一次依赖就得让它重新组合才能替换已加载模块。
-          if (!bundlesChanged) await nudgeHotReload({ home: target.home, profile: target.profile })
+          // nudgeHotReload 动的是全局共享的叠层标记，给停着的目录装依赖不能惊动别的正在跑的实例。
+          if (hotReload && !bundlesChanged) await nudgeHotReload({ home: target.home, profile: target.profile })
           record.applied = true
         } catch (error) {
           try {
@@ -950,13 +968,39 @@ export function createEnvironmentsOrchestrator(deps) {
   }
 
   /**
-   * 环境插件清单变了：找正在跑的相关实例，能热加载的当场写盘并触发热加载；不能的记进
+   * 这个环境已经落地的本机目录：state.applied 里记在它名下的，加上绑定它的本机启动项。
+   * 只读本地清单与设置，不联网、不碰进程。
+   */
+  function boundLocalTargets(env, state, presets) {
+    const found = new Map()
+    const add = (home, profile) => {
+      const key = appliedKey(home, profile)
+      if (!home || !profile || !key || found.has(key)) return
+      found.set(key, { home, profile })
+    }
+    for (const key of Object.keys(state.applied || {})) {
+      if (state.applied[key]?.environment !== env.id) continue
+      const [home, profile] = key.split('\0')
+      add(home, profile)
+    }
+    for (const entry of presets) {
+      if (entry.environment !== env.id || ENVIRONMENT.REMOTE_BACKENDS.includes(entry.backend)) continue
+      add(entry.dshHome || defaultHome(), entry.profile)
+    }
+    return [...found.values()]
+  }
+
+  /**
+   * 环境插件清单变了：找相关实例，正在跑且能热加载的当场写盘并触发热加载；跑着但不能热加载的记进
    * restartRequired（环境照常保存，下次启动生效）。任何一步失败都回滚已经动过的目录并抛错，
    * 调用方因此不会保存环境——失败时环境和运行中的实例都保持原样。
+   * installIdle：把新清单也装进「停着的、已经初始化的」绑定目录。写插件版本（升级 / 指定版本）传它——
+   * 只写清单不装依赖等于假装升过级（界面显示新版本、磁盘还是旧的，重启也不会补装）；
+   * 装 / 卸 / 启停仍按原设计下次启动生效。
    */
-  async function applyEnvironmentChangeToRunning(store, beforeEnv, afterEnv) {
-    const result = { applied: [], restartRequired: [], records: [] }
-    if (samePluginList(effectiveList(beforeEnv), effectiveList(afterEnv))) return result
+  async function applyEnvironmentChangeToRunning(store, beforeEnv, afterEnv, { installIdle = false } = {}) {
+    const result = { applied: [], restartRequired: [], records: [], installedIdle: 0 }
+    if (!installIdle && samePluginList(effectiveList(beforeEnv), effectiveList(afterEnv))) return result
     const state = store.readState()
     const presets = safeLaunchPresets(loadSettingsSync().launchPresets)
     const targets = runningInstancesForEnvironment(beforeEnv, state, presets)
@@ -965,8 +1009,17 @@ export function createEnvironmentsOrchestrator(deps) {
       if (target.hotReload) hot.push(target)
       else result.restartRequired.push({ ...target, reason: target.reason || 'no-hmr' })
     }
-    if (!hot.length) return result
-    const keys = hot.map((target) => appliedKey(target.home, target.profile))
+    // 正在跑的目录按上面那条路处理（含不支持热加载、只记 restartRequired 的），别再动一次；
+    // 没有 package.json 的未初始化目录也不硬建，留给启动时按模板初始化。
+    const running = new Set(instanceList().filter((proc) => proc && !proc.backend && proc.status !== 'stopped')
+      .map((proc) => appliedKey(proc.home, proc.profile)))
+    const idle = !installIdle ? [] : boundLocalTargets(beforeEnv, state, presets).filter((target) => {
+      const key = appliedKey(target.home, target.profile)
+      return !running.has(key) && !targets.some((item) => appliedKey(item.home, item.profile) === key)
+        && existsSync(join(target.home, 'profiles', target.profile, 'package.json'))
+    })
+    if (!hot.length && !idle.length) return result
+    const keys = [...hot, ...idle].map((target) => appliedKey(target.home, target.profile))
     if (getPluginBusy() || getSyncRunning() || keys.some((key) => maintainingProfiles.has(key))) {
       throw new Error('正在修改插件，等操作结束再试')
     }
@@ -978,10 +1031,27 @@ export function createEnvironmentsOrchestrator(deps) {
     const done = []
     try {
       for (const target of hot) {
-        const record = await applyEnvironmentToTarget(target, afterEnv)
+        const record = await applyEnvironmentToTarget(target, afterEnv, { verifyInstalled: installIdle })
         done.push(record)
         result.records.push(record)
         if (record.applied) result.applied.push({ home: target.home, profile: target.profile, version: target.version })
+      }
+      if (idle.length) {
+        const config = await loadConfig()
+        const list = effectiveList(afterEnv)
+        for (const target of idle) {
+          const preset = presets.find((entry) => entry.environment === beforeEnv.id && entry.profile === target.profile
+            && !ENVIRONMENT.REMOTE_BACKENDS.includes(entry.backend)
+            && fileManager.samePath(entry.dshHome || defaultHome(), target.home))
+          const version = resolvePresetVersion(preset || { version: list.dshVersion, updateChannel: list.updateChannel, profile: target.profile }, target.home, config)
+          // 本机没有这个 DSH 版本就装不了依赖：环境照存，下次（会先下载版本的）启动时套用
+          if (!version || !existsSync(binPath(version))) continue
+          const record = await applyEnvironmentToTarget({ ...target, version }, afterEnv, { hotReload: false, verifyInstalled: true })
+          done.push(record)
+          // 进 records 让外层把目录记进 state.applied；不进 applied，免得被当成「已热加载到运行中的实例」
+          result.records.push(record)
+          if (record.applied) result.installedIdle += 1
+        }
       }
     } catch (error) {
       for (const record of [...done].reverse()) {
@@ -989,6 +1059,7 @@ export function createEnvironmentsOrchestrator(deps) {
       }
       result.records.length = 0
       result.applied.length = 0
+      result.installedIdle = 0
       throw error
     } finally {
       setPluginBusy(false)
@@ -1002,8 +1073,8 @@ export function createEnvironmentsOrchestrator(deps) {
    * 成功后把「目录里现在装的是这份环境清单」记进 state.applied，下一次收集改动时
    * 不会把刚热加载进去的插件又当成在 dsh 里手工装的改动重复并进环境。
    */
-  async function commitEnvironmentPluginChange(store, beforeEnv, afterEnv) {
-    const outcome = await applyEnvironmentChangeToRunning(store, beforeEnv, afterEnv)
+  async function commitEnvironmentPluginChange(store, beforeEnv, afterEnv, options = undefined) {
+    const outcome = await applyEnvironmentChangeToRunning(store, beforeEnv, afterEnv, options)
     let saved
     try {
       saved = store.save(afterEnv)
@@ -1020,7 +1091,7 @@ export function createEnvironmentsOrchestrator(deps) {
       }
       throw error
     }
-    return { environment: saved, live: publicLiveOutcome(outcome), records: outcome.records }
+    return { environment: saved, live: publicLiveOutcome(outcome), records: outcome.records, installedIdle: outcome.installedIdle }
   }
 
   function publicLiveOutcome(outcome) {
@@ -1306,11 +1377,17 @@ export function createEnvironmentsOrchestrator(deps) {
     // 只有真正的 registry 版本选择器才能按版本改写，否则会把 git 来源换成 registry 包。
     const registrySpec = kind === EXPORT_KIND.NPM && isRegistryVersionSpec(spec)
     const versionEditable = !isOfficialPackage(name) && (kind === EXPORT_KIND.EXACT || registrySpec)
-    // 未绑定实例回退的 web 目录可能属于另一个实例。
-    let version = kind === EXPORT_KIND.EXACT && versionEditable ? spec : ''
-    if (versionEditable && registrySpec && target.known) version = installedVersion(target.dir, name)
+    // 未绑定实例回退的 web 目录可能属于另一个实例，不能拿它的实装版本当这个实例的。
+    const installed = versionEditable && target.known ? installedVersion(target.dir, name) : ''
+    // current 是「真正在用的版本」，以磁盘上装着的为准：清单被写成新版、node_modules 还是旧版时，
+    // 徽标、检查更新、升级的乐观锁都按装着的那个算，不能跟着清单冒充已升级。
+    // 磁盘上读不到版本（还没装过）时：精确版本照清单原样算，范围依赖没有基准，留给调用方跳过。
+    const exactSpec = kind === EXPORT_KIND.EXACT && versionEditable
+    const version = exactSpec ? (isExactVersion(installed) ? installed : spec) : installed
     const current = isExactVersion(version) ? version : ''
-    return { versionEditable, current, upgradable: Boolean(current) }
+    // 清单写着精确版本、磁盘上装着的却是另一个：界面据此标出「清单 x 待安装」
+    const pendingInstall = exactSpec && Boolean(current) && current !== spec
+    return { versionEditable, current, upgradable: Boolean(current), pendingInstall }
   }
 
   function pluginSnapshot(id) {
@@ -1380,6 +1457,7 @@ export function createEnvironmentsOrchestrator(deps) {
   /**
    * 升级：npm 插件查最新版（官方组件和非 npm 坐标跳过），单个查不到不挡其他的。
    * 查版本在队列外；写的时候只升「查的时候是什么版本、现在还是那个版本」的，中间被改过的不动。
+   * 版本以磁盘上实际装着的为准，写盘时把新版本真装进绑定的配置（停着的实例也装，见 installIdle）。
    */
   async function upgradeEnvironmentPluginsNow(id, only = '') {
     const { specs, found, failed, skipped } = await checkEnvironmentPluginUpdates(id, only)
@@ -1396,6 +1474,7 @@ export function createEnvironmentsOrchestrator(deps) {
       const target = environmentTargetProfile(store, env)
       const upgraded = found.filter(({ name, from, to }) => {
         // 范围不变时，pnpm 也可能已装上更新的版本，不能用旧查询覆盖。
+        // current 取磁盘上真装着的版本：清单被写成新版、node_modules 还是旧的时，清单没变也照样重装一遍。
         if ((expectedSpec !== undefined && expectedSpec !== now[name]) || now[name] !== specs[name]
           || pluginVersionInfo(target, name, now[name]).current !== from) {
           const error = '插件已被移除或版本已变化，请刷新后重试'
@@ -1411,10 +1490,12 @@ export function createEnvironmentsOrchestrator(deps) {
       let saved = env
       let live = { applied: [], restartRequired: [] }
       if (upgraded.length) {
-        const committed = await commitEnvironmentPluginChange(store, env, next)
+        const committed = await commitEnvironmentPluginChange(store, env, next, { installIdle: true })
         saved = committed.environment
         live = committed.live
-        pushLog(`[实例] 实例「${env.name}」切换插件版本 ${upgraded.map((item) => `${item.name} ${item.from} → ${item.to}`).join('、')}${liveOutcomeSuffix(live, '（下次用它启动时生效）')}`)
+        // 停着的绑定目录也把新版本装进去了，别再对用户说「下次启动生效」
+        const idleText = committed.installedIdle ? '（已安装到配置目录）' : '（下次用它启动时生效）'
+        pushLog(`[实例] 实例「${env.name}」切换插件版本 ${upgraded.map((item) => `${item.name} ${item.from} → ${item.to}`).join('、')}${liveOutcomeSuffix(live, idleText)}`)
       }
       return { ok: true, environment: saved, upgraded, failed, live }
     })

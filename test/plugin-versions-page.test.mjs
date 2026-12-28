@@ -43,6 +43,15 @@ test('已安装插件：可编辑版本显示带 Lucide 图标的版本按钮', 
   assert.match(badge, /<use [^>]*href="\/icons\.svg#lucide-/)
 })
 
+test('已安装插件：清单版本还没装上时，徽标显示磁盘版本并标出待安装的清单版本', () => {
+  const drift = { ...plugin, spec: '2.0.0', current: '1.0.0', pendingInstall: true }
+  const html = render([drift]).plugins.innerHTML
+  const badge = (html.match(/<button\b[^>]*>[\s\S]*?<\/button>/g) || []).find((button) => button.includes('data-plugin-version'))
+  assert.ok(badge, '版本号应可点击')
+  assert.match(badge, />1\.0\.0</, '徽标显示磁盘上实际装着的版本，不能跟着清单冒充已升级')
+  assert.match(html, /plugin-pending-version[^>]*>（清单 2\.0\.0 待安装）</, '把还等着装的清单版本标出来')
+})
+
 test('已安装插件：只读版本保留纯文本', () => {
   const html = render([{ ...plugin, versionEditable: false, upgradable: false, official: true }]).plugins.innerHTML
   assert.match(html, /<span[^>]*>1\.0\.0<\/span>/)
@@ -82,7 +91,7 @@ function updatePage(item, result) {
 }
 
 const automatic = { silent: true, targetId: 'work' }
-const unknown = { ...plugin, spec: '^1.0.0', upgradable: false, installedVersion: '' }
+const unknown = { ...plugin, spec: '^1.0.0', upgradable: false, current: '' }
 const skipped = { updates: {}, failed: [], skipped: [unknown.name] }
 
 test('手动检查：只有无法确定已安装版本的插件时，点名提示跳过而非全部最新', async () => {
@@ -125,9 +134,15 @@ test('手动检查：旧核心没有 versionEditable 和 skipped 时仍提示全
 })
 
 for (const success of [false, true]) {
-  test(`首次自动检查尚未返回：${success ? '升级成功后丢弃旧结果' : '升级查询失败后保留检查结果'}`, async () => {
-    const { promise, resolve } = Promise.withResolvers()
-    const ctx = updatePage(plugin, promise)
+  test(`首次自动检查尚未返回：${success ? '升级成功后丢弃旧结果，改按磁盘重查' : '升级查询失败后保留检查结果'}`, async () => {
+    const stale = Promise.withResolvers()
+    const fresh = Promise.withResolvers()
+    const responses = [stale.promise, fresh.promise]
+    let calls = 0
+    const ctx = updatePage(plugin, () => {
+      calls += 1
+      return responses.shift()
+    })
     const pending = ctx.checkPluginUpdates(automatic)
     const change = { name: plugin.name, from: plugin.spec, to: '2.0.0' }
     ctx.recordPluginUpgrade('work', {
@@ -135,10 +150,19 @@ for (const success of [false, true]) {
       failed: success ? [] : [{ name: plugin.name, error: '查询超时' }],
     })
     const update = { current: change.from, latest: change.to, available: true }
-    resolve({ updates: { demo: update }, failed: [], skipped: [] })
+    stale.resolve({ updates: { demo: update }, failed: [], skipped: [] })
     await pending
-    assert.deepEqual({ ...ctx.pluginUpdates.work.demo }, success
-      ? { current: change.to, latest: change.to, available: false }
-      : update)
+    if (!success) {
+      assert.deepEqual({ ...ctx.pluginUpdates.work.demo }, update, '一次都没改成，在途的检查结果要留着')
+      assert.equal(calls, 1, '没改成就不再查一遍')
+      return
+    }
+    // 升级真的动了磁盘：缓存不手工写成「已是最新」，而是按服务端重查的结果来
+    const after = { current: change.to, latest: change.to, available: false }
+    fresh.resolve({ updates: { demo: after }, failed: [], skipped: [] })
+    await fresh.promise
+    await Promise.resolve()
+    assert.equal(calls, 2, '升级成功后按服务端重查一次')
+    assert.deepEqual({ ...ctx.pluginUpdates.work.demo }, after)
   })
 }
