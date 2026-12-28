@@ -3359,6 +3359,7 @@ html.reduce-motion .launch-icon-trigger, html.reduce-motion .launch-icon-choice,
 .environment-tab-actions .plugin-actions { gap: 4px; }
 #environmentPluginCommonActions, #environmentPluginActions { width: auto; margin-left: 0; }
 #environmentUpgrade.is-update { position: relative; }
+#environmentUpgrade.is-update::after { top: 1px; right: 1px; }
 .environment-tab-actions .action-icon {
   width: 30px; height: 30px; margin: 0; padding: 0; border-radius: 8px;
   border-color: transparent; background: transparent; color: var(--muted);
