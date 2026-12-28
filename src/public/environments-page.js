@@ -815,9 +815,11 @@
     const iconHtml = typeof renderPluginIconHtml === 'function'
       ? renderPluginIconHtml({ realIcon: safeRealIcon, fallbackIcon: visual.icon, tone: visual.tone })
       : `<div class="plugin-market-icon tone-blue">${safeRealIcon ? `<img src="${escapeHtml(safeRealIcon)}" alt="" loading="lazy" referrerPolicy="no-referrer" />` : '<svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-package"/></svg>'}</div>`
-    const versionBadge = !plugin.local && plugin.spec
-      ? `<span class="plugin-version plugin-market-sub">${escapeHtml(plugin.spec)}</span>`
-      : ''
+    const versionBadge = plugin.versionEditable
+      ? `<button class="plugin-version plugin-market-sub" type="button" data-plugin-version title="${escapeHtml(t('选择插件版本'))}" ${busy ? 'disabled' : ''}>${escapeHtml(plugin.current || plugin.spec)}<svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-chevron-down"/></svg></button>`
+      : !plugin.local && plugin.spec
+        ? `<span class="plugin-version plugin-market-sub">${escapeHtml(plugin.spec)}</span>`
+        : ''
     const tags = [
       plugin.official ? t('官方组件') : '',
       plugin.local ? t('本地路径') : '',
@@ -956,7 +958,9 @@
     }
     const updatableCount = plugins.filter(hasPluginUpdate).length
     if (el.upgrade) {
-      el.upgrade.hidden = updatableCount === 0
+      const checked = typeof pluginUpdates !== 'undefined' && pluginUpdates[env.id]
+      el.upgrade.hidden = !plugins.some((plugin) => plugin.versionEditable ?? plugin.upgradable)
+      el.upgrade.textContent = t('全部升级到最新') + (checked ? ` (${updatableCount})` : '')
       el.upgrade.disabled = busy
       el.upgrade.classList?.toggle('is-update', updatableCount > 0)
     }
@@ -1274,11 +1278,13 @@
   }
 
   /** 装 / 卸 / 升插件后只提示需要重启的情况；已热加载是预期行为，不再弹窗打扰。 */
-  function notifyLiveChange(result) {
+  function notifyLiveChange(result, summary = '') {
     const applied = result?.live?.applied?.length || 0
     const restart = result?.live?.restartRequired?.length || 0
-    if (applied && restart) notify(t('已热加载到部分运行中的实例；其余实例重启后生效。'))
-    else if (restart) notify(t('已保存；运行中的实例需重启后才能加载改动。'))
+    let message = ''
+    if (applied && restart) message = t('已热加载到部分运行中的实例；其余实例重启后生效。')
+    else if (restart) message = t('已保存；运行中的实例需重启后才能加载改动。')
+    if (summary || message) notify([summary, message].filter(Boolean).join('\n'), summary ? t('升级结果') : t('应用版本'))
   }
 
   /** 一次只做一件事：按钮在请求期间全部禁用，结束后按服务端返回的最新列表重画。 */
@@ -1312,7 +1318,7 @@
   }
 
   // 和页面上其他下拉一样换成自绘菜单（原生 select 仍存值、仍触发 change）
-  for (const select of [el.version, el.history, byId('launchEnvironment')]) createUiSelect(select)
+  for (const select of [el.version, el.history, byId('launchEnvironment'), byId('pluginVersion')]) createUiSelect(select)
   el.back.onclick = () => { openedId = ''; activeTab = 'plugins'; pluginSubTab = 'installed'; resetPluginSearch(); paint() }
   el.importButton.onclick = () => openImportDialog()
   el.exportButton.onclick = () => exportEnvironment(opened())
@@ -1386,7 +1392,10 @@
       renderView()
     }
     try {
+      const before = pluginUpdates[env.id]
       const result = await post('/api/environments/plugins/updates', { id: env.id })
+      // 手动切换可能先完成，不能让旧检查盖掉新版本的更新提示。
+      if (before !== pluginUpdates[env.id]) return
       pluginUpdates[env.id] = result?.updates || {}
       const count = Object.values(pluginUpdates[env.id]).filter((item) => item?.available).length
       const failed = (result?.failed || []).map((item) => `${item.name}：${item.error}`).join('\n')
@@ -1413,8 +1422,9 @@
               pluginUpdates[env.id][item.name] = { current: item.to, latest: item.to, available: false }
             }
           }
-          const failed = (result?.failed || []).map((item) => `${item.name}：${item.error}`).join('\n')
-          if (failed) notify('', t('升级结果'), failed)
+          const lines = result.upgraded.map(({ name, from, to }) => `${name} ${from} → ${to}`)
+          for (const item of result.failed) lines.push(t('升级失败：{message}', { message: `${item.name}：${item.error}` }))
+          notifyLiveChange(result, lines.join('\n') || t('都已经是最新版本'))
         },
       })
     }
@@ -2136,7 +2146,7 @@
     return typeof safeExternalHref === 'function' ? safeExternalHref(raw) : (/^https?:\/\//i.test(raw) ? raw : '')
   }
 
-  async function openPluginDetailModal({ name, source = 'installed', installedPlugin = null, marketItem = null } = {}) {
+  async function openPluginDetailModal({ name, source = 'installed', focusVersion = false, installedPlugin = null, marketItem = null } = {}) {
     const modal = globalThis.toolDetailModal
     const pkgName = String(name || installedPlugin?.name || marketItem?.name || '').trim()
     if (!modal?.el || !pkgName) return
@@ -2181,7 +2191,7 @@
       const titleEl = byId('toolDetailTitle')
       if (titleEl) titleEl.textContent = titleText
 
-      const verRaw = remoteData?.version || inst?.spec || localMarket?.version || localMarket?.spec || ''
+      const verRaw = (source === 'installed' && inst?.versionEditable && (inst.current || inst.spec)) || remoteData?.version || inst?.spec || localMarket?.version || localMarket?.spec || ''
       const verText = verRaw ? (String(verRaw).startsWith('v') || String(verRaw).includes('/') ? String(verRaw) : `v${verRaw}`) : ''
       const verEl = byId('toolDetailVersion')
       if (verEl) {
@@ -2418,6 +2428,7 @@
                 onError: (error) => showModalError(error.message),
               })
               paintPluginDetail()
+              if (modal.isCurrent(seq)) void loadVersions()
             }
             footer.append(closeBtn, upgradeBtn)
           } else {
@@ -2457,8 +2468,75 @@
       }
     }
 
+    // 版本控件独立于详情重绘，避免异步到达的说明文档重置选择。
+    const id = opened()?.id
+    const select = byId('pluginVersion')
+    const apply = byId('pluginVersionApply')
+    const status = byId('pluginVersionStatus')
+    let request = 0
+    async function loadVersions() {
+      if (source !== 'installed' || !currentInstalled()?.versionEditable) return
+      const ticket = ++request
+      const active = () => modal.isCurrent(seq) && ticket === request && opened()?.id === id
+      byId('pluginVersionSection').hidden = false
+      status.textContent = t('加载中…')
+      apply.hidden = true
+      select.parentElement.hidden = true
+      try {
+        const data = await post('/api/environments/plugins/versions', { id, name: pkgName })
+        if (!active()) return
+        if (!data.versions.length) throw new Error(t('没有可用版本'))
+        status.textContent = ''
+        select.parentElement.hidden = false
+        select.disabled = false
+        apply.hidden = false
+        apply.textContent = t('应用版本')
+        const populate = (current, latest) => {
+          select.replaceChildren(...data.versions.map((version) => {
+            const labels = [version, version === current && t('当前'), version === latest && t('最新')]
+            return new Option(labels.filter(Boolean).join(' · '), version)
+          }))
+          if (data.versions.includes(current)) select.value = current
+          else if (data.versions.includes(latest)) select.value = latest
+          select.onchange = () => { apply.disabled = select.value === current }
+          select.onchange()
+          syncUiSelect(select)
+        }
+        populate(data.current, data.latest)
+        if (focusVersion) byId('pluginVersionTrigger').focus()
+        apply.onclick = async () => {
+          if (!active() || busy) return
+          status.textContent = ''
+          apply.disabled = select.disabled = true
+          syncUiSelect(select)
+          await run(() => post('/api/environments/plugins/version', { id, name: pkgName, version: select.value }), {
+            after: (result) => {
+              pluginUpdates[id] = { ...pluginUpdates[id], [pkgName]: result.update }
+              if (!active()) return
+              populate(result.update.current, result.update.latest)
+              notifyLiveChange(result)
+            },
+            onError: (error) => { if (active()) status.textContent = error.message },
+          })
+          if (!active()) return
+          select.disabled = false
+          select.onchange()
+          syncUiSelect(select)
+          paintPluginDetail()
+        }
+      } catch (error) {
+        if (!active()) return
+        status.textContent = t('加载版本信息失败：{message}', { message: error.message })
+        apply.hidden = apply.disabled = false
+        apply.textContent = t('重试')
+        apply.onclick = loadVersions
+        if (focusVersion) apply.focus()
+      }
+    }
+
     modal.open()
     paintPluginDetail({ readmeLoading: true })
+    void loadVersions()
 
     try {
       const env = opened()
@@ -2477,14 +2555,15 @@
   }
 
   if (el.plugins) {
-    const openInstalledCard = (card) => {
+    const openInstalledCard = (card, focusVersion = false) => {
       const name = card?.dataset?.pluginDetail
       if (!name) return
       const env = opened()
       const plugin = (env?.plugins || []).find((item) => item.name === name) || null
-      void openPluginDetailModal({ name, source: 'installed', installedPlugin: plugin })
+      void openPluginDetailModal({ name, source: 'installed', installedPlugin: plugin, focusVersion })
     }
     el.plugins.addEventListener?.('click', (event) => {
+      if (event.target?.closest?.('[data-plugin-version]')) return openInstalledCard(event.target.closest('[data-plugin-detail]'), true)
       if (event.target?.closest?.('button, a, input, select, textarea, label')) return
       const card = event.target?.closest?.('[data-plugin-detail]')
       if (card) openInstalledCard(card)

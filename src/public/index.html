@@ -347,7 +347,7 @@
                   </div>
                   <div class="plugin-actions" id="environmentPluginActions">
                     <button class="ghost icon-btn action-icon" id="environmentCheckCompatibility" type="button" title="检查兼容性" aria-label="检查兼容性" data-i18n-title="检查兼容性" data-i18n-aria-label="检查兼容性"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-shield-check"/></svg></button>
-                    <button class="ghost icon-btn action-icon" id="environmentUpgrade" type="button" title="升级插件" aria-label="升级插件" data-i18n-title="升级插件" data-i18n-aria-label="升级插件" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-arrow-up-to-line"/></svg></button>
+                    <button class="ghost" id="environmentUpgrade" type="button" data-i18n="全部升级到最新" hidden>全部升级到最新</button>
                     <button class="ghost icon-btn action-icon" id="environmentCheckPluginUpdates" type="button" title="检查更新" aria-label="检查更新" data-i18n-title="检查更新" data-i18n-aria-label="检查更新"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-refresh-cw"/></svg></button>
                   </div>
                   <div class="plugin-actions" id="environmentMarketActions" hidden>
@@ -2749,6 +2749,12 @@
         <div class="tool-detail-info-pane" id="toolDetailInfoPane">
           <p class="tool-detail-desc" id="toolDetailDesc" hidden></p>
           <div class="tool-detail-meta-grid" id="toolDetailMeta" hidden></div>
+          <div class="tool-detail-section" id="pluginVersionSection" hidden>
+            <label class="tool-detail-section-title" for="pluginVersionTrigger" data-i18n="版本">版本</label>
+            <span id="pluginVersionStatus" role="status"></span>
+            <select id="pluginVersion" aria-label="版本" data-i18n-aria-label="版本"></select>
+            <button type="button" id="pluginVersionApply"></button>
+          </div>
           <div class="tool-detail-section" id="toolDetailProbeSection" hidden></div>
           <div class="tool-detail-section" id="toolDetailHighlights" hidden></div>
           <div class="tool-detail-section" id="toolDetailConfigHints" hidden></div>
@@ -10562,6 +10568,7 @@
         setHidden('toolDetailDesc', true)
         const meta = document.getElementById('toolDetailMeta')
         if (meta) { meta.textContent = ''; meta.hidden = true }
+        setHidden('pluginVersionSection', true)
         const probe = document.getElementById('toolDetailProbeSection')
         if (probe) { probe.textContent = ''; probe.hidden = true }
         const highlights = document.getElementById('toolDetailHighlights')

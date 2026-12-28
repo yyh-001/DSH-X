@@ -3349,6 +3349,8 @@ html.reduce-motion .launch-icon-trigger, html.reduce-motion .launch-icon-choice,
 .environment-tabs[data-active="config"]::after { transform: translateX(300%); }
 .environment-tab-actions { display: flex; align-items: center; gap: 4px; flex: 0 0 auto; margin-left: auto; }
 .environment-tab-actions .plugin-actions { gap: 4px; }
+.environment-tab-actions, #environmentPluginActions { flex-wrap: wrap; max-width: 100%; }
+#environmentUpgrade { min-height: 30px; padding: 4px 9px; color: var(--accent); background: var(--accent-soft); }
 .environment-tab-actions .action-icon {
   width: 30px; height: 30px; margin: 0; padding: 0; border-radius: 8px;
   border-color: transparent; background: transparent; color: var(--muted);
@@ -3455,6 +3457,11 @@ html.reduce-motion .plugin-installed-card .plugin-installed-desc { transition: n
   min-width: 0; margin-top: 2px; overflow: visible;
 }
 .plugin-installed-sub .plugin-version { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.plugin-installed-sub button.plugin-version { display: inline-flex; align-items: center; gap: 3px; padding: 1px 5px; min-height: 0; color: var(--accent); background: var(--accent-soft); }
+.plugin-installed-sub button.plugin-version svg { width: 12px; height: 12px; }
+#pluginVersionSection:not([hidden]) { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+#pluginVersionSection .ui-select { flex: 1 1 160px; min-width: 0; }
+#pluginVersionStatus { overflow-wrap: anywhere; }
 .plugin-installed-sub .plugin-market-tag { height: 17px; padding: 0 6px; border-radius: 5px; font-size: 10px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .plugin-installed-sub .plugin-update {
   display: inline-flex; align-items: center; justify-content: center;
