@@ -152,6 +152,53 @@ for (const next of ['更新后', null]) {
   })
 }
 
+test('悬停中改写 title：同步提示和无障碍名称，离开才恢复新标题', async t => {
+  const { button, fire, tick, tip } = setup(t)
+  button.title = '刷新'
+  fire('pointerover')
+  tick()
+  assert.equal(tip()?.textContent, '刷新')
+  button.title = 'Refresh'
+  await Promise.resolve()
+  assert.equal(tip()?.textContent, 'Refresh')
+  assert.equal(button.title, '')
+  assert.equal(button.getAttribute('aria-label'), 'Refresh')
+  fire('pointerout')
+  assert.equal(button.title, 'Refresh')
+})
+
+test('仅有 title 的按钮删除标题后，无需移出即关闭提示', async t => {
+  const { button, fire, tick, tip } = setup(t)
+  button.title = '刷新'
+  fire('pointerover')
+  tick()
+  assert.equal(tip()?.textContent, '刷新')
+  button.removeAttribute('title')
+  await Promise.resolve()
+  assert.equal(tip(), null)
+  assert.equal(button.hasAttribute('title'), false)
+  assert.equal(button.hasAttribute('aria-label'), false)
+})
+
+test('滚动关闭悬停提示，键盘焦点仍可见时提示跟随按钮', t => {
+  const { button, fire, tick, tip } = setup(t)
+  button.title = '刷新'
+  fire('pointerover')
+  tick()
+  assert.ok(tip())
+  fire('scroll', button.parentElement)
+  assert.equal(tip(), null)
+  button.keyboard = true
+  button.top = 60
+  fire('focusin', button)
+  const top = parseFloat(tip().style.top)
+  button.top -= 20
+  fire('scroll', button.parentElement)
+  tick(16)
+  assert.equal(tip()?.textContent, '刷新')
+  assert.equal(parseFloat(tip().style.top), top - 20)
+})
+
 test('延迟中移除目标不显示悬浮提示', t => {
   const { button, fire, tick, tip } = setup(t)
   button.title = '删除'

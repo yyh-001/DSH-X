@@ -6,7 +6,7 @@
   document.body.append(tip)
   const gap = 8, hoverDelay = 300
   const aria = 'aria-label'
-  let active, title, temporaryName, timer, frame
+  let active, keyboard, title, temporaryName, timer, frame
 
   function hide() {
     if (!active) return
@@ -68,11 +68,18 @@
   function enter(event, immediate) {
     const el = event.target.closest('button, summary, a, [role="button"]')
     if (!el || (immediate && !el.matches(':focus-visible'))) return
-    if (el === active) return immediate && show()
-    if (el.matches('.mascot-puppet, [data-launch-drag-handle]') || unavailable(el) || (el.innerText ?? el.textContent).trim()) return
+    if (el === active) {
+      if (immediate) {
+        keyboard = true
+        show()
+      }
+      return
+    }
+    if (el.matches('.mascot-puppet') || unavailable(el) || (el.innerText ?? el.textContent).trim()) return
     if (!el.title && !el.getAttribute(aria)) return
     hide()
     active = el
+    keyboard = immediate
     title = el.title
     temporaryName = false
     sync([])
@@ -81,15 +88,26 @@
     else timer = setTimeout(show, hoverDelay)
   }
   document.addEventListener('pointerover', e => {
+    if (e.buttons) return
     if (e.pointerType === 'mouse' || e.pointerType === 'pen') enter(e, false)
   })
   document.addEventListener('pointerout', e => {
-    if (active?.contains(e.target) && !active.contains(e.relatedTarget)) hide()
+    if (!keyboard && active?.contains(e.target) && !active.contains(e.relatedTarget)) hide()
   })
   document.addEventListener('focusin', e => enter(e, true))
   document.addEventListener('focusout', e => { if (active?.contains(e.target)) hide() })
   document.addEventListener('keydown', e => { if (e.key === 'Escape') hide() }, true)
-  for (const type of ['pointerdown', 'click', 'scroll']) document.addEventListener(type, hide, true)
+  for (const type of ['pointerdown', 'click']) document.addEventListener(type, hide, true)
+  document.addEventListener('scroll', e => {
+    if (!active) return
+    if (!keyboard || !active.matches(':focus-visible')) return hide()
+    // Tab 聚焦会触发容器滚动；按钮仍在可视区时让提示跟随它。
+    const box = active.getBoundingClientRect()
+    const clip = e.target !== document.body && e.target.contains(active) && e.target.getBoundingClientRect?.()
+    if (box.bottom <= Math.max(0, clip?.top ?? 0) || box.top >= Math.min(window.innerHeight, clip?.bottom ?? Infinity)
+      || box.right <= Math.max(0, clip?.left ?? 0) || box.left >= Math.min(window.innerWidth, clip?.right ?? Infinity)) return hide()
+    show()
+  }, true)
   window.addEventListener('blur', hide)
   window.addEventListener('resize', hide)
 })()
