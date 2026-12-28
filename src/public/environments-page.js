@@ -1376,12 +1376,13 @@
   }
   el.checkCompatibility.onclick = () => { void checkCompatibility() }
   function recordPluginUpgrade(id, { upgraded, failed }, name = '') {
+    if (!upgraded.length && (!name || failed.length)) return
     // 替换对象，令升级前发出的自动检查结果失效。
     const next = { ...pluginUpdates[id] }
     for (const item of upgraded) {
       next[item.name] = { current: item.to, latest: item.to, available: false }
     }
-    if (name && !upgraded.length && !failed.length && next[name]) {
+    if (!upgraded.length && next[name]) {
       next[name] = { ...next[name], available: false }
     }
     pluginUpdates[id] = next
@@ -1390,8 +1391,8 @@
   async function checkPluginUpdates({ silent = false, targetId = '' } = {}) {
     const env = targetId ? environments.find((item) => item.id === targetId) : opened()
     if (!env || (!silent && (busy || checkingPlugins))) return
-    const hasUpgradable = env.plugins.some((plugin) => (plugin.upgradable ?? (!plugin.official && !plugin.local && exactVersionSpec(plugin.spec))))
-    if (!hasUpgradable) {
+    const hasEditable = env.plugins.some((plugin) => plugin.versionEditable ?? plugin.upgradable ?? (!plugin.official && !plugin.local && exactVersionSpec(plugin.spec)))
+    if (!hasEditable) {
       pluginUpdates[env.id] = {}
       if (!silent) notify(t('都已经是最新版本'), t('检查更新'))
       else if (openedId === env.id) renderView()
@@ -1408,10 +1409,11 @@
       if (before !== pluginUpdates[env.id]) return
       pluginUpdates[env.id] = result?.updates || {}
       const count = Object.values(pluginUpdates[env.id]).filter((item) => item?.available).length
-      const failed = (result?.failed || []).map((item) => `${item.name}：${item.error}`).join('\n')
       if (!silent) {
-        if (!count && !failed) notify(t('都已经是最新版本'), t('检查更新'))
-        else if (failed) notify('', t('检查更新失败'), failed)
+        const failed = (result?.failed || []).map((item) => `${item.name}：${item.error}`).join('\n')
+        const skipped = (result?.skipped || []).map((name) => t('已跳过 {name}：无法确定已安装版本', { name })).join('\n')
+        if (failed) notify(skipped, t('检查更新失败'), failed)
+        else if (skipped || !count) notify(skipped || t('都已经是最新版本'), t('检查更新'))
       }
     } catch (error) {
       if (!silent) notify(error.message, t('检查更新失败'))

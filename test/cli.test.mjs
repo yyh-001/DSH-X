@@ -16,6 +16,8 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { copyAppFiles } from '../scripts/pack-common.mjs'
+import { parseArgv } from '../src/cli/args.js'
+import { runInstance } from '../src/cli/commands/instance.js'
 import { EXIT_CODES } from '../src/cli/errors.js'
 import { redactText, redactValue } from '../src/cli/redact.js'
 import { ManagerAuth } from '../src/manager-auth.js'
@@ -63,6 +65,16 @@ test('ManagerAuth 支持 Authorization: Bearer <launchToken> 且拒绝错误凭�
   assert.equal(auth.isAuthenticated({ headers: { host, authorization: 'Bearer wrong-token' } }), false)
   assert.equal(auth.isAuthenticated({ headers: { host, authorization: 'Basic abc' } }), false)
   assert.equal(auth.isAuthenticated({ headers: { authorization: `Bearer ${auth.launchToken}` } }), false, '缺少 Host 仍应拒绝')
+})
+
+test('instance plugin update --all：保留实例升级跳过的插件', async () => {
+  const { flags } = parseArgv(['--instance', 'demo', '--all'])
+  const client = {
+    get: async () => ({ environments: [{ id: 'demo', name: 'demo' }] }),
+    post: async () => ({ skipped: ['@acme/dsh-bar'] }),
+  }
+  const result = await runInstance(client, 'plugin', ['update'], flags)
+  assert.deepEqual(result.skipped, ['@acme/dsh-bar'])
 })
 
 test('dshx 裸命令与 schema 自发现：紧凑单行 JSON、零 ANSI、错误退出码 2', () => {

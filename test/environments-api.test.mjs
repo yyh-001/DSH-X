@@ -448,6 +448,8 @@ test('插件版本：范围依赖按 Profile 实装版本显示，手选其他�
 
 test('批量升级：范围依赖按实装版本升级，实装版本未知的跳过', async () => {
   const id = await versionFixture({ [foo]: '^1.0.0', [bar]: '^2.1.0' }, undefined, { [foo]: '1.5.0' })
+  const check = await okPost('/api/environments/plugins/updates', { id })
+  assert.deepEqual(check.skipped, [bar])
   const data = await okPost(upgradePath, { id })
   assert.deepEqual(data.upgraded.map((item) => item.name), [foo])
   assert.deepEqual(depsOf(await envById(id)), { [foo]: '2.0.0', [bar]: '^2.1.0' })

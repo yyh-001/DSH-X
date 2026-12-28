@@ -111,7 +111,7 @@ async function runInstancePlugin(client, sub, args, flags, globalOpts = {}) {
       const res = flags.has('version')
         ? await client.post('/api/environments/plugins/version', { id: instance.id, name, version: flags.string('version') })
         : await client.post('/api/environments/plugins/upgrade', { id: instance.id, ...(all ? {} : { name }) })
-      return { ok: true, scope: 'instance', instanceId: instance.id, upgraded: res?.upgraded || [], failed: res?.failed || [] }
+      return { ok: true, scope: 'instance', instanceId: instance.id, upgraded: res?.upgraded || [], failed: res?.failed || [], skipped: res?.skipped || [] }
     }
     const profile = await resolveProfileName(client, flags)
     const backup = await client.tryProfileBackup(profile)

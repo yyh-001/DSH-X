@@ -5,6 +5,7 @@ import vm from 'node:vm'
 
 const page = readFileSync(new URL('../src/public/environments-page.js', import.meta.url), 'utf8')
 const plugin = { name: 'demo', spec: '1.0.0', upgradable: true, versionEditable: true }
+const t = (text, values = {}) => text.replace(/\{(\w+)\}/g, (_, key) => values[key] ?? '')
 
 test('插件详情：版本选择位于标题下方、标签栏上方，不随信息面板隐藏', () => {
   const html = readFileSync(new URL('../src/public/index.html', import.meta.url), 'utf8')
@@ -30,7 +31,7 @@ function render(plugins, updates) {
   vm.runInNewContext(`${row}\n${page.slice(start, end)}`, {
     el, plugins, env: { id: 'work', plugins }, pluginUpdates: updates ? { work: updates } : {},
     busy: false, LOCAL_ORIGIN: 'local', escapeHtml: String,
-    t: (text, values = {}) => text.replace(/\{(\w+)\}/g, (_, key) => values[key] ?? ''),
+    t,
   })
   return el
 }
@@ -64,3 +65,64 @@ test('批量升级图标：检查前可用，仅在有更新时提示数量', ()
     assert.equal(button['aria-label'], expected)
   }
 })
+
+function updatePage(item, result) {
+  const env = { id: 'work', plugins: [item] }
+  const notices = []
+  const ctx = {
+    opened: () => env, openedId: env.id, environments: [env], pluginUpdates: {},
+    busy: false, checkingPlugins: false, renderView() {}, post: () => result,
+    notify: (...args) => notices.push(args.join('\n')), t,
+  }
+  const start = page.indexOf('function recordPluginUpgrade(')
+  const end = page.indexOf('if (el.checkPluginUpdates)', start)
+  assert.ok(start >= 0 && end > start)
+  vm.runInNewContext(page.match(/const exactVersionSpec = .*/)[0] + '\n' + page.slice(start, end), ctx)
+  return { ...ctx, notices }
+}
+
+const automatic = { silent: true, targetId: 'work' }
+const unknown = { ...plugin, spec: '^1.0.0', upgradable: false, installedVersion: '' }
+const skipped = { updates: {}, failed: [], skipped: [unknown.name] }
+
+test('手动检查：只有无法确定已安装版本的插件时，点名提示跳过而非全部最新', async () => {
+  const ctx = updatePage(unknown, skipped)
+  await ctx.checkPluginUpdates()
+  const text = ctx.notices.join('\n')
+  assert.match(text, /已跳过 demo：无法确定已安装版本/)
+  assert.doesNotMatch(text, /都已经是最新版本/)
+})
+
+test('自动检查：跳过未知版本时不发通知', async () => {
+  const ctx = updatePage(unknown, skipped)
+  await ctx.checkPluginUpdates(automatic)
+  assert.deepEqual(ctx.notices, [])
+})
+
+test('手动检查：旧核心没有 versionEditable 和 skipped 时仍提示全部最新', async () => {
+  const { name, spec, upgradable } = plugin
+  const updates = { [name]: { current: spec, latest: spec, available: false } }
+  const ctx = updatePage({ name, spec, upgradable }, { updates, failed: [] })
+  await ctx.checkPluginUpdates()
+  assert.deepEqual(ctx.pluginUpdates.work, updates)
+  assert.match(ctx.notices.join('\n'), /都已经是最新版本/)
+})
+
+for (const success of [false, true]) {
+  test(`首次自动检查尚未返回：${success ? '升级成功后丢弃旧结果' : '升级查询失败后保留检查结果'}`, async () => {
+    const { promise, resolve } = Promise.withResolvers()
+    const ctx = updatePage(plugin, promise)
+    const pending = ctx.checkPluginUpdates(automatic)
+    const change = { name: plugin.name, from: plugin.spec, to: '2.0.0' }
+    ctx.recordPluginUpgrade('work', {
+      upgraded: success ? [change] : [],
+      failed: success ? [] : [{ name: plugin.name, error: '查询超时' }],
+    })
+    const update = { current: change.from, latest: change.to, available: true }
+    resolve({ updates: { demo: update }, failed: [], skipped: [] })
+    await pending
+    assert.deepEqual({ ...ctx.pluginUpdates.work.demo }, success
+      ? { current: change.to, latest: change.to, available: false }
+      : update)
+  })
+}

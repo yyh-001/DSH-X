@@ -1369,8 +1369,8 @@ export function createEnvironmentsOrchestrator(deps) {
 
   /** 主动检查实例里各插件的新版本：走 registry 实时查询，并把结果返回给详情页标记。 */
   async function checkEnvironmentPluginUpdatesNow(id) {
-    const { names, updates, failed } = await checkEnvironmentPluginUpdates(id)
-    return { ok: true, id, updates, checkedCount: names.length, failed }
+    const { names, updates, failed, skipped } = await checkEnvironmentPluginUpdates(id)
+    return { ok: true, id, updates, checkedCount: names.length, failed, skipped }
   }
 
   /**
