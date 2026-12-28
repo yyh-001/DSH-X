@@ -497,7 +497,10 @@ test('全部 9 套样式的 GPU 分层舞台、极简深墨胶囊眼几何边界
     const { leftEye, rightEye, blushLeft, blushRight, headPivot, palette } = cfg
     if (SVG_STYLES.includes(styleId)) {
       for (const key of ['imageBox', 'leftEye', 'rightEye', 'blushLeft', 'blushRight', 'headPivot']) {
-        assert.deepEqual(cfg[key], h.api.configs.kitsune[key], `${styleId}.${key}`)
+        const expected = styleId === 'star-cat' && key === 'blushLeft'
+          ? { x: 172, y: 1112, rx: 70, ry: 44, rot: 13 }
+          : h.api.configs.kitsune[key]
+        assert.deepEqual(cfg[key], expected, `${styleId}.${key}`)
       }
     }
 

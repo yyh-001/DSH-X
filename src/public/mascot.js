@@ -146,6 +146,7 @@
       kind: 'portrait',
       file: 'style-star-cat.svg',
       ...KITSUNE_GEOMETRY,
+      blushLeft: { x: 172, y: 1112, rx: 70, ry: 44, rot: 13 },
       palette: { eyeTop: '#33256b', eyeBottom: '#6a55c8', blushColor: '#ff8fc0' },
       rightEyePalette: { eyeTop: '#7a4208', eyeBottom: '#d98a1c' },
     },
