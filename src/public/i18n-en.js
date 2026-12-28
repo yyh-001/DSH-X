@@ -438,7 +438,7 @@ const EN = {
   "打开 agents 技能目录": "Open agents skills folder",
   "刷新技能列表": "Refresh skill list",
   "刷新用户目录列表": "Refresh user directory list",
-  "刷新当前目录的会话": "Refresh sessions in this directory",
+  "刷新目录数据": "Refresh directory data",
   "安装所选版本": "Install selected version",
   "刷新应用市场": "Refresh app marketplace",
   "刷新设备状态": "Refresh device status",
