@@ -121,7 +121,7 @@ export const COMMAND_GROUPS = {
       'plugin add': { args: '<spec>', flags: ['--instance <id|name>', '--profile <p>'], description: 'Add a plugin to an instance or profile (auto-snapshots backup)' },
       'plugin remove': { args: '<name>', flags: ['--instance <id|name>', '--profile <p>'], description: 'Remove a plugin from an instance or profile (auto-snapshots backup)' },
       'plugin toggle': { args: '<name>', flags: ['--enable / --disable', '--instance <id|name>', '--profile <p>'], description: 'Enable or disable a plugin (auto-snapshots backup)' },
-      'plugin update': { args: '[name]', flags: ['--all', '--instance <id|name>', '--profile <p>'], description: 'Upgrade one or all plugins' },
+      'plugin update': { args: '[name]', flags: ['--all', '--version <v>', '--instance <id|name>', '--profile <p>'], description: 'Upgrade one or all plugins' },
       'plugin updates': { args: '', flags: ['--instance <id|name>', '--profile <p>', '--refresh'], description: 'Check plugin updates' },
       'plugin check-compat': { args: '', flags: ['--version <v>', '--profile <p>'], description: 'Check plugin compatibility against a target DSH version' },
       'mcp list': { args: '', flags: ['--profile <p>'], description: 'List configured MCP servers' },

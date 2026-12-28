@@ -105,9 +105,12 @@ async function runInstancePlugin(client, sub, args, flags, globalOpts = {}) {
     const all = flags.bool('all', false)
     const name = args[0] || ''
     if (!all && !name) throw usageError('Pass a plugin <name> or --all.')
+    if (flags.has('version') && (!instanceRef || all)) throw usageError('--version requires one plugin name and --instance.')
     if (instanceRef) {
       const { instance } = await resolveInstance(client, instanceRef)
-      const res = await client.post('/api/environments/plugins/upgrade', { id: instance.id, ...(all ? {} : { name }) })
+      const res = flags.has('version')
+        ? await client.post('/api/environments/plugins/version', { id: instance.id, name, version: flags.string('version') })
+        : await client.post('/api/environments/plugins/upgrade', { id: instance.id, ...(all ? {} : { name }) })
       return { ok: true, scope: 'instance', instanceId: instance.id, upgraded: res?.upgraded || [], failed: res?.failed || [] }
     }
     const profile = await resolveProfileName(client, flags)
