@@ -6428,7 +6428,7 @@ html.theme-transitioning .palette-card {
 }
 
 /* ==========================================================================
- * 外观设置：看板娘（大肥鱼）6 款形象选择卡
+ * 外观设置：看板娘（大肥鱼）9 款形象选择卡
  * ========================================================================== */
 .mascot-grid {
   display: grid;
@@ -6483,6 +6483,9 @@ html.big-fish-hidden .mascot-grid {
 .mascot-card[data-mascot-option="sakura-cat"] { --ms-bg: radial-gradient(circle at 50% 35%, #fff2f6 0%, #f8dde6 100%); --ms-line: #eccad6; }
 .mascot-card[data-mascot-option="kitsune"]    { --ms-bg: radial-gradient(circle at 50% 35%, #eef8f2 0%, #d7ecdf 100%); --ms-line: #c2dfd0; }
 .mascot-card[data-mascot-option="cyber-fish"] { --ms-bg: radial-gradient(circle at 50% 35%, #f0edff 0%, #ded7fb 100%); --ms-line: #ccc2f2; }
+.mascot-card[data-mascot-option="amber-daisy"] { --ms-bg: radial-gradient(circle at 50% 35%, #fff4e5 0%, #ffdfc2 100%); --ms-line: #f5c39c; }
+.mascot-card[data-mascot-option="star-cat"] { --ms-bg: radial-gradient(circle at 50% 35%, #f6edff 0%, #e5d4ff 100%); --ms-line: #d1b9f8; }
+.mascot-card[data-mascot-option="snow-dragon"] { --ms-bg: radial-gradient(circle at 50% 35%, #f4f8ff 0%, #e0e5ff 100%); --ms-line: #cad3f8; }
 
 html[data-color-scheme="dark"] .mascot-card[data-mascot-option="classic"],
 html[data-theme="dark"] .mascot-card[data-mascot-option="classic"]       { --ms-bg: radial-gradient(circle at 50% 35%, #23314a 0%, #162033 100%); --ms-line: #324463; }
@@ -6496,6 +6499,12 @@ html[data-color-scheme="dark"] .mascot-card[data-mascot-option="kitsune"],
 html[data-theme="dark"] .mascot-card[data-mascot-option="kitsune"]       { --ms-bg: radial-gradient(circle at 50% 35%, #1f362c 0%, #12211a 100%); --ms-line: #305243; }
 html[data-color-scheme="dark"] .mascot-card[data-mascot-option="cyber-fish"],
 html[data-theme="dark"] .mascot-card[data-mascot-option="cyber-fish"]    { --ms-bg: radial-gradient(circle at 50% 35%, #2a244c 0%, #17132c 100%); --ms-line: #433a75; }
+html[data-color-scheme="dark"] .mascot-card[data-mascot-option="amber-daisy"],
+html[data-theme="dark"] .mascot-card[data-mascot-option="amber-daisy"]    { --ms-bg: radial-gradient(circle at 50% 35%, #513326 0%, #2f1d19 100%); --ms-line: #805039; }
+html[data-color-scheme="dark"] .mascot-card[data-mascot-option="star-cat"],
+html[data-theme="dark"] .mascot-card[data-mascot-option="star-cat"]    { --ms-bg: radial-gradient(circle at 50% 35%, #39265d 0%, #201433 100%); --ms-line: #624290; }
+html[data-color-scheme="dark"] .mascot-card[data-mascot-option="snow-dragon"],
+html[data-theme="dark"] .mascot-card[data-mascot-option="snow-dragon"]    { --ms-bg: radial-gradient(circle at 50% 35%, #313a5a 0%, #1c203b 100%); --ms-line: #525e89; }
 
 .mascot-thumb {
   position: relative;

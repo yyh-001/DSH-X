@@ -21,16 +21,17 @@ const mascotCss = (await readFile(path.join(root, 'src/public/mascot.css'), 'utf
   .replace(/\r?\n?@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[\s\S]*?\}\s*\}/g, '');
 await writeFile(path.join(output, 'assets/mascot.css'), mascotCss);
 
-// 6 款高清去边透明 WebP 看板娘全收录：原版双耳分层骨骼经典大肥鱼（浅/深双套图 v8/v9）+ 5 款 Krea 2 立绘（含萌耳大肥鱼）。
+// 看板娘脚本会预加载整个注册表，壁纸选择器未列出的 SVG 也要一起复制。
 for (const name of [
   'head-v8.webp', 'tuft-v8.webp', 'bow-v8.webp', 'ear-v8.webp',
   'head-v9.webp', 'tuft-v9.webp', 'bow-v9.webp', 'ear-v9.webp',
   'style-big-fish.webp', 'style-whale.webp', 'style-sakura-cat.webp', 'style-kitsune.webp', 'style-cyber-fish.webp',
+  'style-amber-daisy.svg', 'style-star-cat.svg', 'style-snow-dragon.svg',
 ]) {
   await copyFile(path.join(root, 'src/public/mascot', name), path.join(output, 'assets/mascot', name));
 }
 
-// 适配导出的看板娘脚本副本以服从 Wallpaper Engine FPS 设置（使用启动器完整 6 款注册表，原文件保持不动）。
+// 适配导出的看板娘脚本副本以服从 Wallpaper Engine FPS 设置（使用启动器完整 9 款注册表，原文件保持不动）。
 let mascot = await readFile(path.join(root, 'src/public/mascot.js'), 'utf8');
 const mascotTickRe = /const dt = last \? (?:Math\.min\(\(now - last\) \/ 1000, 0?\.035\)|clamp\(\(now - last\) \/ 1000, 0, 0?\.035\)) : 1 \/ 60;/;
 if (!mascotTickRe.test(mascot)) throw new Error('看板娘动画结构已变化，请更新壁纸 FPS 适配。');

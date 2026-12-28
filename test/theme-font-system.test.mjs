@@ -89,7 +89,7 @@ test('settings.js：导出 6 套主题、4 套字体、3 档字号预设及校�
   assert.deepEqual([...THEME_PRESETS], ['ocean', 'graphite', 'sakura', 'forest', 'amber', 'violet'])
   assert.deepEqual([...FONT_PRESETS], ['system', 'editorial', 'rounded', 'mono'])
   assert.deepEqual([...FONT_SCALES], ['compact', 'default', 'comfortable'])
-  assert.deepEqual([...MASCOT_STYLES], ['classic', 'big-fish', 'whale', 'sakura-cat', 'kitsune', 'cyber-fish'])
+  assert.deepEqual([...MASCOT_STYLES], ['classic', 'big-fish', 'whale', 'sakura-cat', 'kitsune', 'cyber-fish', 'amber-daisy', 'star-cat', 'snow-dragon'])
   assert.equal(DEFAULT_MASCOT_STYLE, 'classic')
   assert.equal(Object.isFrozen(THEME_PRESETS), true)
   assert.equal(Object.isFrozen(FONT_PRESETS), true)
@@ -218,7 +218,7 @@ test('theme.css & launcher.css：4 套字体栈、3 档字号比例、语义令�
   }
   assert.equal(/content:\s*['"]✓['"]/.test(launcherCss), false, 'launcher.css 不应再用易受字体影响的文本对勾 ✓')
   const checkBadges = indexHtml.match(/class="choice-check"/g) || []
-  assert.equal(checkBadges.length, 19, '外观页 3 模式 + 6 色彩 + 4 字体 + 6 看板娘卡片均应使用矢量 .choice-check')
+  assert.equal(checkBadges.length, 22, '外观页 3 模式 + 6 色彩 + 4 字体 + 9 看板娘卡片均应使用矢量 .choice-check')
   assert.equal((indexHtml.match(/class="font-card-head"/g) || []).length, 4, '字体卡标题行应并排容纳 .choice-check 避让样例文本')
 })
 
@@ -243,6 +243,7 @@ test('index.html：引入 motion.css、提供完整外观控件并在首帧无�
     '/mascot/head-v8.webp', '/mascot/head-v9.webp',
     '/mascot/style-big-fish.webp', '/mascot/style-whale.webp', '/mascot/style-sakura-cat.webp',
     '/mascot/style-kitsune.webp', '/mascot/style-cyber-fish.webp',
+    '/mascot/style-amber-daisy.svg', '/mascot/style-star-cat.svg', '/mascot/style-snow-dragon.svg',
   ]) {
     assert.ok(indexHtml.includes(asset), `看板娘卡片应引用缩略图资源 ${asset}`)
   }

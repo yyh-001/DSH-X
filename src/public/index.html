@@ -13,7 +13,7 @@
       const THEME_PRESETS = ['ocean', 'graphite', 'sakura', 'forest', 'amber', 'violet']
       const FONT_PRESETS = ['system', 'editorial', 'rounded', 'mono']
       const FONT_SCALES = ['compact', 'default', 'comfortable']
-      const MASCOT_STYLES = ['classic', 'big-fish', 'whale', 'sakura-cat', 'kitsune', 'cyber-fish']
+      const MASCOT_STYLES = ['classic', 'big-fish', 'whale', 'sakura-cat', 'kitsune', 'cyber-fish', 'amber-daisy', 'star-cat', 'snow-dragon']
       const readCache = (key) => { try { return localStorage.getItem(key) || '' } catch { return '' } }
       const writeCache = (key, value) => { try { localStorage.setItem(key, value) } catch {} }
       const pickValid = (raw, cacheKey, allowed, fallback) => {
@@ -1389,7 +1389,7 @@
               </div>
               <div class="appearance-section-caption">
                 <span class="appearance-section-title" id="appearanceMascotTitle" data-i18n="看板娘样式（大肥鱼）">看板娘样式（大肥鱼）</span>
-                <span class="appearance-section-hint" data-i18n="6 款灵动互动形象，点击即刻切换">6 款灵动互动形象，点击即刻切换</span>
+                <span class="appearance-section-hint" data-i18n="9 款灵动互动形象，点击即刻切换">9 款灵动互动形象，点击即刻切换</span>
               </div>
               <div class="mascot-grid" id="mascotStyleGrid" role="radiogroup" aria-labelledby="appearanceMascotTitle">
                 <label class="mascot-card" data-mascot-option="classic" data-motion-spotlight>
@@ -1446,6 +1446,33 @@
                   </span>
                   <span class="mascot-card-name" data-i18n="星夜机娘鱼">星夜机娘鱼</span>
                   <span class="mascot-card-desc" data-i18n="深靛发光猫耳耳机">深靛发光猫耳耳机</span>
+                </label>
+                <label class="mascot-card" data-mascot-option="amber-daisy" data-motion-spotlight>
+                  <input type="radio" name="mascotStyle" value="amber-daisy" />
+                  <span class="choice-check" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M3.5 8.4 6.5 11.4 12.5 4.8"/></svg></span>
+                  <span class="mascot-thumb" aria-hidden="true">
+                    <img class="mascot-thumb-img" src="/mascot/style-amber-daisy.svg" alt="" loading="lazy" decoding="async" />
+                  </span>
+                  <span class="mascot-card-name" data-i18n="暖橘雏菊">暖橘雏菊</span>
+                  <span class="mascot-card-desc" data-i18n="橙发雏菊丝带少女">橙发雏菊丝带少女</span>
+                </label>
+                <label class="mascot-card" data-mascot-option="star-cat" data-motion-spotlight>
+                  <input type="radio" name="mascotStyle" value="star-cat" />
+                  <span class="choice-check" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M3.5 8.4 6.5 11.4 12.5 4.8"/></svg></span>
+                  <span class="mascot-thumb" aria-hidden="true">
+                    <img class="mascot-thumb-img" src="/mascot/style-star-cat.svg" alt="" loading="lazy" decoding="async" />
+                  </span>
+                  <span class="mascot-card-name" data-i18n="幻紫星猫">幻紫星猫</span>
+                  <span class="mascot-card-desc" data-i18n="异色瞳丸子头星猫">异色瞳丸子头星猫</span>
+                </label>
+                <label class="mascot-card" data-mascot-option="snow-dragon" data-motion-spotlight>
+                  <input type="radio" name="mascotStyle" value="snow-dragon" />
+                  <span class="choice-check" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M3.5 8.4 6.5 11.4 12.5 4.8"/></svg></span>
+                  <span class="mascot-thumb" aria-hidden="true">
+                    <img class="mascot-thumb-img" src="/mascot/style-snow-dragon.svg" alt="" loading="lazy" decoding="async" />
+                  </span>
+                  <span class="mascot-card-name" data-i18n="霜雪白龙">霜雪白龙</span>
+                  <span class="mascot-card-desc" data-i18n="雪花绳结白角小龙">雪花绳结白角小龙</span>
                 </label>
               </div>
               <p class="mascot-hidden-hint" id="mascotHiddenHint">

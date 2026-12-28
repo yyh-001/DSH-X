@@ -1368,8 +1368,8 @@ export function safeFontScale(value) {
   return FONT_SCALES.includes(name) ? name : DEFAULT_FONT_SCALE
 }
 
-/** 看板娘（大肥鱼）样式预设：6 套内置形象，历史脏值回退经典款。 */
-export const MASCOT_STYLES = Object.freeze(['classic', 'big-fish', 'whale', 'sakura-cat', 'kitsune', 'cyber-fish'])
+/** 看板娘（大肥鱼）样式预设：9 套内置形象，历史脏值回退经典款。 */
+export const MASCOT_STYLES = Object.freeze(['classic', 'big-fish', 'whale', 'sakura-cat', 'kitsune', 'cyber-fish', 'amber-daisy', 'star-cat', 'snow-dragon'])
 export const DEFAULT_MASCOT_STYLE = 'classic'
 
 export function safeMascotStyle(value) {

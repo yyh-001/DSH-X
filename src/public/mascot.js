@@ -4,16 +4,28 @@
   const scriptSrc = doc.currentScript?.src || (typeof location !== 'undefined' ? location.href : 'http://localhost/mascot.js');
   const assetRoot = new URL('./mascot/', scriptSrc);
 
-  // 6 套看板娘样式注册表：classic 保留原版 v8/v9 双耳分层骨骼，其余 5 套对接 Krea 2 无描边软色块立绘；
+  // 看板娘样式注册表：classic 保留原版 v8/v9 双耳分层骨骼，其余使用 WebP 或 SVG 立绘；
   // 全部动态层（角色位图、腮红、视线、圆角胶囊眼、几何上睑裁切与笑眼/睡眼矢量弧容器）均由 HTML GPU 合成层驱动，
   // 运行期仅更新 CSS transform / opacity，实现 Blink 逐帧 0 Layout、0 位图重绘的丝滑 60fps 表现。
-  const STYLE_IDS = Object.freeze(['classic', 'big-fish', 'whale', 'sakura-cat', 'kitsune', 'cyber-fish']);
+  const STYLE_IDS = Object.freeze(['classic', 'big-fish', 'whale', 'sakura-cat', 'kitsune', 'cyber-fish', 'amber-daisy', 'star-cat', 'snow-dragon']);
   const DEFAULT_STYLE = 'classic';
   const VIEWBOX = 1254;
   const CLASSIC_FILES = Object.freeze([
     'head-v8.webp', 'tuft-v8.webp', 'bow-v8.webp', 'ear-v8.webp',
     'head-v9.webp', 'tuft-v9.webp', 'bow-v9.webp', 'ear-v9.webp',
   ]);
+
+  // 三款 SVG 按茶狐的眼位绘制，共用同一套定位和缩略图裁框。
+  const KITSUNE_GEOMETRY = {
+    imageBox: { x: -205, y: -30, width: 1465, height: 1465 },
+    headPivot: { x: 395, y: 1385 },
+    leftEye: { x: 224, y: 916, rx: 48, ry: 84, rot: 13 },
+    rightEye: { x: 588, y: 998, rx: 47, ry: 82, rot: 13 },
+    blushLeft: { x: 96, y: 1082, rx: 78, ry: 48, rot: 13 },
+    blushRight: { x: 566, y: 1170, rx: 80, ry: 50, rot: 13 },
+    blushBase: 0,
+    thumbViewBox: '-239 3 1496 1458',
+  };
 
   const STYLES = {
     classic: {
@@ -97,14 +109,7 @@
       id: 'kitsune',
       kind: 'portrait',
       file: 'style-kitsune.webp',
-      imageBox: { x: -205, y: -30, width: 1465, height: 1465 },
-      headPivot: { x: 395, y: 1385 },
-      leftEye: { x: 224, y: 916, rx: 48, ry: 84, rot: 13 },
-      rightEye: { x: 588, y: 998, rx: 47, ry: 82, rot: 13 },
-      blushLeft: { x: 96, y: 1082, rx: 78, ry: 48, rot: 13 },
-      blushRight: { x: 566, y: 1170, rx: 80, ry: 50, rot: 13 },
-      blushBase: 0,
-      thumbViewBox: '-239 3 1496 1458',
+      ...KITSUNE_GEOMETRY,
       palette: {
         eyeTop: '#2c1d19',
         eyeBottom: '#3d2822',
@@ -128,6 +133,28 @@
         eyeBottom: '#232a47',
         blushColor: '#ff80c4',
       },
+    },
+    'amber-daisy': {
+      id: 'amber-daisy',
+      kind: 'portrait',
+      file: 'style-amber-daisy.svg',
+      ...KITSUNE_GEOMETRY,
+      palette: { eyeTop: '#3a1d10', eyeBottom: '#7a3c14', blushColor: '#ff9682' },
+    },
+    'star-cat': {
+      id: 'star-cat',
+      kind: 'portrait',
+      file: 'style-star-cat.svg',
+      ...KITSUNE_GEOMETRY,
+      palette: { eyeTop: '#33256b', eyeBottom: '#6a55c8', blushColor: '#ff8fc0' },
+      rightEyePalette: { eyeTop: '#7a4208', eyeBottom: '#d98a1c' },
+    },
+    'snow-dragon': {
+      id: 'snow-dragon',
+      kind: 'portrait',
+      file: 'style-snow-dragon.svg',
+      ...KITSUNE_GEOMETRY,
+      palette: { eyeTop: '#2e2550', eyeBottom: '#5a4a8c', blushColor: '#ff9ab8' },
     },
   };
 
@@ -340,7 +367,7 @@
       <image href="${assetRoot}${style.file}" x="${fmt(box.x)}" y="${fmt(box.y)}" width="${fmt(box.width)}" height="${fmt(box.height)}" preserveAspectRatio="xMidYMid meet"/>`;
   }
 
-  /** 为外观页 6 张选择器缩略图生成零动画静态胶囊眼 SVG（与 icon.png 家族视觉完全统一，独立 defs ID 前缀）。 */
+  /** 为外观页 9 张选择器缩略图生成零动画静态胶囊眼 SVG（与 icon.png 家族视觉完全统一，独立 defs ID 前缀）。 */
   function buildStaticThumbSvg(style) {
     const idPrefix = `mt-${style.id}`;
     const palette = resolvePalette(style);
@@ -643,7 +670,7 @@ ${gradient(palette)}${right ? '\n' + gradient(right, '-right') : ''}
     return false;
   }
 
-  /** 首屏若 #mascotStyleGrid 隐藏，延迟到外观页展开或滚动进入视口时再注入 6 套静态缩略图 SVG，避免首屏解码全部立绘。 */
+  /** 首屏若 #mascotStyleGrid 隐藏，延迟到外观页展开或滚动进入视口时再注入 9 套静态缩略图 SVG，避免首屏解码全部立绘。 */
   function setupLazyStyleThumbnails() {
     const grid = doc.querySelector?.('#mascotStyleGrid');
     if (!grid) return;

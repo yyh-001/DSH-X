@@ -12,7 +12,8 @@ const mascotCss = readFileSync(join(ROOT, 'src/public/mascot.css'), 'utf8')
 const previewHtml = readFileSync(join(ROOT, 'src/public/mascot-preview.html'), 'utf8')
 const packCommon = readFileSync(join(ROOT, 'scripts/pack-common.mjs'), 'utf8')
 
-const EXPECTED_STYLES = ['classic', 'big-fish', 'whale', 'sakura-cat', 'kitsune', 'cyber-fish']
+const SVG_STYLES = ['amber-daisy', 'star-cat', 'snow-dragon']
+const EXPECTED_STYLES = ['classic', 'big-fish', 'whale', 'sakura-cat', 'kitsune', 'cyber-fish', ...SVG_STYLES]
 const EXPECTED_MOODS = ['curious', 'idle', 'thinking', 'playful', 'happy', 'drowsy', 'sleeping', 'waking', 'surprised']
 
 function kebabDataKey(prop) {
@@ -246,7 +247,7 @@ function createMockDom({
     for (const styleId of EXPECTED_STYLES) {
       const card = makeNode('label', { class: 'mascot-card', 'data-mascot-option': styleId })
       const thumb = makeNode('span', { class: 'mascot-thumb' })
-      thumb.innerHTML = `<img class="mascot-thumb-img" src="/mascot/${styleId === 'classic' ? 'head-v8.webp' : `style-${styleId}.webp`}"/>`
+      thumb.innerHTML = `<img class="mascot-thumb-img" src="/mascot/${styleId === 'classic' ? 'head-v8.webp' : portraitFile(styleId)}"/>`
       card.append(thumb)
       grid.append(card)
     }
@@ -432,8 +433,25 @@ function createMockDom({
   }
 }
 
-test('6 套看板娘样式清单、settings 契约与磁盘 WebP 素材校验', () => {
-  assert.deepEqual([...MASCOT_STYLES], EXPECTED_STYLES, 'MASCOT_STYLES 应严格包含 6 套样式')
+function portraitFile(styleId) {
+  return `style-${styleId}.${SVG_STYLES.includes(styleId) ? 'svg' : 'webp'}`
+}
+
+function assertSvgPortrait(styleId, svg) {
+  const root = svg.match(/^\s*(?:<\?xml[^>]*>\s*)?<svg\s[^>]*>/)?.[0]
+  assert.ok(root && /<\/svg>\s*$/.test(svg), styleId)
+  assert.match(root, /\sviewBox\s*=\s*(["'])0 0 1024 1024\1/, styleId)
+  assert.match(root, /\sxmlns=["']http:\/\/www\.w3\.org\/2000\/svg["']/, styleId)
+  assert.doesNotMatch(svg, /<(?:[\w.-]+:)?(?:image|script|filter|foreignObject)\b|\son[\w:-]+\s*=/i, styleId)
+  // 渐变允许引用本图的 defs，不能向外部取资源。
+  assert.doesNotMatch(svg, /\bhref\s*=(?!\s*["']#)|\burl\s*\((?!\s*["']?#)/i, styleId)
+  for (const [, , id] of svg.matchAll(/\sid\s*=\s*(["'])(.*?)\1/gs)) {
+    assert.ok(id.startsWith(styleId + '-'), styleId + ': ' + id)
+  }
+}
+
+test('9 套看板娘样式清单、settings 契约与磁盘 WebP/SVG 素材校验', () => {
+  assert.deepEqual([...MASCOT_STYLES], EXPECTED_STYLES, 'MASCOT_STYLES 应严格包含 9 套样式')
 
   const h = createMockDom({ reduced: true })
   assert.ok(h.api, '应暴露 globalThis.launcherMascot')
@@ -450,11 +468,17 @@ test('6 套看板娘样式清单、settings 契约与磁盘 WebP 素材校验', 
     const files = cfg.kind === 'layered' ? cfg.files : [cfg.file]
     assert.ok(files.length > 0, `${styleId} 应声明素材文件`)
     for (const file of files) {
-      assert.equal(file.endsWith('.webp'), true, `看板娘素材应为 .webp 格式: ${file}`)
+      if (styleId !== 'classic') assert.equal(file, portraitFile(styleId))
       assert.equal(skipBlock.includes(file), false, `SKIP_PUBLIC 不得排除运行时素材: ${file}`)
       const fullPath = join(mascotDir, file)
       assert.equal(existsSync(fullPath), true, `看板娘素材文件不存在: src/public/mascot/${file}`)
       const stat = statSync(fullPath)
+      if (SVG_STYLES.includes(styleId)) {
+        assert.ok(stat.size < 60 * 1024, `${file} 必须小于 60KB`)
+        assertSvgPortrait(styleId, readFileSync(fullPath, 'utf8'))
+        continue
+      }
+      assert.equal(file.endsWith('.webp'), true, `看板娘素材应为 .webp 格式: ${file}`)
       assert.ok(stat.size > 1024, `素材文件体积异常过小: ${file} (${stat.size}B)`)
       assert.ok(stat.size < 250 * 1024, `素材文件体积过大（应控制在 250KB 内）: ${file} (${stat.size}B)`)
       const head = readFileSync(fullPath).subarray(0, 12)
@@ -464,13 +488,18 @@ test('6 套看板娘样式清单、settings 契约与磁盘 WebP 素材校验', 
   }
 })
 
-test('全部 6 套样式的 GPU 分层舞台、极简深墨胶囊眼几何边界与零 SVG 位图重绘结构', () => {
+test('全部 9 套样式的 GPU 分层舞台、极简深墨胶囊眼几何边界与零 SVG 位图重绘结构', () => {
   const h = createMockDom({ reduced: true })
   const hexRe = /^#[0-9a-fA-F]{6}$/
 
   for (const styleId of EXPECTED_STYLES) {
     const cfg = h.api.configs[styleId]
     const { leftEye, rightEye, blushLeft, blushRight, headPivot, palette } = cfg
+    if (SVG_STYLES.includes(styleId)) {
+      for (const key of ['imageBox', 'leftEye', 'rightEye', 'blushLeft', 'blushRight', 'headPivot']) {
+        assert.deepEqual(cfg[key], h.api.configs.kitsune[key], `${styleId}.${key}`)
+      }
+    }
 
     assert.ok(leftEye.x < rightEye.x, `${styleId}: leftEye.x 应小于 rightEye.x`)
     for (const [label, eye] of [['leftEye', leftEye], ['rightEye', rightEye]]) {
@@ -776,7 +805,7 @@ test('预览页、打包排除名单与既有无障碍/减少动态契约兼容'
 
   const skipBlock = packCommon.match(/const\s+SKIP_PUBLIC\s*=\s*new\s+Set\(\[([\s\S]*?)\]\)/)?.[1] || ''
   for (const styleId of EXPECTED_STYLES.filter((id) => id !== 'classic')) {
-    assert.equal(skipBlock.includes(`style-${styleId}.webp`), false, `SKIP_PUBLIC 不得排除 style-${styleId}.webp`)
+    assert.equal(skipBlock.includes(portraitFile(styleId)), false, `SKIP_PUBLIC 不得排除 ${portraitFile(styleId)}`)
   }
 
   assert.match(mascotJs, /data-i18n-aria-label="互动看板娘"/)
@@ -817,7 +846,7 @@ test('外观页 #mascotStyleGrid 缩略图原地增强为零动画静态胶囊�
       assert.ok(html.includes('head-v8.webp') && html.includes('head-v9.webp'))
       assert.ok(html.includes('ear-v8.webp') && html.includes('ear-v9.webp') && html.includes('scale(-1 1)'), 'classic 缩略图应包含对称镜像左耳')
     } else {
-      assert.ok(html.includes(`style-${styleId}.webp`), `${styleId} 缩略图应引用对应透明 WebP 立绘`)
+      assert.ok(html.includes(portraitFile(styleId)), `${styleId} 缩略图应引用对应透明立绘`)
     }
   }
 
@@ -830,6 +859,39 @@ test('外观页 #mascotStyleGrid 缩略图原地增强为零动画静态胶囊�
   assert.equal(eyeTopStop.getAttribute('stop-color'), h.api.configs.classic.darkPalette.eyeTop)
   assert.equal(h.rafScheduled, 0)
   assert.equal(h.rootWriteCount, 0)
+})
+
+test('幻紫星猫左右异瞳在明暗切换后仍对应舞台、眼睑和缩略图；其余样式双眼同色', () => {
+  const h = createMockDom({ initialStyle: 'star-cat', reduced: true, withStyleGrid: true })
+  const starEyes = { left: ['#33256b', '#6a55c8'], right: ['#7a4208', '#d98a1c'] }
+  for (const styleId of ['star-cat', ...EXPECTED_STYLES.filter(id => id !== 'star-cat')]) {
+    h.api.setStyle(styleId)
+    const cfg = h.api.configs[styleId]
+    for (const scheme of ['light', 'dark', 'light']) {
+      if (scheme !== h.root.dataset.colorScheme) {
+        h.root.dataset.colorScheme = scheme
+        h.notifyRoot('data-color-scheme')
+      }
+      const palette = scheme === 'dark' && cfg.darkPalette ? cfg.darkPalette : cfg.palette
+      const thumb = h.body.querySelector(`[data-thumb-style="${styleId}"]`)
+      const eyes = thumb.querySelectorAll('rect')
+      for (const [index, side] of ['left', 'right'].entries()) {
+        const colors = styleId === 'star-cat' ? starEyes[side] : [palette.eyeTop, palette.eyeBottom]
+        const label = `${styleId} ${scheme} ${side}`
+        const pill = h.host.querySelector(`[data-part="pill-${side}"]`)
+        assert.deepEqual(pill.style.background.match(/#[0-9a-f]{6}/gi), colors, label)
+        for (const lid of ['droop', 'smile', 'sleep']) {
+          const path = h.host.querySelector(`[data-part="lid-${lid}-${side}"]`).querySelector('path')
+          assert.equal(path.getAttribute('stroke'), colors[0], `${label} ${lid}`)
+        }
+        // 按眼睛真正使用的 fill 找渐变，避免只检查 defs 而漏掉两眼误用同一渐变。
+        const ref = eyes[index].getAttribute('fill').match(/^url\((#[^)]+)\)$/)
+        assert.ok(ref, label)
+        const stops = thumb.querySelector(ref[1]).querySelectorAll('stop')
+        assert.deepEqual(stops.map(stop => stop.getAttribute('stop-color')), colors, label)
+      }
+    }
+  }
 })
 
 test('连续点击不闪切状态且 C² 平滑回弹；动态切换看板娘首帧即锁定初始变换与淡入透明度', () => {

@@ -28,6 +28,9 @@
     <button class="style-pill" type="button" data-pick-style="sakura-cat" aria-pressed="false">樱花白猫</button>
     <button class="style-pill" type="button" data-pick-style="kitsune" aria-pressed="false">翠林茶狐</button>
     <button class="style-pill" type="button" data-pick-style="cyber-fish" aria-pressed="false">星夜机娘鱼</button>
+    <button class="style-pill" type="button" data-pick-style="amber-daisy" aria-pressed="false">暖橘雏菊</button>
+    <button class="style-pill" type="button" data-pick-style="star-cat" aria-pressed="false">幻紫星猫</button>
+    <button class="style-pill" type="button" data-pick-style="snow-dragon" aria-pressed="false">霜雪白龙</button>
   </div>
   <div class="toolbar-group">
     <select id="style" aria-label="看板娘样式">
@@ -37,6 +40,9 @@
       <option value="sakura-cat">樱花白猫 (sakura-cat)</option>
       <option value="kitsune">翠林茶狐 (kitsune)</option>
       <option value="cyber-fish">星夜机娘鱼 (cyber-fish)</option>
+      <option value="amber-daisy">暖橘雏菊 (amber-daisy)</option>
+      <option value="star-cat">幻紫星猫 (star-cat)</option>
+      <option value="snow-dragon">霜雪白龙 (snow-dragon)</option>
     </select>
     <select id="state" aria-label="预览状态">
       <option value="">自动轮播</option>
@@ -74,7 +80,7 @@
   }
 
   function pickStyle(next) {
-    const valid = ['classic', 'big-fish', 'whale', 'sakura-cat', 'kitsune', 'cyber-fish'].includes(next) ? next : 'classic';
+    const valid = ['classic', 'big-fish', 'whale', 'sakura-cat', 'kitsune', 'cyber-fish', 'amber-daisy', 'star-cat', 'snow-dragon'].includes(next) ? next : 'classic';
     document.documentElement.dataset.mascotStyle = valid;
     styleSelect.value = valid;
     for (const btn of stylePills) {
