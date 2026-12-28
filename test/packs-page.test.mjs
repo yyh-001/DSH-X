@@ -752,6 +752,7 @@ test('实例详情底下的用法行：列出在用的启动项、现在装在�
   el.checkUpdates = { classList: { toggle: (name, force = !classes.has(name)) => { force ? classes.add(name) : classes.delete(name); return force }, contains: (name) => classes.has(name) } }
   Object.assign(el, {
     plugins, version: { value: '1.0.0' }, editForm: { dataset: { environment: 'env-a' } },
+    upgrade: { setAttribute(name, value) { this[name] = value } },
     checkCompatibility: { setAttribute(name, value) { this[name] = value } },
   })
   const env = { id: 'env-a', name: '甲', dshVersion: '1.0.0', plugins: [], usedBy: [{ name: '工作' }], applied: [{ profile: 'web' }, { profile: 'work' }], following: false }
