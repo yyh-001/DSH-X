@@ -233,7 +233,11 @@
   }
 
   /** 构造单只 GPU 零布局胶囊眼：纯圆角胶囊（柔和压扁+微倾）+ 柔和上眼睑圆头细弧（犯困/思考）+ 静态轻量矢量笑眼/睡眼弧。 */
-  function buildGpuEyeMarkup(side, eye, geom, palette) {
+  function buildGpuEyeMarkup(side, eye, geom, palette, fixedPalette) {
+    // 异色右眼不跟随明暗色板，省去换色时会覆盖它的 data-pal 标记。
+    const pillAttr = fixedPalette ? '' : ' data-pal-pill="true"';
+    const strokeAttr = fixedPalette ? '' : ' data-pal-stroke="eyeTop"';
+    palette = fixedPalette || palette;
     const { rx, ry, lidHalf, lidStroke, droopHalf, droopStroke, vbW, vbH } = geom;
     const smileD = `M${fmt(-lidHalf)} ${fmt(ry * 0.16)}Q0 ${fmt(-ry * 0.48)} ${fmt(lidHalf)} ${fmt(ry * 0.16)}`;
     const sleepD = `M${fmt(-lidHalf)} ${fmt(ry * 0.04)}Q0 ${fmt(ry * 0.26)} ${fmt(lidHalf)} ${fmt(ry * 0.04)}`;
@@ -246,24 +250,24 @@
     return `
       <div class="mascot-socket" data-part="socket-${side}" style="left:${pct(eye.x)};top:${pct(eye.y)};width:${pct(rx * 2)};height:${pct(ry * 2)};transform:translate(-50%,-50%) rotate(${fmt(eye.rot)}deg)">
         <div class="mascot-eye" data-part="eye-${side}">
-          <div class="mascot-pill" data-part="pill-${side}" data-pal-pill="true" style="background:${eyeGradientCss(palette)}"></div>
+          <div class="mascot-pill" data-part="pill-${side}"${pillAttr} style="background:${eyeGradientCss(palette)}"></div>
         </div>
         <div class="mascot-droop-lid" data-part="lid-droop-${side}" style="${lidBoxStyle}">
           <svg class="mascot-face-svg" viewBox="${vb}" aria-hidden="true">
-            <path d="${droopD}" fill="none" stroke="${palette.eyeTop}" data-pal-stroke="eyeTop"
+            <path d="${droopD}" fill="none" stroke="${palette.eyeTop}"${strokeAttr}
               stroke-width="${fmt(droopStroke)}" stroke-linecap="round" stroke-linejoin="round"/>
           </svg>
         </div>
         <div class="mascot-lid" data-part="lid-${side}" style="${lidBoxStyle}">
           <div class="mascot-lid-layer" data-part="lid-smile-${side}" style="opacity:0">
             <svg class="mascot-face-svg" viewBox="${vb}" aria-hidden="true">
-              <path d="${smileD}" fill="none" stroke="${palette.eyeTop}" data-pal-stroke="eyeTop"
+              <path d="${smileD}" fill="none" stroke="${palette.eyeTop}"${strokeAttr}
                 stroke-width="${fmt(lidStroke)}" stroke-linecap="round" stroke-linejoin="round"/>
             </svg>
           </div>
           <div class="mascot-lid-layer" data-part="lid-sleep-${side}" style="opacity:1">
             <svg class="mascot-face-svg" viewBox="${vb}" aria-hidden="true">
-              <path d="${sleepD}" fill="none" stroke="${palette.eyeTop}" data-pal-stroke="eyeTop"
+              <path d="${sleepD}" fill="none" stroke="${palette.eyeTop}"${strokeAttr}
                 stroke-width="${fmt(lidStroke)}" stroke-linecap="round" stroke-linejoin="round"/>
             </svg>
           </div>
@@ -301,7 +305,7 @@
             ${buildGpuBlushMarkup(style, palette)}
             <div class="mascot-gaze" data-part="gaze">
               ${buildGpuEyeMarkup('left', style.leftEye, leftGeom, palette)}
-              ${buildGpuEyeMarkup('right', style.rightEye, rightGeom, palette)}
+              ${buildGpuEyeMarkup('right', style.rightEye, rightGeom, palette, style.rightEyePalette)}
             </div>
           </div>
         </div>`,
@@ -345,9 +349,14 @@
     const lRot = bl.rot ?? style.leftEye.rot ?? 0;
     const rRot = br.rot ?? style.rightEye.rot ?? 0;
     const vb = style.thumbViewBox || '0 0 1254 1254';
-    const thumbEye = (eye) => `
+    const right = style.rightEyePalette;
+    const gradient = (colors, suffix = '') => `          <linearGradient id="${idPrefix}${suffix}-eye-grad" x1="0" y1="0" x2="0.35" y2="1">
+            <stop${suffix ? '' : ' data-pal="eyeTop"'} offset="0%" stop-color="${colors.eyeTop}"/>
+            <stop${suffix ? '' : ' data-pal="eyeBottom"'} offset="100%" stop-color="${colors.eyeBottom}"/>
+          </linearGradient>`;
+    const thumbEye = (eye, suffix = '') => `
       <g transform="translate(${fmt(eye.x)} ${fmt(eye.y)}) rotate(${fmt(eye.rot)})">
-        <rect x="${fmt(-eye.rx)}" y="${fmt(-eye.ry)}" width="${fmt(eye.rx * 2)}" height="${fmt(eye.ry * 2)}" rx="${fmt(eye.rx)}" ry="${fmt(eye.rx)}" fill="url(#${idPrefix}-eye-grad)"/>
+        <rect x="${fmt(-eye.rx)}" y="${fmt(-eye.ry)}" width="${fmt(eye.rx * 2)}" height="${fmt(eye.ry * 2)}" rx="${fmt(eye.rx)}" ry="${fmt(eye.rx)}" fill="url(#${idPrefix}${suffix}-eye-grad)"/>
       </g>`;
     return `
       <svg class="mascot-thumb-svg" data-thumb-style="${style.id}" viewBox="${vb}" preserveAspectRatio="xMidYMax meet" aria-hidden="true">
@@ -357,10 +366,7 @@
             <stop data-pal="blushColor" offset="58%" stop-color="${palette.blushColor}" stop-opacity="0.28"/>
             <stop data-pal="blushColor" offset="100%" stop-color="${palette.blushColor}" stop-opacity="0"/>
           </radialGradient>
-          <linearGradient id="${idPrefix}-eye-grad" x1="0" y1="0" x2="0.35" y2="1">
-            <stop data-pal="eyeTop" offset="0%" stop-color="${palette.eyeTop}"/>
-            <stop data-pal="eyeBottom" offset="100%" stop-color="${palette.eyeBottom}"/>
-          </linearGradient>
+${gradient(palette)}${right ? '\n' + gradient(right, '-right') : ''}
         </defs>
         <g>
           ${buildThumbArtLayers(style)}
@@ -372,7 +378,7 @@
           </g>
           <g>
             ${thumbEye(style.leftEye)}
-            ${thumbEye(style.rightEye)}
+            ${thumbEye(style.rightEye, right ? '-right' : '')}
           </g>
         </g>
       </svg>`;
