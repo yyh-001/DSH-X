@@ -21,6 +21,10 @@ const mascotCss = (await readFile(path.join(root, 'src/public/mascot.css'), 'utf
   .replace(/\r?\n?@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[\s\S]*?\}\s*\}/g, '');
 await writeFile(path.join(output, 'assets/mascot.css'), mascotCss);
 
+await copyFile(path.join(root, 'LICENSE'), path.join(output, 'LICENSE'));
+// 三款 SVG 看板娘不在仓库许可范围内，独立壁纸包也需附带第三方声明。
+await copyFile(path.join(root, 'THIRD-PARTY-NOTICES.md'), path.join(output, 'THIRD-PARTY-NOTICES.md'));
+
 // 看板娘脚本会预加载整个注册表，壁纸选择器未列出的 SVG 也要一起复制。
 for (const name of [
   'head-v8.webp', 'tuft-v8.webp', 'bow-v8.webp', 'ear-v8.webp',
@@ -153,5 +157,4 @@ await writeFile(path.join(output, '使用说明.txt'), `DSH-X · 桌面终端 v2
 重新导出：node scripts/export-wallpaper.mjs
 来源：https://github.com/yyh-001/DSH-X
 `);
-await copyFile(path.join(root, 'LICENSE'), path.join(output, 'LICENSE'));
 console.log(output);
