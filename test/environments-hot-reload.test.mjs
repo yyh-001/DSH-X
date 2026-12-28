@@ -206,3 +206,31 @@ test('热加载失败：不保存环境，package.json 按字节还原，运行�
   assert.deepEqual(listIn(env.home, profile), { dependencies: { 'dsh-x-foo': '1.0.0' }, bundles: [BASE, WEB, 'dsh-x-foo'] })
   await stopEntry(entry)
 })
+
+test('运行中指定旧版：安装选中版本、保持挂载并触发热加载，不重启', async (t) => {
+  const profile = 'hot-change'
+  const version = '1.0.0'
+  seedProfile(env.home, profile, profileManifest(profile))
+  const { id } = await createEnv(profile, version, ['dsh-x-foo@2.0.0'])
+  const entry = await savePreset({ name: profile, version, profile, environment: id })
+  await mustStart(entry)
+  t.after(() => stopEntry(entry))
+  assert.deepEqual(listIn(env.home, profile), { dependencies: { 'dsh-x-foo': '2.0.0' }, bundles: [BASE, WEB, 'dsh-x-foo'] })
+  const overlay = readFileSync(overlayPath())
+
+  const body = { id, name: 'dsh-x-foo', version: '1.0.0' }
+  const result = await okPost('/api/environments/plugins/version', body)
+  assert.deepEqual(result.live, { applied: [{ home: env.home, profile, version }], restartRequired: [] })
+  assert.equal(depsOf(await envView(body.id))[body.name], body.version)
+  const installs = installCalls(env.home, profile)
+  assert.equal(installs.length, 2)
+  const atInstall = JSON.parse(installs[1].manifest)
+  const dependencies = { [body.name]: body.version }
+  const bundles = [BASE, WEB, body.name]
+  assert.deepEqual(atInstall.dependencies, dependencies)
+  assert.deepEqual(atInstall.dsh.profile.bundles, bundles)
+  assert.deepEqual(listIn(env.home, profile), { dependencies, bundles })
+  assert.notDeepEqual(readFileSync(overlayPath()), overlay)
+  assert.deepEqual((await live(profile)).map((item) => item.version), [version])
+  assert.equal(bootCalls(env.home, profile).length, 1)
+})
