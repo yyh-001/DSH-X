@@ -1377,7 +1377,6 @@
   el.checkCompatibility.onclick = () => { void checkCompatibility() }
   function recordPluginUpgrade(id, { upgraded, failed }, name = '') {
     if (!upgraded.length && (!name || failed.length)) return
-    // 替换对象，令升级前发出的自动检查结果失效。
     const next = { ...pluginUpdates[id] }
     for (const item of upgraded) {
       next[item.name] = { current: item.to, latest: item.to, available: false }
@@ -1386,6 +1385,13 @@
       next[name] = { ...next[name], available: false }
     }
     pluginUpdates[id] = next
+    bumpPluginRevision(id)
+  }
+
+  // 同一实例的自动检查和手动检查可以重叠，只有写入版本才让在途检查失效。
+  const pluginRevisions = new Map()
+  function bumpPluginRevision(id) {
+    pluginRevisions.set(id, (pluginRevisions.get(id) || 0) + 1)
   }
 
   async function checkPluginUpdates({ silent = false, targetId = '' } = {}) {
@@ -1403,10 +1409,9 @@
       renderView()
     }
     try {
-      const before = pluginUpdates[env.id]
+      const before = pluginRevisions.get(env.id)
       const result = await post('/api/environments/plugins/updates', { id: env.id })
-      // 手动切换可能先完成，不能让旧检查盖掉新版本的更新提示。
-      if (before !== pluginUpdates[env.id]) return
+      if (before !== pluginRevisions.get(env.id)) return
       pluginUpdates[env.id] = result?.updates || {}
       const count = Object.values(pluginUpdates[env.id]).filter((item) => item?.available).length
       if (!silent) {
@@ -2523,6 +2528,7 @@
           await run(() => post('/api/environments/plugins/version', { id, name: pkgName, version: select.value, expectedSpec: data.spec }), {
             after: (result) => {
               pluginUpdates[id] = { ...pluginUpdates[id], [pkgName]: result.update }
+              bumpPluginRevision(id)
               if (!active()) return
               if (result.changed) data.spec = result.update.current
               populate(result.update.current, result.update.latest)

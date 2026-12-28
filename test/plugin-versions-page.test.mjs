@@ -71,7 +71,7 @@ function updatePage(item, result) {
   const notices = []
   const ctx = {
     opened: () => env, openedId: env.id, environments: [env], pluginUpdates: {},
-    busy: false, checkingPlugins: false, renderView() {}, post: () => result,
+    busy: false, checkingPlugins: false, renderView() {}, post: typeof result === 'function' ? result : () => result,
     notify: (...args) => notices.push(args.join('\n')), t,
   }
   const start = page.indexOf('function recordPluginUpgrade(')
@@ -97,6 +97,22 @@ test('自动检查：跳过未知版本时不发通知', async () => {
   const ctx = updatePage(unknown, skipped)
   await ctx.checkPluginUpdates(automatic)
   assert.deepEqual(ctx.notices, [])
+})
+
+test('自动检查与手动检查重叠：自动检查先完成不通知，手动检查仍提示跳过', async () => {
+  const first = Promise.withResolvers()
+  const second = Promise.withResolvers()
+  const responses = [first.promise, second.promise]
+  const ctx = updatePage(unknown, () => responses.shift())
+  const silent = ctx.checkPluginUpdates(automatic)
+  const manual = ctx.checkPluginUpdates()
+  first.resolve(skipped)
+  await silent
+  assert.deepEqual(ctx.notices, [])
+  second.resolve(skipped)
+  await manual
+  assert.equal(ctx.notices.length, 1)
+  assert.match(ctx.notices[0], /已跳过 demo：无法确定已安装版本/)
 })
 
 test('手动检查：旧核心没有 versionEditable 和 skipped 时仍提示全部最新', async () => {
