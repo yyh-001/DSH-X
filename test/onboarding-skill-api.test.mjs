@@ -98,7 +98,12 @@ test('新用户引导：初始状态只读、关闭会记住、安装离线落�
   const profileSkill = join(home, 'profiles', 'web', 'skills', 'dshx-cli', 'SKILL.md')
   assert.equal(existsSync(profileSkill), true, '技能装进默认 profile')
   assert.match(readFileSync(profileSkill, 'utf8'), /^---\nname: dshx-cli\n/)
-  assert.equal(existsSync(join(home, 'skills', 'dshx-cli', 'SKILL.md')), true, '同步到全局镜像，运行中的实例能立刻发现')
+  // #172：不再镜像到 ~/.dsh/skills，改为在 profile 补丁层登记 customSkillDirs，运行中的实例能立刻发现
+  const patchText = readFileSync(join(home, 'profiles', 'web', 'cordis.patch.yml'), 'utf8')
+  assert.match(patchText, /^- id: skill-filesystem$/m)
+  assert.match(patchText, /^ {2}disabled: false$/m)
+  assert.ok(patchText.includes(join(home, 'profiles', 'web', 'skills')), 'customSkillDirs 要指向实例技能目录')
+  assert.equal(existsSync(join(home, 'skills', 'dshx-cli', 'SKILL.md')), false, '不再往全局 ~/.dsh/skills 写副本')
   assert.equal(existsSync(join(home, 'profiles', 'work', 'skills', 'dshx-cli')), false, '不能污染别的实例')
   assert.equal(existsSync(join(home, 'profiles', 'work', 'skills')), false)
 

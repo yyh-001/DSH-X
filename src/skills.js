@@ -11,8 +11,9 @@
  *
  * 扫描根（dsh 那边 rank 从高到低）：项目根 `.dsh/skills`(100) / `.agents/skills`(200) ——
  * 项目根启动器不碰；`~/.dsh/skills`(400，`$DSH_HOME` 可改) 与 `~/.agents/skills`(500，
- * `DSH_AGENTS_HOME` 可改) 是这里管的两层。`.system` 只会在 `~/.dsh/skills` 下被跳过，
- * 别的点开头条目 dsh 照收，所以这里也只跳 `.system`。provider 会 watch 目录，改完不用重启。
+ * `DSH_AGENTS_HOME` 可改) 是这里管的两层，实例自己的技能目录则作为 `customSkillDirs`
+ * (300) 交给 dsh。`.system` 只会在 `~/.dsh/skills` 下被跳过，别的点开头条目 dsh 照收，
+ * 所以这里也只跳 `.system`。provider 会 watch 目录，改完不用重启。
  *
  * 管理只做文本手术，用户手写的 YAML 永远不重排、换行风格也不换：
  * - 开关 = 只改 frontmatter 里 disable-model-invocation 那一行（没有就插一行）；
@@ -21,14 +22,18 @@
  * web 模板把 host 层的 `skill-filesystem` / `tool-skill` patch 成 disabled，那是为了让
  * **agent 预设**自己挂这两个行（官方注释写的是 "presets own local discovery"）——本地技能
  * 默认就在工作。所以这里那两行覆盖只是"host 层强制启用"的高级开关，不是本地技能的总闸。
+ *
+ * #172 起不再把实例技能目录镜像到 `~/.dsh/skills`：那里归用户所有（常见用法是挂一批
+ * 外部技能目录的软链接），镜像会删链接、摊平副本、删掉不属于当前实例的条目。实例技能
+ * 目录改为通过 profile 补丁层的 `customSkillDirs` 让 dsh 直接加载，见 syncProfileSkills。
  */
-import { chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve, sep } from 'node:path'
 import { backupOnce, removePathSync } from './fs-utils.js'
 import { crc32, readZipEntry, readZipIndex } from './zipfile.js'
 import { netFetch } from './proxy.js'
-import { patchPathOf, readPatchState, forceRowId } from './plugins.js'
+import { appendRowBlock, forceRowId, patchPathOf, profileDirOf, readPatchState } from './plugins.js'
 
 const BOOL_TRUE = new Set(['true', 'yes', 'on', '1'])
 const BOOL_FALSE = new Set(['false', 'no', 'off', '0'])
@@ -38,8 +43,10 @@ const KEBAB_NAME_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 /** 老写法（驼峰）会让 dsh 直接丢掉整个技能。 */
 const LEGACY_KEYS = ['disableModelInvocation', 'modelInvocable', 'userInvocable']
 
+/** 承载本地技能加载的 host 行（web 模板里 patch 成 disabled，预设另挂一份）。 */
+const SKILL_ROW_ID = 'skill-filesystem'
 /** 覆盖行：host 层这两个 loader 行被 web 模板关掉，用户补丁层可以强制启用。 */
-export const LOCAL_SKILL_ROWS = ['skill-filesystem', 'tool-skill']
+export const LOCAL_SKILL_ROWS = [SKILL_ROW_ID, 'tool-skill']
 /** 老版本误当成"本地技能三件套"的一员，跟本地技能无关，关闭时顺手清掉残留覆盖。 */
 export const LEGACY_SKILL_ROWS = ['skill-badge']
 
@@ -48,55 +55,215 @@ export function profileSkillsDir(dshHome, profile) {
   return join(dshHome, 'profiles', profile, 'skills')
 }
 
-/** 确保实例自己的技能子目录存在；默认实例 web 首次建立时从全局 skills/ 继承已有技能（跳过 .system）。 */
+/**
+ * 确保实例自己的技能子目录存在（只建目录）。
+ *
+ * 这里以前会在默认实例 web 首次建立时把 <DSH_HOME>/skills 整棵拷一份过来（"镜像模型"
+ * 的遗留）。#172 之后 ~/.dsh/skills 完全归用户所有，实例技能目录也不再由它派生，
+ * 所以只剩 mkdir。
+ */
 export function ensureProfileSkillsDir(dshHome, profile) {
   const dir = profileSkillsDir(dshHome, profile)
-  if (!existsSync(dir)) {
-    mkdirSync(dir, { recursive: true })
-    const globalDir = join(dshHome, 'skills')
-    if (profile === 'web' && existsSync(globalDir)) {
-      for (const entry of readdirSync(globalDir, { withFileTypes: true })) {
-        if (entry.name === '.system') continue
-        const src = join(globalDir, entry.name)
-        const dst = join(dir, entry.name)
-        const followed = entry.isSymbolicLink() ? statOrNull(src) : null
-        if (entry.isDirectory() || followed?.isDirectory() === true) {
-          cpSync(src, dst, { recursive: true, dereference: true })
-        } else if (entry.isFile() || followed?.isFile() === true) {
-          copyFileSync(src, dst)
-        }
-      }
-    }
-  }
+  mkdirSync(dir, { recursive: true })
   return dir
 }
 
-/** 把某个实例独立的技能子目录同步映射到 <DSH_HOME>/skills，供 dsh 运行时读取（保留 .system）。 */
+/**
+ * 让 dsh 直接加载实例自己的技能目录（#172）。
+ *
+ * 老做法是把 <DSH_HOME>/profiles/<profile>/skills 整棵镜像到 <DSH_HOME>/skills：先清空
+ * 目标目录（软链接 unlink、其余递归删）再 cpSync(dereference: true)。可用户把 ~/.dsh/skills
+ * 当统一技能入口、在里面挂外部技能目录的软链接，这一同步会把链接删掉或摊平成普通副本，
+ * 不在当前实例目录里的条目也一并消失。所以改成走 dsh 自带的"自定义技能根"：
+ * 在 <DSH_HOME>/profiles/<profile>/cordis.patch.yml 里给 host 层的 `skill-filesystem` 行
+ * 补一条补丁 —— `disabled: false` 让这行生效（web 模板默认把它关掉、交给预设自己挂），
+ * `config.customSkillDirs` 指向实例技能目录（@deepseek-ai/dsh-skill-filesystem 的
+ * CUSTOM_RANK：排在项目根之后、用户根之前）。
+ *
+ * <DSH_HOME>/skills 从此只读不写，用户挂的软链接照常按用户根（rank 400）被扫描。
+ * 幂等：补丁已经写对了就一个字节都不动；需要改动时才备份一次（backupOnce）。
+ * 用户自己在补丁层把这一行 `disabled: true` 关掉时尊重用户，不再往回顶。
+ */
 export function syncProfileSkills(dshHome, profile) {
-  if (profile !== 'web' && !existsSync(profileSkillsDir(dshHome, 'web'))) {
-    ensureProfileSkillsDir(dshHome, 'web')
+  ensureProfileSkillsDir(dshHome, profile)
+  const skillsDir = resolve(profileSkillsDir(dshHome, profile))
+  const patchPath = patchPathOf(profileDirOf(dshHome, profile))
+  const state = readPatchState(patchPath)
+  if (state.disables.includes(SKILL_ROW_ID)) return { ok: true, changed: false, skipped: 'disabled' }
+  const result = ensureSkillRootsPatch(state.text, skillsDir)
+  if (!result.ok) throw new Error(result.reason)
+  if (!result.changed) return { ok: true, changed: false }
+  const dir = dirname(patchPath)
+  if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
+  backupOnce(patchPath)
+  writeFileSync(patchPath, result.text)
+  return { ok: true, changed: true, customSkillDirs: skillsDir }
+}
+
+function escapeRegExp(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+/** 路径比较：Windows 上大小写与斜杠写法都可能不同，比较前统一。 */
+function samePath(a, b) {
+  const norm = (value) => {
+    const resolved = resolve(String(value))
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved
   }
-  const source = ensureProfileSkillsDir(dshHome, profile)
-  const target = join(dshHome, 'skills')
-  mkdirSync(target, { recursive: true })
-  for (const entry of readdirSync(target, { withFileTypes: true })) {
-    if (entry.name === '.system') continue
-    const dest = join(target, entry.name)
-    if (entry.isSymbolicLink()) unlinkSync(dest)
-    // 技能目录可能含只读文件（git 的 objects/pack/*），普通 rmSync 会抛 EPERM
-    else removePathSync(dest)
+  return norm(a) === norm(b)
+}
+
+/** YAML 单引号标量：反斜杠原样保留（Windows 路径不用成对转义），单引号写两遍。 */
+function yamlScalar(value) {
+  return `'${String(value).replace(/'/g, "''")}'`
+}
+
+/** 把单/双引号包着的标量还原成裸字符串（只为比较，不做完整 YAML 解析）。 */
+function unquoteScalar(raw) {
+  const text = String(raw).trim()
+  if (text.length >= 2 && text.startsWith("'") && text.endsWith("'")) return text.slice(1, -1).replace(/''/g, "'")
+  if (text.length >= 2 && text.startsWith('"') && text.endsWith('"')) {
+    try { return JSON.parse(text) } catch { return text.slice(1, -1) }
   }
-  for (const entry of readdirSync(source, { withFileTypes: true })) {
-    if (entry.name === '.system') continue
-    const src = join(source, entry.name)
-    const dst = join(target, entry.name)
-    const followed = entry.isSymbolicLink() ? statOrNull(src) : null
-    if (entry.isDirectory() || followed?.isDirectory() === true) {
-      cpSync(src, dst, { recursive: true, dereference: true })
-    } else if (entry.isFile() || followed?.isFile() === true) {
-      copyFileSync(src, dst)
+  return text
+}
+
+/** 补丁层里某个顶层 id 的所有块（`- id: <row>` 到下一个顶层条目前），只做行扫描。 */
+function rowRanges(lines, rowId) {
+  const idRe = new RegExp(`^- id:\\s*['"]?${escapeRegExp(rowId)}['"]?\\s*(?:#.*)?$`)
+  const ranges = []
+  for (let index = 0; index < lines.length; index += 1) {
+    if (!idRe.test(lines[index])) continue
+    let end = index + 1
+    while (end < lines.length) {
+      const line = lines[end]
+      if (/^- /.test(line)) break
+      if (/^\S/.test(line) && !line.trim().startsWith('#')) break
+      end += 1
+    }
+    ranges.push({ start: index, end })
+    index = end - 1
+  }
+  return ranges
+}
+
+/** 扫一个 `- id:` 块：找出 disabled / config / customSkillDirs 的位置与缩进。 */
+function scanRow(lines, range) {
+  const keyRe = /^([ \t]*)([A-Za-z0-9_.-]+):([ \t]*)(.*)$/
+  const info = { rowIndent: 2, disabledLine: -1, configLine: -1, customLine: -1, customInline: '', customIndent: 0, itemLines: [], lastContent: range.start }
+  let minIndent = Infinity
+  for (let index = range.start + 1; index < range.end; index += 1) {
+    const match = keyRe.exec(lines[index])
+    if (match && match[1].length < minIndent) minIndent = match[1].length
+  }
+  if (Number.isFinite(minIndent)) info.rowIndent = minIndent
+  for (let index = range.start + 1; index < range.end; index += 1) {
+    const line = lines[index]
+    const trimmed = line.trim()
+    if (trimmed === '' || trimmed.startsWith('#')) continue
+    info.lastContent = index
+    const match = keyRe.exec(line)
+    if (!match) continue
+    if (match[1].length === info.rowIndent) {
+      if (match[2] === 'disabled' && info.disabledLine < 0) info.disabledLine = index
+      else if (match[2] === 'config' && info.configLine < 0) info.configLine = index
+      continue
+    }
+    // 再深一级就是 config 里的字段了
+    if (info.configLine >= 0 && index > info.configLine && info.customLine < 0
+      && match[2] === 'customSkillDirs' && match[1].length > info.rowIndent) {
+      info.customLine = index
+      info.customIndent = match[1].length
+      info.customInline = match[4].trim()
     }
   }
+  if (info.customLine >= 0) {
+    for (let index = info.customLine + 1; index < range.end; index += 1) {
+      const line = lines[index]
+      const trimmed = line.trim()
+      if (trimmed === '' || trimmed.startsWith('#')) continue
+      const indent = /^([ \t]*)/.exec(line)[1].length
+      if (indent <= info.customIndent || !/^-[ \t]/.test(trimmed)) break
+      info.itemLines.push({ index, value: unquoteScalar(trimmed.slice(1)) })
+    }
+  }
+  return info
+}
+
+/** 把 `customSkillDirs: [...]` 流式数组里的条目拆出来（够用即可，不追求完整 YAML）。 */
+function flowEntries(inner) {
+  return inner.split(',').map((item) => item.trim()).filter((item) => item !== '')
+}
+
+/**
+ * 保证补丁层里 `skill-filesystem` 那一块带着 `disabled: false` 与
+ * `config.customSkillDirs: [<skillsDir>, ...]`。纯文本手术：不重排用户其它内容与注释，
+ * 已经写好时原样返回（changed: false）。
+ */
+function ensureSkillRootsPatch(text, skillsDir) {
+  const eol = text.includes('\r\n') ? '\r\n' : '\n'
+  const quoted = yamlScalar(skillsDir)
+  let lines = String(text ?? '').split(/\r?\n/)
+  const ranges = rowRanges(lines, SKILL_ROW_ID)
+  if (!ranges.length) {
+    const appended = appendRowBlock(text, SKILL_ROW_ID, false)
+    if (!appended.ok) return { ok: false, reason: appended.reason }
+    const head = appended.text.replace(/\n$/, '')
+    const next = `${head}\n  config:\n    customSkillDirs:\n      - ${quoted}\n`
+    return { ok: true, changed: true, text: eol === '\r\n' ? next.replace(/\r?\n/g, '\r\n') : next }
+  }
+
+  // 已经有 config / customSkillDirs 的那一块优先（dsh 合并顺序里后者覆盖前者，
+  // 但同一份文件里别撒成两块更好读）；都没有就用第一块。
+  const scanned = ranges.map((range) => ({ range, ...scanRow(lines, range) }))
+  const target = scanned.find((item) => item.customLine >= 0)
+    ?? scanned.find((item) => item.configLine >= 0)
+    ?? scanned[0]
+
+  // 1) disabled: false —— 用户写了 disabled: true 时调用方已经拦掉，这里只会补缺。
+  //    补完接着往下走（同一块里可能还要补 customSkillDirs），所以递归回自己。
+  if (target.disabledLine < 0) {
+    const pad = ' '.repeat(target.rowIndent)
+    const next = [...lines.slice(0, target.range.start + 1), `${pad}disabled: false`, ...lines.slice(target.range.start + 1)]
+    const inner = ensureSkillRootsPatch(next.join(eol), skillsDir)
+    return inner.ok && !inner.changed ? joinLines(next, eol) : inner
+  }
+
+  const pad = (size) => ' '.repeat(size)
+  const listBlock = [`${pad(target.rowIndent + 2)}customSkillDirs:`, `${pad(target.rowIndent + 4)}- ${quoted}`]
+  if (target.customLine < 0) {
+    // 2) 没有 customSkillDirs：有 config 就补在它下面，没有就连 config 一起补在块尾
+    const at = target.configLine >= 0 ? target.configLine : target.lastContent
+    const insert = target.configLine >= 0 ? listBlock : [`${pad(target.rowIndent)}config:`, ...listBlock]
+    lines = [...lines.slice(0, at + 1), ...insert, ...lines.slice(at + 1)]
+    return joinLines(lines, eol)
+  }
+
+  const flow = /^([ \t]*customSkillDirs:[ \t]*)(\[[^\]]*\])(.*)$/.exec(lines[target.customLine])
+  if (flow) {
+    // 3) 流式数组（含 `[]` 占位）：同位改写，风格不动
+    const entries = flowEntries(flow[2].slice(1, -1))
+    if (entries.some((entry) => samePath(unquoteScalar(entry), skillsDir))) return { ok: true, changed: false }
+    const inner = entries.length ? `${entries.join(', ')}, ${quoted}` : quoted
+    lines[target.customLine] = `${flow[1]}[${inner}]${flow[3]}`
+    return joinLines(lines, eol)
+  }
+  if (target.customInline !== '') {
+    return { ok: false, reason: `cordis.patch.yml 里 skill-filesystem 的 customSkillDirs 不是数组，已拒绝改写：${target.customInline}` }
+  }
+  // 4) 块式列表：已有我们的目录就不动，否则接在末尾（用户原有条目一律保留）
+  if (target.itemLines.some((item) => samePath(item.value, skillsDir))) return { ok: true, changed: false }
+  const at = target.itemLines.length ? target.itemLines[target.itemLines.length - 1].index : target.customLine
+  const itemPad = ' '.repeat(target.itemLines.length
+    ? /^([ \t]*)/.exec(lines[at])[1].length
+    : target.customIndent + 2)
+  lines = [...lines.slice(0, at + 1), `${itemPad}- ${quoted}`, ...lines.slice(at + 1)]
+  return joinLines(lines, eol)
+}
+
+/** 按文件原有换行风格拼回去（CRLF 文件别被写成混合换行）。 */
+function joinLines(lines, eol) {
+  return { ok: true, changed: true, text: lines.join(eol) }
 }
 
 /** 把技能目录里的有效技能打成 `.dspack` 的 `home/skills/...` ZIP 条目。 */
@@ -151,7 +318,7 @@ export function importSkillsFromPack(skillsDir, pack) {
 
 /**
  * 技能根目录（受管的两层，项目根不归启动器管；传 profile 时 dsh 层使用该实例独立技能子目录）。
- * create=false 只读路径、不建目录也不从全局镜像拷贝，供状态快照 / 只读检测使用。
+ * create=false 只读路径、不建目录，供状态快照 / 只读检测使用。
  */
 export function skillRoots(dshHome, profile = '', { create = true } = {}) {
   const agentsHome = process.env.DSH_AGENTS_HOME || join(homedir(), '.agents')

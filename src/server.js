@@ -4875,7 +4875,8 @@ function targetSkillsProfile(url, body) {
 function syncActiveProfileSkills(profile) {
   if (!profile) return
   if (profile === PROFILE_NAME || instanceList().some((proc) => proc.profile === profile && fileManager.samePath(proc.home, homeDir()))) {
-    // 切换开关或删除技能后重建镜像。该步骤可失败：镜像无法删除时，
+    // 切换开关或删除技能后重新登记技能根（#172：只写 profile 补丁层的
+    // customSkillDirs，不再动 ~/.dsh/skills）。该步骤可失败：补丁层写不动时，
     // 启用技能等操作不应整体报错，记录一行日志即可。
     try {
       syncProfileSkills(homeDir(), profile)
@@ -6657,9 +6658,9 @@ async function bootOnce(ver, prof, onStarted) {
     && typeof existsSync === 'function'
     && typeof profileSkillsDir === 'function' && typeof syncProfileSkills === 'function'
     && existsSync(profileSkillsDir(homeDir(), prof))) {
-    // 镜像技能失败不阻断启动。此处原先没有捕获，无法删除的只读文件（git 的
+    // 技能根登记失败不阻断启动。此处原先没有捕获，无法删除的只读文件（git 的
     // objects/pack/*）会把异常抛到 startWithRepair 的 catch，使启动在 spawn 之前失败。
-    // 同步只负责让 <DSH_HOME>/skills 跟随实例目录的副本，失败时沿用上一份继续启动。
+    // 现在同步只写 profile 补丁层的 customSkillDirs，失败时沿用上一份继续启动。
     try {
       syncProfileSkills(homeDir(), prof)
     } catch (error) {

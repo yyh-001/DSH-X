@@ -58,9 +58,9 @@ function clearReadOnlySync(target) {
 /**
  * 删一个文件或整棵目录树，`force` 语义等同 `rmSync({ recursive: true, force: true })`。
  *
- * 失败时先清除只读属性并重试一次，仍失败则原样抛出。删除旧副本再重建的路径（技能镜像、
- * 实例目录）都会经过这里，单个文件的属性不应导致整次操作失败；重试失败后由调用方
- * 决定降级还是上报。
+ * 失败时先清除只读属性并重试一次，仍失败则原样抛出。删旧副本、删实例目录这类路径都会
+ * 经过这里（技能目录里可能带 git 的只读 objects/pack/*），单个文件的属性不应导致整次
+ * 操作失败；重试失败后由调用方决定降级还是上报。
  */
 export function removePathSync(target) {
   try {

@@ -156,9 +156,13 @@ test('旧设置里的 workdir 迁移成 <项目>/.dsh，坏值回默认而不丢
 
 test('以已有实例为模板复制时，一并复制其隔离的技能目录', async () => {
   const sourceHome = join(env.root, 'skill-copy-src')
-  seedProfile(sourceHome, 'web')
-  mkdirSync(join(sourceHome, 'skills', 'demo-skill'), { recursive: true })
-  writeFileSync(join(sourceHome, 'skills', 'demo-skill', 'SKILL.md'), '---\nname: demo-skill\ndescription: demo\n---\n\nhello\n')
+  const sourceDir = seedProfile(sourceHome, 'web')
+  // #172：实例技能就是 profiles/<profile>/skills 自己，不再从 ~/.dsh/skills 派生过来
+  mkdirSync(join(sourceDir, 'skills', 'demo-skill'), { recursive: true })
+  writeFileSync(join(sourceDir, 'skills', 'demo-skill', 'SKILL.md'), '---\nname: demo-skill\ndescription: demo\n---\n\nhello\n')
+  // 用户全局技能入口里的东西不该被当成来源实例的技能
+  mkdirSync(join(sourceHome, 'skills', 'global-only'), { recursive: true })
+  writeFileSync(join(sourceHome, 'skills', 'global-only', 'SKILL.md'), '---\nname: global-only\ndescription: global\n---\n\nhello\n')
 
   const result = await save({
     name: 'web-copy',
@@ -169,4 +173,5 @@ test('以已有实例为模板复制时，一并复制其隔离的技能目录',
   })
   assert.ok(result.ok, `保存失败：HTTP ${result.status} ${JSON.stringify(result.data)}`)
   assert.ok(existsSync(join(sourceHome, 'profiles', 'web-copy', 'skills', 'demo-skill', 'SKILL.md')), '克隆实例应带走来源的隔离技能')
+  assert.equal(existsSync(join(sourceHome, 'profiles', 'web-copy', 'skills', 'global-only')), false, '全局技能入口不参与复制')
 })

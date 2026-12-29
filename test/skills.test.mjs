@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { removePathSync } from '../src/fs-utils.js'
@@ -254,7 +254,7 @@ test('删除清理整个技能包和单文件，链接技能保留外部原件�
   } finally { box.done(); rmSync(external, { recursive: true, force: true }) }
 })
 
-test('按实例隔离技能：web 首次继承全局技能并跳过 .system，非 web 从空目录起步', () => {
+test('按实例隔离技能：实例技能目录只是 mkdir，不再从 ~/.dsh/skills 继承', () => {
   const home = mkdtempSync(join(tmpdir(), 'dsh-profile-skills-'))
   try {
     mkdirSync(join(home, 'skills', '.system'), { recursive: true })
@@ -263,45 +263,174 @@ test('按实例隔离技能：web 首次继承全局技能并跳过 .system，�
     writeFileSync(join(home, 'skills', 'alpha', 'SKILL.md'), GOOD)
     writeFileSync(join(home, 'skills', 'solo.md'), GOOD)
 
+    // #172：这里只建目录。默认实例 web 早先"首次从全局 skills/ 继承"的做法是镜像模型的遗留，
+    // 会把用户在 ~/.dsh/skills 里的软链接摊平成副本，已经不做了。
     const webDir = ensureProfileSkillsDir(home, 'web')
     assert.equal(webDir, profileSkillsDir(home, 'web'))
-    assert.equal(existsSync(join(webDir, 'alpha', 'SKILL.md')), true)
-    assert.equal(existsSync(join(webDir, 'solo.md')), true)
-    assert.equal(existsSync(join(webDir, '.system')), false)
+    assert.equal(existsSync(webDir), true)
+    assert.equal(existsSync(join(webDir, 'alpha', 'SKILL.md')), false, '实例目录不再从全局技能目录派生')
+    assert.equal(existsSync(join(webDir, 'solo.md')), false)
 
     const workDir = ensureProfileSkillsDir(home, 'work')
     assert.equal(workDir, profileSkillsDir(home, 'work'))
     assert.equal(existsSync(join(workDir, 'alpha')), false)
     assert.equal(skillRoots(home, 'work')[0].dir, workDir)
+    // 全局 ~/.dsh/skills 仍是受管根之一（用户根 rank 400），只是不再被改写
     assert.equal(skillRoots(home)[0].dir, join(home, 'skills'))
+    assert.equal(readFileSync(join(home, 'skills', 'alpha', 'SKILL.md'), 'utf8'), GOOD)
   } finally {
     rmSync(home, { recursive: true, force: true })
   }
 })
 
-test('切换或启动实例同步技能：先保住未迁移的 web 技能，再同步目标实例且保留 .system', () => {
-  const home = mkdtempSync(join(tmpdir(), 'dsh-sync-skills-'))
+/** 建一个带 profile 补丁层的临时 DSH_HOME，跑一次 syncProfileSkills 并回读补丁文件。 */
+function syncCase(patchText, profile = 'web') {
+  const home = mkdtempSync(join(tmpdir(), 'dsh-sync-roots-'))
+  const patchPath = join(home, 'profiles', profile, 'cordis.patch.yml')
+  mkdirSync(join(home, 'profiles', profile), { recursive: true })
+  if (patchText !== null) writeFileSync(patchPath, patchText)
+  const result = syncProfileSkills(home, profile)
+  const text = existsSync(patchPath) ? readFileSync(patchPath, 'utf8') : ''
+  return { home, patchPath, result, text, skillsDir: resolve(profileSkillsDir(home, profile)) }
+}
+
+const rowCount = (text, id) => text.split(`- id: ${id}`).length - 1
+
+test('syncProfileSkills 登记 customSkillDirs：~/.dsh/skills 里的软链接与条目原样保留', () => {
+  const home = mkdtempSync(join(tmpdir(), 'dsh-sync-roots-'))
+  const linked = mkdtempSync(join(tmpdir(), 'dsh-sync-linked-'))
   try {
+    // 用户的统一技能入口：~/.dsh/skills 里挂着外部技能目录的软链接，还有自己的技能
     mkdirSync(join(home, 'skills', '.system'), { recursive: true })
     writeFileSync(join(home, 'skills', '.system', 'keep.txt'), 'keep')
-    mkdirSync(join(home, 'skills', 'legacy-web'), { recursive: true })
-    writeFileSync(join(home, 'skills', 'legacy-web', 'SKILL.md'), GOOD)
+    mkdirSync(join(home, 'skills', 'user-skill'), { recursive: true })
+    writeFileSync(join(home, 'skills', 'user-skill', 'SKILL.md'), GOOD)
+    writeFileSync(join(linked, 'SKILL.md'), GOOD.replace('my-skill', 'linked-one'))
+    symlinkSync(linked, join(home, 'skills', 'linked'), process.platform === 'win32' ? 'junction' : 'dir')
 
     const workDir = ensureProfileSkillsDir(home, 'work')
     createSkill(workDir, { name: 'work-only', description: '工作', content: '工作技能' })
 
-    syncProfileSkills(home, 'work')
-    assert.equal(existsSync(join(profileSkillsDir(home, 'web'), 'legacy-web', 'SKILL.md')), true, '未迁移的 web 技能不能丢失')
+    const result = syncProfileSkills(home, 'work')
+    const patchPath = join(home, 'profiles', 'work', 'cordis.patch.yml')
+    const text = readFileSync(patchPath, 'utf8')
+    assert.equal(lstatSync(join(home, 'skills', 'linked')).isSymbolicLink(), true, '软链接必须原样保留，绝不能删掉或摊平')
+    assert.equal(readFileSync(join(home, 'skills', 'user-skill', 'SKILL.md'), 'utf8'), GOOD, '不属于该实例的条目不能被删')
     assert.equal(readFileSync(join(home, 'skills', '.system', 'keep.txt'), 'utf8'), 'keep')
-    assert.equal(existsSync(join(home, 'skills', 'legacy-web')), false)
-    assert.equal(existsSync(join(home, 'skills', 'work-only', 'SKILL.md')), true)
+    assert.equal(existsSync(join(home, 'skills', 'work-only')), false, '实例技能不再被镜像进 ~/.dsh/skills')
 
-    syncProfileSkills(home, 'web')
-    assert.equal(existsSync(join(home, 'skills', 'legacy-web', 'SKILL.md')), true)
+    // 补丁层：host 的 skill-filesystem 行启用，并把实例技能目录挂成自定义技能根
+    assert.equal(result.changed, true)
+    assert.equal(rowCount(text, 'skill-filesystem'), 1, '只能有一条 skill-filesystem 补丁')
+    assert.match(text, /^- id: skill-filesystem$/m)
+    assert.match(text, /^ {2}disabled: false$/m)
+    assert.match(text, /^ {2}config:$/m)
+    assert.match(text, /^ {4}customSkillDirs:$/m)
+    assert.ok(text.includes(`      - '${resolve(workDir)}'`), `customSkillDirs 要带实例技能目录：${text}`)
+
+    // 幂等：第二次一个字节都不改，也不再写备份
+    assert.deepEqual(syncProfileSkills(home, 'work'), { ok: true, changed: false })
+    assert.equal(readFileSync(patchPath, 'utf8'), text)
+    assert.equal(existsSync(`${patchPath}.bak`), false, '没变化就不该生成备份')
+
+    // 切换实例：各写各的补丁，互不影响
+    const webResult = syncProfileSkills(home, 'web')
+    assert.equal(webResult.changed, true)
+    assert.ok(readFileSync(join(home, 'profiles', 'web', 'cordis.patch.yml'), 'utf8')
+      .includes(`      - '${resolve(profileSkillsDir(home, 'web'))}'`))
     assert.equal(existsSync(join(home, 'skills', 'work-only')), false)
   } finally {
-    rmSync(home, { recursive: true, force: true })
+    removePathSync(home)
+    try { rmSync(linked, { recursive: true, force: true }) } catch { /* 临时目录，留着无妨 */ }
   }
+})
+
+test('补丁层里的 skill-filesystem 块：新建 / 补 config / 并入已有 customSkillDirs / 尊重用户关闭', () => {
+  // 1) 补丁文件不存在：新建
+  let one = syncCase(null)
+  try {
+    assert.equal(one.result.changed, true)
+    assert.equal(rowCount(one.text, 'skill-filesystem'), 1)
+    assert.ok(one.text.includes(`      - '${one.skillsDir}'`))
+    assert.equal(one.text.endsWith('\n'), true)
+  } finally { rmSync(one.home, { recursive: true, force: true }) }
+
+  // 2) 已有 `- id: skill-filesystem` + disabled: false（用户开过本地技能总开关），没有 config
+  one = syncCase([
+    '# 我自己写的注释',
+    '- id: ui-theme',
+    '  config:',
+    '    preference: dark',
+    '',
+    '- id: skill-filesystem',
+    '  disabled: false',
+    '',
+    '- id: bot',
+    '  disabled: true',
+    '',
+  ].join('\n'))
+  try {
+    assert.equal(one.result.changed, true)
+    assert.equal(rowCount(one.text, 'skill-filesystem'), 1, '不能追加第二块同 id 的补丁')
+    assert.equal(rowCount(one.text, 'bot'), 1)
+    assert.ok(one.text.includes('# 我自己写的注释'), '用户注释不能被删')
+    assert.ok(one.text.includes('    preference: dark'), '用户其它补丁行不能被改')
+    assert.match(one.text, /- id: skill-filesystem\n {2}disabled: false\n {2}config:\n {4}customSkillDirs:\n {6}- '/)
+    // 其它内容保持原位：ui-theme 仍在 skill-filesystem 之前，bot 仍在之后
+    assert.ok(one.text.indexOf('ui-theme') < one.text.indexOf('skill-filesystem'))
+    assert.ok(one.text.indexOf('skill-filesystem') < one.text.indexOf('bot'))
+  } finally { rmSync(one.home, { recursive: true, force: true }) }
+
+  // 3) 那块里已经有 config.customSkillDirs：并入我们的目录，原有条目一条不丢
+  one = syncCase([
+    '- id: skill-filesystem',
+    '  disabled: false',
+    '  config:',
+    '    customSkillDirs:',
+    '      - /opt/my-skills',
+    "      - '/opt/it''s-skills'",
+    '    watch: true',
+    '',
+  ].join('\n'))
+  try {
+    assert.equal(one.result.changed, true)
+    assert.equal(rowCount(one.text, 'skill-filesystem'), 1)
+    assert.ok(one.text.includes('      - /opt/my-skills'), '用户原有条目要保留')
+    assert.ok(one.text.includes("      - '/opt/it''s-skills'"), '用户原有条目要保留（连同它自己的引号写法）')
+    assert.ok(one.text.includes(`      - '${one.skillsDir}'`), '并入实例技能目录')
+    assert.ok(one.text.includes('    watch: true'))
+    assert.equal(one.text.indexOf('/opt/my-skills') < one.text.indexOf(one.skillsDir), true, '追加在原有条目之后')
+    // 再跑一次不再变（目录已在列表里）
+    const again = syncProfileSkills(one.home, 'web')
+    assert.deepEqual(again, { ok: true, changed: false })
+  } finally { rmSync(one.home, { recursive: true, force: true }) }
+
+  // 4) 用户把这一行 disabled: true 关掉了：尊重用户，一个字节都不动
+  const disabledText = ['- id: skill-filesystem', '  disabled: true', ''].join('\n')
+  one = syncCase(disabledText)
+  try {
+    assert.deepEqual(one.result, { ok: true, changed: false, skipped: 'disabled' })
+    assert.equal(one.text, disabledText)
+  } finally { rmSync(one.home, { recursive: true, force: true }) }
+
+  // 5) 模板里的 `[]` 占位：跟着 dsh 的约定注释掉占位再追加（否则 dsh 拒绝启动这个 profile）
+  one = syncCase('[]\n')
+  try {
+    assert.equal(one.result.changed, true)
+    assert.match(one.text, /^# \[\]$/m)
+    assert.equal(rowCount(one.text, 'skill-filesystem'), 1)
+    assert.ok(one.text.includes(`      - '${one.skillsDir}'`))
+  } finally { rmSync(one.home, { recursive: true, force: true }) }
+
+  // 6) 补丁层已经坏掉（不是条目数组）：抛错拒绝写入，原文件一个字节不动
+  const brokenHome = mkdtempSync(join(tmpdir(), 'dsh-sync-broken-'))
+  try {
+    mkdirSync(join(brokenHome, 'profiles', 'web'), { recursive: true })
+    const brokenPath = join(brokenHome, 'profiles', 'web', 'cordis.patch.yml')
+    writeFileSync(brokenPath, 'foo: bar\n')
+    assert.throws(() => syncProfileSkills(brokenHome, 'web'), /cordis\.patch\.yml/)
+    assert.equal(readFileSync(brokenPath, 'utf8'), 'foo: bar\n', '拒绝写入时原文件不能被改坏')
+  } finally { rmSync(brokenHome, { recursive: true, force: true }) }
 })
 
 test('镜像导出与导入技能：打包 home/skills/* 并安全写入目标实例', () => {
@@ -417,25 +546,27 @@ test('只读文件不挡删除：removePathSync 清掉只读位后整棵删干�
   }
 })
 
-test('同步技能时镜像里带只读文件也照常铺好，不留残缺副本', () => {
+test('实例技能目录里有只读文件时，syncProfileSkills 只写补丁、不碰技能文件', () => {
+  // 回归：#172 之前这条路径要"清空镜像目录再 cpSync"，只读的 git objects/pack/* 会
+  // 让 rmSync 抛 EPERM，整次启动/切换都失败。现在完全不复制，只登记 customSkillDirs。
   const home = mkdtempSync(join(tmpdir(), 'dsh-ro-sync-'))
   try {
     const sourceDir = ensureProfileSkillsDir(home, 'web')
     const sourceSkill = join(sourceDir, 'motion-web')
     writeReadOnlySkill(sourceSkill)
+    const skillFile = join(sourceSkill, 'SKILL.md')
+    const before = readFileSync(skillFile, 'utf8')
 
-    syncProfileSkills(home, 'web')
-    const mirrored = join(home, 'skills', 'motion-web')
-    assert.equal(existsSync(join(mirrored, 'SKILL.md')), true)
-    assert.equal(readFileSync(join(mirrored, '.git', 'objects', 'pack', 'pack-deadbeef.pack'), 'utf8'), 'pack')
-
-    // 第二次同步需先删除上一份（含只读文件）再写入，否则每次都会中断。
-    // 源目录的 SKILL.md 同为只读属性，改写前需先恢复写权限，cpSync 会把属性一并复制。
-    chmodSync(join(sourceSkill, 'SKILL.md'), 0o666)
-    writeFileSync(join(sourceSkill, 'SKILL.md'), GOOD.replace('干点什么', '改过的'))
-    syncProfileSkills(home, 'web')
-    assert.match(readFileSync(join(mirrored, 'SKILL.md'), 'utf8'), /改过的/)
+    assert.equal(syncProfileSkills(home, 'web').changed, true)
+    assert.equal(readFileSync(skillFile, 'utf8'), before, '只读的 SKILL.md 不该被复制或改写')
+    assert.equal(!!(statSync(skillFile).mode & 0o200), false)
+    assert.equal(existsSync(join(home, 'skills', 'motion-web')), false, '不再往 ~/.dsh/skills 复制任何东西')
+    assert.ok(readFileSync(join(home, 'profiles', 'web', 'cordis.patch.yml'), 'utf8')
+      .includes(`      - '${resolve(sourceDir)}'`))
+    // 再同步一次也不报错、不再改文件
+    assert.deepEqual(syncProfileSkills(home, 'web'), { ok: true, changed: false })
   } finally {
+    // 实例目录里仍有只读文件，清理同样使用 removePathSync；Electron 内置 Node 的 rmSync 会抛 EPERM
     removePathSync(home)
   }
 })

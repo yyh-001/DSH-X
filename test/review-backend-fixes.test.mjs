@@ -471,8 +471,9 @@ test('server: startServer 复位 shuttingDown、keep-alive、dshHome 写入前�
 })
 
 test('启动前的技能同步失败只记一行警告，不把整次启动顶掉', () => {
-  // 回归测试：技能镜像中的只读 git pack 文件使 syncProfileSkills 抛出 EPERM。bootOnce 中
-  // 该调用原先没有捕获，异常传播到 startWithRepair 的 catch，启动在 spawn dsh 之前失败。
+  // 回归测试：技能镜像里的只读 git pack 文件曾让 syncProfileSkills 抛出 EPERM（#172 之后
+  // 改成写 profile 补丁层，但写不进去同样可能抛错）。bootOnce 中该调用原先没有捕获，
+  // 异常传播到 startWithRepair 的 catch，启动在 spawn dsh 之前失败。
   const serverSource = readFileSync(new URL('../src/server.js', import.meta.url), 'utf8')
   const bootOnceIdx = serverSource.indexOf('async function bootOnce(')
   const bootOnceBody = serverSource.slice(bootOnceIdx, serverSource.indexOf('async function reapWslLeftovers(', bootOnceIdx))
