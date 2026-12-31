@@ -10,6 +10,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { safePluginName } from './environments.js'
 import { netFetch } from './proxy.js'
+import { cleanLucideIcon as cleanIcon, cleanText, parseCuratedCategories } from './services/market-utils.js'
 import { DEFAULT_UPDATE_SOURCE, UPDATE_SOURCES, safeUpdateSource } from './settings.js'
 
 // 分支必须是仓库里真实存在的：默认分支是 Staging（没有 main），指错分支 raw 会一直 404
@@ -19,7 +20,6 @@ const DEFAULT_TTL_MS = 15 * 60 * 1000
 // 单源超时收紧到 8 秒，避免某一个镜像挂死时把整条候选链拖太久。
 const FETCH_TIMEOUT_MS = 8_000
 const MAX_MANIFEST_BYTES = 1024 * 1024
-const VALID_TONES = new Set(['blue', 'indigo', 'cyan', 'purple', 'emerald', 'amber', 'pink'])
 const LOCAL_DEV_MANIFEST = fileURLToPath(new URL('../docs/curated-plugins.json', import.meta.url))
 // 兼容旧版远端清单或本地缓存：以下插件已下架/退役，拉取解析时一并过滤
 const EXCLUDED_PLUGIN_NAMES = new Set([
@@ -29,33 +29,11 @@ const EXCLUDED_PLUGIN_NAMES = new Set([
   'dsh-x-computer-use',
 ])
 
-function cleanText(value, maxLen = 240) {
-  return String(value || '').replace(/\s+/g, ' ').trim().slice(0, maxLen)
-}
-
-function cleanIcon(value) {
-  const text = cleanText(value, 200)
-  return /^lucide-[a-z0-9-]+$/i.test(text) ? text : ''
-}
-
 export function parseCuratedPluginsManifest(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     throw new Error('精选插件清单格式无效')
   }
-  const rawCategories = Array.isArray(raw.categories) ? raw.categories : []
-  const categories = []
-  const categoryIds = new Set()
-  for (const item of rawCategories) {
-    if (!item || typeof item !== 'object') continue
-    const id = cleanText(item.id, 40)
-    if (!id || categoryIds.has(id)) continue
-    const zh = cleanText(item.zh || item.title || id, 60)
-    const en = cleanText(item.en || zh, 60)
-    const tone = VALID_TONES.has(item.tone) ? item.tone : 'blue'
-    const icon = cleanIcon(item.icon)
-    categoryIds.add(id)
-    categories.push({ id, zh, en, tone, ...(icon ? { icon } : {}) })
-  }
+  const { categories, categoryIds } = parseCuratedCategories(raw.categories)
 
   const rawPlugins = Array.isArray(raw.plugins) ? raw.plugins : []
   const plugins = []

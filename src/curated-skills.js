@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url'
 import { curatedUrlCandidates } from './curated-plugins.js'
 import { githubAvatarUrl } from './plugin-market.js'
 import { netFetch } from './proxy.js'
+import { cleanLucideIcon as cleanIcon, cleanText, parseCuratedCategories } from './services/market-utils.js'
 import { DEFAULT_UPDATE_SOURCE } from './settings.js'
 import { BUILTIN_SKILL_SOURCE } from './skills.js'
 
@@ -21,7 +22,6 @@ export const CURATED_SKILLS_URL = 'https://raw.githubusercontent.com/yyh-001/DSH
 const DEFAULT_TTL_MS = 15 * 60 * 1000
 const FETCH_TIMEOUT_MS = 8_000
 const MAX_MANIFEST_BYTES = 1024 * 1024
-const VALID_TONES = new Set(['blue', 'indigo', 'cyan', 'purple', 'emerald', 'amber', 'pink'])
 const SKILL_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i
 const REPO_SOURCE_RE = /^[\w.-]+\/[\w.-]+$/
 const REF_RE = /^[\w./-]+$/
@@ -29,15 +29,6 @@ const REF_RE = /^[\w./-]+$/
 const HERE = dirname(fileURLToPath(import.meta.url))
 const BUNDLED_FALLBACK_MANIFEST = join(HERE, 'curated-skills.json')
 const LOCAL_DEV_MANIFEST = fileURLToPath(new URL('../docs/curated-skills.json', import.meta.url))
-
-function cleanText(value, maxLen = 240) {
-  return String(value || '').replace(/\s+/g, ' ').trim().slice(0, maxLen)
-}
-
-function cleanIcon(value) {
-  const text = cleanText(value, 200)
-  return /^lucide-[a-z0-9-]+$/i.test(text) ? text : ''
-}
 
 function cleanSafeHttpsUrl(value) {
   const text = cleanText(value, 400)
@@ -71,20 +62,7 @@ export function parseCuratedSkillsManifest(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     throw new Error('精选技能清单格式无效')
   }
-  const rawCategories = Array.isArray(raw.categories) ? raw.categories : []
-  const categories = []
-  const categoryIds = new Set()
-  for (const item of rawCategories) {
-    if (!item || typeof item !== 'object') continue
-    const id = cleanText(item.id, 40)
-    if (!id || categoryIds.has(id)) continue
-    const zh = cleanText(item.zh || item.title || id, 60)
-    const en = cleanText(item.en || zh, 60)
-    const tone = VALID_TONES.has(item.tone) ? item.tone : 'blue'
-    const icon = cleanIcon(item.icon)
-    categoryIds.add(id)
-    categories.push({ id, zh, en, tone, ...(icon ? { icon } : {}) })
-  }
+  const { categories, categoryIds } = parseCuratedCategories(raw.categories)
 
   const rawSkills = Array.isArray(raw.skills) ? raw.skills : []
   const skills = []

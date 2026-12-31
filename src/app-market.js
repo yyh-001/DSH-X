@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url'
 import { curatedUrlCandidates } from './curated-plugins.js'
 import { isValidGithubOwner, isValidGithubRepo, isValidNpmPackageName } from './plugins.js'
 import { netFetch } from './proxy.js'
+import { LUCIDE_ICON_RE, cleanText } from './services/market-utils.js'
 import { DEFAULT_UPDATE_SOURCE, LAUNCH_ICONS } from './settings.js'
 import { isExactVersion, isVersionRange } from './version.js'
 
@@ -24,7 +25,6 @@ export const MAX_APP_TAGS = 8
 export const APP_ID_RE = /^[a-z0-9][a-z0-9-]{1,47}$/
 export const APP_VERSION_RE = /^[0-9A-Za-z._+-]{1,24}$/
 const OFFICIAL_PACKAGE_RE = /^@deepseek-ai\//
-const LUCIDE_ICON_RE = /^lucide-[a-z0-9-]+$/i
 const LOCKED_GITHUB_SPEC_RE = /^github:([^/#\s]+)\/([^/#\s]+)#([0-9a-f]{40})(?:&path:\/([A-Za-z0-9._/-]+))?$/
 const LOCAL_OR_REMOTE_UNSAFE_RE = /^(?:file:|link:|portal:|workspace:|https?:|git\+|git:|ssh:|git@|\.{0,2}\/|[A-Za-z]:[\\/])/i
 const REPO_SLUG_RE = /^[A-Za-z0-9](?:[A-Za-z0-9_-]{0,37}[A-Za-z0-9])?\/[A-Za-z0-9_][A-Za-z0-9._-]{0,99}$/
@@ -47,10 +47,6 @@ export const DEFAULT_APP_CATEGORIES = Object.freeze([
   { id: 'productivity', zh: '效率与工具', en: 'Productivity', icon: 'lucide-rocket' },
   { id: 'tools', zh: '其他工具', en: 'Tools', icon: 'lucide-wrench' },
 ])
-
-function cleanText(value, maxLen = 240) {
-  return String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, maxLen)
-}
 
 /** 读取单语或 `{ zh, en }` 双语文本；缺失时优雅回退另一语言。 */
 export function pickAppText(value, lang = 'zh') {
