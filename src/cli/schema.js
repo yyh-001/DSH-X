@@ -72,33 +72,34 @@ export const COMMAND_GROUPS = {
     },
   },
   task: {
-    summary: 'Dispatch tasks, poll/wait results, cancel runs, and inspect sessions on running local DSH 0.3.x instances',
+    summary: 'Dispatch tasks, poll/wait results, cancel runs, and inspect sessions on running local or remote (--device) DSH 0.3.x instances',
     commands: {
       sessions: {
         args: '[target]',
-        flags: ['--launch <id|name|appId>', '--limit <n>', '--only-live'],
-        description: 'List sessions (and available agentPresets when supported) on a running local DSH instance',
+        flags: ['--device <id|name>', '--launch <id|name|appId>', '--limit <n>', '--only-live'],
+        description: 'List sessions (and available agentPresets when supported) on a running local or remote DSH instance',
       },
       send: {
         args: '[target]',
         flags: [
+          '--device <id|name>',
           '--launch <id|name|appId>',
           '--prompt <text>', '--prompt-file <path|->',
           '--session <id>', '--cwd <dir>', '--preset <id>',
           '--mode <queue|steer>',
           '--auto-start', '--wait', '--wait-ms <1..25000>', '--max-messages <n>',
         ],
-        description: 'Send a prompt to a running local DSH instance (async by default; --auto-start defaults to false)',
+        description: 'Send a prompt to a running local or remote (--device) DSH instance (async by default; --auto-start defaults to false)',
       },
       get: {
         args: '[target]',
-        flags: ['--launch <id|name|appId>', '--session <id>', '--after-seq <n>', '--wait-ms <0..25000>', '--max-messages <n>'],
+        flags: ['--device <id|name>', '--launch <id|name|appId>', '--session <id>', '--after-seq <n>', '--wait-ms <0..25000>', '--max-messages <n>'],
         description: 'Poll or wait for a task session state and incremental assistant output (pauses on input_required)',
       },
       cancel: {
         args: '[target]',
-        flags: ['--launch <id|name|appId>', '--session <id>'],
-        description: 'Cancel an active turn on a running local DSH session',
+        flags: ['--device <id|name>', '--launch <id|name|appId>', '--session <id>'],
+        description: 'Cancel an active turn on a running local or remote DSH session',
       },
       events: {
         args: '[target]',

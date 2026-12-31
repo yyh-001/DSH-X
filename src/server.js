@@ -8882,6 +8882,30 @@ const remoteNodes = createRemoteNodeRegistry({
   stopSshCore: (connectionId) => stopSshRemoteCoreIfLoaded(connectionId),
 })
 
+let taskRpcHandlerInstance = null
+let taskRpcHandlerPromise = null
+async function ensureTaskRpcHandler() {
+  if (taskRpcHandlerInstance) return taskRpcHandlerInstance
+  if (!taskRpcHandlerPromise) {
+    taskRpcHandlerPromise = import('./services/task-rpc.js')
+      .then(({ createTaskRpcHandler }) => {
+        if (taskRpcHandlerInstance) return taskRpcHandlerInstance
+        taskRpcHandlerInstance = createTaskRpcHandler({
+          getLaunchPresets: () => safeLaunchPresets(loadSettingsSync().launchPresets),
+          getRunningInstances: () => instanceList(),
+          getDefaultProfile: () => PROFILE_NAME,
+          getDefaultDshHome: () => DSH_HOME,
+        })
+        return taskRpcHandlerInstance
+      })
+      .catch((error) => {
+        taskRpcHandlerPromise = null
+        throw error
+      })
+  }
+  return taskRpcHandlerPromise
+}
+
 let remoteProxyRouterInstance = null
 let remoteProxyRouterPromise = null
 async function ensureRemoteProxyRouter() {
@@ -9037,6 +9061,13 @@ async function handleApi(req, res, url) {
     if (await router.handle({ req, res, url })) {
       return
     }
+  }
+  if (req.method === 'POST' && url.pathname === '/api/task/rpc') {
+    const body = await readJson(req)
+    const handler = await ensureTaskRpcHandler()
+    const result = await handler.invoke(body)
+    send(res, result.status, result.body)
+    return
   }
   // 多端互通：身份、加入/撤销、设备列表与对端代理（本机页面用，走管理页鉴权）
   if (url.pathname === '/api/federation' || url.pathname.startsWith('/api/federation/')) {

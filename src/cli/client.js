@@ -364,6 +364,11 @@ export async function createClient(globalOpts = {}, { autoStart = true } = {}) {
     token: conn.token,
     autoStarted: Boolean(conn.autoStarted),
     get deviceMeta() { return resolvedDeviceMeta },
+    get scopeHeaders() { return { ...resolvedScopeHeaders } },
+    get hasRemoteDevice() {
+      const connId = String(resolvedScopeHeaders?.['x-dsh-connection'] || '').trim()
+      return Boolean(connId && connId.toLowerCase() !== 'local')
+    },
     setScopeHeaders,
     rawRequest,
     request,

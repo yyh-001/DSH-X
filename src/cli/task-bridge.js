@@ -376,9 +376,21 @@ export function createTaskBridge(client, { fetchImpl = fetch, timeoutMs = DEFAUL
   /** @type {Map<string, string>} `${origin}|${token}` -> Cookie header value */
   const cookieCache = new Map()
 
+  function isRemoteScoped() {
+    return Boolean(client?.hasRemoteDevice)
+  }
+
+  function remoteDeviceFlagSuffix() {
+    if (!isRemoteScoped()) return ''
+    const connId = String(client?.scopeHeaders?.['x-dsh-connection'] || '').trim()
+    return connId ? ` --device ${connId}` : ''
+  }
+
   async function fetchManagerState() {
     try {
-      return await client.rawRequest('GET', '/api/state')
+      return isRemoteScoped()
+        ? await client.request('GET', '/api/state')
+        : await client.rawRequest('GET', '/api/state')
     } catch (error) {
       if (error instanceof CliError && (error.code === 'DAEMON_UNREACHABLE' || error.code === 'DAEMON_START_TIMEOUT')) {
         throw new CliError({
@@ -462,7 +474,8 @@ export function createTaskBridge(client, { fetchImpl = fetch, timeoutMs = DEFAUL
 
       const version = resolveStartVersion(launch, state)
       const profile = launch.profile || state?.profile || 'web'
-      const started = await client.rawRequest('POST', '/api/start', {
+      const startReq = isRemoteScoped() ? client.request : client.rawRequest
+      const started = await startReq('POST', '/api/start', {
         body: { version, profile },
         headers: { 'x-dsh-launch-id': launch.id },
         timeoutMs: Math.max(startTimeoutMs, 90_000),
@@ -501,15 +514,63 @@ export function createTaskBridge(client, { fetchImpl = fetch, timeoutMs = DEFAUL
       }
     }
 
+    if (isRemoteScoped()) {
+      let port = 0
+      try {
+        const parsed = new URL(String(live.url || '').trim())
+        port = Number(parsed.port) || (parsed.protocol === 'https:' ? 443 : 80)
+      } catch { port = 0 }
+      return {
+        launch,
+        live,
+        endpoint: { origin: '', host: 'remote', port, token: '' },
+        autoStartedInstance,
+        remoteProxy: true,
+      }
+    }
+
     const endpoint = parseLoopbackInstanceUrl(live.url)
-    return { launch, live, endpoint, autoStartedInstance }
+    return { launch, live, endpoint, autoStartedInstance, remoteProxy: false }
   }
 
   /**
-   * 针对已解析的本机启动项调用一次 Typert HTTP RPC；若收到 401/403，刷新 `/api/state` 与 Cookie 后重试一次。
+   * 针对已解析的启动项调用一次 Typert HTTP RPC：
+   * - 本机模式：直连本机 loopback 实例，401/403 自动刷新 `/api/state` 与 Cookie 后重试一次；
+   * - 远端 `--device` 模式：通过 `POST /api/task/rpc` 经由 `x-dsh-connection` 转发到远端 `dsh-x-core` 代理执行。
    */
   async function invokeRpc(ctx, namespace, method, args, { rpcTimeoutMs = timeoutMs } = {}) {
     const methodName = `${namespace}/${method}`
+    if (ctx.remoteProxy) {
+      let res
+      try {
+        res = await client.request('POST', '/api/task/rpc', {
+          body: {
+            launchId: ctx.launch.id,
+            namespace,
+            method,
+            args,
+            timeoutMs: Math.max(2000, rpcTimeoutMs),
+          },
+          timeoutMs: Math.max(rpcTimeoutMs + 5000, 15_000),
+        })
+      } catch (error) {
+        if (error instanceof CliError) {
+          const detail = error.details
+          if (isRecord(detail?.envelope)) {
+            throw classifyRpcFailure(detail.upstreamStatus || 502, detail.envelope, methodName)
+          }
+          if (detail?.upstreamStatus === 404 || detail?.upstreamStatus === 405 || detail?.upstreamStatus === 501) {
+            throw classifyRpcFailure(detail.upstreamStatus, detail, methodName)
+          }
+        }
+        throw error
+      }
+      if (!isRecord(res) || res.ok !== true) {
+        throw classifyRpcFailure(res?.upstreamStatus || 502, res?.envelope ?? res, methodName)
+      }
+      return res.value
+    }
+
     let currentEndpoint = ctx.endpoint
 
     const attempt = async (forceRefreshCookie) => {
@@ -686,7 +747,7 @@ export function createTaskBridge(client, { fetchImpl = fetch, timeoutMs = DEFAUL
         actionHint = buildPendingInputHint(ctx.launch, pendingInput)
       } else if (waitValue?.reason === 'timeout') {
         status = 'timeout'
-        actionHint = `Session is still running; call \`dshx task get --launch ${ctx.launch.id} --session ${sessionId} --after-seq ${safeAfterSeq} --wait-ms 25000\` to continue waiting.`
+        actionHint = `Session is still running; call \`dshx task get${remoteDeviceFlagSuffix()} --launch ${ctx.launch.id} --session ${sessionId} --after-seq ${safeAfterSeq} --wait-ms 25000\` to continue waiting.`
       } else if (state.running === true) {
         status = 'running'
       } else if (extracted.messages.length === 0) {
@@ -837,7 +898,7 @@ export function createTaskBridge(client, { fetchImpl = fetch, timeoutMs = DEFAUL
       return {
         ...base,
         status: 'running',
-        nextCommand: `dshx task get --launch ${ctx.launch.id} --session ${resolvedSessionId} --after-seq ${startCursor} --wait-ms ${MAX_WAIT_MS}`,
+        nextCommand: `dshx task get${remoteDeviceFlagSuffix()} --launch ${ctx.launch.id} --session ${resolvedSessionId} --after-seq ${startCursor} --wait-ms ${MAX_WAIT_MS}`,
       }
     }
 

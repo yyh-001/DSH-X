@@ -240,21 +240,39 @@ export async function resolveDevice(client, target, { commandPrefix = 'dshx remo
   if (norm(target) === 'local') {
     return { id: 'local', kind: 'local', name: 'local' }
   }
-  const payload = await client.rawRequest('GET', '/api/connections')
-  const list = Array.isArray(payload?.connections) ? payload.connections : []
+  const [connPayload, fedPayload] = await Promise.all([
+    client.rawRequest('GET', '/api/connections'),
+    client.rawRequest('GET', '/api/federation/state').catch(() => null),
+  ])
+  const connList = Array.isArray(connPayload?.connections) ? connPayload.connections : []
+  const fedDevices = Array.isArray(fedPayload?.devices) ? fedPayload.devices : []
+  const fedList = fedDevices
+    .filter((dev) => dev && typeof dev.id === 'string' && dev.id.trim())
+    .map((dev) => ({
+      id: dev.id.trim(),
+      name: String(dev.name || dev.hostname || dev.id).trim(),
+      kind: 'federation',
+      hostname: String(dev.hostname || '').trim(),
+      online: dev.online === true,
+    }))
+  const list = [...connList, ...fedList]
   return resolveFromList(list, target, {
     kind: 'device',
     idOf: (item) => item.id,
     nameOf: (item) => item.name,
-    extraKeysOf: (item) => [item.wslDistro, item.host, item.sshConfigAlias].filter(Boolean),
+    extraKeysOf: (item) => [item.wslDistro, item.host, item.sshConfigAlias, item.hostname].filter(Boolean),
     candidateOf: (item) => ({
       id: item.id,
       name: item.name,
       kind: item.kind,
-      target: item.kind === 'wsl' ? item.wslDistro : `${item.username}@${item.host}:${item.port || 22}`,
+      target: item.kind === 'wsl'
+        ? item.wslDistro
+        : (item.kind === 'federation'
+          ? `${item.hostname || item.id} (${item.online ? 'online' : 'offline'})`
+          : `${item.username}@${item.host}:${item.port || 22}`),
     }),
     commandPrefix,
-    emptyHint: 'Run `dshx remote list` to see configured WSL/SSH devices.',
+    emptyHint: 'Run `dshx remote list` to see configured WSL/SSH or paired federation devices.',
   })
 }
 

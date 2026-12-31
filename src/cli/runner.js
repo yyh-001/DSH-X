@@ -122,7 +122,7 @@ export async function executeCli(argv) {
       throw error
     }
 
-    const scopeDevice = ['instance', 'backup', 'version', 'api', 'status'].includes(group)
+    const scopeDevice = ['instance', 'backup', 'version', 'api', 'status', 'task'].includes(group)
     const scopeLaunch = ['instance', 'backup', 'api'].includes(group)
     const scopeHome = ['instance', 'backup', 'version', 'api'].includes(group)
     const needsScope = (scopeDevice && Boolean(globalOpts.device) && String(globalOpts.device).trim().toLowerCase() !== 'local')

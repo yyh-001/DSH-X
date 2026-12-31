@@ -51,6 +51,8 @@ export const CONNECTION_PROXY_EXACT = Object.freeze(new Set([
   '/api/storage/breakdown',
   '/api/plugin-profile',
   '/api/state',
+  '/api/start',
+  '/api/task/rpc',
 ]))
 
 const OVERVIEW_CACHE_TTL_MS = 30_000
@@ -181,7 +183,7 @@ export function buildForwardHeaders(incomingHeaders = {}, { connectionId = '', r
     }
   }
 
-  for (const name of ['x-dsh-pack-name', 'x-dsh-filename', 'content-disposition']) {
+  for (const name of ['x-dsh-pack-name', 'x-dsh-filename', 'content-disposition', 'x-dsh-launch-id']) {
     const value = cleanHeaderValue(incomingHeaders[name], 512)
     if (value) out[name] = value
   }
