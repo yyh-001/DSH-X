@@ -189,9 +189,12 @@
   /** SSE 推送触发的防抖刷新：把高频状态变更合并到 250ms 内一次拉取。 */
   function onStateSignal() {
     if (window.__DSHX_REMOTE_UNPAIRED__) return
+    // 窗口隐藏时后续也没有可见更新，等切回前台由 visibilitychange 刷新即可。
+    if (typeof document !== 'undefined' && document.hidden) return
     if (state.throttleTimer) return
     state.throttleTimer = setTimeout(() => {
       state.throttleTimer = null
+      if (typeof document !== 'undefined' && document.hidden) return
       void refresh({ silent: true })
       globalThis.federationUi?.onSignal?.()
     }, 250)

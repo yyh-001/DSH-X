@@ -9,6 +9,7 @@ import { cp, lstat, mkdir, readdir, rename, rm, rmdir } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { readInstallRecord } from '../registry.js'
 import { VERSION_RE } from '../version.js'
+import { mapLimit } from '../storage-stats.js'
 
 /** Electron / Chromium userData 下纯可重建缓存目录白名单；用户态目录一律禁止列入。 */
 export const ELECTRON_CACHE_DIR_NAMES = new Set([
@@ -287,21 +288,25 @@ async function measureDir(dir) {
     } catch {
       return
     }
+    const dirs = []
+    const fileEntries = []
     for (const entry of entries) {
       if (entry.isSymbolicLink()) continue
       const full = join(current, entry.name)
-      if (entry.isDirectory()) {
-        await walk(full)
-      } else if (entry.isFile()) {
-        try {
-          const info = await lstat(full)
-          if (!info.isSymbolicLink() && info.isFile()) {
-            bytes += Number(info.size) || 0
-            files += 1
-          }
-        } catch { /* ignore */ }
-      }
+      if (entry.isDirectory()) dirs.push(full)
+      else if (entry.isFile()) fileEntries.push(full)
     }
+    // Electron / pnpm / npm 缓存下动辄上万个小文件，顺序递归会拖慢全部统计；并发遍历但限制在 16 路。
+    await mapLimit(fileEntries, 16, async (full) => {
+      try {
+        const info = await lstat(full)
+        if (!info.isSymbolicLink() && info.isFile()) {
+          bytes += Number(info.size) || 0
+          files += 1
+        }
+      } catch { /* ignore */ }
+    })
+    await mapLimit(dirs, 8, (sub) => walk(sub))
   }
   await walk(dir)
   return { bytes, files }
@@ -325,33 +330,38 @@ async function cleanDirGraceful(dir, { removeRoot = true, removeFile = (path) =>
       if (LOCKED_FILE_CODES.has(error?.code)) skippedFiles += 1
       return
     }
+    const dirs = []
+    const fileEntries = []
     for (const entry of entries) {
       if (entry.isSymbolicLink()) continue
       const full = join(current, entry.name)
-      if (entry.isDirectory()) {
-        await walk(full, false)
-        try { await rmdir(full) } catch { /* 非空或占用时不强删 */ }
-      } else if (entry.isFile()) {
-        let size = 0
-        try {
-          const info = await lstat(full)
-          if (info.isSymbolicLink() || !info.isFile()) continue
-          size = Number(info.size) || 0
-        } catch {
-          continue
-        }
-        try {
-          await removeFile(full)
-          freedBytes += size
-          removedFiles += 1
-        } catch (error) {
-          if (LOCKED_FILE_CODES.has(error?.code)) {
-            skippedFiles += 1
-            skippedBytes += size
-          }
+      if (entry.isDirectory()) dirs.push(full)
+      else if (entry.isFile()) fileEntries.push(full)
+    }
+    await mapLimit(fileEntries, 16, async (full) => {
+      let size = 0
+      try {
+        const info = await lstat(full)
+        if (info.isSymbolicLink() || !info.isFile()) return
+        size = Number(info.size) || 0
+      } catch {
+        return
+      }
+      try {
+        await removeFile(full)
+        freedBytes += size
+        removedFiles += 1
+      } catch (error) {
+        if (LOCKED_FILE_CODES.has(error?.code)) {
+          skippedFiles += 1
+          skippedBytes += size
         }
       }
-    }
+    })
+    await mapLimit(dirs, 8, async (sub) => {
+      await walk(sub, false)
+      try { await rmdir(sub) } catch { /* 非空或占用时不强删 */ }
+    })
     if (isRoot && removeRoot) {
       try { await rmdir(current) } catch { /* 非空或占用时不强删 */ }
     }

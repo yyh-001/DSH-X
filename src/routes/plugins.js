@@ -246,8 +246,10 @@ export function createPluginsRouter(deps = {}) {
         // 浏览插件的 profile 与启动默认值分开；查看另一份配置不能偷偷改变启动行为。
         const profile = safeProfile(url.searchParams.get('profile') || getProfileName())
         const includeIcons = url.searchParams.get('icons') !== '0'
-        const rawPacks = packsPayload()
-        const packs = includeIcons ? rawPacks : stripPackPluginIcons(rawPacks)
+        // icons=0 时直接让 packsPayload 跳过图标读取与 base64 编码，别算完再剥掉。
+        const packs = includeIcons
+          ? packsPayload()
+          : stripPackPluginIcons(packsPayload({ includeIcons: false }))
         send(res, 200, {
           ...packs,
           ...listPlugins(profileDirOf(profile), { includeIcons }),

@@ -15,7 +15,7 @@ import { createReadStream } from 'node:fs'
 import { open, readFile, rename, rm, stat } from 'node:fs/promises'
 import { Readable, Transform, Writable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
-import { createDeflateRaw, createInflateRaw } from 'node:zlib'
+import { crc32 as nativeCrc32, createDeflateRaw, createInflateRaw } from 'node:zlib'
 
 const SIG_LOCAL = 0x04034b50
 const SIG_CENTRAL = 0x02014b50
@@ -39,14 +39,27 @@ const CRC_TABLE = (() => {
   return table
 })()
 
+/** 用 Node 内置的 C++/SIMD crc32（Node 22.2+ 有），老运行时退回查表实现。 */
+const useNativeCrc32 = typeof nativeCrc32 === 'function'
+
 export function crc32(buffer, seed = 0) {
+  if (useNativeCrc32) return nativeCrc32(buffer, seed) >>> 0
   let crc = ~seed
   for (let i = 0; i < buffer.length; i += 1) crc = CRC_TABLE[(crc ^ buffer[i]) & 0xff] ^ (crc >>> 8)
   return ~crc >>> 0
 }
 
-/** 增量算 CRC 的小工具（流式写的时候用）。 */
+/** 增量算 CRC 的小工具（流式写的时候用）。每块都交给原生实现，不用在 JS 里逐字节打表。 */
 export function crc32Stream(seed = 0) {
+  if (useNativeCrc32) {
+    let crc = seed >>> 0
+    return {
+      update(chunk) {
+        crc = nativeCrc32(chunk, crc) >>> 0
+      },
+      digest: () => crc,
+    }
+  }
   let crc = ~seed
   return {
     update(chunk) {
@@ -110,29 +123,40 @@ export async function readZipIndex(file) {
     if (tail.readUInt16LE(eocd + 4) !== 0 || count === 0xffff || centralOffset === 0xffffffff) {
       throw new Error('这个 ZIP 用了 ZIP64（超过 4GB 或条目超过 65535 个），启动器的同步读不了')
     }
+    // 中央目录总长（EOCD 里的 size）通常只有几十 KB，一次 read 读完，
+    // 比逐条目各读一次头 + 一次文件名（2000 条目就是 4000 次 syscall）快得多。
+    const centralSize = tail.readUInt32LE(eocd + 12)
+    if (count > 0 && centralSize === 0) throw new Error('ZIP 的中央目录读坏了')
+    const central = Buffer.alloc(centralSize)
+    if (centralSize > 0) {
+      let got = 0
+      while (got < centralSize) {
+        const { bytesRead } = await handle.read(central, got, centralSize - got, centralOffset + got)
+        if (!bytesRead) throw new Error('ZIP 的中央目录读不完整')
+        got += bytesRead
+      }
+    }
     const entries = new Map()
-    const buffer = Buffer.alloc(46)
-    let at = centralOffset
+    let at = 0
     for (let i = 0; i < count; i += 1) {
-      await handle.read(buffer, 0, 46, at)
-      if (buffer.readUInt32LE(0) !== SIG_CENTRAL) throw new Error('ZIP 的中央目录读坏了')
-      const flags = buffer.readUInt16LE(8)
-      const method = buffer.readUInt16LE(10)
-      const time = buffer.readUInt16LE(12)
-      const day = buffer.readUInt16LE(14)
-      const crc = buffer.readUInt32LE(16)
-      const compressedSize = buffer.readUInt32LE(20)
-      const size = buffer.readUInt32LE(24)
-      const nameLength = buffer.readUInt16LE(28)
-      const extraLength = buffer.readUInt16LE(30)
-      const commentLength = buffer.readUInt16LE(32)
+      if (at + 46 > central.length) throw new Error('ZIP 的中央目录读坏了')
+      if (central.readUInt32LE(at) !== SIG_CENTRAL) throw new Error('ZIP 的中央目录读坏了')
+      const flags = central.readUInt16LE(at + 8)
+      const method = central.readUInt16LE(at + 10)
+      const time = central.readUInt16LE(at + 12)
+      const day = central.readUInt16LE(at + 14)
+      const crc = central.readUInt32LE(at + 16)
+      const compressedSize = central.readUInt32LE(at + 20)
+      const size = central.readUInt32LE(at + 24)
+      const nameLength = central.readUInt16LE(at + 28)
+      const extraLength = central.readUInt16LE(at + 30)
+      const commentLength = central.readUInt16LE(at + 32)
       // 外部属性低字节的 0x10 是「这是个目录」——别的工具（如 PowerShell 的 Compress-Archive）会带目录条目，
       // 而 normalizeZipName 会把结尾的斜杠吃掉，不先认出来就会被当成 0 字节的文件
-      const externalAttributes = buffer.readUInt32LE(38)
-      const localOffset = buffer.readUInt32LE(42)
-      const nameBuffer = Buffer.alloc(nameLength)
-      if (nameLength) await handle.read(nameBuffer, 0, nameLength, at + 46)
-      const rawName = nameBuffer.toString('utf8')
+      const externalAttributes = central.readUInt32LE(at + 38)
+      const localOffset = central.readUInt32LE(at + 42)
+      if (at + 46 + nameLength + extraLength + commentLength > central.length) throw new Error('ZIP 的中央目录读坏了')
+      const rawName = central.toString('utf8', at + 46, at + 46 + nameLength)
       if (flags & 0x1) throw new Error(`ZIP 里的 ${rawName} 是加密的，读不了`)
       if (method !== METHOD_STORE && method !== METHOD_DEFLATE) {
         throw new Error(`ZIP 里的 ${rawName} 用了不支持的压缩方式（method ${method}）`)
@@ -196,7 +220,7 @@ export async function readZipEntry(file, entry, onChunk) {
         }
         return data
       }
-      for await (const chunk of source) onChunk(chunk)
+      for await (const chunk of source) await onChunk(chunk)
       return null
     } finally {
       source.destroy()
@@ -223,6 +247,7 @@ export async function writeZip(target, entries) {
   const temp = `${target}.sync-part`
   let handle = null
   let closed = false
+  const copySourceHandles = new Map()
   try {
     handle = await open(temp, 'w')
     let offset = 0
@@ -273,9 +298,13 @@ export async function writeZip(target, entries) {
       let compressedSize = 0
       let size = 0
       if (item.copy) {
-        // 原样搬压缩数据：不重新压，快且不会让档案变形
+        // 原样搬压缩数据：不重新压，快且不会让档案变形。
+        // 旧档案整次只打开一次（之前每个条目都 open + close，2000 个条目就是 4000 次 syscall）。
         const entry = item.copy.entry
-        const source = await open(item.copy.file, 'r')
+        if (!copySourceHandles.has(item.copy.file)) {
+          copySourceHandles.set(item.copy.file, await open(item.copy.file, 'r'))
+        }
+        const source = copySourceHandles.get(item.copy.file)
         try {
           const start = await dataOffsetOf(source, entry)
           const buffer = Buffer.alloc(1 << 16)
@@ -287,8 +316,12 @@ export async function writeZip(target, entries) {
             await put(buffer.subarray(0, bytesRead))
             done += bytesRead
           }
-        } finally {
-          await source.close()
+        } catch (error) {
+          if (copySourceHandles.get(item.copy.file) === source) {
+            copySourceHandles.delete(item.copy.file)
+            await source.close().catch(() => {})
+          }
+          throw error
         }
         crc = entry.crc32
         compressedSize = entry.compressedSize
@@ -358,6 +391,8 @@ export async function writeZip(target, entries) {
     await put(eocd)
 
     await new Promise((resolve, reject) => sink.end((error) => (error ? reject(error) : resolve())))
+    for (const source of copySourceHandles.values()) await source.close().catch(() => {})
+    copySourceHandles.clear()
     await handle.close()
     closed = true
     // 直接 rename 原子替换（Windows 遇占用短退避重试），不要在 rename 前 rm 破坏旧档案
@@ -372,6 +407,8 @@ export async function writeZip(target, entries) {
     }
     return { entries: central.length, size: offset }
   } catch (error) {
+    for (const source of copySourceHandles.values()) await source.close().catch(() => {})
+    copySourceHandles.clear()
     if (handle && !closed) await handle.close().catch(() => {})
     await rm(temp, { force: true }).catch(() => {})
     throw error

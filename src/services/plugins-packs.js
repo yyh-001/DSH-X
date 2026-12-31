@@ -1003,7 +1003,7 @@ export function createPluginsPacksService(deps) {
   }
 
   /** 整合包页的载荷：已装的包、可切换的 profile、市场地址。 */
-  function packsPayload() {
+  function packsPayload({ includeIcons = true } = {}) {
     const state = readPackState(packDataDir())
     const profilesRoot = join(homeDir(), 'profiles')
     const currentProfile = getProfileName()
@@ -1011,7 +1011,7 @@ export function createPluginsPacksService(deps) {
     for (const profile of listProfiles()) {
       let plugins = []
       try {
-        plugins = listPlugins(join(profilesRoot, safeProfile(profile))).plugins
+        plugins = listPlugins(join(profilesRoot, safeProfile(profile)), { includeIcons }).plugins
       } catch {
         continue
       }

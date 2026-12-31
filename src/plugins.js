@@ -67,8 +67,23 @@ export function patchPathOf(profileDir) {
   return join(profileDir, 'cordis.patch.yml')
 }
 
+/** readPatchState 的 mtime+size 缓存：/api/state 轮询每秒都会重读同一个补丁层，没变就不用再解析。 */
+const patchStateCache = new Map()
+const PATCH_STATE_CACHE_MAX = 64
+
 /** 读用户补丁层里已有的禁用/强制启用行（行扫描，不解析 YAML）。 */
 export function readPatchState(patchPath) {
+  let info = null
+  try {
+    info = statSync(patchPath, { throwIfNoEntry: false })
+  } catch {
+    info = null
+  }
+  const stamp = info ? `${info.mtimeMs}:${info.size}` : 'missing'
+  const cached = patchStateCache.get(patchPath)
+  if (cached && cached.stamp === stamp) {
+    return { disables: [...cached.disables], forced: [...cached.forced], text: cached.text }
+  }
   let text = ''
   try {
     text = readFileSync(patchPath, 'utf8')
@@ -91,6 +106,11 @@ export function readPatchState(patchPath) {
       else forced.push(match[1])
       break
     }
+  }
+  if (patchStateCache.has(patchPath)) patchStateCache.delete(patchPath)
+  patchStateCache.set(patchPath, { stamp, disables: [...disables], forced: [...forced], text })
+  while (patchStateCache.size > PATCH_STATE_CACHE_MAX) {
+    patchStateCache.delete(patchStateCache.keys().next().value)
   }
   return { disables, forced, text }
 }
@@ -126,26 +146,58 @@ export function packageLooksLikeBundle(profileDir, packageName) {
   return existsSync(join(pkgDir, 'cordis.patch.yml'))
 }
 
+/** 已安装包行号缓存：插件清单每次刷新都会对每个包做 2–3 次同步读盘，包没变就别重复读。 */
+const rowIdsCache = new Map()
+const ROW_IDS_CACHE_MAX = 500
+
+function fileStamp(file) {
+  try {
+    const st = statSync(file, { throwIfNoEntry: false })
+    return st && st.isFile() ? `${st.mtimeMs}:${st.size}` : ''
+  } catch {
+    return ''
+  }
+}
+
 /** 一个已安装插件包拥有的 loader 行：声明的 dsh.bundle.patch + 根目录 cordis.patch.yml。 */
 export function packageRowIds(profileDir, packageName) {
   const pkgDir = join(profileDir, 'node_modules', packageName)
+  const manifestPath = join(pkgDir, 'package.json')
+  const legacyPath = join(pkgDir, 'cordis.patch.yml')
+  const cacheKey = `${profileDir}\0${packageName}`
+  const manifestStamp = fileStamp(manifestPath)
+  let manifest = null
+  if (manifestStamp) {
+    try {
+      manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
+    } catch { /* 清单损坏按无声明处理 */ }
+  }
+  const declared = typeof manifest?.dsh?.bundle?.patch === 'string' && manifest.dsh.bundle.patch.trim()
+    ? join(pkgDir, manifest.dsh.bundle.patch)
+    : ''
+  const declaredStamp = declared ? fileStamp(declared) : ''
+  const stamp = `${manifestStamp}|${declared}:${declaredStamp}|${fileStamp(legacyPath)}`
+  const cached = rowIdsCache.get(cacheKey)
+  if (cached && cached.stamp === stamp) return [...cached.ids]
+
   const ids = new Set()
   try {
-    const manifest = JSON.parse(readFileSync(join(pkgDir, 'package.json'), 'utf8'))
-    const declared = manifest?.dsh?.bundle?.patch
-    if (typeof declared === 'string' && declared.trim()) {
-      const file = join(pkgDir, declared)
-      if (existsSync(file)) for (const id of insertedIds(readFileSync(file, 'utf8'))) ids.add(id)
-    }
+    if (declared && declaredStamp) for (const id of insertedIds(readFileSync(declared, 'utf8'))) ids.add(id)
   } catch {
-    // 包不在或清单损坏：loader 侧可能还是知道，交给调用方
+    // 声明文件读不到：交给调用方
   }
   try {
-    for (const id of insertedIds(readFileSync(join(pkgDir, 'cordis.patch.yml'), 'utf8'))) ids.add(id)
+    for (const id of insertedIds(readFileSync(legacyPath, 'utf8'))) ids.add(id)
   } catch {
     // 没有传统位置的补丁
   }
-  return [...ids]
+  const list = [...ids]
+  if (rowIdsCache.has(cacheKey)) rowIdsCache.delete(cacheKey)
+  rowIdsCache.set(cacheKey, { stamp, ids: list })
+  while (rowIdsCache.size > ROW_IDS_CACHE_MAX) {
+    rowIdsCache.delete(rowIdsCache.keys().next().value)
+  }
+  return [...list]
 }
 
 function resolveExportedIconPath(entry) {
@@ -171,6 +223,8 @@ const pluginMetaCache = new Map()
 
 export function clearPluginMetaCache() {
   pluginMetaCache.clear()
+  rowIdsCache.clear()
+  patchStateCache.clear()
 }
 
 function statStamp(filePath) {

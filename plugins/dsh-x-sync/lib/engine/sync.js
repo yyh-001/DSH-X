@@ -21,8 +21,8 @@
 import { createHash, createHmac } from 'node:crypto'
 import { createReadStream, createWriteStream, existsSync, readdirSync, statSync } from 'node:fs'
 import { copyFile, mkdir, readdir, readFile, rename, rm, stat, utimes, writeFile } from 'node:fs/promises'
-import { request as httpRequest } from 'node:http'
-import { Agent, request as httpsRequest } from 'node:https'
+import { Agent as HttpAgent, request as httpRequest } from 'node:http'
+import { Agent as HttpsAgent, request as httpsRequest } from 'node:https'
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { looksLikeZip, readZipEntry, readZipIndex, writeZip } from './zipfile.js'
@@ -40,6 +40,17 @@ const IDLE_TIMEOUT_MS = 120_000
 const USER_AGENT = 'DSH-X-sync'
 /** 同步时跳过的临时文件（我们自己写的备份、下载中的半成品、冲突时另存的副本）。 */
 const SKIP_FILE_RE = /\.(sync-bak|sync-part|tmp)$|\.remote-\d{8}-\d{4}$/i
+
+/** 同步请求复用连接（之前每个文件都重做一次 TCP+TLS 握手），连接池按并发度给足。 */
+function createKeepAliveAgent(secure) {
+  const Agent = secure ? HttpsAgent : HttpAgent
+  return new Agent({
+    keepAlive: true,
+    keepAliveMsecs: 15_000,
+    maxSockets: 8,
+    maxFreeSockets: 4,
+  })
+}
 
 /** 端点写在配置里时可能不带协议；不带就按 https 补全（明文传输凭据要显式写 http://）。 */
 export function s3Endpoint(endpoint) {
@@ -495,7 +506,8 @@ export class S3 {
     // 桶名里有点（my.bucket）时虚拟主机风格会踩到通配证书校验，那就换路径风格。
     this.host = prefixed ? `${this.config.bucket}.${endpoint.host}` : endpoint.host
     this.connectHost = prefixed ? `${this.config.bucket}.${endpoint.hostname}` : endpoint.hostname
-    this.agent = this.secure && this.config.insecure ? new Agent({ rejectUnauthorized: false }) : undefined
+    this.agent = this.secure && this.config.insecure ? new HttpsAgent({ rejectUnauthorized: false, keepAlive: true }) : undefined
+    this.transportAgent = this.agent || createKeepAliveAgent(this.secure)
     if (this.secure && this.config.insecure) this.insecureTls = true
   }
 
@@ -538,7 +550,7 @@ export class S3 {
       headers: { ...signed.headers, 'user-agent': USER_AGENT },
     }
     if (size !== undefined) options.headers['content-length'] = String(size)
-    if (this.agent) options.agent = this.agent
+    if (this.transportAgent) options.agent = this.transportAgent
     try {
       return await new Promise((resolve, reject) => {
         const request = (this.secure ? httpsRequest : httpRequest)(options, (res) => resolve({
@@ -732,9 +744,12 @@ export class Webdav {
     this.basePath = base.pathname
     this.basePathDecoded = decodePathname(base.pathname)
     this.secure = base.protocol === 'https:'
-    this.agent = this.secure && this.config.insecure ? new Agent({ rejectUnauthorized: false }) : undefined
+    this.agent = this.secure && this.config.insecure ? new HttpsAgent({ rejectUnauthorized: false, keepAlive: true }) : undefined
+    this.transportAgent = this.agent || createKeepAliveAgent(this.secure)
     /** 这次跑已经确认存在的集合（列过或建过），省掉重复的 MKCOL。 */
     this.collections = new Set()
+    /** 并发上传时多个文件可能同时撞上同一个尚未建出的父集合：复用同一个建目录 Promise，避免重复 MKCOL。 */
+    this.inflightCollections = new Map()
     this.authorization = `Basic ${Buffer.from(`${this.config.username}:${this.config.password}`).toString('base64')}`
   }
 
@@ -781,7 +796,7 @@ export class Webdav {
       },
     }
     if (size !== undefined) options.headers['content-length'] = String(size)
-    if (this.agent) options.agent = this.agent
+    if (this.transportAgent) options.agent = this.transportAgent
     try {
       return await new Promise((resolve, reject) => {
         const request = (this.secure ? httpsRequest : httpRequest)(options, (res) => resolve({
@@ -880,13 +895,26 @@ export class Webdav {
     for (const part of parts) {
       path = path ? `${path}/${part}` : part
       if (this.collections.has(path)) continue
-      const result = await this.send({ method: 'MKCOL', url: this.dirUrl(path) })
-      const text = (await readAll(result.stream)).toString('utf8')
-      // 405 = 已经在了；201 新建、200/204 也算成功
-      if (result.status >= 400 && result.status !== 405) {
-        throw httpError(webdavErrorMessage(result.status, text), result.status)
+      const pending = this.inflightCollections.get(path)
+      if (pending) {
+        await pending
+        continue
       }
-      this.collections.add(path)
+      const work = (async () => {
+        const result = await this.send({ method: 'MKCOL', url: this.dirUrl(path) })
+        const text = (await readAll(result.stream)).toString('utf8')
+        // 405 = 已经在了；201 新建、200/204 也算成功
+        if (result.status >= 400 && result.status !== 405) {
+          throw httpError(webdavErrorMessage(result.status, text), result.status)
+        }
+        this.collections.add(path)
+      })()
+      this.inflightCollections.set(path, work)
+      try {
+        await work
+      } finally {
+        if (this.inflightCollections.get(path) === work) this.inflightCollections.delete(path)
+      }
     }
   }
 
@@ -1175,13 +1203,23 @@ export class ZipStore {
     if (!entry) throw new Error(`ZIP 里没有 ${key}（重新导出一次？）`)
     if (mkdirTo) await mkdir(dirname(dest), { recursive: true })
     const temp = `${dest}.sync-part`
-    const chunks = []
+    let sink = null
     try {
-      await readZipEntry(this.path, entry, (chunk) => { chunks.push(chunk) })
-      await writeFile(temp, Buffer.concat(chunks))
+      // 边解压边落盘：不再把整个条目先 Buffer.concat 进内存（大附件会让内存峰值翻倍）
+      const writable = createWriteStream(temp)
+      sink = writable
+      await new Promise((resolve, reject) => {
+        writable.on('error', reject)
+        writable.on('finish', resolve)
+        readZipEntry(this.path, entry, (chunk) => new Promise((done, fail) => {
+          writable.write(chunk, (error) => (error ? fail(error) : done()))
+        })).then(() => writable.end(), (error) => writable.destroy(error))
+      })
     } catch (error) {
-      await rm(temp, { force: true })
+      await rm(temp, { force: true }).catch(() => {})
       throw error
+    } finally {
+      sink?.destroy()
     }
     await replaceFileAtomic(temp, dest)
     await touch(dest, lastModifiedMs || entry.mtime.getTime())
@@ -1959,11 +1997,9 @@ export async function runSync({
     let done = 0
     log(`[同步] ${report.label}：本机 ${entries.size} 个对象，桶里 ${remote.size} 个，需要处理 ${total} 个`)
 
-    for (const item of plan) {
-      if (shouldStop()) {
-        summary.stopped = true
-        break
-      }
+    // 远端后端并发跑（连接复用后在途请求不会互相堵）；本地目录和 ZIP 写有共享状态，保持串行。
+    const concurrency = client instanceof S3 || client instanceof Webdav ? 4 : 1
+    const processItem = async (item) => {
       done += 1
       onProgress({ phase: mode === 'up' ? 'upload' : 'download', scope, label: report.label, done, total, current: item.key })
       // 单文件失败时把键名带上：不然只有一句「S3 请求失败」，几十个文件里根本不知道是哪个。
@@ -1983,7 +2019,7 @@ export async function runSync({
         summary.uploaded += 1
         summary.bytesUp += bytes
         log(`[同步] 上传 ${shortKey(item.key)}（${item.reason === 'changed' ? '内容有变' : item.reason === 'newer' ? '本机更新' : item.reason === 'force' ? '强制' : '新增'}）`)
-        continue
+        return
       }
       const relKey = relativeKeyOf(item.key, client.namespace)
       const dest = localPathFor(relKey, targets)
@@ -1992,7 +2028,7 @@ export async function runSync({
         report.skipped += 1
         summary.skipped += 1
         log(`[同步] 跳过非法或不在同步白名单内的远端路径：${shortKey(item.key)}`)
-        continue
+        return
       }
       if (item.action === 'download' || item.action === 'duplicate') {
         const target = item.action === 'duplicate' ? `${dest}.remote-${stamp()}` : dest
@@ -2006,7 +2042,7 @@ export async function runSync({
           summary.notes.push(`冲突保留两份：${shortKey(item.key)}`)
         }
         log(`[同步] 下载 ${shortKey(item.key)}${item.action === 'duplicate' ? '（两份都留）' : item.reason === 'overwrite' ? '（覆盖本机）' : ''}`)
-        continue
+        return
       }
       // conflict：策略说了保留本机，只记账
       report.skipped += 1
@@ -2014,6 +2050,26 @@ export async function runSync({
       summary.conflicts.push(relativeKeyOf(item.key, client.namespace))
       log(`[同步] 跳过 ${shortKey(item.key)}：两边都有且不一样，按「保留本机」处理`)
     }
+    let cursor = 0
+    let firstError = null
+    const workers = Array.from({ length: Math.max(1, Math.min(concurrency, total)) }, async () => {
+      while (cursor < total && !firstError) {
+        if (shouldStop()) {
+          summary.stopped = true
+          return
+        }
+        const item = plan[cursor]
+        cursor += 1
+        try {
+          await processItem(item)
+        } catch (error) {
+          firstError = error
+          summary.stopped = true
+        }
+      }
+    })
+    await Promise.all(workers)
+    if (firstError) throw firstError
 
     // 插件清单：并集合并（两个方向都做）
     if (scope === 'plugins' && !summary.stopped) {

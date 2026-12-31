@@ -1085,6 +1085,8 @@
             page.pollTimer = 0
             return
           }
+          // 窗口隐藏时跳过，不让后台页面空转请求；回到前台时由 visibilitychange 立刻补一次。
+          if (typeof document !== 'undefined' && document.hidden) return
           void refreshOverview({ silent: true })
         }, 1500)
       }
@@ -1092,6 +1094,16 @@
       clearInterval(page.pollTimer)
       page.pollTimer = 0
     }
+  }
+
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) return
+      if (!paneActive()) return
+      if (page.pollTimer || Boolean(page.overview && page.overview.operation) || Boolean(currentOperation())) {
+        void refreshOverview({ silent: true })
+      }
+    })
   }
 
   function load() {

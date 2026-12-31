@@ -1,6 +1,6 @@
 // 必须是第一个 import：它在核心（server.js）求值之前补好 PATH 和外壳标记（见 env.mjs）
 import { APP_DIR } from './env.mjs'
-import { BrowserWindow, Menu, Notification, Tray, WebContentsView, app, clipboard, dialog, ipcMain, nativeImage, nativeTheme, net, powerMonitor, powerSaveBlocker, screen, session, shell, systemPreferences } from 'electron'
+import { BrowserWindow, Menu, Notification, Tray, WebContentsView, app, clipboard, dialog, ipcMain, nativeImage, nativeTheme, net, powerMonitor, powerSaveBlocker, screen, session, shell, systemPreferences, utilityProcess } from 'electron'
 import { appendFileSync, existsSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -34,6 +34,7 @@ import { installFileActions } from './file-actions.mjs'
 import { installFileDrag } from './file-drag.mjs'
 import { createGuestShortcutController, createWindowIpc, shortcutAction } from './window-ipc.mjs'
 import { sessionLink, sessionLinkInUrl, withSessionLink } from './desktop.mjs'
+import { createUtilityServerBridge } from './server-bridge.mjs'
 import {
   internalMode,
   isExternalWebUrl,
@@ -561,6 +562,7 @@ async function start() {
   nativeTheme.on('updated', () => {
     tabs?.systemThemeChanged()
     instanceViews?.preferences(state.lang, resolveDark(state.theme, nativeTheme.shouldUseDarkColors))
+    server?.pushDesktopInfo?.(desktopInfo())
   })
   // 休眠 / 唤醒只记一笔：Windows 笔记本合盖后窗口被系统销毁过一次（#117），
   // 下次再有人报「唤醒后启动器没了」，日志里能直接看出窗口是在挂起前还是唤醒后消失的。
@@ -575,12 +577,22 @@ async function start() {
     return
   }
 
-  // 管理服务直接在本进程里起。端口被占时它自己顺延；被自己的另一个实例占着会抛 EALREADY——
-  // 单实例锁已经挡掉了同一个包的第二个实例，走到这里说明是别的副本（源码运行、Windows 版不会
-  // 在 macOS 上），那就唤醒它然后安静退出，和 start.js 的处理一致。
+  // 优先将管理服务（server.js）隔离到 Electron utilityProcess 独立子进程，彻底避免后端同步扫描/重 IO
+  // 阻塞主进程窗口、托盘和 IPC 事件循环；设置 DSH_INPROCESS_SERVER=1 或运行环境无 utilityProcess 时回退同进程。
+  const useUtilityServer = process.env.DSH_INPROCESS_SERVER !== '1' && typeof utilityProcess?.fork === 'function'
   let core
   try {
-    core = await import(pathToFileURL(join(coreDir, 'server.js')).href)
+    if (useUtilityServer) {
+      core = createUtilityServerBridge({
+        coreDir,
+        utilityProcess,
+        onUnexpectedExit: (code) => shellLog(`后端服务子进程意外退出（code=${code}）`),
+      })
+      await core.init()
+      shellLog('后端服务已隔离到独立 utilityProcess 进程')
+    } else {
+      core = await import(pathToFileURL(join(coreDir, 'server.js')).href)
+    }
   } catch (error) {
     // 核心自身坏到加载不了才恢复；权限/磁盘问题留下原件，修好环境后仍可重试。
     if (recoverCore(coreDir, { error })) return
@@ -1449,6 +1461,7 @@ function trayImage() {
 function applyState(next) {
   state = next
   syncNativeTheme()
+  server?.pushDesktopInfo?.(desktopInfo())
   trayController.syncTrayMenu()
   instanceViews?.preferences(state.lang, resolveDark(state.theme, nativeTheme.shouldUseDarkColors))
   instanceViews?.follow(state.instances, state.launches)

@@ -414,14 +414,33 @@ function describeFrontmatterIssue(fields, hasFrontmatter) {
   return ''
 }
 
-function parseSkillFile(file) {
+/** 按文件路径 + (mtimeMs, size) 缓存已解析的 frontmatter，避免重复读取未改动的 SKILL.md。 */
+const SKILL_PARSE_CACHE_MAX = 512
+const skillParseCache = new Map()
+
+function parseSkillFile(file, fileStat = null) {
+  const info = fileStat || statOrNull(file)
+  if (info) {
+    const cached = skillParseCache.get(file)
+    if (cached && cached.mtimeMs === info.mtimeMs && cached.size === info.size) {
+      return cached.parsed
+    }
+  }
   let text = ''
   try {
     text = readFileSync(file, 'utf8')
   } catch (error) {
     return { readError: error instanceof Error ? error.message : String(error) }
   }
-  return parseSkillText(text)
+  const parsed = parseSkillText(text)
+  if (info) {
+    if (skillParseCache.size >= SKILL_PARSE_CACHE_MAX) {
+      const oldest = skillParseCache.keys().next().value
+      if (oldest !== undefined) skillParseCache.delete(oldest)
+    }
+    skillParseCache.set(file, { mtimeMs: info.mtimeMs, size: info.size, parsed })
+  }
+  return parsed
 }
 
 function parseSkillText(text) {
@@ -469,7 +488,8 @@ export function listSkills(roots) {
       const followed = entry.isSymbolicLink() ? statOrNull(join(root.dir, entry.name)) : null
       if (entry.isDirectory() || followed?.isDirectory() === true) {
         const file = join(root.dir, entry.name, 'SKILL.md')
-        if (!existsSync(file)) continue
+        const fileStat = statOrNull(file)
+        if (!fileStat || !fileStat.isFile()) continue
         skills.push({
           root: root.key,
           dirName: entry.name,
@@ -477,10 +497,11 @@ export function listSkills(roots) {
           linked: entry.isSymbolicLink(),
           relPath: `${entry.name}/SKILL.md`,
           file,
-          ...parseSkillFile(file),
+          ...parseSkillFile(file, fileStat),
         })
       } else if ((entry.isFile() || followed?.isFile() === true) && /\.md$/i.test(entry.name)) {
         const file = join(root.dir, entry.name)
+        const fileStat = followed || statOrNull(file)
         skills.push({
           root: root.key,
           dirName: entry.name.replace(/\.md$/i, ''),
@@ -488,7 +509,7 @@ export function listSkills(roots) {
           linked: entry.isSymbolicLink(),
           relPath: entry.name,
           file,
-          ...parseSkillFile(file),
+          ...parseSkillFile(file, fileStat),
         })
       }
     }

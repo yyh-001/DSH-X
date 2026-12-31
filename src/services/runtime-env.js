@@ -406,6 +406,14 @@ export function createRuntimeEnvService(deps = {}) {
     return ''
   }
 
+  /** 相同内容就不重写：每次 spawnDsh 都会调 writeDshShims，Windows 下反复写 .cmd 会白白触发 Defender 扫描。 */
+  function writeIfChanged(file, content) {
+    try {
+      if (readFileSync(file, 'utf8') === content) return
+    } catch { /* 文件不存在或读不了：按需写入 */ }
+    writeFileSync(file, content)
+  }
+
   /**
    * 写一份「跟着启动器当前版本走」的 dsh 命令行入口，同时补齐 AI 控制面 dshx 入口。
    * 打包后的 node 就是 Electron 本体，shim 里要带上 ELECTRON_RUN_AS_NODE，否则 Electron 会按 GUI 起。
@@ -418,9 +426,9 @@ export function createRuntimeEnvService(deps = {}) {
       mkdirSync(target, { recursive: true })
       const node = runtimeNode
       const asNode = Boolean(runtimeNodeEnv.ELECTRON_RUN_AS_NODE)
-      writeFileSync(join(target, 'dsh.cmd'), `@ECHO off\r\n${asNode ? 'SET "ELECTRON_RUN_AS_NODE=1"\r\n' : ''}"${node}" "${bin}" %*\r\n`)
+      writeIfChanged(join(target, 'dsh.cmd'), `@ECHO off\r\n${asNode ? 'SET "ELECTRON_RUN_AS_NODE=1"\r\n' : ''}"${node}" "${bin}" %*\r\n`)
       const sh = join(target, 'dsh')
-      writeFileSync(sh, `#!/bin/sh\n${asNode ? 'ELECTRON_RUN_AS_NODE=1 ' : ''}exec "${node}" "${bin}" "$@"\n`)
+      writeIfChanged(sh, `#!/bin/sh\n${asNode ? 'ELECTRON_RUN_AS_NODE=1 ' : ''}exec "${node}" "${bin}" "$@"\n`)
       try {
         chmodSync(sh, 0o755)
       } catch { /* Windows 上无所谓 */ }
@@ -443,9 +451,9 @@ export function createRuntimeEnvService(deps = {}) {
       mkdirSync(target, { recursive: true })
       const node = runtimeNode
       const asNode = Boolean(runtimeNodeEnv.ELECTRON_RUN_AS_NODE)
-      writeFileSync(join(target, 'dshx.cmd'), `@ECHO off\r\n${asNode ? 'SET "ELECTRON_RUN_AS_NODE=1"\r\n' : ''}"${node}" "${bin}" %*\r\n`)
+      writeIfChanged(join(target, 'dshx.cmd'), `@ECHO off\r\n${asNode ? 'SET "ELECTRON_RUN_AS_NODE=1"\r\n' : ''}"${node}" "${bin}" %*\r\n`)
       const sh = join(target, 'dshx')
-      writeFileSync(sh, `#!/bin/sh\n${asNode ? 'ELECTRON_RUN_AS_NODE=1 ' : ''}exec "${node}" "${bin}" "$@"\n`)
+      writeIfChanged(sh, `#!/bin/sh\n${asNode ? 'ELECTRON_RUN_AS_NODE=1 ' : ''}exec "${node}" "${bin}" "$@"\n`)
       try {
         chmodSync(sh, 0o755)
       } catch { /* Windows 上无所谓 */ }
@@ -627,13 +635,14 @@ export function createRuntimeEnvService(deps = {}) {
     return orderRuntimePaths(parts, dir, preferredPnpm, hasCommand).join(delimiter)
   }
 
-  /** 问一个 node 可执行文件的版本（`v24.9.0` → `24.9.0`）；跑不起来返回空串（失败不缓存，换文件后还能重问）。 */
+  /** 问一个 node 可执行文件的版本（`v24.9.0` → `24.9.0`）；失败结果也短缓存，坏路径不再每次设置页都卡满 5s。 */
   function nodeVersionOf(file) {
     if (!file) return ''
-    if (nodeVersionCache.has(file)) return nodeVersionCache.get(file)
+    const hit = nodeVersionCache.get(file)
+    if (hit && (!hit.isEmpty || Date.now() - hit.at < 60_000)) return hit.version
     // 指向当前 Node 进程本身时直接读 process.versions.node，省一次同步 spawnSync
     if (!inElectron && fileManager.samePath(file, process.execPath) && process.versions?.node) {
-      nodeVersionCache.set(file, process.versions.node)
+      nodeVersionCache.set(file, { version: process.versions.node, isEmpty: false, at: Date.now() })
       return process.versions.node
     }
     let version = ''
@@ -642,7 +651,7 @@ export function createRuntimeEnvService(deps = {}) {
       const match = /^v?(\d+\.\d+\.\d+)/.exec(String(out.stdout || '').trim())
       if (match) version = match[1]
     } catch { /* 不是 node / 跑不起来 */ }
-    if (version) nodeVersionCache.set(file, version)
+    nodeVersionCache.set(file, { version, isEmpty: !version, at: Date.now() })
     return version
   }
 

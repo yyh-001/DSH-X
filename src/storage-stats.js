@@ -376,29 +376,36 @@ export function createStorageStats({
     let entries
     try { entries = await withFsSlot(() => readdir(dir, { withFileTypes: true })) } catch { return parts.join('|') }
     entries.sort((left, right) => left.name.localeCompare(right.name))
+    const pending = []
     for (const entry of entries) {
       if (entry.isSymbolicLink()) continue
       const path = join(dir, entry.name)
       if (entry.isDirectory()) {
-        parts.push(`${entry.name}/${await probe(path)}`)
-        if (/^v\d+/i.test(entry.name)) {
-          for (const dbFile of ['index.db', 'index.db-wal', 'index.db-shm', 'index.db-journal']) {
-            parts.push(`${entry.name}/${dbFile}=${await probe(join(path, dbFile))}`)
+        pending.push((async () => {
+          const sub = [`${entry.name}/${await probe(path)}`]
+          if (/^v\d+/i.test(entry.name)) {
+            const dbFiles = ['index.db', 'index.db-wal', 'index.db-shm', 'index.db-journal']
+            const dbStamps = await Promise.all(dbFiles.map(async (dbFile) => `${entry.name}/${dbFile}=${await probe(join(path, dbFile))}`))
+            sub.push(...dbStamps)
+            const filesDir = join(path, 'files')
+            sub.push(`${entry.name}/files=${await probe(filesDir)}`)
+            let buckets = []
+            try { buckets = await withFsSlot(() => readdir(filesDir, { withFileTypes: true })) } catch { buckets = [] }
+            buckets = buckets.filter((bucket) => !bucket.isSymbolicLink()).sort((left, right) => left.name.localeCompare(right.name))
+            // pnpm store 每个版本目录下有 256 个一级分桶；并发探测，避免 256 次串行 stat 白等（withFsSlot 仍限总量）。
+            const bucketStamps = new Map()
+            await mapLimit(buckets, 16, async (bucket) => {
+              bucketStamps.set(bucket.name, `${entry.name}/files/${bucket.name}=${await probe(join(filesDir, bucket.name))}`)
+            })
+            for (const bucket of buckets) sub.push(bucketStamps.get(bucket.name))
           }
-          const filesDir = join(path, 'files')
-          parts.push(`${entry.name}/files=${await probe(filesDir)}`)
-          let buckets = []
-          try { buckets = await withFsSlot(() => readdir(filesDir, { withFileTypes: true })) } catch { buckets = [] }
-          buckets.sort((left, right) => left.name.localeCompare(right.name))
-          for (const bucket of buckets) {
-            if (bucket.isSymbolicLink()) continue
-            parts.push(`${entry.name}/files/${bucket.name}=${await probe(join(filesDir, bucket.name))}`)
-          }
-        }
+          return sub
+        })())
       } else {
-        parts.push(`${entry.name}=${await probe(path)}`)
+        pending.push(probe(path).then((stamp) => [`${entry.name}=${stamp}`]))
       }
     }
+    for (const sub of await Promise.all(pending)) parts.push(...sub)
     return parts.join('|')
   }
 

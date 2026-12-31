@@ -152,7 +152,8 @@ export function writeZip(entries, { date = new Date() } = {}) {
       ? entry.data
       : Buffer.from(entry.data === undefined || entry.data === null ? '' : String(entry.data), 'utf8')
     const crc = crc32(raw)
-    const deflated = deflateRawSync(raw, { level: 9 })
+    // 小文件用 level 9 压到最小；大文件用 level 6，压缩率几乎一样但快得多（导出整合包/实例包时明显）。
+    const deflated = deflateRawSync(raw, { level: raw.length > 256 * 1024 ? 6 : 9 })
     const method = deflated.length < raw.length ? 8 : 0
     const payload = method === 8 ? deflated : raw
 

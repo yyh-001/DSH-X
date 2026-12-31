@@ -194,13 +194,18 @@
       const reordered = incoming.some((row, index) => row.dataset.launchKey !== currentKeys[index])
       const animate = (structural || reordered) && list.initialized && !reduced()
         && root.classList.contains('launcher-ready') && container.getClientRects().length > 0
-      const before = new Map(), box = container.getBoundingClientRect()
-      if (animate) for (const [key, { node }] of list.rows) {
-        const rect = node.getBoundingClientRect(), style = getComputedStyle(node)
-        before.set(key, {
-          top: rect.top, height: rect.height, width: rect.width,
-          paddingTop: style.paddingTop, paddingBottom: style.paddingBottom, borderBottomWidth: style.borderBottomWidth,
-        })
+      // 只在真的有增删/重排动画时才读布局：否则每次状态刷新都会同步回流一次容器几何。
+      const before = new Map()
+      let box = null
+      if (animate) {
+        box = container.getBoundingClientRect()
+        for (const [key, { node }] of list.rows) {
+          const rect = node.getBoundingClientRect(), style = getComputedStyle(node)
+          before.set(key, {
+            top: rect.top, height: rect.height, width: rect.width,
+            paddingTop: style.paddingTop, paddingBottom: style.paddingBottom, borderBottomWidth: style.borderBottomWidth,
+          })
+        }
       }
 
       if (structural || reordered) {

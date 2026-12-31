@@ -388,8 +388,12 @@
       if (query !== launchLogQuery || launchLogEntry !== entry || launchLogDialogEl.hidden) return null
       const nearBottom = launchLogTextEl.scrollHeight - launchLogTextEl.scrollTop - launchLogTextEl.clientHeight < 24
       const logText = simplifyLogText(data.text)
-      launchLogTextEl.textContent = logText
-      launchLogTextEl.hidden = !logText.trim()
+      // 文本没变就不重写 DOM：轮询每 1.5s 来一次，重复写会把整块文本节点换掉并触发布局重排。
+      const textChanged = launchLogTextEl.textContent !== logText
+      if (textChanged) {
+        launchLogTextEl.textContent = logText
+        launchLogTextEl.hidden = !logText.trim()
+      }
       showLaunchLogEmpty(launchLogRawEmptyEl, logText.trim() ? '' : t('还没有日志'))
       launchLogTextCache.set(launchLogCacheKey(entry), logText)
       if (launchLogTextCache.size > 8) launchLogTextCache.delete(launchLogTextCache.keys().next().value)
@@ -407,7 +411,7 @@
         launchLogRssEl.textContent = ''
         launchLogRssEl.title = ''
       }
-      if (nearBottom) launchLogTextEl.scrollTop = launchLogTextEl.scrollHeight
+      if (nearBottom && textChanged) launchLogTextEl.scrollTop = launchLogTextEl.scrollHeight
       return data
     } catch (error) {
       if (query !== launchLogQuery || launchLogEntry !== entry) return null
@@ -473,7 +477,7 @@
     if (version) void loadStorageBreakdown(entry, version)
     clearInterval(launchLogTimer)
     launchLogTimer = setInterval(() => {
-      if (!launchLogDialogEl.hidden) void refreshLaunchLog()
+      if (!launchLogDialogEl.hidden && !document.hidden) void refreshLaunchLog()
     }, 1500)
   }
 
@@ -535,6 +539,12 @@
     } catch (error) {
       setLaunchLogHint(error?.message || String(error))
     }
+  }
+
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && launchLogEntry && !launchLogDialogEl.hidden) void refreshLaunchLog()
+    })
   }
 
   Object.assign(globalThis, {

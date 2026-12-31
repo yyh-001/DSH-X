@@ -319,7 +319,7 @@
   function startPrepareTicker() {
     if (prepareTicker) return
     prepareTicker = setInterval(() => {
-      if (!connectionProgressDialogEl.hidden) renderConnectionProgress()
+      if (!connectionProgressDialogEl.hidden && !(typeof document !== 'undefined' && document.hidden)) renderConnectionProgress()
     }, 1000)
   }
 

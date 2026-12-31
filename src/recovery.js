@@ -266,9 +266,10 @@ function isEmptyPatch(path) {
  * 现在：较新的一份只要摘过东西或补丁层有内容，它就是用户在那之后的真实状态，链在它这里结束。
  * 被串过去的几份摘掉列表都是空的，所以合起来的 dropped 就是链尾那份自己的。
  */
-export function latestRecovery(profileDir) {
+export function latestRecovery(profileDir, backups = null) {
   const pending = []
-  for (const item of listPatchBackups(profileDir)) {
+  const list = Array.isArray(backups) ? backups : listPatchBackups(profileDir)
+  for (const item of list) {
     if (!Array.isArray(item.dropped)) continue
     if (item.settled) break
     const newer = pending[pending.length - 1]

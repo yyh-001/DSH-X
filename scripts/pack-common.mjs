@@ -59,6 +59,7 @@ const APP_FILES = [
   'wsl.js',
   'wsl-scripts.js',
   'proxy.js',
+  'compress.js',
   'platform.js',
   'electron-bin.js',
   'filemanager.js',
@@ -93,20 +94,9 @@ const APP_FILES = [
   'stdio-unblock.cjs',
   'package.json',
 ]
-// 不装进安装包的 public 素材（文件留在仓库里备回滚；要重新启用就从这份名单去掉）
+// 不装进安装包的 public 素材（原稿留在仓库供壁纸导出/单测使用，不打进安装包）
 const SKIP_PUBLIC = new Set([
-  'head-v2.png', 'accessories-v2.png', 'ear.png',
-  // v3 设计稿仅供回看；运行时使用 v8 / v9，不把旧图带进安装包
-  'head-v3.png', 'tuft-v3.png', 'bow-v3.png',
-  // v7 换装（docs/mascot-design/compose-v7.py）后退役的原版素材
-  'base.png', 'base-dark.png', 'base-dark-soft.png', 'tuft.svg', 'tuft-dark.svg', 'bow.svg', 'bow-dark.svg',
-  // v8 排布（docs/mascot-design/prepare-v8.py）后退役的 v7 均匀倍率版
-  'head-v7.png', 'tuft-v7.png', 'bow-v7.png', 'ear-v7.png',
-  // 全套看板娘转为透明 WebP（.webp）后退役的 PNG 原稿（留在仓库备重制/回滚，不打进安装包）
-  'head-v8.png', 'tuft-v8.png', 'bow-v8.png', 'ear-v8.png',
-  'head-v9.png', 'tuft-v9.png', 'bow-v9.png', 'ear-v9.png',
-  'style-big-fish.png', 'style-whale.png', 'style-sakura-cat.png', 'style-kitsune.png', 'style-cyber-fish.png',
-  // 背景立绘已转为 WebP（background-character.webp），保留原 PNG 供壁纸导出与回滚、不打进安装包
+  'bow.svg',
   'background-character.png',
 ])
 

@@ -5,6 +5,18 @@
  * - readJson：声明式请求体上限与 JSON 解析；
  * - matchRoute / dispatchRoutes：轻量声明式路由匹配与分发，供各拆分路由模块复用。
  */
+import {
+  COMPRESS_MIN_BYTES,
+  appendVaryHeader,
+  compressBufferSync,
+  isCompressibleContentType,
+} from '../compress.js'
+
+function hasHeader(headers, target) {
+  if (!headers || typeof headers !== 'object') return false
+  const lower = target.toLowerCase()
+  return Object.keys(headers).some((key) => key.toLowerCase() === lower)
+}
 
 /** 带 HTTP 状态码的错误对象，供路由层抛出并由顶层 HTTP 处理器统一转成响应。 */
 export class HttpError extends Error {
@@ -18,14 +30,34 @@ export class HttpError extends Error {
 
 /** 统一写 HTTP 响应体与常用头；仅在停服或鉴权拒绝时强制 `connection: close`。 */
 export function send(res, status, body, type = 'application/json; charset=utf-8', headers = {}, { shuttingDown = false } = {}) {
-  const payload = Buffer.isBuffer(body) ? body : Buffer.from(typeof body === 'string' ? body : JSON.stringify(body))
+  let payload = Buffer.isBuffer(body) ? body : Buffer.from(typeof body === 'string' ? body : JSON.stringify(body))
+  let outHeaders = headers
+  // 本机管理接口与静态页面也按 Accept-Encoding 压缩（原先只有远程网关压缩，本机明文传输 1.9MB 文本）。
+  // 编码由 server.js 的请求入口协商并挂在 res._dshxEncoding 上；mock/测试环境未设置时保持原样。
+  const encoding = res?._dshxEncoding
+  const canCompress = (encoding === 'br' || encoding === 'gzip')
+    && payload.length >= COMPRESS_MIN_BYTES
+    && status !== 204 && status !== 304
+    && isCompressibleContentType(type)
+    && !hasHeader(headers, 'content-encoding')
+    && res?.req?.method !== 'HEAD'
+  if (canCompress) {
+    payload = compressBufferSync(payload, encoding, { staticAsset: false })
+    outHeaders = {
+      ...headers,
+      'content-encoding': encoding,
+      vary: appendVaryHeader(headers?.vary, 'Accept-Encoding'),
+    }
+  } else if (status !== 204 && status !== 304 && isCompressibleContentType(type) && res?._dshxEncoding) {
+    outHeaders = { ...headers, vary: appendVaryHeader(headers?.vary, 'Accept-Encoding') }
+  }
   const forceClose = Boolean(shuttingDown) || status === 401 || status === 403
   res.writeHead(status, {
     'content-type': type,
     'content-length': payload.length,
     'cache-control': 'no-store',
     ...(forceClose ? { connection: 'close' } : {}),
-    ...headers,
+    ...outHeaders,
   })
   res.end(payload)
 }
