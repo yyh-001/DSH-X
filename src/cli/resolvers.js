@@ -8,13 +8,14 @@ function norm(value) {
   return String(value ?? '').trim().toLowerCase()
 }
 
-function normPath(value) {
+export function normPath(value) {
   return String(value ?? '').trim().replace(/[\\/]+$/u, '').toLowerCase()
 }
 
-function samePathLoose(left, right) {
+export function samePathLoose(left, right, { allowEmpty = false } = {}) {
   const a = normPath(left)
-  return Boolean(a) && a === normPath(right)
+  if (!allowEmpty && !a) return false
+  return a === normPath(right)
 }
 
 function pathBaseName(value) {

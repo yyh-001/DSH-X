@@ -11,6 +11,7 @@
  */
 import { randomUUID } from 'node:crypto'
 import { CliError, EXIT_CODES } from './errors.js'
+import { normPath } from './resolvers.js'
 
 export const MAX_WAIT_MS = 25_000
 export const DEFAULT_RPC_TIMEOUT_MS = 15_000
@@ -32,10 +33,7 @@ function norm(value) {
   return String(value ?? '').trim().toLowerCase()
 }
 
-function samePathLoose(left, right) {
-  return String(left || '').trim().replace(/[\\/]+$/u, '').toLowerCase()
-    === String(right || '').trim().replace(/[\\/]+$/u, '').toLowerCase()
-}
+const samePathLoose = (left, right) => normPath(left) === normPath(right)
 
 /** 校验并解析运行中实例的 loopback URL 与一次性 token；拒绝任何非回环或带账号密码的地址。 */
 export function parseLoopbackInstanceUrl(rawUrl) {

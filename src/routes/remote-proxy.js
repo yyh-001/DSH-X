@@ -20,18 +20,13 @@ import {
 } from '../environments.js'
 import { MAX_PACK_BYTES, PACK_SUFFIX, slugName } from '../packs.js'
 import { safeConnectionId, safeProfile, safeWslPath } from '../settings.js'
+import { createRemoteNodeRegistry, isFederationNodeId, REMOTE_NODE_ERROR } from '../services/remote-nodes.js'
 import { parseWslHomeKey, sameWslDistro } from '../wsl.js'
 import { dispatchRoutes, HttpError } from './http.js'
 import { parseSshHomeKey } from './sessions.js'
 
 /** 远端设备代理与同步统一结构化错误码，前端据此展示引导卡片而非原始报错。 */
-export const REMOTE_PROXY_ERROR = Object.freeze({
-  INVALID_CONNECTION_ID: 'invalid-connection-id',
-  CONNECTION_NOT_FOUND: 'connection-not-found',
-  REMOTE_NOT_PREPARED: 'remote-not-prepared',
-  REMOTE_OFFLINE: 'remote-offline',
-  REMOTE_UNSUPPORTED: 'remote-unsupported',
-})
+export const REMOTE_PROXY_ERROR = REMOTE_NODE_ERROR
 
 /** 允许按 `x-dsh-connection` 转发到远端 `dsh-x-core` 的管理路由前缀（严格按 `/` 边界匹配）。 */
 export const CONNECTION_PROXY_PREFIXES = Object.freeze([
@@ -70,10 +65,8 @@ export function isConnectionProxyRoute(pathname) {
     || CONNECTION_PROXY_PREFIXES.some((prefix) => path === prefix || path.startsWith(`${prefix}/`))
 }
 
-const FED_DEVICE_ID_RE = /^fdev_[0-9a-f]{12}$/i
-
 export function isFederationConnectionId(value) {
-  return FED_DEVICE_ID_RE.test(String(value || '').trim())
+  return isFederationNodeId(value)
 }
 
 export function parseFedHomeKey(rawKey) {
@@ -337,6 +330,7 @@ export function createRemoteProxyRouter(deps) {
     findLiveCore = () => null,
     ensureRemoteCore,
     getFederationDevice = null,
+    remoteNodes: injectedRemoteNodes = null,
     exportLocalEnvironment,
     inspectLocalEnvironmentImport,
     importLocalEnvironment,
@@ -418,49 +412,15 @@ export function createRemoteProxyRouter(deps) {
     })
   }
 
-  function resolveTargetDevice(rawId) {
-    const rawText = String(rawId ?? '').trim()
-    if (isFederationConnectionId(rawText) && typeof getFederationDevice === 'function') {
-      const id = rawText.toLowerCase()
-      const fed = getFederationDevice(id)
-      if (!fed) {
-        const error = new Error('指定的互通设备不存在，请刷新后重试')
-        error.remoteProxyCode = REMOTE_PROXY_ERROR.CONNECTION_NOT_FOUND
-        throw error
-      }
-      return { id, name: fed.name || id, kind: 'fed', fed }
-    }
-    const id = safeConnectionId(rawText)
-    if (!id) {
-      const error = new Error('远程连接 ID 不合法')
-      error.remoteProxyCode = REMOTE_PROXY_ERROR.INVALID_CONNECTION_ID
-      throw error
-    }
-    const connection = getConnections().find((item) => item.id === id) || null
-    if (!connection) {
-      const error = new Error('指定的远程连接不存在，请刷新后重试')
-      error.remoteProxyCode = REMOTE_PROXY_ERROR.CONNECTION_NOT_FOUND
-      throw error
-    }
-    return { id: connection.id, name: connection.name, kind: connection.kind, connection }
-  }
+  // 统一出站节点注册表：外部已注入时直接复用，否则按原有 deps 组合（向后兼容单测）。
+  const remoteNodes = injectedRemoteNodes || createRemoteNodeRegistry({
+    getConnections,
+    getFederationDevice,
+    ensurePreparedCore: ensureRemoteCore,
+  })
 
-  async function ensureTargetRemoteCore(target, requestedHome = '~/.dsh') {
-    if (target.kind === 'fed') {
-      const fed = target.fed
-      if (!fed?.online || typeof fed.requestPayload !== 'function') {
-        const error = new Error(`对端设备「${target.name}」当前离线`)
-        error.remoteProxyCode = REMOTE_PROXY_ERROR.REMOTE_OFFLINE
-        throw error
-      }
-      return {
-        home: fed.dshHome || '',
-        identity: { home: fed.dshHome || '' },
-        core: { requestPayload: fed.requestPayload },
-      }
-    }
-    return ensureRemoteCore(target.connection, requestedHome)
-  }
+  const resolveTargetDevice = (rawId) => remoteNodes.resolveNode(rawId)
+  const ensureTargetRemoteCore = (target, requestedHome = '~/.dsh') => remoteNodes.openTargetCore(target, requestedHome)
 
   function extractRequestedRemoteHome(reqHeaders) {
     const raw = cleanHeaderValue(reqHeaders?.['x-dsh-home'], 2048)

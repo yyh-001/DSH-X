@@ -263,6 +263,7 @@ import { formatProxyForLog, pickDistro, remoteError, remoteErrorFields, REMOTE_R
 // 带代理的 fetch：Node 的全局 fetch 既不看系统代理也不看 HTTP_PROXY，外网请求都走 netFetch
 import { launchProxyEnv, netFetch, proxyEnv, resetProxyCache, resolveProxy } from './proxy.js'
 import { APP_DIR, fileManager } from './filemanager.js'
+import { COMPRESS_MIN_BYTES, appendVaryHeader, compressBuffer, isCompressibleContentType, negotiateEncoding } from './compress.js'
 import { detectCapabilities } from './capabilities.js'
 import { ManagerAuth } from './manager-auth.js'
 import { createSecretStore } from './secret-store.js'
@@ -277,6 +278,7 @@ import { createOnboardingRouter } from './routes/onboarding.js'
 import { createPluginsRouter } from './routes/plugins.js'
 import { createFederationRouter } from './routes/federation.js'
 import { createFederationController } from './services/federation.js'
+import { createRemoteNodeRegistry } from './services/remote-nodes.js'
 import { createAccountLoginWatcher } from './services/account-login.js'
 import { createDshTaskInspector } from './services/dsh-task-inspection.js'
 import {
@@ -483,6 +485,10 @@ export function createTemplateFileCache(readText = (filePath) => readFile(filePa
   }
 }
 const indexTemplateCache = createTemplateFileCache()
+/** 首页渲染结果 + 静态文本压缩结果缓存：按文件版本、语言与外观设置缓存，刷新页面不再重复压 700KB HTML。 */
+const staticCompressedCache = new Map()
+const STATIC_COMPRESSED_CACHE_MAX = 32
+let renderedIndexCache = { key: '', html: '' }
 let publicAssetVersionCache = { at: 0, value: '' }
 /** 自动生成静态资源版本号：核心版本 + public/*.{js,css} 最新修改时间戳（2 秒内复用），免去每次手改 index.html 的 ?v=。 */
 function getPublicAssetVersion() {
@@ -2173,9 +2179,30 @@ function realAnchorPath(path) {
   }
 }
 
+/** versions 目录的变更戳：版本目录增删会改目录 mtime/ctime，用它校验安装列表缓存，避免直接改盘时读到旧值。 */
+function versionsRootStamp(root) {
+  try {
+    const info = statSync(root, { throwIfNoEntry: false })
+    return info && info.isDirectory() ? `${info.mtimeMs}:${info.ctimeMs}` : ''
+  } catch {
+    return ''
+  }
+}
+
 function scanInstalled() {
-  const found = []
+  // /api/state 被 booting.html 每 800ms 轮询一次，重复扫版本目录会频繁同步读盘；
+  // 与托盘共用 trayInstalledCache（1.5s 内复用），目录有增删或 saveConfig 后立即失效。
   const root = join(DATA, 'versions')
+  const rootStamp = versionsRootStamp(root)
+  if (
+    trayInstalledCache
+    && trayInstalledCache.root === root
+    && trayInstalledCache.rootStamp === rootStamp
+    && Date.now() - trayInstalledCache.at < 1500
+  ) {
+    return trayInstalledCache.value
+  }
+  const found = []
   if (existsSync(root)) {
     try {
       for (const entry of readdirSync(root, { withFileTypes: true })) {
@@ -2187,6 +2214,7 @@ function scanInstalled() {
   }
   const system = detectSystemDsh()
   if (system && !found.includes(system.version)) found.push(system.version)
+  trayInstalledCache = { at: Date.now(), value: found, root, rootStamp }
   return found
 }
 
@@ -3020,8 +3048,15 @@ async function editProfile(profile, operation) {
 
 /** 原生外壳每 1.5 秒轮询一次，版本目录缓存避免为每个启动项重复扫盘。 */
 function trayInstalledVersions() {
-  if (!trayInstalledCache || Date.now() - trayInstalledCache.at >= 15_000) {
-    trayInstalledCache = { at: Date.now(), value: scanInstalled() }
+  const root = join(DATA, 'versions')
+  const rootStamp = versionsRootStamp(root)
+  if (
+    !trayInstalledCache
+    || trayInstalledCache.root !== root
+    || trayInstalledCache.rootStamp !== rootStamp
+    || Date.now() - trayInstalledCache.at >= 15_000
+  ) {
+    trayInstalledCache = { at: Date.now(), value: scanInstalled(), root, rootStamp }
   }
   return trayInstalledCache.value
 }
@@ -3221,7 +3256,6 @@ async function snapshotDefault() {
     currentUserDshHomeAsync(),
   ])
   const installed = listedVersions(config)
-  trayInstalledCache = { at: Date.now(), value: installed }
   const all = instanceList()
   const presets = safeLaunchPresets(stored.launchPresets)
   const profiles = listProfiles()
@@ -3233,7 +3267,21 @@ async function snapshotDefault() {
   // 启动项编辑器只提供「起网页」的 profile；sdk/headless/acp 这类 stdio 应用拉不起来
   const webProfiles = profiles.filter((name) => profileBootsWebIn(defaultHome(), name))
   // 只读检测，不替还没启动过的 profile 建技能目录；引导是否展示由页面再结合「还没有已装版本」判断
-  const onboardingDshxSkillInstalled = hasSkillNamed(skillRoots(homeDir(), PROFILE_NAME, { create: false }), 'dshx-cli')
+  // /api/state 每 800ms 被 booting.html 轮询一次，按技能根目录变更戳短缓存，避免重复 readdirSync。
+  const onboardingSkillRoots = skillRoots(homeDir(), PROFILE_NAME, { create: false })
+  const onboardingSkillStamp = onboardingSkillRoots.map((root) => {
+    try {
+      const info = statSync(root.dir, { throwIfNoEntry: false })
+      return info && info.isDirectory() ? `${root.dir}:${info.mtimeMs}:${info.ctimeMs}` : `${root.dir}:-`
+    } catch { return `${root.dir}:-` }
+  }).join('|')
+  let onboardingDshxSkillInstalled
+  if (onboardingSkillCache.key === onboardingSkillStamp && Date.now() - onboardingSkillCache.at < 2000) {
+    onboardingDshxSkillInstalled = onboardingSkillCache.value
+  } else {
+    onboardingDshxSkillInstalled = hasSkillNamed(onboardingSkillRoots, 'dshx-cli')
+    onboardingSkillCache = { key: onboardingSkillStamp, at: Date.now(), value: onboardingDshxSkillInstalled }
+  }
   return {
     installing,
     installed,
@@ -5046,16 +5094,33 @@ function bootsWebApp(profile = PROFILE_NAME) {
   return profileBootsWebIn(homeDir(), profile)
 }
 
+const profileBootsWebCache = new Map()
+/** 新用户引导的「已装 dshx-cli 技能」检测缓存（供 /api/state 高频快照复用）。 */
+let onboardingSkillCache = { key: '', at: 0, value: false }
 /** 同上，但 home 由调用方给定（别的 DSH_HOME 环境下的 profile 也认）。 */
 function profileBootsWebIn(home, name) {
   if (name === 'web') return true
+  const manifestPath = join(home, 'profiles', name, 'package.json')
+  let stamp = ''
   try {
-    const manifest = JSON.parse(readFileSync(join(home, 'profiles', name, 'package.json'), 'utf8'))
+    const info = statSync(manifestPath, { throwIfNoEntry: false })
+    stamp = info && info.isFile() ? `${info.mtimeMs}:${info.size}` : ''
+  } catch { stamp = '' }
+  const cacheKey = `${home}\0${name}`
+  const cached = profileBootsWebCache.get(cacheKey)
+  if (cached && cached.stamp === stamp) return cached.value
+  let value = false
+  try {
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
     const bundles = manifest?.dsh?.profile?.bundles
-    return Array.isArray(bundles) && bundles.includes('@deepseek-ai/dsh-web-app')
+    value = Array.isArray(bundles) && bundles.includes('@deepseek-ai/dsh-web-app')
   } catch {
-    return false
+    value = false
   }
+  if (profileBootsWebCache.has(cacheKey)) profileBootsWebCache.delete(cacheKey)
+  profileBootsWebCache.set(cacheKey, { stamp, value })
+  while (profileBootsWebCache.size > 64) profileBootsWebCache.delete(profileBootsWebCache.keys().next().value)
+  return value
 }
 
 /**
@@ -7636,7 +7701,7 @@ function recoveryPayload(profile = PROFILE_NAME) {
   // （用户真正的配置），内存里的 lastRecovery 只是最近一次。以前优先用内存记录，
   // 页面会把第二份（dsh 重建后的空补丁）当还原目标，还原后整串被标 settled，
   // 最早那份就再也回不去了。
-  const durable = latestRecovery(dir)
+  const durable = latestRecovery(dir, backups)
   const last = durable
     ? {
       at: durable.at,
@@ -8792,11 +8857,30 @@ async function ensureRemoteCoreForConnection(connection, remoteHome = '~/.dsh') 
       candidate._installed = true
     }
   }
-  if (connection.kind === 'wsl') {
-    return remoteCoreForTarget({ distro: connection.wslDistro, user: connection.wslUser || '', home: remoteHome || '~/.dsh' })
-  }
-  return remoteCoreForSsh(connection, remoteHome || '~/.dsh')
+  return remoteNodes.openConnectionCore(connection, remoteHome || '~/.dsh')
 }
+
+/** 统一出站远程节点注册表：将 WSL / SSH / 多端互通（Federation）收口到同一套节点传输接口。 */
+const remoteNodes = createRemoteNodeRegistry({
+  getConnections: () => CONNECTIONS,
+  getFederationDevice: (deviceId) => {
+    const ctrl = ensureFederation()
+    const peer = ctrl.listPeers().find((item) => item.deviceId === deviceId) || null
+    if (!peer) return null
+    return {
+      id: peer.deviceId,
+      name: peer.name || peer.deviceId,
+      online: Boolean(peer.online),
+      dshHome: peer.dshHome || '',
+      requestPayload: (path, opts) => ctrl.peerRequestPayload(peer.deviceId, path, opts),
+    }
+  },
+  openWslCore: (opts) => remoteCoreForTarget(opts),
+  openSshCore: (connection, home) => remoteCoreForSsh(connection, home),
+  ensurePreparedCore: ensureRemoteCoreForConnection,
+  stopWslCore: ({ distro, user }) => stopWslRemoteCore({ distro, user, version: APP_VERSION }),
+  stopSshCore: (connectionId) => stopSshRemoteCoreIfLoaded(connectionId),
+})
 
 let remoteProxyRouterInstance = null
 let remoteProxyRouterPromise = null
@@ -8817,18 +8901,7 @@ async function ensureRemoteProxyRouter() {
           instanceList,
           findLiveCore: findLiveRemoteCore,
           ensureRemoteCore: ensureRemoteCoreForConnection,
-          getFederationDevice: (deviceId) => {
-            const ctrl = ensureFederation()
-            const peer = ctrl.listPeers().find((item) => item.deviceId === deviceId) || null
-            if (!peer) return null
-            return {
-              id: peer.deviceId,
-              name: peer.name || peer.deviceId,
-              online: Boolean(peer.online),
-              dshHome: peer.dshHome || '',
-              requestPayload: (path, opts) => ctrl.peerRequestPayload(peer.deviceId, path, opts),
-            }
-          },
+          remoteNodes,
           exportLocalEnvironment: (body) => ENVIRONMENT_ROUTES['/api/environments/export'](body),
           inspectLocalEnvironmentImport: (body) => ENVIRONMENT_ROUTES['/api/environments/import/inspect'](body),
           importLocalEnvironment: (body) => ENVIRONMENT_ROUTES['/api/environments/import'](body),
@@ -9153,21 +9226,16 @@ async function handleApi(req, res, url) {
       const payload = await readJson(req)
       const connection = remoteConnectionById(payload.id)
       const action = payload.action === 'restart' ? 'restart' : payload.action === 'disconnect' ? 'disconnect' : 'stop'
-      const stop = async () => {
-        if (connection.kind === 'wsl') await stopWslRemoteCore({ distro: connection.wslDistro, user: connection.wslUser || '', version: APP_VERSION })
-        else await stopSshRemoteCoreIfLoaded(connection.id)
-      }
       // 断开只撤掉本机这侧的在线状态，远端 core 和任务继续跑；停止/重启才真的动远端 core。
       remoteProxyRouterInstance?.forgetConnectionCache(connection.id)
       if (action !== 'disconnect') {
         const dropped = dropRemoteShadowInstances(connection)
         if (dropped) pushLog(`停止远端服务前撤掉本机 ${dropped} 个影子实例（${connection.name || connection.id}）`)
-        await stop()
+        await remoteNodes.stopConnectionCore(connection)
       }
       setConnectionRuntime(connection.id, { status: action === 'restart' ? 'preparing' : 'offline', error: '' })
       if (action === 'restart') {
-        if (connection.kind === 'wsl') await remoteCoreForTarget({ distro: connection.wslDistro, user: connection.wslUser || '', home: '~/.dsh' })
-        else await remoteCoreForSsh(connection, '~/.dsh')
+        await remoteNodes.openConnectionCore(connection, '~/.dsh')
       }
       appendConnectionLog(connection.id, 'info', action === 'restart' ? '重启远端服务' : action === 'disconnect' ? '断开连接' : '停止远端服务')
       await emitState()
@@ -9181,10 +9249,7 @@ async function handleApi(req, res, url) {
     try {
       const connection = remoteConnectionById(url.searchParams.get('connectionId'))
       const home = safeWslPath(url.searchParams.get('home') || '', '远端用户目录') || '~/.dsh'
-      const state = connection.kind === 'wsl'
-        ? (await remoteCoreForTarget({ distro: connection.wslDistro, user: connection.wslUser || '', home })).core.json('/api/state')
-        : (await remoteCoreForSsh(connection, home)).core.json('/api/state')
-      const resolved = await state
+      const resolved = await (await remoteNodes.openConnectionCore(connection, home)).core.json('/api/state')
       const installed = (Array.isArray(resolved.installed) ? resolved.installed : []).filter(Boolean)
         .sort((a, b) => cmpVer(parseVer(b) ?? parseVer('0'), parseVer(a) ?? parseVer('0')))
       send(res, 200, {
@@ -10767,6 +10832,8 @@ export async function startServer() {
   // 默认 16KB 的请求头上限会被浏览器里堆积的 cookie 顶爆（HTTP 431），放宽到 128KB
   const handler = async (req, res) => {
     try {
+      // 入口只协商一次 Accept-Encoding：后续 send() 与静态文本都按这个值压缩（SSE / 二进制不受影响）。
+      res._dshxEncoding = negotiateEncoding(req.headers?.['accept-encoding'])
       // Host 必须是本机：恶意域名解析到 127.0.0.1（DNS rebinding）时浏览器带的是那个
       // 域名，浏览器会把它当同源，GET 接口（含 dsh 的 token、日志）就能被读走
       if (!isLocalHostHeader(req.headers.host)) {
@@ -10875,13 +10942,47 @@ export async function startServer() {
         return
       }
       if (isTextFile(file)) {
-        let body = isIndex ? await indexTemplateCache.read(path, info) : await readFile(path, 'utf8')
+        let body
+        let contentKey = `${info.mtimeMs}:${info.size}`
         if (isIndex) {
-          body = body.replaceAll('__APP_VERSION__', APP_VERSION).replaceAll('__APP_ASSET_VERSION__', getPublicAssetVersion()).replaceAll('__APP_LANG__', LANG).replaceAll('__APP_THEME__', THEME).replaceAll('__APP_THEME_PRESET__', THEME_PRESET).replaceAll('__APP_FONT_PRESET__', FONT_PRESET).replaceAll('__APP_FONT_SCALE__', FONT_SCALE).replaceAll('__APP_MASCOT_STYLE__', MASCOT_STYLE).replaceAll('__APP_PANEL_TRANSPARENCY__', String(PANEL_TRANSPARENCY)).replaceAll('__APP_REDUCE_MOTION__', String(REDUCE_MOTION)).replaceAll('__APP_HIDE_BACKGROUND__', String(HIDE_BACKGROUND)).replaceAll('__APP_HIDE_BIG_FISH__', String(HIDE_BIG_FISH))
-          if (LANG === 'zh') {
-            // 中文首屏跳过静态英文词典，切英文时由前端 ensureEnDict() 按需加载。
-            body = body.replace(/<script\b[^>]*\bsrc="\/i18n-en\.js[^"]*"[^>]*><\/script>\s*/i, '')
+          const assetVersion = getPublicAssetVersion()
+          const indexKey = [info.mtimeMs, info.size, APP_VERSION, assetVersion, LANG, THEME, THEME_PRESET, FONT_PRESET, FONT_SCALE, MASCOT_STYLE, PANEL_TRANSPARENCY, REDUCE_MOTION, HIDE_BACKGROUND, HIDE_BIG_FISH].join('|')
+          contentKey = indexKey
+          if (renderedIndexCache.key === indexKey) {
+            body = renderedIndexCache.html
+          } else {
+            body = await indexTemplateCache.read(path, info)
+            body = body.replaceAll('__APP_VERSION__', APP_VERSION).replaceAll('__APP_ASSET_VERSION__', assetVersion).replaceAll('__APP_LANG__', LANG).replaceAll('__APP_THEME__', THEME).replaceAll('__APP_THEME_PRESET__', THEME_PRESET).replaceAll('__APP_FONT_PRESET__', FONT_PRESET).replaceAll('__APP_FONT_SCALE__', FONT_SCALE).replaceAll('__APP_MASCOT_STYLE__', MASCOT_STYLE).replaceAll('__APP_PANEL_TRANSPARENCY__', String(PANEL_TRANSPARENCY)).replaceAll('__APP_REDUCE_MOTION__', String(REDUCE_MOTION)).replaceAll('__APP_HIDE_BACKGROUND__', String(HIDE_BACKGROUND)).replaceAll('__APP_HIDE_BIG_FISH__', String(HIDE_BIG_FISH))
+            if (LANG === 'zh') {
+              // 中文首屏跳过静态英文词典，切英文时由前端 ensureEnDict() 按需加载。
+              body = body.replace(/<script\b[^>]*\bsrc="\/i18n-en\.js[^"]*"[^>]*><\/script>\s*/i, '')
+            }
+            renderedIndexCache = { key: indexKey, html: body }
           }
+        } else {
+          body = await readFile(path, 'utf8')
+        }
+        const encoding = res._dshxEncoding
+        if ((encoding === 'br' || encoding === 'gzip') && Buffer.byteLength(body) >= COMPRESS_MIN_BYTES && isCompressibleContentType(type)) {
+          const cacheKey = `${path}\0${contentKey}\0${encoding}`
+          let compressed = staticCompressedCache.get(cacheKey)
+          if (!compressed) {
+            compressed = await compressBuffer(Buffer.from(body, 'utf8'), encoding, { staticAsset: true })
+            if (staticCompressedCache.has(cacheKey)) staticCompressedCache.delete(cacheKey)
+            staticCompressedCache.set(cacheKey, compressed)
+            while (staticCompressedCache.size > STATIC_COMPRESSED_CACHE_MAX) {
+              staticCompressedCache.delete(staticCompressedCache.keys().next().value)
+            }
+          }
+          res.writeHead(200, {
+            'content-type': `${type}; charset=utf-8`,
+            'content-length': compressed.length,
+            'content-encoding': encoding,
+            ...headers,
+            vary: appendVaryHeader(headers?.vary, 'Accept-Encoding'),
+          })
+          res.end(compressed)
+          return
         }
         send(res, 200, body, `${type}; charset=utf-8`, headers)
         return

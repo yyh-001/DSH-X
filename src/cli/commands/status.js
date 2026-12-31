@@ -5,12 +5,9 @@ import { APP_DIR } from '../../filemanager.js'
 import { readManagerSession } from '../../manager-auth.js'
 import { createClient, discoverManager, resolveConfiguredPort, startManagerHeadless } from '../client.js'
 import { usageError } from '../errors.js'
-import { buildHomesFromState } from '../resolvers.js'
+import { buildHomesFromState, normPath } from '../resolvers.js'
 
-function samePathLoose(left, right) {
-  return String(left || '').trim().replace(/[\\/]+$/u, '').toLowerCase()
-    === String(right || '').trim().replace(/[\\/]+$/u, '').toLowerCase()
-}
+const samePathLoose = (left, right) => normPath(left) === normPath(right)
 
 function matchRunningProc(preset, state) {
   const procs = Array.isArray(state?.instances) ? state.instances : []

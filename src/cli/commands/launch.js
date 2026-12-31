@@ -3,12 +3,9 @@
  */
 import { requirePositional } from '../args.js'
 import { CliError, EXIT_CODES, usageError } from '../errors.js'
-import { resolveDevice, resolveHome, resolveInstance, resolveLaunch } from '../resolvers.js'
+import { normPath, resolveDevice, resolveHome, resolveInstance, resolveLaunch } from '../resolvers.js'
 
-function samePathLoose(left, right) {
-  return String(left || '').trim().replace(/[\\/]+$/u, '').toLowerCase()
-    === String(right || '').trim().replace(/[\\/]+$/u, '').toLowerCase()
-}
+const samePathLoose = (left, right) => normPath(left) === normPath(right)
 
 function findMatchingInstance(preset, state) {
   const list = Array.isArray(state?.instances) ? state.instances : []
