@@ -37,6 +37,9 @@ jobs:
       - name: 安装依赖（跳过原生编译脚本）
         run: npm ci --ignore-scripts
 
+      - name: 快速静态门禁与核心契约检查
+        run: npm run check
+
       # 按仓库约定直接跑 npm test，不把输出接管道，避免缓冲吞掉失败详情
       - name: 跑测试
         run: npm test -- --test-timeout=120000

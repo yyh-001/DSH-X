@@ -1,0 +1,3 @@
+#!/bin/sh
+# DSH-X 轻量提交前门禁（通过 `git config core.hooksPath .githooks` 启用）
+node scripts/check.mjs --staged

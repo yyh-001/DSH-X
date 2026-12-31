@@ -22,6 +22,8 @@
     "dev:app": "node scripts/dev.mjs app",
     "icons": "node scripts/make-icon-sprite.mjs",
     "stage:core": "node scripts/pack.mjs --stage-only",
+    "check": "node scripts/check.mjs",
+    "test:affected": "node scripts/test-affected.mjs",
     "test": "node scripts/run-tests.mjs",
     "dist": "node scripts/pack.mjs",
     "release:manifest": "node scripts/release-manifest.mjs make",
