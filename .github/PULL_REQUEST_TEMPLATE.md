@@ -11,20 +11,25 @@
 
 <!-- 关联 issue（有的话写 Fixes #123）。没有 issue 就写清遇到的问题 -->
 
-## 怎么验的
+## 验证证据（必须贴真实命令与通过/失败数，严禁接管道）
 
-<!-- 手工步骤、跑过的用例文件名。改了 server.js / settings.js 的要有用例 -->
+| 检查项 | 执行命令 | 真实结果 |
+|---|---|---|
+| 快速门禁 | `npm run check -- --all` | |
+| 受影响测试 / 全量测试 | `npm run test:affected` 或 `npm test` | |
+| 修 Bug 红→绿证明（非 fix 填 N/A） | `npm run prove` | |
 
 ## 影响面
 
-- [ ] 只动 UI / 文案
-- [ ] 动了 `server.js` / `settings.js` 的核心行为（已补用例）
-- [ ] 动了打包链路（`scripts/pack*.mjs`、`electron-builder.config.mjs`）
+- [ ] 只动 UI / 文案（已同步 `src/public/i18n-en.js`）
+- [ ] 动了 `src/` 核心行为（已补用例）
+- [ ] 动了 `shell/` 或打包链路（确认是否涉及 `BOOT_SHELL_FILES` / `shell_changed`）
 - [ ] 动了核心更新 / 自更新
+- [ ] 动了 `mobile/` 或 `relay/`
 - [ ] 加了依赖（先说明为什么不能手写）
 
-## 检查
+## 自查（对照 `REVIEW.md`）
 
-- [ ] `npm test` 全绿（输出没有接管道）
-- [ ] 没夹带无关改动
-- [ ] 没在 PR 里 bump 版本号
+- [ ] 没夹带无关改动，废弃死代码与过期兼容分支已删干净
+- [ ] 没在 PR 里误 bump 版本号
+- [ ] 未在日志/截图/返回值中暴露 token、Cookie 或私钥
