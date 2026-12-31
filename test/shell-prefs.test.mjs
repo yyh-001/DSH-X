@@ -9,12 +9,12 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { PREF_DEFAULTS, parsePrefs, readPrefs } from '../shell/prefs.mjs'
 
-test('缺字段时回默认：硬件加速 / 通知 / 托盘默认开，自动更新 / 防休眠 / 忽略证书默认关', () => {
+test('缺字段时回默认：硬件加速 / 自动下载更新 / 通知 / 托盘默认开，防休眠 / 忽略证书默认关', () => {
   assert.deepEqual(parsePrefs({}), { ...PREF_DEFAULTS })
   assert.equal(PREF_DEFAULTS.hardwareAcceleration, true)
   assert.equal(PREF_DEFAULTS.taskNotifications, true)
   assert.equal(PREF_DEFAULTS.closeToTray, true)
-  assert.equal(PREF_DEFAULTS.autoUpdate, false)
+  assert.equal(PREF_DEFAULTS.autoUpdate, true)
   assert.equal(PREF_DEFAULTS.keepAwake, false)
   assert.equal(PREF_DEFAULTS.reduceMotion, false)
   assert.equal(PREF_DEFAULTS.browserIgnoreCertificate, false)
@@ -32,7 +32,7 @@ test('只认布尔语义：true 型不会把脏值当成开，false 型不会被
     browserIgnoreCertificate: 'yes',
   })
   assert.equal(prefs.hardwareAcceleration, true, "'no' 不是 false，按默认开")
-  assert.equal(prefs.autoUpdate, false, "'true' 字符串不算 true")
+  assert.equal(prefs.autoUpdate, true, "'true' 字符串不是 false，按默认开")
   assert.equal(prefs.taskNotifications, true, '0 不算 false')
   assert.equal(prefs.notificationSound, true, "'false' 字符串不算 false")
   assert.equal(prefs.closeToTray, true, 'null 不算 false')

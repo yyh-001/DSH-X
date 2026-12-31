@@ -14,8 +14,8 @@ import { readFileSync } from 'node:fs'
 export const PREF_DEFAULTS = Object.freeze({
   // Chromium 硬件加速（关掉后重启生效）
   hardwareAcceleration: true,
-  // 发现更新就下载，空闲时直接安装
-  autoUpdate: false,
+  // 发现更新就默认在后台自动下载，下载完成后由用户确认重启安装
+  autoUpdate: true,
   // 实例启动完成 / 失败时发桌面通知
   taskNotifications: true,
   // 通知带提示音
@@ -35,7 +35,7 @@ export function parsePrefs(stored) {
   const source = stored && typeof stored === 'object' ? stored : {}
   return {
     hardwareAcceleration: source.hardwareAcceleration !== false,
-    autoUpdate: source.autoUpdate === true,
+    autoUpdate: source.autoUpdate !== false,
     taskNotifications: source.taskNotifications !== false,
     notificationSound: source.notificationSound !== false,
     closeToTray: source.closeToTray !== false,

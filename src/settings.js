@@ -941,8 +941,8 @@ export const DEFAULTS = {
   // ---- 桌面端系统开关（Electron 外壳直接读 settings.json，见 shell/prefs.mjs）----
   // Chromium 硬件加速：关闭能规避显卡/驱动导致的白屏与闪退，代价是动画更吃 CPU，重启生效
   hardwareAcceleration: true,
-  // 发现更新就自动下载；没有 dsh 实例在跑时直接装上并重启
-  autoUpdate: false,
+  // 发现更新就默认在后台自动下载，下载完成后由用户确认重启安装
+  autoUpdate: true,
   // dsh 实例启动完成 / 启动失败时发桌面通知（外壳实现）
   taskNotifications: true,
   // 通知是否带提示音；关掉只影响启动器自己发的通知
@@ -1696,9 +1696,9 @@ async function saveSettingsNow(patch) {
   merged.hideBackground = merged.hideBackground === true
   merged.hideBigFish = merged.hideBigFish === true
   merged.multiDeviceSync = merged.multiDeviceSync === true
-  // 桌面端系统开关：只认布尔，脏值回默认（true 的两个用 !== false，其余 === true）
+  // 桌面端系统开关：只认布尔，脏值回默认（默认开的用 !== false，其余 === true）
   merged.hardwareAcceleration = merged.hardwareAcceleration !== false
-  merged.autoUpdate = merged.autoUpdate === true
+  merged.autoUpdate = merged.autoUpdate !== false
   merged.taskNotifications = merged.taskNotifications !== false
   merged.notificationSound = merged.notificationSound !== false
   merged.closeToTray = merged.closeToTray !== false

@@ -55,7 +55,7 @@ test('脏值回默认：true 型只认 true，false 型只认 false', async () =
   assert.deepEqual(Object.keys(dirty).sort(), [...KEYS].sort(), '脏值测试需覆盖 PREF_DEFAULTS 中的全部键')
   const saved = await saveSettings(dirty)
   assert.equal(saved.hardwareAcceleration, true)
-  assert.equal(saved.autoUpdate, false)
+  assert.equal(saved.autoUpdate, true)
   assert.equal(saved.taskNotifications, true)
   assert.equal(saved.notificationSound, true)
   assert.equal(saved.closeToTray, true)

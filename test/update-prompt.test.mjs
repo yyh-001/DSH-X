@@ -135,3 +135,15 @@ test('外壳与核心同时有更新时只提示外壳安装包，不再同时�
   assert.match(html, /通过镜像下载 \{latest\}/, '外壳直连失败时提供国内镜像回退下载按钮')
   assert.match(shellAutoUpdate, /updaterState\?\.status === 'checking' \|\| isShellUpdateActive\(updaterState\)/, '自动更新在外壳检查中或有外壳更新时让路')
 })
+
+test('新版软件更新弹窗：默认自动下载、状态胶囊与跳过/稍后/立即重启底栏布局', () => {
+  assert.match(html, /id="askTitle"[^>]*data-i18n="软件更新"/, '弹窗标题为「软件更新」')
+  assert.match(html, /id="askSubtitle"[^>]*data-i18n="发现新版本可用"/, '弹窗带副标题「发现新版本可用」')
+  assert.match(html, /id="askStatus"/, '底部具备状态胶囊容器')
+  assert.match(html, /id="askSkip"[^>]*data-i18n="跳过此版本"/, '左侧提供「跳过此版本」按钮')
+  assert.match(html, /id="askLater"[^>]*data-i18n="稍后"/, '右侧提供「稍后」按钮')
+  assert.match(html, /setAskStatus\('ready', t\('下载完成！准备安装。'\)\)/, '下载就绪态显示「下载完成！准备安装。」')
+  assert.match(html, /setRestartButtonLabel\([^,]+, t\('立即重启'\)\)/, '下载就绪态主按钮显示「立即重启」')
+  assert.match(css, /\.ask-status-banner\[data-status="ready"\]/, '就绪状态胶囊具备独立绿勾样式')
+  assert.match(css, /\.ask-actions \.ask-skip-btn \{[^}]*margin-right: auto/, '跳过此版本固定在底栏最左侧')
+})
