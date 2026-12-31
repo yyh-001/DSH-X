@@ -127,6 +127,9 @@
     </div>
     <div class="internal-tabs-area" id="internalTabsArea" hidden>
       <div class="internal-tab-list" id="internalTabList" role="tablist" aria-label="DSH-X"></div>
+      <button type="button" class="gear-btn internal-tab-add" id="internalTabAdd" hidden title="新建标签页" aria-label="新建标签页" data-i18n-title="新建标签页" data-i18n-aria-label="新建标签页">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-plus"/></svg>
+      </button>
       <button type="button" class="gear-btn internal-tab-reload" id="internalTabReload" title="刷新页面" aria-label="刷新页面" data-i18n-title="刷新页面" data-i18n-aria-label="刷新页面">
         <svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-rotate-cw"/></svg>
       </button>
@@ -1925,15 +1928,40 @@
       </div>
     </div>
   </div>
+  <div class="ask" id="quickLaunchDialog" hidden>
+    <div class="ask-card quick-launch-card" role="dialog" aria-modal="true" aria-labelledby="quickLaunchTitle" data-dialog-size="small">
+      <button type="button" class="ask-close" id="quickLaunchClose" title="关闭" aria-label="关闭" data-i18n-title="关闭" data-i18n-aria-label="关闭">×</button>
+      <div class="ask-header">
+        <h2 class="ask-title" id="quickLaunchTitle" data-i18n="新建标签页">新建标签页</h2>
+        <p class="ask-subtitle" data-i18n="选择启动现有启动项，或创建新的启动项">选择启动现有启动项，或创建新的启动项</p>
+      </div>
+      <div class="quick-launch-list" id="quickLaunchList" role="list"></div>
+      <div class="quick-launch-footer">
+        <button type="button" class="primary quick-launch-create" id="quickLaunchCreate">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-plus"/></svg>
+          <span data-i18n="创建新的启动项">创建新的启动项</span>
+        </button>
+      </div>
+    </div>
+  </div>
   <div class="ask" id="ask" hidden>
-    <div class="ask-card" role="dialog" aria-modal="true" aria-labelledby="askTitle" data-dialog-size="large">
+    <div class="ask-card ask-update-card" role="dialog" aria-modal="true" aria-labelledby="askTitle" data-dialog-size="medium">
       <button type="button" class="ask-close" id="askClose" title="关闭" aria-label="关闭" data-i18n-title="关闭" data-i18n-aria-label="关闭">×</button>
-      <h2 class="ask-title" id="askTitle" data-i18n="检测到新版本">检测到新版本</h2>
+      <div class="ask-header">
+        <h2 class="ask-title" id="askTitle" data-i18n="软件更新">软件更新</h2>
+        <p class="ask-subtitle" id="askSubtitle" data-i18n="发现新版本可用">发现新版本可用</p>
+      </div>
       <div class="ask-items" id="askItems"></div>
-      <p class="ask-note" id="askNote" hidden></p>
-      <div class="progress" id="askProgress" hidden><div class="progress-bar" id="askProgressBar"></div></div>
+      <div class="ask-status-banner" id="askStatus" hidden>
+        <div class="ask-status-row">
+          <span class="ask-status-icon" id="askStatusIcon" aria-hidden="true"></span>
+          <p class="ask-note" id="askNote" hidden></p>
+        </div>
+        <div class="progress" id="askProgress" hidden><div class="progress-bar" id="askProgressBar"></div></div>
+      </div>
       <div class="ask-actions" id="askActions">
-        <button type="button" class="ghost" id="askSkip" data-i18n="暂不更新">暂不更新</button>
+        <button type="button" class="ghost ask-skip-btn" id="askSkip" data-i18n="跳过此版本">跳过此版本</button>
+        <button type="button" class="ghost ask-later-btn" id="askLater" data-i18n="稍后">稍后</button>
       </div>
     </div>
   </div>
@@ -7226,13 +7254,9 @@
         const bar = document.getElementById('askProgressBar')
         if (!wrap || !bar) return
         if (data.phase === 'download') {
-          wrap.hidden = false
-          wrap.classList.remove('indeterminate')
           const pct = data.total ? Math.round((data.done / data.total) * 100) : 0
-          bar.style.width = `${pct}%`
-          askNoteEl.hidden = false
           const mb = (n) => (n / 1048576).toFixed(1)
-          askNoteEl.textContent = t('正在下载新版本 {pct}%（{mb} / {size}）', { pct, mb: mb(data.done), size: data.total ? mb(data.total) : '?' })
+          setAskStatus('downloading', t('正在下载新版本 {pct}%（{mb} / {size}）', { pct, mb: mb(data.done), size: data.total ? mb(data.total) : '?' }), { showProgress: true, pct })
           selfState.downloading = true
           selfState.pct = pct
           paintSelfPill()
@@ -7241,33 +7265,28 @@
             askSelfButton.textContent = t('正在下载…')
           }
         } else if (data.phase === 'ready') {
-          wrap.hidden = false
-          wrap.classList.remove('indeterminate')
-          bar.style.width = '100%'
           selfState.downloading = false
           selfState.ready = data.latest || selfState.latest
           paintSelfPill()
+          setAskStatus('ready', t('下载完成！准备安装。'))
           if (askSelfButton && !askEl.hidden) {
             askSelfButton.disabled = false
-            askSelfButton.textContent = t('安装并重启')
+            setRestartButtonLabel(askSelfButton, t('立即重启'))
           }
         } else if (data.phase === 'app-ready') {
-          // 应用层增量已就绪：按钮变成「安装并重启」，点下去走替换助手
-          wrap.hidden = false
-          wrap.classList.remove('indeterminate')
-          bar.style.width = '100%'
+          // 应用层增量已就绪：状态条切绿、按钮变成「立即重启」，点下去走替换助手
           selfState.downloading = false
           selfState.appStaged = data.latest || selfState.latest
           paintSelfPill()
+          setAskStatus('ready', t('下载完成！准备安装。'))
           if (askSelfButton && !askEl.hidden) {
             askSelfButton.disabled = false
-            askSelfButton.textContent = t('安装并重启')
+            setRestartButtonLabel(askSelfButton, t('立即重启'))
             askSelfButton.onclick = () => { void startAppUpdate(askSelfButton) }
           }
         } else if (data.phase === 'install') {
           // 后面的事在安装程序自己的窗口里，进度条留着只会让人以为还在下载
-          wrap.hidden = true
-          bar.style.width = ''
+          setAskStatus('info', t('新版本正在安装，启动器这就关闭，装完会自动打开新版。'))
           selfState.downloading = false
           paintSelfPill()
         }
@@ -7291,31 +7310,27 @@
         }
         const wrap = document.getElementById('askProgress')
         const bar = document.getElementById('askProgressBar')
-        if (state.status === 'downloading' && wrap && bar) {
-          wrap.hidden = false
-          wrap.classList.remove('indeterminate')
+        if (state.status === 'downloading') {
           const pct = Math.round(state.progress?.percent || 0)
-          bar.style.width = `${pct}%`
-          askNoteEl.hidden = false
-          askNoteEl.textContent = t('正在下载外壳更新 {pct}%', { pct })
+          setAskStatus('downloading', t('正在下载外壳更新 {pct}%', { pct }), { showProgress: true, pct })
         }
-        if (state.status === 'ready' && wrap && bar) {
-          wrap.hidden = false
-          bar.style.width = '100%'
-          askNoteEl.hidden = false
-          askNoteEl.textContent = t('外壳更新已下载，安装后启动器会重启。')
+        if (state.status === 'ready') {
+          setAskStatus('ready', t('下载完成！准备安装。'))
+          if (askShellButton && !askEl.hidden) {
+            askShellButton.disabled = false
+            setRestartButtonLabel(askShellButton, t('立即重启'))
+          }
         }
         if (state.status === 'manual' && state.fallback) {
-          if (wrap) wrap.hidden = true
-          askNoteEl.hidden = false
-          askNoteEl.textContent = state.mirror
-            ? t('外壳自动更新下载失败，已切换为镜像加速下载（{latest}），点按钮即可下载。', { latest: state.latest || '' })
-            : t('外壳更新失败：{message}', { message: state.updaterError || state.error || '' })
+          setAskStatus(
+            'info',
+            state.mirror
+              ? t('外壳自动更新下载失败，已切换为镜像加速下载（{latest}），点按钮即可下载。', { latest: state.latest || '' })
+              : t('外壳更新失败：{message}', { message: state.updaterError || state.error || '' }),
+          )
         }
         if (state.status === 'error') {
-          if (wrap) wrap.hidden = true
-          askNoteEl.hidden = false
-          askNoteEl.textContent = t('外壳更新失败：{message}', { message: state.error || '' })
+          setAskStatus('error', t('外壳更新失败：{message}', { message: state.error || '' }))
         }
         paintSelfPill()
         if (askShellButton && !askEl.hidden) {
@@ -7589,14 +7604,13 @@
     /** 下载完成后的安装步骤：装完启动器会关闭，新版自动打开。 */
     async function installSelfUpdate(btn) {
       if (btn) { btn.disabled = true; btn.textContent = t('正在安装…') }
-      askNoteEl.hidden = false
-      askNoteEl.textContent = t('下载完成，正在安装新版本…')
+      setAskStatus('info', t('下载完成，正在安装新版本…'))
       try {
         await post('/api/self/install')
-        askNoteEl.textContent = t('新版本正在安装，启动器这就关闭，装完会自动打开新版。')
+        setAskStatus('info', t('新版本正在安装，启动器这就关闭，装完会自动打开新版。'))
       } catch (error) {
         if (btn) { btn.disabled = false; btn.textContent = t('重试') }
-        askNoteEl.textContent = t('安装没能开始：{message}', { message: error.message })
+        setAskStatus('error', t('安装没能开始：{message}', { message: error.message }))
       }
     }
 
@@ -7610,11 +7624,7 @@
       selfState.downloading = true
       selfState.pct = 0
       if (btn) { btn.disabled = true; btn.textContent = t('正在下载…') }
-      askNoteEl.hidden = false
-      askNoteEl.textContent = t('正在下载新版本…')
-      const wrap = document.getElementById('askProgress')
-      const bar = document.getElementById('askProgressBar')
-      if (wrap && bar) { wrap.hidden = false; wrap.classList.remove('indeterminate') }
+      setAskStatus('downloading', t('正在下载新版本…'), { showProgress: true, pct: 0 })
       paintSelfPill()
       try {
         await post('/api/self/download')
@@ -7632,8 +7642,7 @@
         const message = t('下载失败：{message}。可以点「手动下载」到发布页取安装包。', { message: error.message })
         if (!askEl.hidden) {
           if (btn) { btn.disabled = false; btn.textContent = t('更新启动器') }
-          askNoteEl.textContent = message
-          if (wrap) wrap.hidden = true
+          setAskStatus('error', message)
         } else {
           notify(message, t('下载失败'))
         }
@@ -7648,30 +7657,24 @@
       if (!shell) return
       if (shell.status === 'ready') {
         if (btn) { btn.disabled = true; btn.textContent = t('正在安装…') }
-        askNoteEl.hidden = false
-        askNoteEl.textContent = t('正在安装外壳更新，启动器会关闭…')
+        setAskStatus('info', t('正在安装外壳更新，启动器会关闭…'))
         try {
           await post('/api/shell-update/install')
         } catch (error) {
           if (btn) { btn.disabled = false; btn.textContent = t('重试') }
-          askNoteEl.textContent = t('外壳更新安装失败：{message}', { message: error.message })
+          setAskStatus('error', t('外壳更新安装失败：{message}', { message: error.message }))
         }
         return
       }
       if (shell.status === 'downloading') return
       if (btn) { btn.disabled = true; btn.textContent = t('正在下载…') }
-      askNoteEl.hidden = false
-      askNoteEl.textContent = t('正在下载外壳更新…')
-      const wrap = document.getElementById('askProgress')
-      const bar = document.getElementById('askProgressBar')
-      if (wrap && bar) { wrap.hidden = false; wrap.classList.remove('indeterminate') }
+      setAskStatus('downloading', t('正在下载外壳更新…'), { showProgress: true, pct: 0 })
       try {
         const result = await post('/api/shell-update/download')
         if (result?.status === 'error') {
           throw new Error(result.error || '')
         }
       } catch (error) {
-        if (wrap) wrap.hidden = true
         // 国内直连 GitHub 下载失败时，立即向 /api/self 取加速镜像兜底链接，弹窗内直接可点下载
         const fallbackData = await getJson('/api/self').catch(() => null)
         if (fallbackData) applySelfUpdate(fallbackData)
@@ -7684,12 +7687,15 @@
               : t('更新外壳到 {latest}', { latest: fallbackShell.latest || '' })
             btn.onclick = () => openExternalShellUrl(fallbackShell.url || fallbackShell.releaseUrl)
           }
-          askNoteEl.textContent = fallbackShell.mirror
-            ? t('外壳自动更新下载失败，已切换为镜像加速下载（{latest}），点按钮即可下载。', { latest: fallbackShell.latest || '' })
-            : t('外壳更新下载失败：{message}', { message: error.message })
+          setAskStatus(
+            'info',
+            fallbackShell.mirror
+              ? t('外壳自动更新下载失败，已切换为镜像加速下载（{latest}），点按钮即可下载。', { latest: fallbackShell.latest || '' })
+              : t('外壳更新下载失败：{message}', { message: error.message }),
+          )
         } else {
           if (btn) { btn.disabled = false; btn.textContent = t('重试') }
-          askNoteEl.textContent = t('外壳更新下载失败：{message}', { message: error.message })
+          setAskStatus('error', t('外壳更新下载失败：{message}', { message: error.message }))
         }
       }
     }
@@ -7704,11 +7710,7 @@
       selfState.downloading = true
       selfState.pct = 0
       if (btn) { btn.disabled = true; btn.textContent = t('正在下载…') }
-      askNoteEl.hidden = false
-      askNoteEl.textContent = t('正在下载新版本…')
-      const wrap = document.getElementById('askProgress')
-      const bar = document.getElementById('askProgressBar')
-      if (wrap && bar) { wrap.hidden = false; wrap.classList.remove('indeterminate') }
+      setAskStatus('downloading', t('正在下载新版本…'), { showProgress: true, pct: 0 })
       paintSelfPill()
       try {
         await post('/api/self/app-download')
@@ -7719,8 +7721,7 @@
       } catch (error) {
         selfState.downloading = false
         paintSelfPill()
-        askNoteEl.textContent = t('核心更新失败：{message}。可以重试，或到发布页下载完整安装包。', { message: error.message })
-        if (wrap) wrap.hidden = true
+        setAskStatus('error', t('核心更新失败：{message}。可以重试，或到发布页下载完整安装包。', { message: error.message }))
         if (btn) {
           btn.disabled = false
           btn.textContent = t('重试')
@@ -7731,13 +7732,12 @@
 
     async function applyAppUpdate(btn) {
       if (btn) { btn.disabled = true; btn.textContent = t('正在重启…') }
-      askNoteEl.hidden = false
-      askNoteEl.textContent = t('正在替换核心文件，启动器会重启…')
+      setAskStatus('info', t('正在替换核心文件，启动器会重启…'))
       try {
         await post('/api/self/app-apply')
       } catch (error) {
         if (btn) { btn.disabled = false; btn.textContent = t('重试') }
-        askNoteEl.textContent = t('核心更新没能开始：{message}', { message: error.message })
+        setAskStatus('error', t('核心更新没能开始：{message}', { message: error.message }))
       }
     }
 
@@ -7799,13 +7799,219 @@
       getJson('/api/self').then(applySelfUpdate).catch(() => {})
     }
 
+    // ---- 顶栏「+」新建标签页快速选择器（选择现有启动项或创建新启动项） ----
+    const quickLaunchEl = document.getElementById('quickLaunchDialog')
+    const quickLaunchListEl = document.getElementById('quickLaunchList')
+    const quickLaunchCloseEl = document.getElementById('quickLaunchClose')
+    const quickLaunchCreateEl = document.getElementById('quickLaunchCreate')
+
+    function closeQuickLaunchDialog() {
+      if (!quickLaunchEl || quickLaunchEl.hidden) return
+      void hideDialog(quickLaunchEl)
+    }
+
+    function openQuickLaunchDialog() {
+      if (!quickLaunchEl || !quickLaunchListEl) return
+      const entries = typeof launchEntries === 'function' ? launchEntries() : []
+      quickLaunchListEl.textContent = ''
+      if (!entries.length) {
+        const empty = document.createElement('p')
+        empty.className = 'quick-launch-empty'
+        empty.textContent = t('还没有已配置的启动项，点击下方按钮创建一个。')
+        quickLaunchListEl.append(empty)
+      } else {
+        for (const entry of entries) {
+          const version = resolveLaunchVersion(entry)
+          const remote = entry.backend === 'wsl' || entry.backend === 'ssh'
+          const live = runningInfoForEntry(entry)
+          const isRunning = live?.status === 'running'
+          const isBusy = Boolean(launchEntryTask(entry, version)) || live?.status === 'starting' || live?.status === 'stopping'
+          const row = document.createElement('button')
+          row.type = 'button'
+          row.className = `quick-launch-item${isRunning ? ' is-running' : ''}`
+          row.setAttribute('role', 'listitem')
+          row.disabled = isBusy || (!version && !remote)
+
+          const meta = document.createElement('div')
+          meta.className = 'quick-launch-meta'
+          const nameEl = document.createElement('div')
+          nameEl.className = 'quick-launch-name'
+          nameEl.textContent = entry.name || entry.id
+          const subEl = document.createElement('div')
+          subEl.className = 'quick-launch-sub'
+          const subParts = [version || (remote ? 'auto' : ''), entry.profile || 'web']
+          if (remote) subParts.push(entry.backend.toUpperCase())
+          subEl.textContent = subParts.filter(Boolean).join(' · ')
+          meta.append(nameEl, subEl)
+
+          const badge = document.createElement('span')
+          badge.className = 'quick-launch-badge'
+          if (isRunning) {
+            badge.dataset.state = 'running'
+            badge.textContent = t('切换')
+          } else if (isBusy) {
+            badge.dataset.state = 'busy'
+            badge.textContent = t('启动中…')
+          } else {
+            badge.dataset.state = 'idle'
+            badge.textContent = t('启动')
+          }
+
+          row.append(meta, badge)
+          row.onclick = async () => {
+            closeQuickLaunchDialog()
+            if (isRunning) {
+              const targetUrl = typeof safeExternalHref === 'function'
+                ? safeExternalHref(live.url)
+                : (/^https?:\/\//i.test(String(live.url || '').trim()) ? String(live.url).trim() : '')
+              if (targetUrl || live.remoteKey) {
+                await openInstance(targetUrl, undefined, live.remoteKey || '', entry.name || '')
+              }
+              return
+            }
+            if (action) return
+            if (!remote && state.installing && !installedList().includes(version) && !versionInstalls.has(version)) return
+            try { await startVersion(remote ? (version || 'auto') : version, entry.profile, entry.port, entry.id) }
+            catch (error) { notifyError(error) }
+          }
+          quickLaunchListEl.append(row)
+        }
+      }
+      if (quickLaunchCreateEl) {
+        quickLaunchCreateEl.disabled = Boolean(action) || Boolean(state.installing)
+      }
+      showDialog(quickLaunchEl)
+    }
+    async function activateQuickLaunchEntry(entry) {
+      if (!entry) return
+      const version = resolveLaunchVersion(entry)
+      const remote = entry.backend === 'wsl' || entry.backend === 'ssh'
+      const live = runningInfoForEntry(entry)
+      const isRunning = live?.status === 'running'
+      if (isRunning) {
+        const targetUrl = typeof safeExternalHref === 'function'
+          ? safeExternalHref(live.url)
+          : (/^https?:\/\//i.test(String(live.url || '').trim()) ? String(live.url).trim() : '')
+        if (targetUrl || live.remoteKey) {
+          await openInstance(targetUrl, undefined, live.remoteKey || '', entry.name || '')
+        }
+        return
+      }
+      if (action) return
+      if (!remote && state.installing && !installedList().includes(version) && !versionInstalls.has(version)) return
+      try { await startVersion(remote ? (version || 'auto') : version, entry.profile, entry.port, entry.id) }
+      catch (error) { notifyError(error) }
+    }
+
+    function openCreateLaunchFromQuickMenu() {
+      if (window.internalTabs?.covering?.()) window.internalTabs.showManager()
+      showPane('control')
+      const btn = document.getElementById('launchAdd')
+      if (btn && !btn.disabled) btn.click()
+    }
+
+    window.buildQuickLaunchMenuItems = () => {
+      const entries = typeof launchEntries === 'function' ? launchEntries() : []
+      return entries.map((entry) => {
+        const version = resolveLaunchVersion(entry)
+        const remote = entry.backend === 'wsl' || entry.backend === 'ssh'
+        const live = runningInfoForEntry(entry)
+        const isRunning = live?.status === 'running'
+        const isBusy = Boolean(launchEntryTask(entry, version)) || live?.status === 'starting' || live?.status === 'stopping'
+        const statusTag = isRunning ? ` · ${t('运行中')}` : (isBusy ? ` · ${t('启动中…')}` : '')
+        return {
+          id: entry.id,
+          label: `${entry.name || entry.id}${statusTag}`,
+          sublabel: [version || (remote ? 'auto' : ''), entry.profile || 'web'].filter(Boolean).join(' · '),
+          enabled: !isBusy && Boolean(version || remote),
+        }
+      })
+    }
+
+    window.onQuickLaunchMenuSelect = (choice) => {
+      if (!choice || typeof choice !== 'object') return
+      if (choice.kind === 'create') {
+        openCreateLaunchFromQuickMenu()
+        return
+      }
+      if (choice.kind === 'launch' && choice.id) {
+        const entry = (typeof launchEntries === 'function' ? launchEntries() : []).find((item) => item.id === choice.id)
+        if (entry) void activateQuickLaunchEntry(entry)
+      }
+    }
+
+    window.openQuickLaunchDialog = openQuickLaunchDialog
+
+    if (quickLaunchCloseEl) quickLaunchCloseEl.onclick = closeQuickLaunchDialog
+    if (quickLaunchEl) {
+      quickLaunchEl.addEventListener('click', (event) => {
+        if (event.target === quickLaunchEl) closeQuickLaunchDialog()
+      })
+      document.addEventListener('keydown', (event) => {
+        if (event.key === 'Escape' && !quickLaunchEl.hidden) closeQuickLaunchDialog()
+      })
+    }
+    if (quickLaunchCreateEl) {
+      quickLaunchCreateEl.onclick = () => {
+        closeQuickLaunchDialog()
+        openCreateLaunchFromQuickMenu()
+      }
+    }
+
     // ---- 启动时检测到新版本：先问用户，定下来之前不自动启动 dsh ----
     const askEl = document.getElementById('ask')
     const askItemsEl = document.getElementById('askItems')
     const askActionsEl = document.getElementById('askActions')
+    const askStatusEl = document.getElementById('askStatus')
+    const askStatusIconEl = document.getElementById('askStatusIcon')
     const askNoteEl = document.getElementById('askNote')
     const askSkipEl = document.getElementById('askSkip')
+    const askLaterEl = document.getElementById('askLater')
     let askPending = null
+
+    const READY_CHECK_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></svg>'
+    const RESTART_ICON_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>'
+
+    function setRestartButtonLabel(btn, label) {
+      if (!btn) return
+      btn.innerHTML = `${RESTART_ICON_SVG}<span>${escapeHtml(label)}</span>`
+    }
+
+    /** 统一更新弹窗底部状态胶囊（ready 绿勾 / downloading 进度条 / error / info）。 */
+    function setAskStatus(mode, text = '', { showProgress = false, pct = null } = {}) {
+      const wrap = document.getElementById('askProgress')
+      const bar = document.getElementById('askProgressBar')
+      if (!mode) {
+        if (askStatusEl) { askStatusEl.hidden = true; delete askStatusEl.dataset.status }
+        if (askStatusIconEl) askStatusIconEl.innerHTML = ''
+        if (askNoteEl) { askNoteEl.hidden = true; askNoteEl.textContent = '' }
+        if (wrap) wrap.hidden = true
+        if (bar) bar.style.width = ''
+        return
+      }
+      if (askStatusEl) {
+        askStatusEl.hidden = false
+        askStatusEl.dataset.status = mode
+      }
+      if (askStatusIconEl) {
+        askStatusIconEl.innerHTML = mode === 'ready' ? READY_CHECK_SVG : ''
+      }
+      if (askNoteEl) {
+        askNoteEl.hidden = !text
+        askNoteEl.textContent = text
+      }
+      if (wrap && bar) {
+        wrap.hidden = !showProgress
+        if (showProgress) {
+          wrap.classList.remove('indeterminate')
+          if (typeof pct === 'number' && Number.isFinite(pct)) {
+            bar.style.width = `${Math.max(0, Math.min(100, pct))}%`
+          }
+        } else {
+          bar.style.width = ''
+        }
+      }
+    }
 
     function noteLink(href) {
       // 发布说明外链来自远端接口，仅放行 http(s) 协议，拒绝 javascript:/data: 等协议
@@ -7857,6 +8063,9 @@
       what.append(title, ver)
 
       // 更新内容直接摊开显示，不用再点一次
+      const notesHeading = document.createElement('div')
+      notesHeading.className = 'ask-notes-heading'
+      notesHeading.textContent = t('更新内容')
       const notes = document.createElement('div')
       notes.className = 'ask-notes'
       const notesSpinner = document.createElement('span')
@@ -7876,7 +8085,7 @@
         warn.textContent = risk
         item.append(warn)
       }
-      item.append(notes)
+      item.append(notesHeading, notes)
 
       // 按钮不放行内，统一交给底栏和「暂不更新」并排
       const action = document.createElement('button')
@@ -7901,7 +8110,7 @@
       askShellButton = null
       askSelfButton = null
       askItemsEl.textContent = ''
-      askNoteEl.hidden = true
+      setAskStatus('')
       const rows = []
       if (update.dsh) {
         rows.push(askRow(
@@ -7926,7 +8135,7 @@
         const ready = shell.status === 'ready'
         const downloading = shell.status === 'downloading'
         const shellButtonText = ready
-          ? t('安装并重启')
+          ? t('立即重启')
           : downloading
             ? t('正在下载…')
             : shell.status === 'manual' && shell.fallback && shell.mirror
@@ -7964,6 +8173,13 @@
         }
         askShellButton = shellRow.action
         askShellButton.disabled = downloading
+        if (ready) {
+          setRestartButtonLabel(askShellButton, t('立即重启'))
+          setAskStatus('ready', t('下载完成！准备安装。'))
+        } else if (downloading) {
+          const pct = Math.round(shell.progress?.percent || 0)
+          setAskStatus('downloading', t('正在下载外壳更新 {pct}%', { pct }), { showProgress: true, pct })
+        }
         rows.push(shellRow)
       }
       // 安装包已内置最新核心：外壳有更新时不再同时显示核心更新行，只装新版安装包即可
@@ -7980,7 +8196,7 @@
           t('DSH-X 核心'),
           update.self.current,
           target || t('最新'),
-          ready ? t('安装并重启')
+          ready ? t('立即重启')
             : downloading ? t('正在下载…')
               : appAvailable ? (sizeMb ? t('更新到 {latest}（约 {size} MB）', { latest: target || '', size: sizeMb }) : t('更新到 {latest}', { latest: target || '' }))
                 : t('更新启动器'),
@@ -7993,20 +8209,18 @@
         askSelfButton.disabled = downloading
         if (downloading) {
           // 页面重载后重新打开弹窗：下载还在服务端跑，进度条接着走
-          const wrap = document.getElementById('askProgress')
-          const bar = document.getElementById('askProgressBar')
-          if (wrap && bar) { wrap.hidden = false; wrap.classList.remove('indeterminate') }
-          askNoteEl.hidden = false
-          askNoteEl.textContent = t('正在下载新版本…')
+          setAskStatus('downloading', t('正在下载新版本…'), { showProgress: true, pct: selfState.pct || 0 })
         } else if (ready) {
-          askNoteEl.hidden = false
-          askNoteEl.textContent = t('新版本已下载，安装后启动器会重启。')
+          setRestartButtonLabel(askSelfButton, t('立即重启'))
+          setAskStatus('ready', t('下载完成！准备安装。'))
         } else if (appAvailable) {
           // 核心更新：只换核心目录，外壳和 Electron 不动
-          askNoteEl.hidden = false
-          askNoteEl.textContent = sizeMb
-            ? t('本次只需下载约 {size} MB（核心增量），外壳和 Electron 不变。', { size: sizeMb })
-            : t('本次只更新核心（约 12 MB 的 npm 包），外壳和 Electron 不变。')
+          setAskStatus(
+            'info',
+            sizeMb
+              ? t('本次只需下载约 {size} MB（核心增量），外壳和 Electron 不变。', { size: sizeMb })
+              : t('本次只更新核心（约 12 MB 的 npm 包），外壳和 Electron 不变。'),
+          )
         }
         // 自动更新不管用时的退路：直接给发布页，自己挑对应平台的安装包。
         const manual = document.createElement('a')
@@ -8020,9 +8234,10 @@
         rows.push(selfRow)
       }
       for (const row of rows) askItemsEl.append(row.item)
-      // 底部一排：暂不更新在最左，手动下载与启动器更新次之，dsh 更新作为主操作压最右
+      // 底部一排：跳过此版本在最左，稍后、手动下载与主操作在右侧（对齐 Alma 布局）
       askActionsEl.textContent = ''
       askActionsEl.append(askSkipEl)
+      if (askLaterEl) askActionsEl.append(askLaterEl)
       for (const kind of ['self', 'dsh']) {
         for (const row of rows.filter((item) => item.kind === kind)) {
           if (row.manual) askActionsEl.append(row.manual)
@@ -8033,15 +8248,17 @@
     }
 
     askSkipEl.onclick = () => {
-      // 正在下载时「暂不更新」只关弹窗：下载继续跑，也不记跳过（下次还会提醒）
-      if (selfState.downloading) { dismissAsk(false); return }
+      // 正在下载时「跳过此版本」只关弹窗：下载继续跑，也不记跳过（下次还会提醒）
+      if (selfState.downloading || selfState.shell?.status === 'downloading') { dismissAsk(false); return }
       // 记住跳过的版本，下次别拿同一个版本再问一遍
       const skip = {}
       if (askPending?.dsh) skip.dsh = askPending.dsh.latest
       if (askPending?.self) skip.self = askPending.self.latest
+      if (askPending?.shell?.latest) skip.self = askPending.shell.latest
       if (Object.keys(skip).length) post('/api/pending/skip', skip).catch(() => {})
       dismissAsk(false)
     }
+    if (askLaterEl) askLaterEl.onclick = () => dismissAsk(false)
     // 右上角关闭：只关弹窗（下载照常继续），也不记跳过
     document.getElementById('askClose').onclick = () => dismissAsk(false)
 

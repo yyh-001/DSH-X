@@ -368,14 +368,100 @@ html.internal-tabs.has-tabs header {
 .internal-tabs-area { position: relative; display: flex; flex: 1; align-items: center; gap: 6px; min-width: 0; }
 /* 标签之间不留缝（Edge / Chromium 的标签是紧挨着的，重叠的是底部那对外扩圆角区域），
    相邻靠那条 2×20 的小竖线分开。 */
-.internal-tab-list { position: relative; isolation: isolate; display: flex; flex: 1; gap: 0; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.internal-tab-list { position: relative; isolation: isolate; display: flex; flex: 0 1 auto; gap: 0; min-width: 0; overflow-x: auto; scrollbar-width: none; }
 .internal-tab-list::-webkit-scrollbar { display: none; }
+.internal-tabs:not(.has-tabs) .internal-tab-add { display: none; }
+/* 紧贴最后一张标签右侧的「+」按钮：对齐 Edge 标签栏（30×30 圆角、负边距抵消 --tab-flare 与 area gap，悬停浮现柔和中性底色） */
+.internal-tab-add {
+  flex: 0 0 auto;
+  width: var(--topbar-control) !important;
+  height: var(--topbar-control) !important;
+  margin-left: calc(-1 * var(--tab-flare) + 2px);
+  margin-bottom: 2px;
+  border-radius: var(--topbar-radius) !important;
+  color: var(--text);
+  opacity: 0.72;
+  transition: background var(--motion-fast) var(--ease-standard), opacity var(--motion-fast) var(--ease-standard);
+}
+.internal-tab-add svg { width: 16px; height: 16px; }
+.internal-tab-add:hover {
+  opacity: 1;
+  background: var(--tab-hover, color-mix(in srgb, var(--text) 10%, transparent)) !important;
+  color: var(--text) !important;
+}
+.internal-tab-add:active {
+  background: color-mix(in srgb, var(--text) 16%, transparent) !important;
+}
+/* 顶栏「+」新建标签页快速选择器 */
+.quick-launch-card { padding: 22px 22px 18px; max-height: min(520px, calc(100dvh - var(--dialog-safe-area))); }
+.quick-launch-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 2px 2px 4px 0;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+.quick-launch-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg-subtle);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color var(--motion-fast) var(--ease-standard), background var(--motion-fast) var(--ease-standard);
+}
+.quick-launch-item:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  background: var(--accent-soft);
+}
+.quick-launch-item:disabled { opacity: 0.55; cursor: not-allowed; }
+.quick-launch-meta { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.quick-launch-name { font-size: 13.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.quick-launch-sub { font-size: 12px; color: var(--muted); font-family: var(--font-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.quick-launch-badge {
+  flex: 0 0 auto;
+  font-size: 12px;
+  font-weight: 550;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  color: var(--muted);
+  background: var(--card);
+}
+.quick-launch-badge[data-state="running"] {
+  border-color: color-mix(in srgb, #10b981 35%, var(--line));
+  background: color-mix(in srgb, #10b981 10%, var(--card));
+  color: #10b981;
+}
+.quick-launch-empty { margin: 8px 0; color: var(--muted); font-size: 13px; text-align: center; }
+.quick-launch-footer { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
+.quick-launch-create {
+  width: 100%;
+  height: 38px;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-size: 13px;
+}
+.quick-launch-create svg { width: 15px; height: 15px; }
+.internal-tab-reload { margin-left: auto; flex: 0 0 auto; }
 .internal-tab {
   position: relative;
-  /* 宽度：平分标签条、最多 --tab-width（Chromium 的 kTabWidth=232）、最少 --tab-min-width；
-     用「flex-basis 0 + grow 1 + max-width」而不是定宽 + shrink —— 定宽时浏览器不一定会压缩，
-     标签一多就会把右边的刷新/齿轮/窗口按钮顶出窗口。 */
-  display: flex; align-items: center; gap: 4px; flex: 1 1 0; max-width: var(--tab-width); min-width: var(--tab-min-width); height: var(--tab-height);
+  /* 宽度：理想宽度 --tab-width（Chromium 的 kTabWidth=232），超宽时按 flex-shrink: 1 均分压缩至 --tab-min-width；
+     配合 .internal-tab-list 的 flex: 0 1 auto，让右侧「+」新建按钮像浏览器一样紧挨着最后一个标签。 */
+  display: flex; align-items: center; gap: 4px; flex: 0 1 var(--tab-width); width: var(--tab-width); max-width: var(--tab-width); min-width: var(--tab-min-width); height: var(--tab-height);
   /* 上面两角圆；下面两角是外扩圆角（::before/::after 常驻，底色 inherit，见下）。
      不留 1px 透明边框：否则 position:absolute 以 padding-box 为基准，会让外扩圆角向内偏移 1px 并裁掉切线。 */
   padding: 0 4px 0 10px; border: 0; border-radius: var(--tab-radius) var(--tab-radius) 0 0; color: var(--muted);
@@ -2692,7 +2778,7 @@ html.reduce-motion #connectionWslFields, html.reduce-motion #connectionSshFields
 .ask-card[data-dialog-size=xlarge] { --dialog-width: 1040px; }
 /* 更新确认弹窗固定尺寸：版本说明长短、加载中/加载完都不再改变卡片大小，正文在卡片内滚动。
    小窗口仍由 max-height 兜底，不会超出视口。 */
-#ask .ask-card { width: min(840px, 100%); height: 560px; }
+#ask .ask-card { width: min(520px, 100%); height: 560px; padding: 24px 24px 18px; }
 /* 标题和操作区保持可见，只有正文滚动；正文子项不能被 flex 压扁。 */
 .ask-card > * { flex-shrink: 0; }
 .ask-card > .launch-modal-fields { flex: 1 1 auto; }
@@ -2707,32 +2793,57 @@ html.reduce-motion #connectionWslFields, html.reduce-motion #connectionSshFields
 .profile-pick-list { overflow-x: hidden; }
 .dialog-body > * { flex-shrink: 0; }
 .profile-dialog-card .dialog-body, #packExportDialog .dialog-body { gap: 0; }
+.ask-header { display: flex; flex-direction: column; gap: 4px; margin-bottom: 14px; padding-right: 28px; }
+.ask-header .ask-title { margin: 0; font-size: calc(18px * var(--font-scale)); font-weight: 680; letter-spacing: -0.01em; }
+.ask-subtitle { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.4; }
 .ask-title { margin: 0 0 10px; font-family: var(--font-display); font-size: calc(17px * var(--font-scale)); font-weight: 650; }
-.ask-items { flex: 1 1 auto; min-height: 0; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--scrollbar-thumb) transparent; }
-.ask-item { padding: 13px 0; border-top: 1px solid var(--line); }
-.ask-item .ask-what { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.ask-item .ask-name { font-size: 14px; font-weight: 600; }
-.ask-item .ask-ver { color: var(--muted); font-size: 12.5px; letter-spacing: 0; }
-.ask-item .ask-ver b { color: var(--accent); font-weight: 650; }
+.ask-items { flex: 1 1 auto; min-height: 0; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--scrollbar-thumb) transparent; padding-right: 4px; }
+.ask-item { padding: 4px 0 12px; }
+.ask-item + .ask-item { padding-top: 14px; border-top: 1px solid var(--line); }
+.ask-item .ask-what { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; min-width: 0; }
+.ask-item .ask-name {
+  order: 2;
+  font-size: 11.5px;
+  font-weight: 550;
+  color: var(--muted);
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--line);
+}
+.ask-item .ask-ver {
+  order: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 14px;
+  letter-spacing: 0;
+}
+.ask-item .ask-ver b { color: var(--text); font-weight: 650; }
+.ask-notes-heading {
+  margin: 16px 0 8px;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 550;
+}
 .ask-notes {
-  margin: 11px 0 2px;
-  padding: 11px 13px;
-  max-height: 320px;
+  margin: 0;
+  padding: 2px 2px 4px 0;
   overflow-y: auto;
-  background: var(--accent-soft);
-  border-radius: 10px;
   scrollbar-width: thin;
   scrollbar-color: var(--scrollbar-thumb) transparent;
 }
-.ask-notes .note-h { margin: 11px 0 6px; font-size: 13px; font-weight: 650; }
+.ask-notes .note-h { margin: 12px 0 6px; font-size: 13.5px; font-weight: 680; color: var(--text); }
 .ask-notes .note-h:first-child { margin-top: 0; }
-.ask-notes .note-p { margin: 0 0 8px; font-size: 13px; }
-.ask-notes .note-li { position: relative; margin: 0 0 6px; padding-left: 14px; font-size: 13px; }
-.ask-notes .note-li::before { content: "•"; position: absolute; left: 2px; color: var(--accent); }
+.ask-notes .note-p { margin: 0 0 8px; font-size: 13px; line-height: 1.6; color: var(--text); }
+.ask-notes .note-li { position: relative; margin: 0 0 7px; padding-left: 15px; font-size: 13px; line-height: 1.6; color: var(--text); opacity: 0.9; }
+.ask-notes .note-li::before { content: "•"; position: absolute; left: 2px; color: var(--muted); }
 .ask-notes .note-li:last-child, .ask-notes .note-p:last-child { margin-bottom: 0; }
 .ask-notes .note-empty { margin: 0; color: var(--muted); font-size: 13px; }
 .ask-notes a { color: var(--accent); font-size: 12.5px; }
-.ask-notes .note-more { display: inline-block; margin-top: 8px; }
+.ask-notes .note-more { display: inline-block; margin-top: 10px; }
 /* 更新内容还在拉取：一行转圈 + 文字，拉回来就整块替换成正文 */
 .ask-notes-loading { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; }
 .ask-notes-spinner { flex: 0 0 auto; width: 13px; height: 13px; border: 2px solid var(--line); border-top-color: var(--muted); border-radius: 50%; animation: spin var(--motion-spin) linear infinite; }
@@ -2748,22 +2859,58 @@ html.reduce-motion .ask-notes-spinner { animation: none; }
   font-size: 12.5px;
   line-height: 1.55;
 }
-/* 更新与暂不更新并排：首页的 .primary 是通栏主按钮，这里要按内容收窄 */
+/* 底部状态胶囊栏（对齐 Alma：下载完成绿勾条 / 下载中进度条 / 错误提示） */
+.ask-status-banner {
+  margin-top: 12px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--bg-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ask-status-banner[hidden] { display: none; }
+.ask-status-banner[data-status="ready"] {
+  border-color: color-mix(in srgb, #10b981 35%, var(--line));
+  background: color-mix(in srgb, #10b981 10%, var(--bg-subtle));
+  color: #10b981;
+}
+.ask-status-banner[data-status="ready"] .ask-note { color: inherit; font-weight: 500; }
+.ask-status-banner[data-status="downloading"] {
+  border-color: color-mix(in srgb, var(--accent) 30%, var(--line));
+  background: color-mix(in srgb, var(--accent) 8%, var(--bg-subtle));
+}
+.ask-status-banner[data-status="error"] {
+  border-color: color-mix(in srgb, #ef4444 35%, var(--line));
+  background: color-mix(in srgb, #ef4444 10%, var(--bg-subtle));
+  color: #ef4444;
+}
+.ask-status-banner[data-status="error"] .ask-note { color: inherit; }
+.ask-status-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.ask-status-icon { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; flex: 0 0 auto; }
+.ask-status-icon:empty { display: none; }
+.ask-status-icon svg { width: 16px; height: 16px; }
+.ask-status-banner .ask-note { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.4; }
+.ask-status-banner .progress { margin: 0; height: 5px; }
+/* 更新与暂不更新并排：跳过此版本推到最左，稍后与主操作在右侧 */
 .ask-actions {
   display: flex;
   justify-content: flex-end;
   align-items: center;
   flex-wrap: wrap;
-  gap: 10px;
-  margin-top: 16px;
+  gap: 8px;
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
   flex: 0 0 auto;
 }
 .ask-actions .primary,
 .ask-actions .ghost {
   width: auto;
-  min-width: 76px;
+  min-width: 68px;
   height: 36px;
-  padding: 0 16px;
+  padding: 0 15px;
   border: 1px solid transparent;
   border-radius: 10px;
   font-size: 13px;
@@ -2776,6 +2923,25 @@ html.reduce-motion .ask-notes-spinner { animation: none; }
   white-space: nowrap;
 }
 .ask-actions .ghost { border-color: var(--line); }
+.ask-actions .ask-skip-btn {
+  margin-right: auto;
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+  padding-left: 4px;
+  padding-right: 8px;
+  min-width: auto;
+}
+.ask-actions .ask-skip-btn:hover { color: var(--text); background: transparent; }
+.ask-actions .ask-later-btn {
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+  min-width: auto;
+  padding: 0 12px;
+}
+.ask-actions .ask-later-btn:hover { color: var(--text); }
+.ask-actions .primary svg { width: 14px; height: 14px; flex: 0 0 auto; }
 /* 「手动下载」是链接不是按钮，对齐一下 */
 .ask-actions a.ghost { display: inline-flex; align-items: center; text-decoration: none; }
 .ask-note { margin: 12px 0 0; color: var(--muted); font-size: 12.5px; }

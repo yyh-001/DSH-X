@@ -1,6 +1,7 @@
 (() => {
   const area = document.getElementById('internalTabsArea')
   const list = document.getElementById('internalTabList')
+  const addBtn = document.getElementById('internalTabAdd')
   const reload = document.getElementById('internalTabReload')
   const header = document.querySelector('header')
   if (!area || !list || !reload || !header) return
@@ -38,6 +39,7 @@
   let suppressedClick = null
   let detach = { supported: false, drag: false }
   let menuAvailable = false
+  let addMenuAvailable = false
   let pendingDetach = null
   let lastDetachError = null
   let en = false
@@ -400,6 +402,7 @@
       merge: state.detach?.merge === true, live: state.detach?.supported === true && state.detach?.drag === true && state.detach?.merge === true && state.detach?.live === true,
       deferred: state.detach?.supported === true && state.detach?.drag === true && state.detach?.merge === true && state.detach?.deferred === true }
     menuAvailable = state.tabMenu === true || detach.supported
+    addMenuAvailable = state.addTabMenu === true
     root.classList.toggle('tab-detach-enabled', detach.supported)
     const result = state.detachResult
     if (pendingDetach && result?.request === pendingDetach.request && result.id === pendingDetach.id) {
@@ -431,6 +434,11 @@
     }
     reload.title = en ? 'Reload page' : '刷新页面'
     reload.setAttribute('aria-label', reload.title)
+    if (addBtn) {
+      addBtn.hidden = standalone || (state.tabs || []).length === 0
+      addBtn.title = en ? 'New tab' : '新建标签页'
+      addBtn.setAttribute('aria-label', addBtn.title)
+    }
     const ids = new Set((state.tabs || []).map((tab) => tab.id))
     if (drag?.live && state.floating === drag.id) {
       // 窗口已经在跟随鼠标，标签不能再叠加一次条内位移。
@@ -513,6 +521,26 @@
   }
 
   reload.onclick = () => send({ action: 'reload' })
+  if (addBtn) {
+    addBtn.onclick = () => {
+      if (addMenuAvailable && typeof window.buildQuickLaunchMenuItems === 'function') {
+        const rect = addBtn.getBoundingClientRect()
+        send({
+          action: 'add-tab-menu',
+          x: Math.round(rect.left),
+          y: Math.round(rect.bottom + 4),
+          items: window.buildQuickLaunchMenuItems(),
+          createLabel: en ? 'Create new launch preset…' : '创建新的启动项…',
+        })
+        return
+      }
+      if (typeof window.openQuickLaunchDialog === 'function') {
+        window.openQuickLaunchDialog()
+        return
+      }
+      document.getElementById('brandHome')?.click()
+    }
+  }
   document.getElementById('brandHome')?.addEventListener('click', () => {
     selectTab('')
   }, true)

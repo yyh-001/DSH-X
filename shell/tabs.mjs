@@ -484,8 +484,9 @@ export class BrowserTabs {
       orderRequest: this.orderRequest,
       detach: this.hooks.detach?.() || { supported: false, drag: false },
       detachResult: this.detachResult,
-      // 新外壳有实例标签菜单（刷新页面 / 重启实例 / 移动标签）；旧外壳不发这个字段，页面仍按 detach.supported 判断。
+      // 新外壳有实例标签菜单（刷新页面 / 重启实例 / 移动标签）与「+」原地原生新建菜单；旧外壳不发这些字段，页面自动降级。
       tabMenu: true,
+      addTabMenu: true,
       enabled: this.active,
       // 选中那块页面顶部的底色：管理页拿它画选中的标签，标签才和下面的页面连成一片。
       surface: this.tabs.find((tab) => tab.target.id === this.selected)?.surface || '',

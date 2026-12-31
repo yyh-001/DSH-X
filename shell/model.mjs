@@ -253,6 +253,26 @@ export function parseTabAction(body) {
     case 'tab-menu':
       return typeof value.id === 'string' && value.id && isRequestSerial(value.request)
         ? { action: value.action, id: value.id, request: value.request } : null
+    case 'add-tab-menu': {
+      const items = Array.isArray(value.items) ? value.items.slice(0, 50) : []
+      const cleanItems = []
+      for (const item of items) {
+        if (!item || typeof item !== 'object') continue
+        const id = typeof item.id === 'string' ? item.id.trim().slice(0, 120) : ''
+        const label = typeof item.label === 'string' ? item.label.trim().slice(0, 120) : ''
+        if (!id || !label) continue
+        cleanItems.push({
+          id,
+          label,
+          ...(typeof item.sublabel === 'string' && item.sublabel.trim() ? { sublabel: item.sublabel.trim().slice(0, 120) } : {}),
+          enabled: item.enabled !== false,
+        })
+      }
+      const x = Number.isFinite(value.x) ? Math.round(value.x) : undefined
+      const y = Number.isFinite(value.y) ? Math.round(value.y) : undefined
+      const createLabel = typeof value.createLabel === 'string' ? value.createLabel.trim().slice(0, 80) : ''
+      return { action: 'add-tab-menu', items: cleanItems, ...(x !== undefined ? { x } : {}), ...(y !== undefined ? { y } : {}), createLabel }
+    }
     case 'select':
       if (typeof value.id !== 'string') return null
       if (!('request' in value)) return { action: 'select', id: value.id }

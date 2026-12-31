@@ -759,6 +759,39 @@ export function showTabMenu({ id, request = null }, activeLabel = false, host, {
   })
 }
 
+/** 顶栏「+」原生弹出菜单：直接悬浮在原生 WebContentsView 之上，不隐藏当前标签页也不跳回首页。 */
+export function showAddTabMenu(action, host, { Menu, getState, getMainWindow }) {
+  const targetHost = host
+  if (!targetHost?.window || targetHost.window.isDestroyed()) return
+  const en = getState().lang === 'en'
+  const dispatchToManager = (choice) => {
+    const win = getMainWindow?.() || targetHost.window
+    if (!win || win.isDestroyed()) return
+    win.webContents?.executeJavaScript(`window.onQuickLaunchMenuSelect?.(${JSON.stringify(choice)})`).catch(() => {})
+  }
+  const template = []
+  const items = Array.isArray(action?.items) ? action.items : []
+  if (items.length) {
+    for (const item of items) {
+      template.push({
+        label: item.label,
+        ...(item.sublabel ? { sublabel: item.sublabel } : {}),
+        enabled: item.enabled !== false,
+        click: () => dispatchToManager({ kind: 'launch', id: item.id }),
+      })
+    }
+    template.push({ type: 'separator' })
+  }
+  template.push({
+    label: action?.createLabel || (en ? 'Create new launch preset…' : '创建新的启动项…'),
+    click: () => dispatchToManager({ kind: 'create' }),
+  })
+  const popupOpts = { window: targetHost.window }
+  if (typeof action?.x === 'number' && Number.isFinite(action.x)) popupOpts.x = action.x
+  if (typeof action?.y === 'number' && Number.isFinite(action.y)) popupOpts.y = action.y
+  Menu.buildFromTemplate(template).popup(popupOpts)
+}
+
 /** 处理来自独立标签窗顶栏或管理页标签条的消息。 */
 export function handleTabMessage(host, message, {
   getTabDrag,
@@ -766,6 +799,7 @@ export function handleTabMessage(host, message, {
   stopTabDrag,
   showManager,
   showTabMenu: openTabMenu,
+  showAddTabMenu: openAddTabMenu,
 }) {
   switch (message) {
     case 'minimize': host.window.minimize(); return
@@ -797,6 +831,7 @@ export function handleTabMessage(host, message, {
       stopTabDrag(false, action)
     } else { host.detacher.detach(action); stopTabDrag() }
   } else if (action?.action === 'tab-menu') openTabMenu(action, false, host)
+  else if (action?.action === 'add-tab-menu') openAddTabMenu?.(action, host)
   else if (action) {
     if (tabDrag?.host === host && (action.action === 'overlay' && action.open
       || action.action === 'close-tab' && action.id === tabDrag.id)) stopTabDrag()
@@ -887,7 +922,8 @@ export function registerIpcRouter({
 /** 组装完整的窗口 IPC 控制器，供 shell/main.mjs 一次性接线。 */
 export function createWindowIpc(deps) {
   const openTabMenu = (request, activeLabel = false, host = deps.getTabs()) => showTabMenu(request, activeLabel, host, deps)
-  const dispatchTab = (host, message) => handleTabMessage(host, message, { ...deps, showTabMenu: openTabMenu })
+  const openAddTabMenu = (action, host = deps.getTabs()) => showAddTabMenu(action, host, deps)
+  const dispatchTab = (host, message) => handleTabMessage(host, message, { ...deps, showTabMenu: openTabMenu, showAddTabMenu: openAddTabMenu })
   const dispatchManager = (message) => handleManagerMessage(message, { ...deps, handleTabMessage: dispatchTab })
   const dispatchIdle = (record, message) => handleIdleMessage(record, message, deps)
   const register = () => registerIpcRouter({
