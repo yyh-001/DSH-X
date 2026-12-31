@@ -7512,12 +7512,54 @@
     const selfUpdateEl = document.getElementById('selfUpdate')
     const appVerEl = document.getElementById('appVer')
     /** 启动器自更新的页面状态：下载在服务端跑，弹窗关掉也继续（进度走 selfUpdate 事件）。 */
-    const selfState = { current: '', latest: '', coreLatest: '', url: '', update: false, downloading: false, ready: '', app: null, appStaged: '', pct: 0, shell: null }
+    /** 自更新统一阶段枚举：用单一派生状态取代散落布尔开关组合，杜绝外壳与核心状态打架。 */
+    const SELF_UPDATE_PHASE = Object.freeze({
+      IDLE: 'idle',
+      AVAILABLE: 'available',
+      DOWNLOADING: 'downloading',
+      READY: 'ready',
+      MANUAL: 'manual',
+    })
+    const selfState = { current: '', latest: '', coreLatest: '', url: '', update: false, downloading: false, ready: '', app: null, appStaged: '', pct: 0, shell: null, phase: SELF_UPDATE_PHASE.IDLE }
     let askSelfButton = null
     let askShellButton = null
 
     // manual：外壳不能自更新（mac / deb）或国内直连 GitHub 失败后切到镜像下载，按钮改为打开下载地址
     const shellActive = () => Boolean(selfState.shell && ['available', 'downloading', 'ready', 'manual'].includes(selfState.shell.status))
+
+    /** 推导当前唯一的自更新状态（外壳优先于核心）：{ phase, layer, latest, pct }。 */
+    function resolveSelfUpdateState() {
+      if (shellActive()) {
+        const shell = selfState.shell
+        const phase = shell.status === 'downloading' ? SELF_UPDATE_PHASE.DOWNLOADING
+          : shell.status === 'ready' ? SELF_UPDATE_PHASE.READY
+            : shell.status === 'manual' ? SELF_UPDATE_PHASE.MANUAL
+              : SELF_UPDATE_PHASE.AVAILABLE
+        selfState.phase = phase
+        return {
+          phase,
+          layer: 'shell',
+          latest: shell.latest || '',
+          pct: Math.round(shell.progress?.percent || 0),
+        }
+      }
+      const hasCore = Boolean(selfState.update || selfState.app?.available || selfState.ready || selfState.appStaged || selfState.downloading)
+      if (!hasCore) {
+        selfState.phase = SELF_UPDATE_PHASE.IDLE
+        return { phase: SELF_UPDATE_PHASE.IDLE, layer: 'none', latest: '', pct: 0 }
+      }
+      const phase = (selfState.ready || selfState.appStaged) ? SELF_UPDATE_PHASE.READY
+        : selfState.downloading ? SELF_UPDATE_PHASE.DOWNLOADING
+          : SELF_UPDATE_PHASE.AVAILABLE
+      selfState.phase = phase
+      return {
+        phase,
+        layer: 'core',
+        latest: selfState.coreLatest || selfState.latest || '',
+        pct: Math.round(selfState.pct || 0),
+      }
+    }
+
     const safeShellHref = (href) => typeof safeExternalHref === 'function'
       ? safeExternalHref(href)
       : (/^https?:\/\//i.test(String(href || '').trim()) ? String(href).trim() : '')
@@ -7534,20 +7576,20 @@
         selfUpdateEl.title = label
         selfUpdateEl.setAttribute('aria-label', label)
       }
-      if (shellActive()) {
-        const shell = selfState.shell
-        const latest = shell.latest || ''
-        const pct = Math.round(shell.progress?.percent || 0)
-        if (shell.status === 'downloading') set('downloading', `${t('正在后台下载新版本')}${pct ? ` · ${pct}%` : ''}`)
-        else if (shell.status === 'ready') set('ready', t('新版本已下载，点这里完成安装'))
-        else set('available', latest ? t('更新外壳到 {latest}', { latest }) : t('更新外壳'))
+      const resolved = resolveSelfUpdateState()
+      if (resolved.phase === SELF_UPDATE_PHASE.DOWNLOADING) {
+        set('downloading', `${t('正在后台下载新版本')}${resolved.pct ? ` · ${resolved.pct}%` : ''}`)
         return
       }
-      const latest = selfState.coreLatest || selfState.latest || ''
-      const downloaded = Boolean(selfState.ready || selfState.appStaged)
-      if (downloaded) set('ready', t('新版本已下载，点这里完成安装'))
-      else if (selfState.downloading) set('downloading', `${t('正在后台下载新版本')}${selfState.pct ? ` · ${selfState.pct}%` : ''}`)
-      else set('available', latest ? t('更新核心到 {latest}', { latest }) : t('更新核心'))
+      if (resolved.phase === SELF_UPDATE_PHASE.READY) {
+        set('ready', t('新版本已下载，点这里完成安装'))
+        return
+      }
+      if (resolved.layer === 'shell') {
+        set('available', resolved.latest ? t('更新外壳到 {latest}', { latest: resolved.latest }) : t('更新外壳'))
+        return
+      }
+      set('available', resolved.latest ? t('更新核心到 {latest}', { latest: resolved.latest }) : t('更新核心'))
     }
 
     /**

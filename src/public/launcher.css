@@ -412,16 +412,15 @@ html.internal-tabs.has-tabs header {
   gap: 12px;
   width: 100%;
   padding: 10px 12px;
-  border: 1px solid var(--line);
+  border: 0;
   border-radius: 10px;
   background: var(--bg-subtle);
   color: var(--text);
   text-align: left;
   cursor: pointer;
-  transition: border-color var(--motion-fast) var(--ease-standard), background var(--motion-fast) var(--ease-standard);
+  transition: background var(--motion-fast) var(--ease-standard), transform var(--motion-fast) var(--ease-standard);
 }
 .quick-launch-item:hover:not(:disabled) {
-  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
   background: var(--accent-soft);
 }
 .quick-launch-item:disabled { opacity: 0.55; cursor: not-allowed; }
@@ -434,13 +433,12 @@ html.internal-tabs.has-tabs header {
   font-weight: 550;
   padding: 3px 10px;
   border-radius: 999px;
-  border: 1px solid var(--line);
+  border: 0;
   color: var(--muted);
   background: var(--card);
 }
 .quick-launch-badge[data-state="running"] {
-  border-color: color-mix(in srgb, #10b981 35%, var(--line));
-  background: color-mix(in srgb, #10b981 10%, var(--card));
+  background: color-mix(in srgb, #10b981 14%, transparent);
   color: #10b981;
 }
 .quick-launch-empty { margin: 8px 0; color: var(--muted); font-size: 13px; text-align: center; }
@@ -2806,10 +2804,10 @@ html.reduce-motion #connectionWslFields, html.reduce-motion #connectionSshFields
   font-size: 11.5px;
   font-weight: 550;
   color: var(--muted);
-  padding: 2px 8px;
+  padding: 2px 9px;
   border-radius: 999px;
   background: var(--bg-subtle);
-  border: 1px solid var(--line);
+  border: 0;
 }
 .ask-item .ask-ver {
   order: 1;
@@ -2859,31 +2857,29 @@ html.reduce-motion .ask-notes-spinner { animation: none; }
   font-size: 12.5px;
   line-height: 1.55;
 }
-/* 底部状态胶囊栏（对齐 Alma：下载完成绿勾条 / 下载中进度条 / 错误提示） */
+/* 底部状态胶囊栏（对齐 Alma：有背景填充不加冗余描边，过渡克制通透） */
 .ask-status-banner {
   margin-top: 12px;
   padding: 10px 14px;
   border-radius: 10px;
-  border: 1px solid var(--line);
+  border: 0;
   background: var(--bg-subtle);
   display: flex;
   flex-direction: column;
   gap: 8px;
+  transition: background var(--motion-fast) var(--ease-standard), color var(--motion-fast) var(--ease-standard);
 }
 .ask-status-banner[hidden] { display: none; }
 .ask-status-banner[data-status="ready"] {
-  border-color: color-mix(in srgb, #10b981 35%, var(--line));
-  background: color-mix(in srgb, #10b981 10%, var(--bg-subtle));
+  background: color-mix(in srgb, #10b981 12%, var(--bg-subtle));
   color: #10b981;
 }
 .ask-status-banner[data-status="ready"] .ask-note { color: inherit; font-weight: 500; }
 .ask-status-banner[data-status="downloading"] {
-  border-color: color-mix(in srgb, var(--accent) 30%, var(--line));
-  background: color-mix(in srgb, var(--accent) 8%, var(--bg-subtle));
+  background: color-mix(in srgb, var(--accent) 10%, var(--bg-subtle));
 }
 .ask-status-banner[data-status="error"] {
-  border-color: color-mix(in srgb, #ef4444 35%, var(--line));
-  background: color-mix(in srgb, #ef4444 10%, var(--bg-subtle));
+  background: color-mix(in srgb, #ef4444 12%, var(--bg-subtle));
   color: #ef4444;
 }
 .ask-status-banner[data-status="error"] .ask-note { color: inherit; }
