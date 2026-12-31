@@ -24,6 +24,7 @@
     "stage:core": "node scripts/pack.mjs --stage-only",
     "check": "node scripts/check.mjs",
     "test:affected": "node scripts/test-affected.mjs",
+    "prove": "node scripts/prove-fix.mjs",
     "test": "node scripts/run-tests.mjs",
     "dist": "node scripts/pack.mjs",
     "release:manifest": "node scripts/release-manifest.mjs make",
