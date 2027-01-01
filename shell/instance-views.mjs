@@ -47,6 +47,30 @@ function liveContents(record) {
   }
 }
 
+/**
+ * 只取可跨进程的纯数据摘要。登记记录里握着 WebContentsView 与 ViewHost（Electron 对象 + 方法），
+ * 原样丢给 utilityProcess 的 postMessage 会抛 DataCloneError，把宿主桥的整条 RPC 卡死（#175）。
+ * 核心只用这个返回值确认「实例页已打开」，操作视图的事留在主进程。
+ */
+export function instanceViewSummary(record) {
+  if (!record) return null
+  const target = record.target || {}
+  return {
+    viewId: String(record.viewId || ''),
+    presentation: String(record.host?.kind || ''),
+    targetId: String(target.id || ''),
+    title: String(target.title || ''),
+    url: String(target.url || ''),
+    status: String(target.status || ''),
+    managed: Boolean(target.managed),
+    visible: Boolean(record.visible),
+    surface: String(record.surface || ''),
+    pageTitle: String(record.pageTitle || ''),
+    booting: Boolean(record.booting),
+    discarded: Boolean(record.discarded),
+  }
+}
+
 export function launchForView(record, launches) {
   return launches.find((row) => {
     const targetId = row.target?.id || row.viewId

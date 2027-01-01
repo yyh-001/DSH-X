@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { BrowserTabs } from './tabs.mjs'
 import { showContentMenu } from './content-menu.mjs'
 import { safeExternalUrl, showBrowserContextMenu } from './browser-menu.mjs'
-import { InstanceViews, instanceWindowTitle, legacyWindowTarget } from './instance-views.mjs'
+import { InstanceViews, instanceViewSummary, instanceWindowTitle, legacyWindowTarget } from './instance-views.mjs'
 import { InstanceWindow } from './instance-window.mjs'
 import { TabDetacher, TabDragFeedback, detachedBounds, draggedBounds, tabDragSupported, tabDropTarget, tabMigrationSupported, outsideTabStrip } from './tab-detach.mjs'
 import { TabDragSession } from './tab-drag-session.mjs'
@@ -640,7 +640,8 @@ async function start() {
     onWake: async () => showManager(),
     openTab: (target) => openInternalTab(target),
     openWindow: (url) => openDshWindow(url),
-    presentInstance: (target, options) => instanceViews.presentInstance(target, options),
+    // 宿主的返回值要跨进程交给核心：只能给纯数据摘要，record 里的 WebContentsView/ViewHost 克隆不过去（#175）。
+    presentInstance: (target, options) => instanceViewSummary(instanceViews.presentInstance(target, options)),
     onStateChanged: () => {
       // 同进程核心已放宽定时轮询为兜底周期；状态变更时顺带按 mtime 刷新外壳开关，
       // 让设置页的改写（防休眠、电脑操作、减少动效等）立刻生效。
