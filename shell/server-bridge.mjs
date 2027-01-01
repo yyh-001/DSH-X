@@ -67,11 +67,18 @@ export function createUtilityServerBridge({
     pendingRpcs.clear()
   }
 
+  /**
+   * 投递成功与否必须回传给调用方：除了「子进程已退」，返回值里夹着 Electron 对象时
+   * 结构化克隆会抛 DataCloneError。静默吞掉就等于对端永远等不到回应（#175 的 /api/open 挂起）。
+   */
   function post(msg) {
-    if (!child) return
+    if (!child) return false
     try {
       child.postMessage(msg)
-    } catch { /* 子进程已退 */ }
+      return true
+    } catch {
+      return false
+    }
   }
 
   function rpc(method, args = []) {
@@ -82,7 +89,11 @@ export function createUtilityServerBridge({
       }
       const id = nextRpcId++
       pendingRpcs.set(id, { resolve, reject })
-      post({ type: 'rpc', id, method, args })
+      // 请求根本没发出去就别把 pending 留在表里等一个不会来的 rpc-res。
+      if (!post({ type: 'rpc', id, method, args })) {
+        pendingRpcs.delete(id)
+        reject(new Error(`Failed to post ${method} to the server worker (message not cloneable)`))
+      }
     })
   }
 
@@ -91,7 +102,10 @@ export function createUtilityServerBridge({
       const fn = resolveHostMethod(hostRef, path)
       if (!fn) throw new Error(`Host method unavailable: ${path}`)
       const value = await fn(...args)
-      post({ type: 'host-res', id, ok: true, value })
+      // 值投递失败（多半是外壳把 Electron 对象带回来了）时降级成明确的错误响应，绝不让核心侧挂着。
+      if (!post({ type: 'host-res', id, ok: true, value })) {
+        throw new Error(`Host method returned a value that cannot be cloned across processes: ${path}`)
+      }
     } catch (error) {
       post({ type: 'host-res', id, ok: false, error: serializeError(error) })
     }

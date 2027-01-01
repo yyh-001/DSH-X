@@ -58,11 +58,18 @@ export function attachServerWorker(port, { importServer } = {}) {
     return await import(pathToFileURL(join(coreDir, 'server.js')).href)
   })
 
+  /**
+   * 与主进程侧对称：投递失败要么是端口已关，要么是消息里有结构化克隆不掉的值。
+   * 交回 false 让调用方降级成错误响应，绝不静默吞掉——吞掉就等于对面永久挂在 pending 上（#175）。
+   */
   function post(msg) {
-    if (disposed) return
+    if (disposed) return false
     try {
       port.postMessage(msg)
-    } catch { /* 端口已关 */ }
+      return true
+    } catch {
+      return false
+    }
   }
 
   function callHost(path, args = []) {
@@ -73,7 +80,11 @@ export function attachServerWorker(port, { importServer } = {}) {
       }
       const id = nextHostCallId++
       pendingHostCalls.set(id, { resolve, reject })
-      post({ type: 'host-call', id, path, args })
+      // 请求发不出去就当场 reject 并清掉 pending，不留一个等不到回应的条目。
+      if (!post({ type: 'host-call', id, path, args })) {
+        pendingHostCalls.delete(id)
+        reject(new Error(`Failed to post host call to the main process: ${path}`))
+      }
     })
   }
 
@@ -185,7 +196,10 @@ export function attachServerWorker(port, { importServer } = {}) {
       } else {
         throw new Error(`Unknown worker RPC method: ${method}`)
       }
-      post({ type: 'rpc-res', id, ok: true, value })
+      // 返回值克隆不过去就回明确的错误响应，否则主进程的 rpc() 永远挂在 pending 上（#175）。
+      if (!post({ type: 'rpc-res', id, ok: true, value })) {
+        throw new Error(`RPC result cannot be cloned across processes: ${method}`)
+      }
     } catch (error) {
       post({ type: 'rpc-res', id, ok: false, error: serializeError(error) })
     }

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import test from 'node:test'
-import { InstanceViews, instanceWindowTitle, launchForView, legacyWindowTarget } from '../shell/instance-views.mjs'
+import { InstanceViews, instanceViewSummary, instanceWindowTitle, launchForView, legacyWindowTarget } from '../shell/instance-views.mjs'
 import { InstanceWindow } from '../shell/instance-window.mjs'
 import { BrowserTabs } from '../shell/tabs.mjs'
 import { TabDetacher } from '../shell/tab-detach.mjs'
@@ -501,4 +501,23 @@ test('标签栏布局将页面缩放的 CSS 高度转成原生 DIP，不被内�
     tabs.manager.getZoomFactor = () => zoom
     assert.deepEqual(tabs.tabBounds(), { x: 0, y: 40 * zoom, width: 1000, height: 700 - 40 * zoom })
   }
+})
+
+// #175：登记记录仍原样返回给主进程内部调用，跨进程交给核心的只是可克隆摘要。
+test('presentInstance 仍返回登记记录，摘要只保留可跨进程的纯数据', () => {
+  const { registry, tabs } = setup()
+  const record = registry.presentInstance(target())
+  assert.equal(record.host, tabs, '内部调用继续拿得到视图宿主，语义不变')
+  assert.ok(record.view?.webContents, '内部调用继续拿得到原生视图')
+  assert.throws(() => structuredClone(record), /clone/i, '记录本身带 Electron 对象，不该跨进程')
+
+  const summary = instanceViewSummary(record)
+  assert.deepEqual(structuredClone(summary), summary)
+  assert.equal(summary.viewId, record.viewId)
+  assert.equal(summary.presentation, 'internal')
+  assert.equal(summary.targetId, record.target.id)
+  assert.equal(summary.status, 'running')
+  assert.equal(summary.visible, record.visible)
+  assert.equal('view' in summary, false)
+  assert.equal('host' in summary, false)
 })
