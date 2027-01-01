@@ -161,7 +161,7 @@ test('remote-proxy 纯函数：路由白名单、连接头解析、转发头脱�
   assert.equal(normalizeRemoteHomeHeader(encodeURIComponent('/opt/dsh-home')), '/opt/dsh-home')
   assert.equal(normalizeRemoteHomeHeader(encodeURIComponent('C:\\Users\\alice\\.dsh')), '')
 
-  // buildForwardHeaders 必须剥离 x-dsh-connection / cookie / origin / host，保留 content-type / x-dsh-profile / x-dsh-home
+  // buildForwardHeaders 必须剥离 x-dsh-connection / cookie / origin / host，保留 content-type / x-dsh-profile / x-dsh-home / x-dsh-launch-id
   const forwarded = buildForwardHeaders({
     'x-dsh-connection': connId,
     'x-dsh-launch-id': 'aaaa1111bbbb2222',
@@ -175,7 +175,7 @@ test('remote-proxy 纯函数：路由白名单、连接头解析、转发头脱�
     'x-dsh-pack-name': 'my-env',
   }, { connectionId: connId, identityHome: '/home/dev' })
   assert.equal('x-dsh-connection' in forwarded, false)
-  assert.equal('x-dsh-launch-id' in forwarded, false)
+  assert.equal(forwarded['x-dsh-launch-id'], 'aaaa1111bbbb2222')
   assert.equal('cookie' in forwarded, false)
   assert.equal('authorization' in forwarded, false)
   assert.equal('origin' in forwarded, false)
