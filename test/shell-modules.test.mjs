@@ -642,7 +642,7 @@ test('shell/permissions.mjs：权限门控、下载通知、浏览器 IPC 与分
 /* shell/updater.mjs                                                  */
 /* ------------------------------------------------------------------ */
 
-function loadUpdaterInSandbox({ platform = 'win32', arch = 'x64', env = {}, isPackaged = true, appVersion = '1.0.0' } = {}) {
+function loadUpdaterInSandbox({ platform = 'win32', arch = 'x64', env = {}, isPackaged = true, appVersion = '1.0.0', execPath = '' } = {}) {
   const raw = read('shell/updater.mjs')
   const transformed = raw
     .replace(/import\s+\{[^}]*\}\s+from\s+['"]electron['"]/, '')
@@ -664,7 +664,7 @@ function loadUpdaterInSandbox({ platform = 'win32', arch = 'x64', env = {}, isPa
   autoUpdater.quitAndInstall = (silent, forceRunAfter) => { autoUpdater.quitAndInstallCalls.push([silent, forceRunAfter]) }
 
   const sandbox = {
-    process: { platform, arch, env: { ...env } },
+    process: { platform, arch, env: { ...env }, execPath },
     app: { isPackaged, getVersion: () => appVersion },
     electronUpdater: { autoUpdater },
     setTimeout,
@@ -710,6 +710,60 @@ test('shell/updater.mjs：不支持的平台与未打包态禁用更新，受支
     feed.autoUpdater.feedCalls.map((item) => ({ ...item })),
     [{ provider: 'generic', url: 'https://feed.example.test' }],
   )
+})
+
+test('shell/updater.mjs：Windows 打包态锁定当前安装目录，避免静默更新装回默认 C 盘目录打架', async () => {
+  // 自定义盘符目录（含普通路径与带空格路径）必须透传给 autoUpdater.installDirectory
+  const dDrive = loadUpdaterInSandbox({
+    platform: 'win32',
+    isPackaged: true,
+    execPath: 'D:\\Apps\\DSH-X\\DSH.exe',
+  })
+  dDrive.createUpdater({ version: '0.4.0' })
+  assert.equal(dDrive.autoUpdater.installDirectory, 'D:\\Apps\\DSH-X')
+
+  const spaced = loadUpdaterInSandbox({
+    platform: 'win32',
+    isPackaged: true,
+    execPath: 'D:\\Program Files\\DSH-X\\DSH.exe',
+  })
+  spaced.createUpdater({ version: '0.4.0' })
+  assert.equal(spaced.autoUpdater.installDirectory, 'D:\\Program Files\\DSH-X')
+
+  // 盘符根目录保护：避免把 D: 当安装目录传给 NSIS
+  const driveRoot = loadUpdaterInSandbox({
+    platform: 'win32',
+    isPackaged: true,
+    execPath: 'D:\\DSH.exe',
+  })
+  driveRoot.createUpdater({ version: '0.4.0' })
+  assert.equal(driveRoot.autoUpdater.installDirectory, undefined)
+
+  // 开发态（未打包 + DSH_UPDATE_FEED）与非 Windows 平台不设置 installDirectory
+  const devFeed = loadUpdaterInSandbox({
+    platform: 'win32',
+    isPackaged: false,
+    env: { DSH_UPDATE_FEED: 'https://feed.example.test' },
+    execPath: 'C:\\repo\\node_modules\\electron\\dist\\electron.exe',
+  })
+  devFeed.createUpdater({ version: '0.4.0' })
+  assert.equal(devFeed.autoUpdater.installDirectory, undefined)
+
+  const linux = loadUpdaterInSandbox({
+    platform: 'linux',
+    isPackaged: true,
+    env: { APPIMAGE: '/opt/DSH-X.AppImage' },
+    execPath: '/tmp/.mount_DSH/dsh',
+  })
+  linux.createUpdater({ version: '0.4.0' })
+  assert.equal(linux.autoUpdater.installDirectory, undefined)
+
+  // NSIS 配置挂接 customInit 清理带空格 /D=... 参数可能残留的尾部双引号
+  const { default: builderCfg } = await import('../electron-builder.config.mjs')
+  assert.equal(builderCfg.nsis.include, join('scripts', 'nsis-installer.nsh'))
+  const nsh = read('scripts/nsis-installer.nsh')
+  assert.match(nsh, /!macro customInit/)
+  assert.match(nsh, /StrCpy \$INSTDIR \$INSTDIR -1/)
 })
 
 test('shell/updater.mjs：预发布外壳跳过纯核心 tag，改从最近带清单的外壳 Release 读 generic feed', async () => {

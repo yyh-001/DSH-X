@@ -109,6 +109,7 @@ export default {
     uninstallDisplayName: 'DSH-X',
     deleteAppDataOnUninstall: false,
     runAfterFinish: true,
+    include: join('scripts', 'nsis-installer.nsh'),
     installerIcon: join('src', 'assets', 'dsh.ico'),
     uninstallerIcon: join('src', 'assets', 'dsh.ico'),
   },

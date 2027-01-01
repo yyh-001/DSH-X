@@ -43,6 +43,23 @@ function feedFileForPlatform(platform, arch) {
   return `latest-linux${arch === 'x64' ? '' : `-${arch}`}.yml`
 }
 
+/**
+ * 从 Windows 打包态的 process.execPath 提取当前安装目录，传给 electron-updater 作为 /D= 目标。
+ * 这样即使用户把软件装在 D 盘等自定义目录、或注册表残留旧路径，静默更新也会原地覆盖当前目录，
+ * 不会装回 C 盘默认路径导致两份安装打架。
+ */
+function resolveWinInstallDir(execPath) {
+  const raw = String(execPath || '').trim()
+  if (!raw) return ''
+  const normalized = raw.replace(/[\\/]+$/, '')
+  const sep = Math.max(normalized.lastIndexOf('\\'), normalized.lastIndexOf('/'))
+  if (sep <= 0) return ''
+  const dir = normalized.slice(0, sep)
+  // 防止把盘符根目录（如 D:）当成安装目录传给 NSIS
+  if (/^[A-Za-z]:$/.test(dir)) return ''
+  return dir
+}
+
 /** Atom feed 的正文是转义 HTML，只从 entry 头部（content 之前）取 tag 链接，避免把正文里提到的旧版本链接当成发布版本。 */
 function releaseTagsFromAtom(xml) {
   const tags = []
@@ -140,6 +157,10 @@ export function createUpdater({ onBeforeInstall, version, fetchImpl } = {}) {
     // 当前外壳自己就是预发布版时必须继续收预发布，否则等于把自己的通道降级了
     // （和 electron-updater 对 currentVersion 的默认判断一致）
     autoUpdater.allowPrerelease = currentIsPrerelease
+    if (process.platform === 'win32' && app.isPackaged) {
+      const installDir = resolveWinInstallDir(process.execPath)
+      if (installDir) autoUpdater.installDirectory = installDir
+    }
     if (process.env.DSH_UPDATE_FEED) {
       autoUpdater.setFeedURL({ provider: 'generic', url: process.env.DSH_UPDATE_FEED })
     }
