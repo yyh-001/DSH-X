@@ -53,11 +53,25 @@ import { safeLaunchPresets, safeProfile, safeVersionInstallMethod, updateUrlCand
 import { netFetch as defaultNetFetch } from '../proxy.js'
 import { RUNTIME_NODE, RUNTIME_NODE_ENV } from '../platform.js'
 import { TEMPLATE_PROFILES } from './profiles.js'
+import {
+  decodeProcessOutput,
+  describeFetchError,
+  describePluginFailure,
+  PACK_INBOX_TTL,
+  PACK_MARKET_TTL,
+  packAssetOf,
+  pruneDanglingLinks,
+} from './plugin-helpers.js'
 
-/** 市场索引缓存时长：一次列表拉几百 KB，别每开一次页面就重下一遍。 */
-export const PACK_MARKET_TTL = 10 * 60 * 1000
-/** 检查过的包最多留多久（inbox 里的临时文件）。 */
-export const PACK_INBOX_TTL = 6 * 60 * 60 * 1000
+export {
+  decodeProcessOutput,
+  describeFetchError,
+  describePluginFailure,
+  PACK_INBOX_TTL,
+  PACK_MARKET_TTL,
+  packAssetOf,
+  pruneDanglingLinks,
+}
 /** 下载上限：整合包只装清单与配置，超过这个量级的多半不是包（也免得把内存吃光）。 */
 export const PACK_DOWNLOAD_LIMIT = 64 * 1024 * 1024
 
@@ -70,37 +84,6 @@ const DEFAULT_GITHUB_API_BASE = 'https://api.github.com'
 const MAX_REMOTE_MANIFEST_BYTES = 1024 * 1024
 const DEFAULT_GITHUB_PLUGIN_TIMEOUT_MS = 15_000
 const OFFICIAL_PLUGIN_RE = /^@deepseek-ai\//
-
-/** 兼容检查的拒绝不是 pnpm 故障；保留原因，别引导用户绕过检查强装。 */
-export function describePluginFailure(output, label, code) {
-  const text = String(output || '').replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, '')
-  if (/\bpnpm(?:\.cmd)?['"]?\s+(?:was not found|is not recognized|不是内部|\uFFFD)/i.test(text)) {
-    return '找不到 pnpm，插件尚未更新。请安装 pnpm 并加入 PATH，或使用完整 DSH-X 安装包，然后重启启动器。'
-  }
-  const incompatible = text.match(/Plugin\s+(\S+)\s+is incompatible with dsh\s+([^\s:]+):\s*peerDependencies\s*(\{[\s\S]*?\})/i)
-  if (incompatible) {
-    let required = []
-    try {
-      const peers = JSON.parse(incompatible[3])
-      required = [...new Set(Object.entries(peers).filter(([name]) => name.startsWith('@deepseek-ai/')).map(([, spec]) => String(spec)))]
-    } catch { /* 声明格式变化时仍显示拒绝原因，不退回只有退出码。 */ }
-    return `${incompatible[1]} 与当前使用的 DSH ${incompatible[2]} 不兼容。\n${required.length ? `插件要求的 DSH 组件版本：${required.join('、')}。\n` : ''}请先在版本管理中安装兼容的 DSH；如果此配置正在运行旧版，请停止旧版后再更新插件。`
-  }
-  const npmReason = describeNpmFailure(text)
-  const lines = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
-  const reasons = lines.filter((line) => /ERR_PNPM_|\bdsh:\s*(?:error|installation rejected|failed|cannot|could not)|\b(?:Error|EACCES|EPERM|ENOSPC|ECONNRESET|ETIMEDOUT|ENOTFOUND)\b/i.test(line))
-    .filter((line) => !/plugin command failed; diagnostics:|nothing was installed|to accept the risk|--accept-risk/i.test(line))
-  const reason = (npmReason || reasons.slice(0, 3).join('\n') || lines.filter((line) => !/plugin command failed; diagnostics:|nothing was installed|--accept-risk|^Progress:/i.test(line)).slice(-3).join('\n')).slice(0, 3000)
-  return reason ? `${label} 失败\n${reason}` : `${label} 失败（退出码 ${code}，命令未提供具体原因；请查看日志）`
-}
-
-/** 同一条子进程流可能混有 Node 的 UTF-8 和 cmd 的 GBK；逐行辨认，保留原始中文原因。 */
-export function decodeProcessOutput(bytes, platform = process.platform) {
-  if (typeof bytes === 'string') return bytes
-  if (!bytes) return ''
-  try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes) }
-  catch { return platform === 'win32' ? new TextDecoder('gb18030').decode(bytes) : Buffer.from(bytes).toString('utf8') }
-}
 
 /**
  * 这个失败像是 pnpm 装 peer 撞出来的吗——只有这类才值得换掉 auto-install-peers 重试。
@@ -121,86 +104,6 @@ export function looksLikePeerFailure(text) {
  */
 export function looksLikeLinkFailure(text) {
   return /unknown error/i.test(String(text || '')) && /node_modules/i.test(String(text || ''))
-}
-
-/**
- * 清掉 node_modules 里悬空的链接（断链），返回清掉的数量。
- *
- * Windows 上 pnpm 用 junction 把 node_modules 里的包指到 .pnpm，目标被删后链接悬空会触发
- * Win32 UV_UNKNOWN（-4094）。只摘链接本身，不动目标。
- */
-export function pruneDanglingLinks(dir, depth = 1) {
-  let removed = 0
-  let entries = []
-  try {
-    entries = readdirSync(dir, { withFileTypes: true })
-  } catch {
-    return 0
-  }
-  for (const entry of entries) {
-    const path = join(dir, entry.name)
-    let isLink = false
-    try {
-      isLink = lstatSync(path).isSymbolicLink()
-    } catch {
-      continue
-    }
-    if (!isLink) {
-      // 带 scope 的包（@local/dsh-preset-advisor 这种）在 scope 目录里，只扫一层会漏掉，
-      // 而悬空的恰恰常出现在那儿：dsh 报 cannot resolve 的正是它们。
-      if (depth > 0 && entry.name.startsWith('@') && entry.isDirectory()) {
-        removed += pruneDanglingLinks(path, depth - 1)
-      }
-      continue
-    }
-    try {
-      statSync(path)          // 能 stat 到说明链接是通的
-      continue
-    } catch {
-      try {
-        unlinkSync(path)
-        removed += 1
-      } catch { /* 摘不掉就算了，别把安装本身搞挂 */ }
-    }
-  }
-  return removed
-}
-
-/**
- * 网络失败的说明：undici 只会给一句 `fetch failed`，真正的原因藏在 error.cause 里。
- * 把域名、原因和出路都写进错误里，页面直接显示给用户看。
- */
-export function describeFetchError(error, url = '') {
-  if (error?.proxyError) {
-    return `走代理没通（${describeFetchError(error.proxyError, error.proxyUrl || '')}），直连也没通`
-  }
-  const cause = error?.cause
-  const code = String(cause?.code || cause?.errno || '').toUpperCase()
-  const causeMessage = String(cause?.message || '')
-  const host = (() => {
-    try {
-      return new URL(String(url)).host
-    } catch {
-      return ''
-    }
-  })()
-  if (code === 'ENOENT' || code === 'ENOTFOUND' || code === 'EAI_AGAIN') {
-    return `${host || '域名'} 解析不出来（DNS 返回了空地址，通常是 DNS 被污染）`
-  }
-  if (['ETIMEDOUT', 'ECONNRESET', 'ECONNREFUSED', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_SOCKET', 'UND_ERR_HEADERS_TIMEOUT'].includes(code)) {
-    return `连不上 ${host || '目标'}（${code}）`
-  }
-  if (/certificate|self.signed|CERT_|TLS|SSL/i.test(causeMessage)) {
-    return `${host || '目标'} 的证书校验不过（${causeMessage}）`
-  }
-  const detail = error?.message || '请求失败'
-  return `${host ? `${host}：` : ''}${detail}${code ? `（${code}）` : ''}`
-}
-
-/** 一个 release 里的整合包资产：.dspack 优先，其次 .zip（生态里的发布约定）；没有就是 null。 */
-export function packAssetOf(payload) {
-  const assets = Array.isArray(payload?.assets) ? payload.assets : []
-  return assets.find((item) => /\.dspack$/i.test(item.name)) || assets.find((item) => /\.zip$/i.test(item.name)) || null
 }
 
 /** 一个 release → 要下载的包和它的来源信息（tag、是不是预发布）。 */

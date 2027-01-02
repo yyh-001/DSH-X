@@ -14,8 +14,9 @@ import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:pa
 import { APP_DIR, fileManager as defaultFileManager } from '../filemanager.js'
 import { IN_ELECTRON, IS_WINDOWS, RUNTIME_NODE, RUNTIME_NODE_ENV } from '../platform.js'
 import { proxyEnv as defaultProxyEnv } from '../proxy.js'
-import { currentRegistry as defaultCurrentRegistry } from '../registry.js'
 import {
+  DEFAULTS,
+  DOWNLOAD_SOURCES,
   loadSettingsSync as defaultLoadSettingsSync,
   safeDshHome,
   safeNodeRuntime,
@@ -23,6 +24,14 @@ import {
   safeSystemNodePath,
 } from '../settings.js'
 import { cmpVer, parseVer, satisfiesRange } from '../version.js'
+
+/** 轻量读取当前 npm 下载源，避免 runtime-env.js 静态依赖 63 KB 的 registry.js。 */
+function defaultCurrentRegistry() {
+  const fromEnv = (process.env.npm_config_registry || '').replace(/\/$/, '')
+  if (fromEnv) return fromEnv
+  const name = defaultLoadSettingsSync().downloadSource
+  return DOWNLOAD_SOURCES[name] || DOWNLOAD_SOURCES[DEFAULTS.downloadSource]
+}
 
 /**
  * 自带运行时的 PATH 排序（纯函数；目录是否真的存在由调用方判断）。
@@ -555,25 +564,29 @@ export function createRuntimeEnvService(deps = {}) {
     return userDshHomeCache
   }
 
-  /** 异步取用户环境变量 DSH_HOME（并发复用同一次注册表探测，且不覆盖后发生的写入）。 */
-  async function currentUserDshHomeAsync({ refresh = false } = {}) {
+  /** 异步取用户环境变量 DSH_HOME（并发复用同一次注册表探测，且不覆盖后发生的写入；nonBlocking=true 时冷缓存立即返回并后台预热）。 */
+  async function currentUserDshHomeAsync({ refresh = false, nonBlocking = false, onResolved = null } = {}) {
     if (!refresh && userDshHomeCache !== null) return userDshHomeCache
-    if (userDshHomeInFlight) return userDshHomeInFlight
-    const gen = userDshHomeGeneration
-    const pending = Promise.resolve()
-      .then(() => readUserDshHomeAsync())
-      .then((value) => {
-        if (gen === userDshHomeGeneration) {
-          userDshHomeCache = value
-          return value
-        }
-        return userDshHomeCache ?? value
-      })
-      .finally(() => {
-        if (userDshHomeInFlight === pending) userDshHomeInFlight = null
-      })
-    userDshHomeInFlight = pending
-    return pending
+    if (!userDshHomeInFlight) {
+      const gen = userDshHomeGeneration
+      const pending = Promise.resolve()
+        .then(() => readUserDshHomeAsync())
+        .then((value) => {
+          if (gen === userDshHomeGeneration) {
+            const changed = userDshHomeCache !== value
+            userDshHomeCache = value
+            if (changed && typeof onResolved === 'function') onResolved(value)
+            return value
+          }
+          return userDshHomeCache ?? value
+        })
+        .finally(() => {
+          if (userDshHomeInFlight === pending) userDshHomeInFlight = null
+        })
+      userDshHomeInFlight = pending
+    }
+    if (nonBlocking && !refresh) return ''
+    return userDshHomeInFlight
   }
 
   /**

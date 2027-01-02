@@ -1,9 +1,32 @@
 import { execFileSync } from 'node:child_process'
-import { request as httpRequest } from 'node:http'
-import { request as httpsRequest } from 'node:https'
-import { Readable } from 'node:stream'
-import { connect as tlsConnect } from 'node:tls'
 import { loadSettingsSync, normalizeProxyUrl, safeLaunchProxyMode, safeProxyMode, safeProxyUrl } from './settings.js'
+
+// 延迟加载 node:http / node:https / node:tls / node:stream：冷启动不发外网请求时跳过 OpenSSL 与根证书初始化，显著降低冷启耗时与 RSS。
+let netTransportCache = null
+let netTransportPromise = null
+function loadNetTransport() {
+  if (netTransportCache) return Promise.resolve(netTransportCache)
+  if (!netTransportPromise) {
+    netTransportPromise = Promise.all([
+      import('node:http'),
+      import('node:https'),
+      import('node:stream'),
+      import('node:tls'),
+    ]).then(([httpMod, httpsMod, streamMod, tlsMod]) => {
+      netTransportCache = {
+        httpRequest: httpMod.request,
+        httpsRequest: httpsMod.request,
+        Readable: streamMod.Readable,
+        tlsConnect: tlsMod.connect,
+      }
+      return netTransportCache
+    }).catch((error) => {
+      netTransportPromise = null
+      throw error
+    })
+  }
+  return netTransportPromise
+}
 
 /**
  * 网络代理：怎么知道该走哪个代理、以及一个「带代理的 fetch」。
@@ -336,7 +359,8 @@ function proxyAuthorization(proxyUrl) {
 }
 
 /** CONNECT 隧道：跟代理说「连到 target」，通了以后在隧道上自己起 TLS。 */
-function openTunnel(proxyUrl, target, signal) {
+function openTunnel(proxyUrl, target, signal, transport) {
+  const { httpRequest, httpsRequest, tlsConnect } = transport
   const secure = proxyUrl.protocol === 'https:'
   const authority = `${target.hostname}:${Number(target.port) || 443}`
   const headers = { host: authority }
@@ -382,7 +406,9 @@ function openTunnel(proxyUrl, target, signal) {
 }
 
 /** 发一次请求（一跳），返回 fetch 风格的 Response。 */
-function requestOnce(target, init, proxy) {
+async function requestOnce(target, init, proxy) {
+  const transport = await loadNetTransport()
+  const { httpRequest, httpsRequest, Readable } = transport
   return new Promise((resolve, reject) => {
     const secure = target.protocol === 'https:'
     const port = Number(target.port) || (secure ? 443 : 80)
@@ -458,7 +484,7 @@ function requestOnce(target, init, proxy) {
     }
 
     if (proxyUrl && secure) {
-      openTunnel(proxyUrl, target, init.signal).then((socket) => {
+      openTunnel(proxyUrl, target, init.signal, transport).then((socket) => {
         socket.once('error', fail)
         send(socket)
       }, fail)

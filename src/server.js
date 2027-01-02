@@ -1,185 +1,37 @@
-import { execFile, spawn, spawnSync } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash, randomBytes } from 'node:crypto'
 import { createServer } from 'node:http'
 import { createServer as createNetServer } from 'node:net'
 import { createInterface } from 'node:readline'
-import { cp, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
-import { accessSync, chmodSync, closeSync, constants as fsConstants, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
-import { homedir, hostname, tmpdir } from 'node:os'
+import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { homedir, hostname } from 'node:os'
 import { createRequire } from 'node:module'
-import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
-import { checkPnpmInstallSupport, cmpVer, currentRegistry, describeNpmFailure, installSpec, installVersionSpec, listPackage, npmCacheDir, optimizeDependencies, packDirectory, parsePnpmProgress, parseVer, pnpmCacheDir, pnpmStoreDir, prunePnpmStore, readInstallRecord } from './registry.js'
-import { VERSION_CHANNEL, VERSION_CHANNELS, effectiveChannel, isExactVersion, leastStableChannel, satisfiesRange, versionChannel, versionInChannel } from './version.js'
+import { cmpVer, effectiveChannel, parseVer, VERSION_CHANNELS, versionInChannel } from './version.js'
 import { CORE_VERSION } from './app-version.js'
 import { explainVersionsToKeep, isLocalVersionInstance, isLocalVersionLaunchPreset } from './services/version-retention.js'
-import { discoverSiblingNodeModules, hydrateCoreNodeModules } from './core-npm.js'
 import { createLogWriter } from './log-writer.js'
-import { createStartupDiagnosis } from './startup-diagnosis.js'
-import { createInstanceLink } from './instance-link.js'
 import { DESKTOP_ENHANCE_ID, DESKTOP_ENHANCE_NAME, DESKTOP_PLUGINS, versionAtLeast } from './desktop-plugins.js'
-import { bindDiagnosis, checkedRepairPlan, profileFingerprint } from './repair-plan.js'
-import { DiagnosticRepairs, verificationSummary } from './repair-actions.js'
-import { recordedChanges } from './repair-evidence.js'
-import { describeDiagnosticCommandFailure } from './diagnostic-command-error.js'
-import {
-  bundleNameOf,
-  disableRowId,
-  dropRowDisables,
-  listPlugins,
-  ensureBundleMounted,
-  ownerOfRow,
-  packageLooksLikeBundle,
-  packageRowIds,
-  parseFailedRows,
-  parseUnresolvedBundles,
-  patchPathOf,
-  pluginsNamedInFailure,
-  readPatchState,
-  readPluginDetail,
-  readPluginPackageMeta,
-  removeBundleMounted,
-  setPluginEnabled,
-} from './plugins.js'
-import {
-  isCredentialsLockTimeout,
-  latestRecovery,
-  listPatchBackups,
-  recoverStaleCredentialsLock,
-  restoreProfileBackup,
-  sanitizeProfile,
-  withProfileLock,
-} from './recovery.js'
-import {
-  BUILTIN_SKILL_SOURCE,
-  createSkill,
-  ensureProfileSkillsDir,
-  exportSkillsEntries,
-  hasSkillNamed,
-  importSkillsFromPack,
-  installSkillPackages,
-  listBuiltinSkillMarketItems,
-  prepareBuiltinSkillImport,
-  prepareSkillImport,
-  profileSkillsDir,
-  listSkills,
-  localSkillsEnabled,
-  readSkill,
-  removeSkill,
-  resolveBuiltinSkillDir,
-  rootDirOf,
-  setLocalSkillsEnabled,
-  setSkillEnabled,
-  skillRoots,
-  syncProfileSkills,
-} from './skills.js'
 import {
   STORE_TYPES,
   SYNC_SCOPES,
-  runSync,
   safeFolderConfig,
   safeS3Config,
   safeZipConfig,
   safeWebdavConfig,
-  storeClient,
   storeConfigured,
   storeDisplayUrl,
   storeMissing,
-} from './sync.js'
-import {
-  MARKET_INDEX_URL,
-  applyInstall,
-  describeSource,
-  forgetPack,
-  localized,
-  parsePackArchive,
-  parsePackDir,
-  parsePackSource,
-  installedVersion,
-  MAX_PACK_BYTES,
-  PACK_SUFFIX,
-  planConfigInstall,
-  PROFILE_SKELETON_BUNDLES,
-  profileSkeleton,
-  readPackState,
-  writePackState,
-  rememberPack,
-  sameInstall,
-  slugName,
-  uninstallPack,
-} from './packs.js'
-import {
-  ENVIRONMENT,
-  EnvironmentStore,
-  appliedKey,
-  createEnvironment,
-  duplicateEnvironment,
-  effectiveList,
-  effectivePlugins,
-  environmentVersionKey,
-  foldPluginChanges,
-  isFollowing,
-  isLocalSpec,
-  localSpecPath,
-  isOfficialPackage,
-  listForProfile,
-  newEnvironmentId,
-  planAdoption,
-  profilePluginList,
-  removeEnvironmentPlugin,
-  safeEnvironmentId,
-  safeEnvironmentName,
-  safePluginName,
-  samePluginList,
-  setEnvironmentPlugin,
-  setEnvironmentVersion,
-  versionKey,
-  withPluginList,
-  withoutRoleBundles,
-} from './environments.js'
-import {
-  ENVIRONMENT_PACK,
-  EXPORT_KIND,
-  configOnlyPack,
-  environmentEntries,
-  environmentFromPack,
-  environmentManifest,
-  environmentSource,
-  exportKind,
-  hasProfileData,
-  installedSatisfies,
-  isEnvironmentRepository,
-  isFloatingSpec,
-  declaredOfflineFiles,
-  offlineFileName,
-  offlineFilePath,
-  offlineSpecFile,
-  pickDshVersion,
-  pinnedGithubSpec,
-  releaseWorkflow,
-  sensitiveTarballFiles,
-  sha256,
-  withMovedFiles,
-  withOfflinePaths,
-} from './environment-pack.js'
-import {
-  ENVIRONMENT_UPSTREAM,
-  eligibleCandidate,
-  installedUpstream,
-  isNewerUpstream,
-  marketCandidate,
-  releaseCandidate,
-  updatedFromUpstream,
-  upstreamUpdateReport,
-} from './environment-upstream.js'
-import { writeZip } from './zip.js'
+} from './services/sync-config.js'
 import {
   DEFAULT_PORT,
   DEFAULT_LAUNCH_ID,
   DEFAULT_UPDATE_CHANNEL,
-  backupSettingsOnce,
+  DOWNLOAD_SOURCES,
   defaultDshHome,
   ensureSettings,
   ensureWritableDir,
@@ -198,17 +50,8 @@ import {
   safeEnvironmentPorts,
   safeInstancePorts,
   safeConnections,
-  safeConnection,
   safeConnectionId,
-  safeConnectionName,
   safeSshPorts,
-  safeSshHost,
-  safeSshPort,
-  safeSshUsername,
-  safeSshKeyPath,
-  SSH_AUTH_TYPES,
-  safeSecretEnvelope,
-  safeHostKeyFingerprint,
   LAUNCH_PRESETS_MAX,
   safeLaunchPresets,
   safeLaunchIcon,
@@ -227,7 +70,6 @@ import {
   safeUpdateSource,
   UPDATE_SOURCES,
   updateSourceForDownload,
-  updateUrlCandidates,
   safePanelTransparency,
   safeDownloadSource,
   safePluginMarketSources,
@@ -257,8 +99,6 @@ import {
   saveSettings,
   VERSION_RE,
 } from './settings.js'
-import { allocateWslPort, createWslBackend, inspectWslDistro, invalidateWslCache, listWslDistros, parseWslHomeKey, reapWslOrphans, resolveWslHome, readWslProfile, removeWslProfile, sameWslDistro, startWslInstance, stopWslInstance, wslAvailable, wslHomeKey, wslPath, wslPortAvailable, wslTextStream } from './wsl.js'
-import { findWslRemoteCore, getWslRemoteCore, resolveWslInstallRoot, stopAllRemoteCores, stopWslRemoteCore } from './remote-core.js'
 import { formatProxyForLog, pickDistro, remoteError, remoteErrorFields, REMOTE_REASON } from './remote.js'
 // 带代理的 fetch：Node 的全局 fetch 既不看系统代理也不看 HTTP_PROXY，外网请求都走 netFetch
 import { launchProxyEnv, netFetch, proxyEnv, resetProxyCache, resolveProxy } from './proxy.js'
@@ -269,18 +109,8 @@ import { ManagerAuth } from './manager-auth.js'
 import { createSecretStore } from './secret-store.js'
 import { DESKTOP_API_VERSION, DESKTOP_CAPABILITIES, parseDesktopRequest } from './desktop.js'
 import { writeElectronBinMarker } from './electron-bin.js'
-import { createStorageStats } from './storage-stats.js'
-import { createProfileBackups } from './profile-backups.js'
 import { readJson as readHttpJson, send as sendHttpResponse } from './routes/http.js'
-import { createSessionsRouter, executeSessionBatch, parseSshHomeKey, partitionSessionItemsByTarget, sshHomeKey } from './routes/sessions.js'
-import { createMcpSkillsRouter } from './routes/mcp-skills.js'
-import { createOnboardingRouter } from './routes/onboarding.js'
-import { createPluginsRouter } from './routes/plugins.js'
-import { createFederationRouter } from './routes/federation.js'
-import { createFederationController } from './services/federation.js'
-import { createRemoteNodeRegistry } from './services/remote-nodes.js'
-import { createAccountLoginWatcher } from './services/account-login.js'
-import { createDshTaskInspector } from './services/dsh-task-inspection.js'
+import { executeSessionBatch, parseSshHomeKey, parseWslHomeKeyLite as parseWslHomeKey, partitionSessionItemsByTarget, sshHomeKey, wslHomeKeyLite as wslHomeKey } from './services/session-batch.js'
 import {
   compileCacheDir,
   createRuntimeEnvService,
@@ -297,20 +127,13 @@ import {
   withVersionBin,
 } from './services/runtime-env.js'
 import {
-  createSelfUpdateService,
-  isNewer,
   latestRemoteFor,
   launchWindowsInstaller,
   MAC_APP_SWAP_SCRIPT,
   macSignatureAllowsIncremental,
   setShortcutIcon,
-} from './services/self-update.js'
-import { createProfilesService, initializedProfiles, rebaseLocalDeps, TEMPLATE_PROFILES } from './services/profiles.js'
-import { createPeripheralCacheService, pruneCoreBackups, reconcileNpmBackups, removePluginProfilesForVersion } from './services/peripheral-cache.js'
-import { createConnectionsPrepareService } from './services/connections-prepare.js'
-import { createEnvironmentsOrchestrator, errorText, withEnvironmentVersions } from './services/environments-orchestrator.js'
+} from './services/self-update-helpers.js'
 import {
-  createPluginsPacksService,
   decodeProcessOutput,
   describeFetchError as describeFetchErrorCore,
   describePluginFailure,
@@ -318,8 +141,8 @@ import {
   PACK_MARKET_TTL,
   packAssetOf,
   pruneDanglingLinks,
-} from './services/plugins-packs.js'
-import { IN_ELECTRON, IS_LINUX, IS_MAC, IS_WINDOWS, LAUNCHER_NAME, MAC_APP_NAME, PACKAGED, RUNTIME_NODE, RUNTIME_NODE_ENV } from './platform.js'
+} from './services/plugin-helpers.js'
+import { IN_ELECTRON, IS_MAC, IS_WINDOWS, PACKAGED, RUNTIME_NODE, RUNTIME_NODE_ENV } from './platform.js'
 
 const execFileAsync = promisify(execFile)
 
@@ -485,10 +308,352 @@ export function createTemplateFileCache(readText = (filePath) => readFile(filePa
   }
 }
 const indexTemplateCache = createTemplateFileCache()
-/** 首页渲染结果 + 静态文本压缩结果缓存：按文件版本、语言与外观设置缓存，刷新页面不再重复压 700KB HTML。 */
+/** 首页渲染结果 + 静态文本/原始静态文件压缩缓存：按文件版本、语言与外观设置缓存，刷新页面不再重复读盘与压缩。 */
 const staticCompressedCache = new Map()
-const STATIC_COMPRESSED_CACHE_MAX = 32
+const STATIC_COMPRESSED_CACHE_MAX = 96
+const staticRawCache = new Map()
+const STATIC_RAW_CACHE_MAX = 64
+const STATIC_RAW_CACHE_MAX_BYTES = 8 * 1024 * 1024
+let staticRawCacheBytes = 0
 let renderedIndexCache = { key: '', html: '' }
+
+function putStaticRawCache(key, buf) {
+  if (!Buffer.isBuffer(buf) || buf.length > 1024 * 1024) return
+  if (staticRawCache.has(key)) {
+    staticRawCacheBytes -= staticRawCache.get(key).length
+    staticRawCache.delete(key)
+  }
+  staticRawCache.set(key, buf)
+  staticRawCacheBytes += buf.length
+  while (staticRawCache.size > STATIC_RAW_CACHE_MAX || staticRawCacheBytes > STATIC_RAW_CACHE_MAX_BYTES) {
+    const oldestKey = staticRawCache.keys().next().value
+    const oldest = staticRawCache.get(oldestKey)
+    staticRawCache.delete(oldestKey)
+    if (oldest) staticRawCacheBytes -= oldest.length
+  }
+}
+
+let syncModulePromise = null
+function loadSyncModule() {
+  if (!syncModulePromise) {
+    syncModulePromise = import('./sync.js').catch((error) => {
+      syncModulePromise = null
+      throw error
+    })
+  }
+  return syncModulePromise
+}
+
+let peripheralCacheModulePromise = null
+function loadPeripheralCacheModule() {
+  if (!peripheralCacheModulePromise) {
+    peripheralCacheModulePromise = import('./services/peripheral-cache.js').catch((error) => {
+      peripheralCacheModulePromise = null
+      throw error
+    })
+  }
+  return peripheralCacheModulePromise
+}
+
+// ---- 按需加载 WSL / remote-core / 诊断修复 / 连接准备模块（冷启零开销） ----
+const WSL_EXE_FAST = IS_WINDOWS ? join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'wsl.exe') : ''
+function wslAvailable() {
+  return IS_WINDOWS && Boolean(WSL_EXE_FAST) && existsSync(WSL_EXE_FAST)
+}
+function sameWslDistro(left, right) {
+  const a = String(left ?? '').trim()
+  const b = String(right ?? '').trim()
+  return Boolean(a) && a.toLowerCase() === b.toLowerCase()
+}
+function resolveWslHome(home) {
+  const value = String(home || '').trim() || '~/.dsh'
+  if (value === '~') return '~'
+  if (value.startsWith('~/')) return value.replace(/\/+$/, '') || '~/'
+  if (!value.startsWith('/')) throw new Error('WSL 路径要填绝对路径（例如 /root/.dsh）')
+  return value.replace(/\/+$/, '') || '/'
+}
+let wslModule = null
+let wslModulePromise = null
+async function loadWslModule() {
+  if (wslModule) return wslModule
+  if (!wslModulePromise) {
+    wslModulePromise = import('./wsl.js')
+      .then((mod) => { wslModule = mod; return mod })
+      .catch((error) => { wslModulePromise = null; throw error })
+  }
+  return wslModulePromise
+}
+function invalidateWslCache() { wslModule?.invalidateWslCache() }
+async function listWslDistros(opts) { return (await loadWslModule()).listWslDistros(opts) }
+async function inspectWslDistro(...args) { return (await loadWslModule()).inspectWslDistro(...args) }
+async function readWslProfile(...args) { return (await loadWslModule()).readWslProfile(...args) }
+async function removeWslProfile(...args) { return (await loadWslModule()).removeWslProfile(...args) }
+async function allocateWslPort(...args) { return (await loadWslModule()).allocateWslPort(...args) }
+async function reapWslOrphans(...args) { return (await loadWslModule()).reapWslOrphans(...args) }
+async function startWslInstance(...args) { return (await loadWslModule()).startWslInstance(...args) }
+async function stopWslInstance(...args) { return (await loadWslModule()).stopWslInstance(...args) }
+async function wslPath(...args) { return (await loadWslModule()).wslPath(...args) }
+async function wslPortAvailable(...args) { return (await loadWslModule()).wslPortAvailable(...args) }
+function wslTextStream(input) { return wslModule ? wslModule.wslTextStream(input) : input }
+function createWslBackend(opts) {
+  if (!wslModule) throw new Error('WSL 模块尚未初始化')
+  return wslModule.createWslBackend(opts)
+}
+
+let remoteCoreModule = null
+let remoteCoreModulePromise = null
+async function loadRemoteCoreModule() {
+  if (remoteCoreModule) return remoteCoreModule
+  if (!remoteCoreModulePromise) {
+    remoteCoreModulePromise = import('./remote-core.js')
+      .then((mod) => { remoteCoreModule = mod; return mod })
+      .catch((error) => { remoteCoreModulePromise = null; throw error })
+  }
+  return remoteCoreModulePromise
+}
+function findWslRemoteCore(opts) { return remoteCoreModule ? remoteCoreModule.findWslRemoteCore(opts) : null }
+async function stopWslRemoteCore(opts) { return remoteCoreModule ? remoteCoreModule.stopWslRemoteCore(opts) : undefined }
+async function stopAllRemoteCores() { return remoteCoreModule ? remoteCoreModule.stopAllRemoteCores() : undefined }
+
+let diagnosisModules = null
+let diagnosisModulesPromise = null
+async function loadDiagnosisModules() {
+  if (diagnosisModules) return diagnosisModules
+  if (!diagnosisModulesPromise) {
+    diagnosisModulesPromise = Promise.all([
+      import('./startup-diagnosis.js'),
+      import('./repair-plan.js'),
+      import('./repair-actions.js'),
+      import('./repair-evidence.js'),
+    ]).then(([startupDiag, repairPlan, repairActions, repairEvidence]) => {
+      diagnosisModules = { ...startupDiag, ...repairPlan, ...repairActions, ...repairEvidence }
+      return diagnosisModules
+    }).catch((error) => {
+      diagnosisModulesPromise = null
+      throw error
+    })
+  }
+  return diagnosisModulesPromise
+}
+function createStartupDiagnosis(...args) { return diagnosisModules.createStartupDiagnosis(...args) }
+function bindDiagnosis(...args) { return diagnosisModules.bindDiagnosis(...args) }
+function profileFingerprint(...args) { return diagnosisModules.profileFingerprint(...args) }
+function recordedChanges(...args) { return diagnosisModules ? diagnosisModules.recordedChanges(...args) : [] }
+
+// ---- 按需加载 registry / plugins / packs / recovery / skills / environments（消除冷启 438 KB 重依赖树） ----
+function currentRegistry() {
+  const fromEnv = (process.env.npm_config_registry || '').replace(/\/$/, '')
+  if (fromEnv) return fromEnv
+  const name = loadSettingsSync().downloadSource
+  return DOWNLOAD_SOURCES[name] || DOWNLOAD_SOURCES[DEFAULTS.downloadSource]
+}
+function pnpmStoreDir(dataDir) {
+  return join(dataDir, 'pnpm-store')
+}
+function readInstallRecord(dir) {
+  try {
+    const record = JSON.parse(readFileSync(join(dir, '.dsh-install.json'), 'utf8'))
+    return record && typeof record === 'object' && !Array.isArray(record) ? record : null
+  } catch {
+    return null
+  }
+}
+
+let registryModule = null
+let registryModulePromise = null
+async function loadRegistryModule() {
+  if (registryModule) return registryModule
+  if (!registryModulePromise) {
+    registryModulePromise = import('./registry.js')
+      .then((mod) => { registryModule = mod; return mod })
+      .catch((error) => { registryModulePromise = null; throw error })
+  }
+  return registryModulePromise
+}
+
+let pluginsModule = null
+let pluginsModulePromise = null
+async function loadPluginsModule() {
+  if (pluginsModule) return pluginsModule
+  if (!pluginsModulePromise) {
+    pluginsModulePromise = import('./plugins.js')
+      .then((mod) => { pluginsModule = mod; return mod })
+      .catch((error) => { pluginsModulePromise = null; throw error })
+  }
+  return pluginsModulePromise
+}
+
+let packsModule = null
+let packsModulePromise = null
+async function loadPacksModule() {
+  if (packsModule) return packsModule
+  if (!packsModulePromise) {
+    packsModulePromise = import('./packs.js')
+      .then((mod) => { packsModule = mod; return mod })
+      .catch((error) => { packsModulePromise = null; throw error })
+  }
+  return packsModulePromise
+}
+
+let recoveryModule = null
+let recoveryModulePromise = null
+async function loadRecoveryModule() {
+  if (recoveryModule) return recoveryModule
+  if (!recoveryModulePromise) {
+    recoveryModulePromise = import('./recovery.js')
+      .then((mod) => { recoveryModule = mod; return mod })
+      .catch((error) => { recoveryModulePromise = null; throw error })
+  }
+  return recoveryModulePromise
+}
+
+let skillsModule = null
+let skillsModulePromise = null
+async function loadSkillsModule() {
+  if (skillsModule) return skillsModule
+  if (!skillsModulePromise) {
+    skillsModulePromise = import('./skills.js')
+      .then((mod) => { skillsModule = mod; return mod })
+      .catch((error) => { skillsModulePromise = null; throw error })
+  }
+  return skillsModulePromise
+}
+
+function syncProfileSkills(home, profile) {
+  return skillsModule?.syncProfileSkills(home, profile)
+}
+
+let environmentsModule = null
+let environmentsModulePromise = null
+async function loadEnvironmentsModule() {
+  if (environmentsModule) return environmentsModule
+  if (!environmentsModulePromise) {
+    environmentsModulePromise = import('./environments.js')
+      .then((mod) => { environmentsModule = mod; return mod })
+      .catch((error) => { environmentsModulePromise = null; throw error })
+  }
+  return environmentsModulePromise
+}
+
+const ENVIRONMENT_LITE = Object.freeze({
+  AUTO_VERSION: 'auto',
+  ID_RE: /^[a-z0-9][a-z0-9_-]{0,47}$/,
+  REMOTE_BACKENDS: Object.freeze(['wsl', 'ssh']),
+})
+function safeEnvironmentIdLite(value) {
+  const id = String(value ?? '').trim()
+  if (!ENVIRONMENT_LITE.ID_RE.test(id)) throw new Error('实例 ID 不合法')
+  return id
+}
+function versionKeyLite(version, channel) {
+  return version === ENVIRONMENT_LITE.AUTO_VERSION ? `auto:${channel || DEFAULT_UPDATE_CHANNEL}` : String(version || '')
+}
+function environmentVersionKeyLite(env) {
+  return versionKeyLite(env?.dshVersion || ENVIRONMENT_LITE.AUTO_VERSION, env?.updateChannel || DEFAULT_UPDATE_CHANNEL)
+}
+function appliedKeyLite(home, profile) {
+  return `${fileManager.pathKey(home)}\0${profile}`
+}
+function resolveBuiltinSkillDirFast(skillId, rootDir) {
+  for (const dir of [join(rootDir, 'skills', skillId), join(rootDir, '..', 'skills', skillId)]) {
+    if (existsSync(join(dir, 'SKILL.md'))) return dir
+  }
+  return ''
+}
+function knownHomesLite(stored) {
+  const homes = []
+  for (const home of [
+    defaultHome(),
+    ...safeDshHomes(stored?.dshHomes),
+    ...safeLaunchPresets(stored?.launchPresets).map((entry) => entry.dshHome),
+    ...instanceList().map((item) => item.home),
+  ]) {
+    if (home && !parseWslHomeKey(home) && !parseSshHomeKey(home) && !homes.some((item) => fileManager.samePath(item, home))) {
+      homes.push(home)
+    }
+  }
+  return homes
+}
+function pnpmCacheDir(dataDir) {
+  return dataDir ? join(dataDir, 'pnpm-cache') : ''
+}
+function npmCacheDir(dataDir) {
+  return dataDir ? join(dataDir, 'npm-cache') : ''
+}
+function profileSkillsDir(dshHome, profile) {
+  return join(dshHome, 'profiles', profile, 'skills')
+}
+function ensureProfileSkillsDir(dshHome, profile) {
+  const dir = profileSkillsDir(dshHome, profile)
+  mkdirSync(dir, { recursive: true })
+  return dir
+}
+function packsDir() {
+  return join(DATA, 'packs')
+}
+function packInboxDir() {
+  return join(packsDir(), 'inbox')
+}
+function desktopEnhanceMissing(profile = PROFILE_NAME) {
+  let manifest = null
+  try {
+    manifest = JSON.parse(readFileSync(join(profileDirOf(profile), 'package.json'), 'utf8'))
+  } catch {
+    return [...DESKTOP_PLUGINS]
+  }
+  const dependencies = manifest?.dependencies && typeof manifest.dependencies === 'object' ? manifest.dependencies : {}
+  return DESKTOP_PLUGINS.filter((plugin) => !Object.hasOwn(dependencies, plugin.name))
+}
+function desktopEnhanceSummary(profile = PROFILE_NAME) {
+  return {
+    installed: DESKTOP_PLUGINS.length - desktopEnhanceMissing(profile).length,
+    total: DESKTOP_PLUGINS.length,
+  }
+}
+function errorText(error) {
+  return error instanceof Error ? error.message : String(error)
+}
+async function withProfileLock(profileDir, operation, ...rest) {
+  return (await loadRecoveryModule()).withProfileLock(profileDir, operation, ...rest)
+}
+function emitPackProgress(state) {
+  packProgress = state
+  emit('progress', state ? { ...state, kind: 'pack', name: packProgressName } : { phase: 'idle', kind: 'pack' })
+}
+const ENVIRONMENT_ROUTE_PATHS = new Set([
+  '/api/environments/create',
+  '/api/environments/update',
+  '/api/environments/remove',
+  '/api/environments/plugins/add',
+  '/api/environments/plugins/remove',
+  '/api/environments/plugins/toggle',
+  '/api/environments/plugins/updates',
+  '/api/environments/plugins/versions',
+  '/api/environments/plugins/version',
+  '/api/environments/plugins/upgrade',
+  '/api/environments/import/inspect',
+  '/api/environments/import',
+  '/api/environments/export',
+  '/api/environments/updates',
+  '/api/environments/update/inspect',
+  '/api/environments/update/apply',
+  '/api/environments/history/restore',
+])
+function needsLegacyMigration(stored) {
+  if (existsSync(join(DATA, 'envs'))) return true
+  const presets = safeLaunchPresets(stored?.launchPresets)
+  if (presets.some((p) => p.id !== DEFAULT_LAUNCH_ID && !p.environment && (p.backend || 'local') === 'local')) return true
+  for (const h of knownHomesLite(stored)) {
+    const profDir = join(h, 'profiles')
+    if (!existsSync(profDir)) continue
+    try {
+      for (const entry of readdirSync(profDir, { withFileTypes: true })) {
+        if (entry.isDirectory() && existsSync(join(profDir, entry.name, 'package.json'))) return true
+      }
+    } catch { /* ignore */ }
+  }
+  return false
+}
 let publicAssetVersionCache = { at: 0, value: '' }
 /** 自动生成静态资源版本号：核心版本 + public/*.{js,css} 最新修改时间戳（2 秒内复用），免去每次手改 index.html 的 ?v=。 */
 function getPublicAssetVersion() {
@@ -601,7 +766,8 @@ function sanitizeRemoteHttpUrl(raw) {
   }
 }
 
-function remotePluginsView(profileName) {
+async function remotePluginsView(profileName) {
+  const { listPlugins } = await loadPluginsModule()
   const targetProfile = safeProfile(profileName || PROFILE_NAME)
   const targetDir = profileDirOf(targetProfile)
   const listed = listPlugins(targetDir, { lang: currentLang(), includeIcons: false })
@@ -649,8 +815,8 @@ function remoteMcpServersView(servers) {
   })
 }
 
-function remoteSkillsView(skillProfile = '') {
-  const payload = skillsPayload(skillProfile)
+async function remoteSkillsView(skillProfile = '') {
+  const payload = await skillsPayload(skillProfile)
   const effectiveProfile = skillProfile || PROFILE_NAME
   return {
     profile: effectiveProfile,
@@ -666,8 +832,8 @@ function remoteSkillsView(skillProfile = '') {
   }
 }
 
-function remoteSyncView() {
-  const payload = syncPayload()
+async function remoteSyncView() {
+  const payload = await syncPayload()
   const store = String(payload.store || 's3')
   const remoteUrl = (store === 'folder' || store === 'zip')
     ? ''
@@ -814,59 +980,84 @@ function remoteGetLogs({ key, limit }) {
 /* ------------------------------------------------ 多端互通 */
 
 let federation = null
+let federationPromise = null
 let federationRouter = null
+let federationRouterPromise = null
 
 /**
- * 多端互通控制器：身份、发现、对端请求。创建时不联网、不监听；只有身份存在且开启时
- * start() 才会起 UDP 发现与轮询（默认关闭，对现有用户零行为变化）。
+ * 多端互通控制器：按需动态加载（未开启 multiDeviceSync 时不导入 169 KB federation 依赖树）。
  */
-function ensureFederation() {
+async function ensureFederation() {
   if (federation) return federation
-  federation = createFederationController({
-    appDir: APP_DIR,
-    getHostInfo: () => ({ hostName: hostname(), version: APP_VERSION }),
-    getDefaultHome: () => defaultHome(),
-    getGatewayUrls: () => {
-      const status = remoteAccess?.getStatus?.()
-      return {
-        port: status?.gateway?.port || 0,
-        lanUrl: status?.gateway?.lanUrl || '',
-        tunnelUrl: status?.tunnel?.publicUrl || '',
-        customUrl: status?.customUrl || '',
-      }
-    },
-    getInstances: remoteInstanceRows,
-    getLaunches: remoteLaunchRows,
-    startLaunch: remoteStartLaunch,
-    stopInstance: remoteStopInstance,
-    restartInstance: remoteRestartInstance,
-    getLogs: remoteGetLogs,
-    // fed 代理转发到本机 core 用：端口每次启动可能变，token 每次启动重新生成，取实时值
-    getCoreTarget: () => ({ port: PORT, token: managerAuth?.launchToken || '' }),
-    // GitHub OAuth 授权走系统默认浏览器打开（复用用户已登录的 GitHub 会话）
-    openExternalUrl: (targetUrl) => fileManager.openUrl(targetUrl),
-    onLog: (msg) => pushLog(`[多端互通] ${msg}`),
-    onChange: () => { void emitState() },
-  })
-  return federation
+  if (!federationPromise) {
+    federationPromise = import('./services/federation.js')
+      .then(({ createFederationController }) => {
+        if (federation) return federation
+        federation = createFederationController({
+          appDir: APP_DIR,
+          getHostInfo: () => ({ hostName: hostname(), version: APP_VERSION }),
+          getDefaultHome: () => defaultHome(),
+          getGatewayUrls: () => {
+            const status = remoteAccess?.getStatus?.()
+            return {
+              port: status?.gateway?.port || 0,
+              lanUrl: status?.gateway?.lanUrl || '',
+              tunnelUrl: status?.tunnel?.publicUrl || '',
+              customUrl: status?.customUrl || '',
+            }
+          },
+          getInstances: remoteInstanceRows,
+          getLaunches: remoteLaunchRows,
+          startLaunch: remoteStartLaunch,
+          stopInstance: remoteStopInstance,
+          restartInstance: remoteRestartInstance,
+          getLogs: remoteGetLogs,
+          // fed 代理转发到本机 core 用：端口每次启动可能变，token 每次启动重新生成，取实时值
+          getCoreTarget: () => ({ port: PORT, token: managerAuth?.launchToken || '' }),
+          // GitHub OAuth 授权走系统默认浏览器打开（复用用户已登录的 GitHub 会话）
+          openExternalUrl: (targetUrl) => fileManager.openUrl(targetUrl),
+          onLog: (msg) => pushLog(`[多端互通] ${msg}`),
+          onChange: () => { void emitState() },
+        })
+        return federation
+      })
+      .catch((error) => {
+        federationPromise = null
+        throw error
+      })
+  }
+  return federationPromise
 }
 
-function ensureFederationRouter() {
+async function ensureFederationRouter() {
   if (federationRouter) return federationRouter
-  federationRouter = createFederationRouter({
-    getController: ensureFederation,
-    getLocalOrigin: () => `http://127.0.0.1:${PORT}`,
-    send,
-    readJson: readHttpJson,
-  })
-  return federationRouter
+  if (!federationRouterPromise) {
+    federationRouterPromise = Promise.all([import('./routes/federation.js'), ensureFederation()])
+      .then(([{ createFederationRouter }, ctrl]) => {
+        if (federationRouter) return federationRouter
+        federationRouter = createFederationRouter({
+          getController: () => ctrl,
+          getLocalOrigin: () => `http://127.0.0.1:${PORT}`,
+          send,
+          readJson: readHttpJson,
+        })
+        return federationRouter
+      })
+      .catch((error) => {
+        federationRouterPromise = null
+        throw error
+      })
+  }
+  return federationRouterPromise
 }
 
 async function ensureRemoteAccess() {
   if (remoteAccess) return remoteAccess
   if (!remoteAccessPromise) {
     remoteAccessPromise = import('./remote-access.js')
-      .then(({ createRemoteAccessController }) => {
+      .then(async ({ createRemoteAccessController }) => {
+        if (remoteAccess) return remoteAccess
+        const fedCtrl = await ensureFederation()
         if (remoteAccess) return remoteAccess
         remoteAccess = createRemoteAccessController({
           appDir: APP_DIR,
@@ -972,6 +1163,7 @@ async function ensureRemoteAccess() {
           },
           getPlugins: ({ profile }) => remotePluginsView(profile),
           togglePlugin: async ({ name, enabled, profile }) => {
+            const { setPluginEnabled } = await loadPluginsModule()
             const targetProfile = safeProfile(profile || PROFILE_NAME)
             const targetDir = profileDirOf(targetProfile)
             const cleanName = String(name || '').trim()
@@ -979,7 +1171,7 @@ async function ensureRemoteAccess() {
             const result = await editProfile(targetProfile, () => setPluginEnabled(targetDir, cleanName, enabled !== false))
             const where = targetProfile !== PROFILE_NAME ? `（配置 ${targetProfile}）` : ''
             pushLog(`插件 ${cleanName} → ${enabled !== false ? '启用' : '禁用'}${where}${result.changed ? '' : result.mounted ? '（补挂载）' : '（无变化）'}`)
-            return { changed: Boolean(result.changed), ...remotePluginsView(targetProfile) }
+            return { changed: Boolean(result.changed), ...(await remotePluginsView(targetProfile)) }
           },
           updatePlugin: async ({ name, all, profile }) => {
             const targetProfile = safeProfile(profile || PROFILE_NAME)
@@ -989,7 +1181,7 @@ async function ensureRemoteAccess() {
             pushLog(all
               ? `插件更新完成：成功 ${updated.done.length} 个${updated.failed.length ? `，失败 ${updated.failed.length} 个` : ''}（重启 dsh 后生效）`
               : `${updated.name} ${updated.changed ? `已更新到 ${updated.to}` : '已是最新'}（重启 dsh 后生效）`)
-            return { updated, ...remotePluginsView(targetProfile) }
+            return { updated, ...(await remotePluginsView(targetProfile)) }
           },
           getMcp: async ({ profile }) => {
             const { listMcpServers } = await loadMcpModule()
@@ -1045,7 +1237,8 @@ async function ensureRemoteAccess() {
             const skillProfile = profile ? safeProfile(profile) : ''
             return remoteSkillsView(skillProfile)
           },
-          toggleSkill: ({ root, path, enabled, profile }) => {
+          toggleSkill: async ({ root, path, enabled, profile }) => {
+            const { rootDirOf, skillRoots, setSkillEnabled } = await loadSkillsModule()
             const skillProfile = profile ? safeProfile(profile) : ''
             const rootDir = rootDirOf(skillRoots(homeDir(), skillProfile), String(root || ''))
             setSkillEnabled(rootDir, String(path || ''), enabled !== false)
@@ -1054,6 +1247,7 @@ async function ensureRemoteAccess() {
             return remoteSkillsView(skillProfile)
           },
           setLocalSkills: async ({ enabled, profile }) => {
+            const { setLocalSkillsEnabled } = await loadSkillsModule()
             const skillProfile = profile ? safeProfile(profile) : ''
             const targetProfile = skillProfile || PROFILE_NAME
             const nextEnabled = enabled !== false
@@ -1068,19 +1262,19 @@ async function ensureRemoteAccess() {
               policy,
               force: force === true,
             })
-            return { summary, ...remoteSyncView() }
+            return { summary, ...(await remoteSyncView()) }
           },
-          stopSync: () => {
-            if (!syncRunning) return { stopped: false, ...remoteSyncView() }
+          stopSync: async () => {
+            if (!syncRunning) return { stopped: false, ...(await remoteSyncView()) }
             syncStopRequested = true
             pushLog('[同步] 收到停止请求，做完手上这个就收手')
-            return { stopped: true, ...remoteSyncView() }
+            return { stopped: true, ...(await remoteSyncView()) }
           },
           getLogs: remoteGetLogs,
           getMirrorPrefix: () => UPDATE_SOURCES[safeUpdateSource(UPDATE_SOURCE)] || [],
           getManagerTarget: () => ({ port: PORT, token: managerAuth?.launchToken || '' }),
           // 多端互通的 fed 接口与 UDP 同用户应答都挂在网关上：没开远程访问时这套能力自然不可达
-          federation: ensureFederation(),
+          federation: fedCtrl,
           onLog: (msg) => pushLog(`[远程访问] ${msg}`),
           onChange: () => { void emitState() },
         })
@@ -1318,12 +1512,23 @@ const logWriter = createLogWriter(LOG_FILE, { maxBytes: LOG_MAX_BYTES })
 const LAUNCH_LOG_DIR = join(APP_DIR, 'launch-logs')
 const LAUNCH_LOG_MAX_BYTES = 2 * 1024 * 1024
 const LAUNCH_ID_RE = /^[A-Za-z0-9_-]{1,64}$/
+const LAUNCH_LOG_WRITERS_MAX = 32
 const launchLogWriters = new Map()
 function launchLogWriter(id) {
   let writer = launchLogWriters.get(id)
-  if (!writer) {
-    writer = createLogWriter(join(LAUNCH_LOG_DIR, `launch-${id}.log`), { maxBytes: LAUNCH_LOG_MAX_BYTES })
+  if (writer) {
+    launchLogWriters.delete(id)
     launchLogWriters.set(id, writer)
+    return writer
+  }
+  writer = createLogWriter(join(LAUNCH_LOG_DIR, `launch-${id}.log`), { maxBytes: LAUNCH_LOG_MAX_BYTES })
+  launchLogWriters.set(id, writer)
+  while (launchLogWriters.size > LAUNCH_LOG_WRITERS_MAX) {
+    const oldestKey = launchLogWriters.keys().next().value
+    if (oldestKey === undefined) break
+    const oldestWriter = launchLogWriters.get(oldestKey)
+    launchLogWriters.delete(oldestKey)
+    try { oldestWriter?.flush?.() } catch { /* ignore */ }
   }
   return writer
 }
@@ -1563,6 +1768,7 @@ let shuttingDown = false
 // 删除环境与启动不能穿插：启动准备期间还没 child，也要算作占用这份 profile。
 const startingProfiles = new Set()
 const startingVersions = new Map()
+const PROFILE_STOP_GEN_MAX = 128
 const profileStopGen = new Map()
 const maintainingProfiles = new Set()
 
@@ -1572,7 +1778,14 @@ function currentProfileStopGen(key) {
 
 function bumpProfileStopGen(key) {
   if (!key) return
-  profileStopGen.set(key, (profileStopGen.get(key) || 0) + 1)
+  const next = (profileStopGen.get(key) || 0) + 1
+  profileStopGen.delete(key)
+  profileStopGen.set(key, next)
+  while (profileStopGen.size > PROFILE_STOP_GEN_MAX) {
+    const oldestKey = profileStopGen.keys().next().value
+    if (oldestKey === undefined) break
+    profileStopGen.delete(oldestKey)
+  }
 }
 
 function bumpAllProfileStopGens(homeFilter = '') {
@@ -1625,37 +1838,75 @@ const trayActions = new Map()
 
 /**
  * 官方账号 UI 因页面里的 dshDesktop 走了桌面分支，只会等原生壳外开授权页。
- * 这里跟着运行中的实例看 account/getState；拿不到外壳外部打开时什么都不做，
- * 纯浏览器模式仍然走 dsh 自己的 Web 登录。
+ * 按需加载 account-login.js，首次有实例启动就绪时才初始化。
  */
-const accountLoginWatcher = createAccountLoginWatcher({
-  openExternal: (url) => {
-    if (typeof host.desktop?.open !== 'function') throw new Error('当前外壳没有外部打开能力')
-    return host.desktop.open({ url })
+let accountLoginWatcherInstance = null
+let accountLoginWatcherPromise = null
+async function ensureAccountLoginWatcher() {
+  if (accountLoginWatcherInstance) return accountLoginWatcherInstance
+  if (!accountLoginWatcherPromise) {
+    accountLoginWatcherPromise = import('./services/account-login.js')
+      .then(({ createAccountLoginWatcher }) => {
+        if (accountLoginWatcherInstance) return accountLoginWatcherInstance
+        accountLoginWatcherInstance = createAccountLoginWatcher({
+          openExternal: (url) => {
+            if (typeof host.desktop?.open !== 'function') throw new Error('当前外壳没有外部打开能力')
+            return host.desktop.open({ url })
+          },
+          isActive: (proc) => !shuttingDown
+            && instances.get(proc.key) === proc
+            && proc.status === 'running'
+            && Boolean(host.desktop),
+          log: (line) => pushLog(line),
+        })
+        return accountLoginWatcherInstance
+      })
+      .catch((error) => {
+        accountLoginWatcherPromise = null
+        throw error
+      })
+  }
+  return accountLoginWatcherPromise
+}
+const accountLoginWatcher = {
+  watch(proc) {
+    if (!host.desktop) return
+    void ensureAccountLoginWatcher().then((w) => w.watch(proc)).catch(() => {})
   },
-  isActive: (proc) => !shuttingDown
-    && instances.get(proc.key) === proc
-    && proc.status === 'running'
-    && Boolean(host.desktop),
-  log: (line) => pushLog(line),
-})
+  stop(proc) { accountLoginWatcherInstance?.stop(proc) },
+  stopAll() { accountLoginWatcherInstance?.stopAll() },
+}
 
 /**
- * 退出 / 更新 / 重启前看一眼实例里有没有正在跑的任务或已武装的定时提醒。
- * 官方桌面端在 desktop-host 进程内查；DSH-X 的实例是独立子进程，只能走 dsh 的
- * loopback Remote API。旧版本/断连/超时都返回 risky，由调用方弹「确认中断」而不是
- * 假装空闲直接杀进程。
+ * 退出 / 更新 / 重启前看一眼实例里有没有正在跑的任务或已武装的定时提醒（按需加载）。
  */
-const dshTaskInspector = createDshTaskInspector({ timeoutMs: 2000 })
+let dshTaskInspectorInstance = null
+let dshTaskInspectorPromise = null
+async function ensureDshTaskInspector() {
+  if (dshTaskInspectorInstance) return dshTaskInspectorInstance
+  if (!dshTaskInspectorPromise) {
+    dshTaskInspectorPromise = import('./services/dsh-task-inspection.js')
+      .then(({ createDshTaskInspector }) => {
+        if (!dshTaskInspectorInstance) dshTaskInspectorInstance = createDshTaskInspector({ timeoutMs: 2000 })
+        return dshTaskInspectorInstance
+      })
+      .catch((error) => {
+        dshTaskInspectorPromise = null
+        throw error
+      })
+  }
+  return dshTaskInspectorPromise
+}
 
 export async function inspectActiveTasks() {
   const running = instanceList().filter((proc) => proc.status === 'running' && proc.url)
   if (!running.length) {
     return { risky: false, activeTasks: false, scheduledTasks: false, unknown: false, instances: 0, activeAgents: 0, activeJobs: 0, armedSchedules: 0, issues: [] }
   }
+  const inspector = await ensureDshTaskInspector()
   const reports = await Promise.all(running.map(async (proc) => {
     try {
-      return await dshTaskInspector.inspect(proc)
+      return await inspector.inspect(proc)
     } catch (error) {
       return { activeTasks: false, scheduledTasks: false, unknown: true, reason: 'internal', detail: error instanceof Error ? error.message : String(error) }
     }
@@ -1762,6 +2013,7 @@ function recordFailure(failure) {
       lastFailureByKey.delete(oldest)
     }
   }
+  if (typeof invalidateHotCaches === 'function') invalidateHotCaches()
   return failure
 }
 
@@ -1771,6 +2023,7 @@ function clearFailureFor(version, profile, home = homeDir()) {
   if (lastFailure && lastFailure.version === version && lastFailure.profile === profile && (lastFailure.home ?? '') === (home ?? '')) {
     lastFailure = null
   }
+  if (typeof invalidateHotCaches === 'function') invalidateHotCaches()
 }
 /** 最近一次被用户取消的启动。只用于进度页显示「已取消」，不能算进 failure。 */
 let lastCancellation = null
@@ -2043,7 +2296,8 @@ async function rememberSshHostKey(connection, fingerprint) {
 /** 按连接建一个临时 backend（WSL/SSH），用完就断开；用于 Profile 读写这类一次性操作。 */
 async function withRemoteBackend(connection, fn) {
   if (connection.kind === 'wsl') {
-    const backend = createWslBackend({ distro: connection.wslDistro, user: connection.wslUser || '' })
+    const { createWslBackend: makeWslBackend } = await loadWslModule()
+    const backend = makeWslBackend({ distro: connection.wslDistro, user: connection.wslUser || '' })
     try {
       return await fn(backend)
     } finally {
@@ -2223,43 +2477,89 @@ function scanInstalled() {
  * `withFsSlot` 限住的是「正在跑」的 fs 操作，管不到排队：大 node_modules 里几万个文件
  * 如果都先变成 Promise 再排队，光是闭包和 async 上下文就能堆出上百 MB。
  */
-/** 磁盘占用统计与指纹缓存实现收拢在 storage-stats.js。 */
-const {
-  forgetNodeModulesStats,
-  forgetStoreStats,
-  reclaimablePhysicalBytes,
-  storageBreakdown,
-  versionSizes,
-} = createStorageStats({
-  appDir: APP_DIR,
-  getDataDir: () => DATA,
-  versionDir,
-  homeDir,
-  safeProfile,
-  profileDependencies,
-  scanInstalled,
-  isManaged,
-})
+/** 磁盘占用统计与指纹缓存实现收拢在 storage-stats.js（按需加载，冷启零开销）。 */
+let storageStatsInstance = null
+let storageStatsPromise = null
+async function ensureStorageStats() {
+  if (storageStatsInstance) return storageStatsInstance
+  if (!storageStatsPromise) {
+    storageStatsPromise = import('./storage-stats.js')
+      .then(({ createStorageStats }) => {
+        if (!storageStatsInstance) {
+          storageStatsInstance = createStorageStats({
+            appDir: APP_DIR,
+            getDataDir: () => DATA,
+            versionDir,
+            homeDir,
+            safeProfile,
+            profileDependencies,
+            scanInstalled,
+            isManaged,
+          })
+        }
+        return storageStatsInstance
+      })
+      .catch((error) => {
+        storageStatsPromise = null
+        throw error
+      })
+  }
+  return storageStatsPromise
+}
+function forgetNodeModulesStats(dir) { storageStatsInstance?.forgetNodeModulesStats(dir) }
+function forgetStoreStats() { storageStatsInstance?.forgetStoreStats() }
+async function reclaimablePhysicalBytes(...args) { return (await ensureStorageStats()).reclaimablePhysicalBytes(...args) }
+async function storageBreakdown(...args) { return (await ensureStorageStats()).storageBreakdown(...args) }
+async function versionSizes(...args) { return (await ensureStorageStats()).versionSizes(...args) }
 
-const peripheralCache = createPeripheralCacheService({
-  appDir: APP_DIR,
-  getDataDir: () => DATA,
-  inElectron: IN_ELECTRON,
-  runningVersions: () => instanceList()
-    .filter(isLocalVersionInstance)
-    .map((proc) => proc.version)
-    .filter(Boolean),
-  isBusy: () => versionOperationConflict(),
-  compileCacheDir,
-  pnpmCacheDir,
-  npmCacheDir,
-  activeCoreDir: ROOT,
-  pushLog,
-})
+let peripheralCacheInstance = null
+async function ensurePeripheralCache() {
+  if (peripheralCacheInstance) return peripheralCacheInstance
+  const { createPeripheralCacheService } = await loadPeripheralCacheModule()
+  if (!peripheralCacheInstance) {
+    peripheralCacheInstance = createPeripheralCacheService({
+      appDir: APP_DIR,
+      getDataDir: () => DATA,
+      inElectron: IN_ELECTRON,
+      runningVersions: () => instanceList()
+        .filter(isLocalVersionInstance)
+        .map((proc) => proc.version)
+        .filter(Boolean),
+      isBusy: () => versionOperationConflict(),
+      compileCacheDir,
+      pnpmCacheDir,
+      npmCacheDir,
+      activeCoreDir: ROOT,
+      pushLog,
+    })
+  }
+  return peripheralCacheInstance
+}
 
-function reconcileStartupNpmBackups(options = {}) {
+async function removePluginProfilesForVersion(version, appDir) {
+  const { removePluginProfilesForVersion: fn } = await loadPeripheralCacheModule()
+  return fn(version, appDir)
+}
+
+async function reconcileStartupNpmBackups(options = {}) {
+  const targetDir = options.dataDir || DATA
+  // 无 DATA/tmp/npm-backup-* 残留时直接返回，避免冷启动拉起 peripheral-cache.js
+  if (!options.forceScan) {
+    const tmpRoot = join(targetDir, 'tmp')
+    let hasBackup = false
+    try {
+      for (const entry of readdirSync(tmpRoot, { withFileTypes: true })) {
+        if (!entry.isSymbolicLink() && entry.isDirectory() && entry.name.startsWith('npm-backup-')) {
+          hasBackup = true
+          break
+        }
+      }
+    } catch { /* ignore */ }
+    if (!hasBackup) return { cleaned: [], restored: [] }
+  }
+  const { reconcileNpmBackups } = await loadPeripheralCacheModule()
   return reconcileNpmBackups({
-    dataDir: options.dataDir || DATA,
+    dataDir: targetDir,
     versionDir: options.versionDir || versionDir,
     listedVersions,
     loadConfig,
@@ -2311,11 +2611,23 @@ export function autoCleanEnabled(settings) {
   return settings?.autoCleanVersions !== false
 }
 
+async function ensureRetentionEnvironments() {
+  if (environmentsOrchestratorInstance && environmentsModule) return
+  if (!environmentsOrchestratorInstance && !existsSync(join(DATA, 'environments'))) return
+  await Promise.all([ensureEnvironmentsOrchestrator(), loadEnvironmentsModule()])
+}
+
 /**
  * 把「谁在用这个版本」折算成保留规则认识的信号。自动清理、overview、手动清理、卸载保护都走这里，
  * 免得某一条路径漏看启动项或环境（之前规则只写在 pruneVersions 的 pinned 数组里）。
  */
 function versionRetentionSignals(settings) {
+  const store = typeof environmentStore === 'function'
+    ? environmentStore()
+    : environmentsOrchestratorInstance?.environmentStore?.()
+  const readEffective = typeof effectivePlugins === 'function'
+    ? effectivePlugins
+    : environmentsModule?.effectivePlugins
   return {
     // 实例不止 running：starting / stopping 的进程同样占着版本目录或正被拉起，不能当空闲删。
     // 但 SSH/WSL 远端实例和远端 core 实例用的是远端版本，不是本地引用，不能保护/阻止本地同名版本。
@@ -2328,10 +2640,12 @@ function versionRetentionSignals(settings) {
     // 只把本机启动项算进本地保留规则；远端启动项的 version/usedVersion/prevVersion 仍照旧保存在设置里
     // 供远端启动回退使用，但记的是远端版本，不该锁住本地同名版本。
     launchPresets: safeLaunchPresets(settings?.launchPresets).filter(isLocalVersionLaunchPreset),
-    environments: environmentStore().list().map((env) => {
-      const effective = effectivePlugins(env)
-      return { id: env.id, name: env.name, version: effective.dshVersion }
-    }),
+    environments: store && readEffective
+      ? store.list().map((env) => {
+        const effective = readEffective(env)
+        return { id: env.id, name: env.name, version: effective.dshVersion }
+      })
+      : [],
     limit: safeKeepVersions(settings?.keepVersions),
   }
 }
@@ -2387,7 +2701,7 @@ function currentVersionOperation() {
  * options.pruneStore 仅供单测注入，生产走 registry.prunePnpmStore。
  */
 async function pruneCurrentVersionStore(options = {}) {
-  const pruneStore = typeof options.pruneStore === 'function' ? options.pruneStore : prunePnpmStore
+  const pruneStore = typeof options.pruneStore === 'function' ? options.pruneStore : (await loadRegistryModule()).prunePnpmStore
   const storeDir = pnpmStoreDir(DATA)
   let pruned = false
   let reason = ''
@@ -2424,6 +2738,7 @@ async function pruneVersions(config, options = {}) {
   }
   // 保留规则与原因只写在 version-retention.js：钉住的启动项（version ≠ auto）、每个启动项的
   // 「当前用 + 上一次用」（回退跟着启动项走，不是全局只留两个）、环境钉住的版本都在那里算。
+  await ensureRetentionEnvironments()
   const retention = explainVersionsToKeep(versions, { ...versionRetentionSignals(settings), limit })
   const keep = retention.keep
   const removed = []
@@ -2470,7 +2785,7 @@ const VERSION_OVERVIEW_FAST_WAIT_MS = 80
  * 后台扫完再通过 SSE versionsSizes 通知页面重新拉一次，避免页面长时间卡在「正在读取版本信息…」。
  */
 async function versionOverview({ fast = false } = {}) {
-  const [config, stored] = await Promise.all([loadConfig(), loadSettings()])
+  const [config, stored] = await Promise.all([loadConfig(), loadSettings(), ensureRetentionEnvironments()])
   const installed = listedVersions(config)
   const managed = installed.filter(isManaged)
   const signals = versionRetentionSignals(stored)
@@ -2513,6 +2828,8 @@ async function versionOverview({ fast = false } = {}) {
   const statNumber = (value) => (Number.isFinite(value) ? value : 0)
   // 本地版本列表的 running / canOptimize / canShare / canUninstall 只看本地实例，远端同名实例不算占用。
   const procs = instanceList().filter(isLocalVersionInstance)
+  const hasLegacyNpmVersion = installed.some((version) => isManaged(version) && readInstallRecord(versionDir(version))?.installer !== 'pnpm' && existsSync(binPath(version)))
+  const checkPnpmSupportFn = hasLegacyNpmVersion ? (await loadRegistryModule()).checkPnpmInstallSupport : null
   const entries = installed.map((version) => {
     const managedVersion = isManaged(version)
     // 安装器只认版本自己的记录（缺失/坏记录按 npm，与 storage-stats 一致）；系统安装不归启动器管，给空串。
@@ -2537,8 +2854,8 @@ async function versionOverview({ fast = false } = {}) {
     const canOptimize = managedVersion && installer !== 'pnpm' && existsSync(binPath(version)) && versionProcs.length === 0 && !conflict
     // 老 npm 版本可以重新安装到 pnpm 共享存储（>=0.3.0-rc.1 且内置 pnpm 11 + Node>=22 可用）；
     // pnpmEligible 是静态能力（按钮文案据此切换），canShareOptimize 再扣掉运行中/忙碌。
-    const shareSupport = managedVersion && installer !== 'pnpm' && existsSync(binPath(version))
-      ? checkPnpmInstallSupport(version, { dataDir: DATA })
+    const shareSupport = checkPnpmSupportFn && managedVersion && installer !== 'pnpm' && existsSync(binPath(version))
+      ? checkPnpmSupportFn(version, { dataDir: DATA })
       : null
     const pnpmEligible = Boolean(shareSupport && shareSupport.ok)
     const canShareOptimize = pnpmEligible && versionProcs.length === 0 && !conflict
@@ -2646,7 +2963,7 @@ async function cleanupVersions(requested, options = {}) {
   const failed = []
   let removedPnpm = false
   try {
-    const [config, settings] = await Promise.all([loadConfig(), loadSettings()])
+    const [config, settings] = await Promise.all([loadConfig(), loadSettings(), ensureRetentionEnvironments()])
     const installed = listedVersions(config)
     const managed = installed.filter(isManaged)
     const retention = explainVersionsToKeep(managed, versionRetentionSignals(settings))
@@ -2825,16 +3142,41 @@ function profileDependencies(profileDir) {
   }
 }
 
+let configCache = null
+
 async function loadConfig() {
   try {
-    return JSON.parse(await readFile(CONFIG, 'utf8'))
+    const info = await stat(CONFIG, { bigint: true })
+    if (
+      configCache
+      && configCache.file === CONFIG
+      && configCache.mtimeNs === info.mtimeNs
+      && configCache.ctimeNs === info.ctimeNs
+      && configCache.size === info.size
+      && configCache.ino === info.ino
+    ) {
+      return structuredClone(configCache.value)
+    }
+    const parsed = JSON.parse(await readFile(CONFIG, 'utf8'))
+    configCache = {
+      file: CONFIG,
+      mtimeNs: info.mtimeNs,
+      ctimeNs: info.ctimeNs,
+      size: info.size,
+      ino: info.ino,
+      value: parsed,
+    }
+    return structuredClone(parsed)
   } catch {
+    configCache = null
     return { versions: [] }
   }
 }
 
 async function saveConfig(config) {
   trayInstalledCache = null
+  configCache = null
+  invalidateHotCaches()
   await mkdir(DATA, { recursive: true })
   await writeFile(CONFIG, JSON.stringify(config, null, 2))
 }
@@ -3152,8 +3494,18 @@ function diagnosticForAttempt(attemptId) {
   return diagnostic
 }
 
+const EMPTY_REPAIR_BUSY = new Set()
+let diagnosticRepairsInstance = null
+async function ensureDiagnosticRepairs() {
+  if (diagnosticRepairsInstance) return diagnosticRepairsInstance
+  const { DiagnosticRepairs: RepairsClass } = await loadDiagnosisModules()
+  if (!diagnosticRepairsInstance) {
+    diagnosticRepairsInstance = new RepairsClass(diagnosticRepairs.options)
+  }
+  return diagnosticRepairsInstance
+}
 const REPAIR_OBSERVATION_MS = 2000
-const diagnosticRepairs = new DiagnosticRepairs({
+const diagnosticRepairOptions = Object.freeze({
   dataDir: () => DATA,
   lookup: diagnosticForAttempt,
   assertAvailable(target) {
@@ -3221,7 +3573,8 @@ const diagnosticRepairs = new DiagnosticRepairs({
       throw new Error(message || '未取得本次启动的诊断证据，复验未完成。')
     }
     const alive = Boolean(instanceList().includes(started) && started.status === 'running' && started.child.exitCode === null)
-    return { ...verificationSummary(ready, alive, report), message, observationMs: REPAIR_OBSERVATION_MS, limitation: '仅复验启动和初始插件诊断；未验证登录、工作区或模型业务。' }
+    const summarize = typeof verificationSummary === 'function' ? verificationSummary : (await loadDiagnosisModules()).verificationSummary
+    return { ...summarize(ready, alive, report), message, observationMs: REPAIR_OBSERVATION_MS, limitation: '仅复验启动和初始插件诊断；未验证登录、工作区或模型业务。' }
   },
   async installationExclusive(target, operation) {
     const require = createRequire(realAnchorPath(target.harnessEntry))
@@ -3235,6 +3588,16 @@ const diagnosticRepairs = new DiagnosticRepairs({
     await runPluginCommand(target.version, ['remove', name], `dsh plugin remove ${name}`, { profile: target.profile, lockedDiagnosticTarget: target })
   },
 })
+const diagnosticRepairs = typeof DiagnosticRepairs === 'function'
+  ? new DiagnosticRepairs(diagnosticRepairOptions)
+  : {
+    options: diagnosticRepairOptions,
+    get busy() { return diagnosticRepairsInstance ? diagnosticRepairsInstance.busy : EMPTY_REPAIR_BUSY },
+    history() { return diagnosticRepairsInstance ? diagnosticRepairsInstance.history() : [] },
+    async preview(...args) { return (await ensureDiagnosticRepairs()).preview(...args) },
+    async execute(...args) { return (await ensureDiagnosticRepairs()).execute(...args) },
+    async rollback(...args) { return (await ensureDiagnosticRepairs()).rollback(...args) },
+  }
 
 /**
  * 兼容旧接口只认一个地址的地方：最近起来的那个在跑的实例；
@@ -3245,15 +3608,74 @@ function primaryInstance() {
   return live[live.length - 1] || instanceList().at(-1) || null
 }
 
+let snapshotCache = null
+let snapshotCacheJson = null
+let snapshotInFlight = null
+let settingsResponseCache = null
+let builtinDshxSkillAvailableCache = null
+
+function invalidateHotCaches() {
+  snapshotCache = null
+  snapshotCacheJson = null
+  settingsResponseCache = null
+  onboardingSkillCache = { key: '', at: 0, value: false }
+}
+
+function isBuiltinDshxSkillAvailable() {
+  if (builtinDshxSkillAvailableCache === null) {
+    builtinDshxSkillAvailableCache = Boolean(resolveBuiltinSkillDirFast('dshx-cli', ROOT))
+  }
+  return builtinDshxSkillAvailableCache
+}
+
 async function snapshot() {
   return launchScope.run(null, snapshotDefault)
+}
+
+const SETTINGS_DISK_FILE = join(APP_DIR, 'settings.json')
+function fileBigintStamp(path) {
+  const info = statSync(path, { bigint: true, throwIfNoEntry: false })
+  return info ? `${info.mtimeNs}:${info.ctimeNs}:${info.size}:${info.ino}` : '-'
+}
+function hotCacheDiskStamp() {
+  return `${fileBigintStamp(SETTINGS_DISK_FILE)}|${fileBigintStamp(CONFIG)}`
+}
+
+async function snapshotCached() {
+  const now = Date.now()
+  const stamp = hotCacheDiskStamp()
+  if (snapshotCache && snapshotCache.stamp === stamp && now - snapshotCache.at < 350) {
+    return snapshotCache
+  }
+  if (snapshotInFlight && snapshotInFlight.stamp === stamp) return snapshotInFlight.promise
+  const pending = launchScope.run(null, snapshotDefault)
+    .then((data) => {
+      const json = Buffer.from(JSON.stringify(data), 'utf8')
+      const entry = { at: Date.now(), stamp, data, json, br: null, gzip: null }
+      snapshotCache = entry
+      snapshotCacheJson = json
+      return entry
+    })
+    .finally(() => {
+      if (snapshotInFlight?.promise === pending) snapshotInFlight = null
+    })
+  snapshotInFlight = { stamp, promise: pending }
+  return pending
 }
 
 async function snapshotDefault() {
   const [config, stored, userDshHome] = await Promise.all([
     loadConfig(),
     loadSettings(),
-    currentUserDshHomeAsync(),
+    currentUserDshHomeAsync({
+      nonBlocking: true,
+      onResolved: (val) => {
+        if (val) {
+          invalidateHotCaches()
+          void emitState().catch(() => {})
+        }
+      },
+    }),
   ])
   const installed = listedVersions(config)
   const all = instanceList()
@@ -3266,21 +3688,36 @@ async function snapshotDefault() {
   const wslSnapshot = { ...safeWslSettings(stored.wsl), available: wslAvailable() }
   // 启动项编辑器只提供「起网页」的 profile；sdk/headless/acp 这类 stdio 应用拉不起来
   const webProfiles = profiles.filter((name) => profileBootsWebIn(defaultHome(), name))
-  // 只读检测，不替还没启动过的 profile 建技能目录；引导是否展示由页面再结合「还没有已装版本」判断
-  // /api/state 每 800ms 被 booting.html 轮询一次，按技能根目录变更戳短缓存，避免重复 readdirSync。
-  const onboardingSkillRoots = skillRoots(homeDir(), PROFILE_NAME, { create: false })
-  const onboardingSkillStamp = onboardingSkillRoots.map((root) => {
-    try {
-      const info = statSync(root.dir, { throwIfNoEntry: false })
-      return info && info.isDirectory() ? `${root.dir}:${info.mtimeMs}:${info.ctimeMs}` : `${root.dir}:-`
-    } catch { return `${root.dir}:-` }
-  }).join('|')
-  let onboardingDshxSkillInstalled
-  if (onboardingSkillCache.key === onboardingSkillStamp && Date.now() - onboardingSkillCache.at < 2000) {
-    onboardingDshxSkillInstalled = onboardingSkillCache.value
-  } else {
-    onboardingDshxSkillInstalled = hasSkillNamed(onboardingSkillRoots, 'dshx-cli')
-    onboardingSkillCache = { key: onboardingSkillStamp, at: Date.now(), value: onboardingDshxSkillInstalled }
+  const onboardingDismissed = stored.onboarding?.dshxSkillDismissed === true
+  // 三处技能目录均不存在时跳过加载 38 KB skills.js + plugins.js + zipfile.js 依赖树；
+  // 即使已关闭引导，若任一目录存在仍准确探测 installed，确保用户关闭后再手动安装时状态真实反映。
+  let onboardingDshxSkillInstalled = false
+  {
+    const h = homeDir()
+    const agentsHome = String(process.env.DSH_AGENTS_HOME || '').trim() || join(homedir(), '.agents')
+    const candidateDirs = [
+      join(h, 'profiles', PROFILE_NAME, 'skills'),
+      join(h, 'skills'),
+      join(agentsHome, 'skills'),
+    ]
+    const existingDirs = candidateDirs.filter((dir) => {
+      try { return Boolean(statSync(dir, { throwIfNoEntry: false })?.isDirectory()) } catch { return false }
+    })
+    if (existingDirs.length) {
+      const onboardingSkillStamp = existingDirs.map((dir) => {
+        try {
+          const info = statSync(dir, { throwIfNoEntry: false })
+          return info && info.isDirectory() ? `${dir}:${info.mtimeMs}:${info.ctimeMs}` : `${dir}:-`
+        } catch { return `${dir}:-` }
+      }).join('|')
+      if (onboardingSkillCache.key === onboardingSkillStamp && Date.now() - onboardingSkillCache.at < 2000) {
+        onboardingDshxSkillInstalled = onboardingSkillCache.value
+      } else {
+        const { skillRoots, hasSkillNamed } = await loadSkillsModule()
+        onboardingDshxSkillInstalled = hasSkillNamed(skillRoots(h, PROFILE_NAME, { create: false }), 'dshx-cli')
+        onboardingSkillCache = { key: onboardingSkillStamp, at: Date.now(), value: onboardingDshxSkillInstalled }
+      }
+    }
   }
   return {
     installing,
@@ -3300,8 +3737,8 @@ async function snapshotDefault() {
         skillId: 'dshx-cli',
         profile: PROFILE_NAME,
         installed: onboardingDshxSkillInstalled,
-        dismissed: stored.onboarding?.dshxSkillDismissed === true,
-        available: Boolean(resolveBuiltinSkillDir('dshx-cli', ROOT)),
+        dismissed: onboardingDismissed,
+        available: isBuiltinDshxSkillAvailable(),
       },
     },
     // 手工钉死端口的实例（键 `版本@profile` → 端口）：控制页那个端口输入框回显它
@@ -3361,8 +3798,10 @@ async function snapshotDefault() {
         .filter(([, item]) => Boolean(item)),
     ),
     // 安全启动移走配置层之后，首页提示行也要能给出还原入口（#88）
-    recovery: recoveryPayload(),
-    diagnosticRepairs: publicFailure({ message: '', diagnosis: diagnosticRepairs.history().map(record => ({ ...record, recorded: recordedChanges(record) })) }).diagnosis,
+    recovery: await recoveryPayload(),
+    diagnosticRepairs: diagnosticRepairsInstance
+      ? publicFailure({ message: '', diagnosis: diagnosticRepairsInstance.history().map(record => ({ ...record, recorded: recordedChanges(record) })) }).diagnosis
+      : [],
     dataDir: DATA,
     progress: installProgress,
     pluginProgress: pluginProgress ? { ...pluginProgress, name: pluginProgressName, profile: pluginProgressProfile } : null,
@@ -3377,30 +3816,49 @@ async function applyDataDir(dir) {
   DATA = dir
   CONFIG = join(DATA, 'config.json')
   trayInstalledCache = null
+  configCache = null
+  invalidateHotCaches()
   pushLog(`版本目录 ${DATA}`)
 }
 
 /** 设置页等 wsl.exe 列发行版最多等多久；正常机器 ~100ms 就回来了。 */
 const WSL_SETTINGS_WAIT_MS = 1500
+const SETTINGS_RESPONSE_CACHE_TTL_MS = 1500
 
-async function publicSettings() {
+async function publicSettings({ boot = false, bypassCache = false } = {}) {
   const stored = await loadSettings()
   // 别的实例（安装版 / 另一个窗口）可能刚改了 settings.json：读设置时把运行时语言对齐，
   // 否则会出现「下拉写 English、界面还是中文」这种 LANG 与文件不一致的状态。
   LANG = resolveLang(stored.lang)
-  // 设置页读和存都走这里：WSL 服务卡住时 wsl.exe 要 15 秒才超时，不能让整页设置陪它等。
-  // 最多等一小会儿，等不到就交上一次的列表（或者先不交），探测留在后台跑完进缓存。
-  // WSL 探测、开机自启状态与用户级 DSH_HOME 彼此独立，并行执行避免串行叠加延迟和阻塞事件循环。
-  const [wslProbe, autoStart, userDshHome] = await Promise.all([
-    wslAvailable()
-      ? listWslDistros({ waitMs: WSL_SETTINGS_WAIT_MS })
-      : Promise.resolve({ available: false, distros: [], error: '当前不是 Windows，或找不到 wsl.exe' }),
-    fileManager.autoStartEnabled(),
-    currentUserDshHomeAsync({ refresh: true }),
-  ])
+  const cacheKey = `${boot ? 'b' : 'f'}|${DATA}|${PORT}|${OPEN_MODE}|${LANG}|${SYSTEM_PATH}|${PROFILE_NAME}|${homeDir()}|${hotCacheDiskStamp()}`
+  if (!bypassCache && settingsResponseCache && settingsResponseCache.key === cacheKey && Date.now() - settingsResponseCache.at < SETTINGS_RESPONSE_CACHE_TTL_MS) {
+    return settingsResponseCache.value
+  }
+  // 首页首屏启动传 ?boot=1 时跳过阻塞性的 reg.exe / wsl.exe 探测，后台静默预热缓存；
+  // 正常打开设置页或直接调用 GET /api/settings 仍并行执行全部三项系统探测。
+  const [wslProbe, autoStart, userDshHome] = boot
+    ? [
+      wslAvailable()
+        ? { available: true, pending: true, distros: [] }
+        : { available: false, distros: [], error: '当前不是 Windows，或找不到 wsl.exe' },
+      stored.autoStart === true,
+      await currentUserDshHomeAsync({
+        nonBlocking: true,
+        onResolved: (val) => {
+          if (val) invalidateHotCaches()
+        },
+      }).catch(() => ''),
+    ]
+    : await Promise.all([
+      wslAvailable()
+        ? listWslDistros({ waitMs: WSL_SETTINGS_WAIT_MS })
+        : Promise.resolve({ available: false, distros: [], error: '当前不是 Windows，或找不到 wsl.exe' }),
+      fileManager.autoStartEnabled(),
+      currentUserDshHomeAsync({ refresh: true }),
+    ])
   let dshHomeValue = ''
   try { dshHomeValue = safeDshHome(stored.dshHome) } catch { /* 失效目录不阻断读取设置 */ }
-  return {
+  const payload = {
     dataDir: DATA,
     dshHome: homeDir(),
     dshHomes: safeDshHomes(stored.dshHomes),
@@ -3509,6 +3967,10 @@ async function publicSettings() {
     desktopShell: capabilities().windowHost,
     webBind: WEB_BIND,
   }
+  if (!bypassCache) {
+    settingsResponseCache = { key: cacheKey, at: Date.now(), value: payload }
+  }
+  return payload
 }
 
 /**
@@ -3880,17 +4342,19 @@ async function saveLaunchPresetNow(body) {
   if (!name || name.length > 32) throw new Error('启动项名称请填 1-32 个字符')
   let version = safeVersion(body.version)
   const profile = safeProfile(body.profile)
+  const [envOrch, envMod] = await Promise.all([ensureEnvironmentsOrchestrator(), loadEnvironmentsModule()])
+  const store = envOrch.environmentStore()
   // 选的环境：没带这个字段就沿用原来的（只改别的字段的老调用方）；空串 = 不指定，保存时按
   // 这个 Profile 已有的环境接上或新建（见 adoptNow）。
   const requestedEnvironment = body.environment === undefined ? undefined : String(body.environment ?? '')
-  const chosenEnvironment = requestedEnvironment ? environmentStore().get(safeEnvironmentId(requestedEnvironment)) : null
+  const chosenEnvironment = requestedEnvironment ? store.get(safeEnvironmentIdLite(requestedEnvironment)) : null
   if (requestedEnvironment && !chosenEnvironment) throw new Error('这个实例已不存在，请刷新后重新选择')
   const backend = body.backend === 'ssh' ? 'ssh' : body.backend === 'wsl' ? 'wsl' : 'local'
   // 远端启动项允许可选绑定远端设备上的环境 id（environmentId），与本机 environment 分开存放避免误触发本机收养与双写。
   const requestedRemoteEnvironmentId = backend !== 'local' && body.environmentId !== undefined
     ? String(body.environmentId ?? '').trim()
     : undefined
-  if (requestedRemoteEnvironmentId && !ENVIRONMENT.ID_RE.test(requestedRemoteEnvironmentId)) {
+  if (requestedRemoteEnvironmentId && !ENVIRONMENT_LITE.ID_RE.test(requestedRemoteEnvironmentId)) {
     throw new Error('远端实例 id 不合法')
   }
   const connectionId = safeConnectionId(body.connectionId)
@@ -3990,9 +4454,8 @@ async function saveLaunchPresetNow(body) {
   const environmentId = backend !== 'local' ? ''
     : requestedEnvironment === undefined ? existingEntry?.environment || '' : chosenEnvironment?.id || ''
   const switching = Boolean(environmentId) && environmentId !== existingEntry?.environment
-  const store = environmentStore()
   if (switching) {
-    const current = effectivePlugins(chosenEnvironment)
+    const current = envMod.effectivePlugins(chosenEnvironment)
     version = current.dshVersion
     updateChannel = current.updateChannel
   }
@@ -4080,19 +4543,19 @@ async function saveLaunchPresetNow(body) {
       ? { backend: 'wsl', wslDistro, ...(wslHome ? { wslHome } : {}), ...(wslWorkdir ? { wslWorkdir } : {}), ...(wslUser ? { wslUser } : {}), wslServiceMode: DEFAULT_WSL_SERVICE_MODE }
       : backend === 'ssh' ? { backend: 'ssh' } : { ...(dshHome ? { dshHome } : {}) }),
     ...(icon !== 'terminal' ? { icon } : {}) }
-  const saved = await withEnvironmentWrite(async () => {
+  const saved = await envOrch.withEnvironmentWrite(async () => {
     // 环境在队列里现读：排队等的这段时间里环境页可能刚加了插件、收集刚折进改动，用排队前读的
     // 那份去存会把它们冲掉
     let bound = environmentId ? store.get(environmentId) : null
     if (environmentId && !bound) throw new Error('这个实例已不存在，请刷新后重新选择')
     let changedVersion = false
-    if (bound && !switching && versionKey(version, updateChannel) !== environmentVersionKey(bound)) {
-      bound = setEnvironmentVersion(bound, version, updateChannel)
+    if (bound && !switching && versionKeyLite(version, updateChannel) !== environmentVersionKeyLite(bound)) {
+      bound = envMod.setEnvironmentVersion(bound, version, updateChannel)
       changedVersion = true
     }
     if (bound) entry = { ...entry, environment: bound.id }
     // 远端启动项不接环境：Profile 目录在 WSL / SSH 主机上，启动器写不进去也装不了依赖（见 applyLaunchEnvironment）
-    else if (backend === 'local') [entry] = adoptNow(store, stored, [entry])
+    else if (backend === 'local') [entry] = envOrch.adoptNow(store, stored, [entry])
     const envs = new Map(store.list().map((env) => [env.id, env]))
     if (bound) envs.set(bound.id, bound)
     // 合并进最新的设置再写：Profile 改名、删除这些不走启动项队列的操作可能刚改过别的启动项
@@ -4103,7 +4566,7 @@ async function saveLaunchPresetNow(body) {
       const merged = [...latest]
       if (at >= 0) merged[at] = entry
       else merged.push(entry)
-      const next = withEnvironmentVersions(merged, envs)
+      const next = envOrch.withEnvironmentVersions(merged, envs)
       assertEntriesApart(latest, next, config)
       return { launchPresets: next }
     })
@@ -4121,7 +4584,7 @@ async function saveLaunchPresetNow(body) {
  * 远端（WSL / SSH）启动项各按发行版或连接查重（saveLaunchPresetNow 里那段），不和本机的比。
  */
 function conflictingEntry(presets, entry, config) {
-  const remote = (item) => ENVIRONMENT.REMOTE_BACKENDS.includes(item.backend)
+  const remote = (item) => ENVIRONMENT_LITE.REMOTE_BACKENDS.includes(item.backend)
   if (remote(entry)) return null
   const home = entry.dshHome || defaultHome()
   const version = resolvePresetVersion(entry, home, config)
@@ -4139,20 +4602,21 @@ function assertEntriesApart(before, after, config) {
   const previous = new Map(before.map((item) => [item.id, item]))
   for (const entry of after) {
     const old = previous.get(entry.id)
-    if (old && versionKey(old.version, safeUpdateChannel(old.updateChannel)) === versionKey(entry.version, safeUpdateChannel(entry.updateChannel))) continue
+    if (old && versionKeyLite(old.version, safeUpdateChannel(old.updateChannel)) === versionKeyLite(entry.version, safeUpdateChannel(entry.updateChannel))) continue
     const other = conflictingEntry(after, entry, config)
     if (other) throw new Error(`改了版本之后，启动项「${entry.name}」和「${other.name}」会指向同一个实例：先给其中一个换配置或实例`)
   }
 }
 
 /** 复制出来的 Profile 带着来源的插件清单：「写的是哪个环境」也照抄，免得套用前被当成没人管的目录。 */
-function copyAppliedRecord(fromHome, fromProfile, toHome, toProfile) {
-  return withEnvironmentWrite(() => {
-    const store = environmentStore()
+async function copyAppliedRecord(fromHome, fromProfile, toHome, toProfile) {
+  const envOrch = await ensureEnvironmentsOrchestrator()
+  return envOrch.withEnvironmentWrite(() => {
+    const store = envOrch.environmentStore()
     const state = store.readState()
-    const record = state.applied[appliedKey(fromHome, fromProfile)]
+    const record = state.applied[appliedKeyLite(fromHome, fromProfile)]
     if (!record) return
-    state.applied[appliedKey(toHome, toProfile)] = structuredClone(record)
+    state.applied[appliedKeyLite(toHome, toProfile)] = structuredClone(record)
     store.writeState(state)
   })
 }
@@ -4323,7 +4787,9 @@ async function ensureAppMarketRouter() {
     appMarketRouterPromise = Promise.all([
       import('./services/app-market-ops.js'),
       import('./routes/app-market.js'),
-    ]).then(([{ createAppMarketOps }, { createAppMarketRouter }]) => {
+      ensureEnvironmentsOrchestrator(),
+      ensurePluginsPacksService(),
+    ]).then(([{ createAppMarketOps }, { createAppMarketRouter }, envOrch]) => {
       const ops = createAppMarketOps({
         ensureAppMarketClient,
         loadSettingsSync,
@@ -4336,13 +4802,13 @@ async function ensureAppMarketRouter() {
         defaultHome,
         profileDirOf,
         profileKey,
-        environmentStore,
-        withEnvironmentWrite,
+        environmentStore: envOrch.environmentStore,
+        withEnvironmentWrite: envOrch.withEnvironmentWrite,
         saveLaunchPreset,
         removeLaunchPreset,
-        removeEnvironmentNow,
-        commitEnvironmentUpdate: commitEnvironmentPluginChange,
-        syncPresetVersions,
+        removeEnvironmentNow: envOrch.removeEnvironmentNow,
+        commitEnvironmentUpdate: envOrch.commitEnvironmentPluginChange,
+        syncPresetVersions: envOrch.syncPresetVersions,
         runProfileInstall,
         getPluginBusy: () => pluginBusy,
         setPluginBusy: (value) => { pluginBusy = value },
@@ -4388,83 +4854,94 @@ async function ensureSkillMarketClient() {
   return skillMarketClientInstance
 }
 
-const {
-  ENVIRONMENT_ROUTES,
-  environmentStore,
-  withEnvironmentWrite,
-  knownHomes,
-  adoptNow,
-  migrateLegacyData,
-  applyLaunchEnvironment,
-  recordBaseline,
-  restoreRecordedOrder,
-  environmentsPayload,
-  renameProfileInEnvironments,
-  forgetProfileInEnvironments,
-  forgetLaunchLinks,
-  removeEnvironmentNow,
-  commitEnvironmentPluginChange,
-  syncPresetVersions,
-} = createEnvironmentsOrchestrator({
-  getRoot: () => ROOT,
-  getLang: () => currentLang(),
-  getProfileName: () => PROFILE_NAME,
-  getPluginBusy: () => pluginBusy,
-  setPluginBusy: (value) => { pluginBusy = value },
-  getSyncRunning: () => syncRunning,
-  maintainingProfiles,
-  getPackInboxTtl: () => PACK_INBOX_TTL,
-  getPackMarketTtl: () => PACK_MARKET_TTL,
-  getStopTimeoutMs: () => STOP_EXIT_TIMEOUT_MS + STOP_KILL_GRACE_MS,
-  setPackProgressName: (name) => { packProgressName = name },
-  emitPackProgress: (state) => emitPackProgress(state),
-  emitPluginProgress: (state) => emitPluginProgress(state),
-  resetPluginUpdateCache: () => { pluginUpdateCache.at = 0 },
-  setLastExportPath: (file) => { lastExportPath = file },
-  getPluginMarketClient: () => pluginMarketClientInstance,
-  createWriteQueue,
-  withLaunchPresetWrite,
-  defaultHome: (...args) => defaultHome(...args),
-  homeDir: (...args) => homeDir(...args),
-  instanceList: (...args) => instanceList(...args),
-  launchScope,
-  launchIsRemote: (...args) => launchIsRemote(...args),
-  binPath: (...args) => binPath(...args),
-  profileDirOf: (...args) => profileDirOf(...args),
-  profileKey: (...args) => profileKey(...args),
-  packDataDir: (...args) => packDataDir(...args),
-  packDataDirFor: (...args) => packDataDirFor(...args),
-  profileBootsWeb: (home, profile) => profile.toLowerCase() !== 'desktop' && profileBootsWebIn(home, profile),
-  nudgeHotReload: () => nudgeDshHotReload(),
-  loadConfig: (...args) => loadConfig(...args),
-  listedVersions: (...args) => listedVersions(...args),
-  resolvePresetVersion: (...args) => resolvePresetVersion(...args),
-  unmatchedInstances: (...args) => unmatchedInstances(...args),
-  assertEntriesApart: (...args) => assertEntriesApart(...args),
-  stopInstancesOrphanedBy: (...args) => stopInstancesOrphanedBy(...args),
-  waitExit: (...args) => waitExit(...args),
-  fetchRemote: (...args) => fetchRemote(...args),
-  emitState: (...args) => emitState(...args),
-  pushLog: (...args) => pushLog(...args),
-  loadSettings,
-  loadSettingsSync,
-  saveSettings,
-  openPackSource: (source, options) => openPackSource(source, options),
-  prunePackInbox: () => prunePackInbox(),
-  marketEntries: (options) => marketEntries(options),
-  githubJson: (url, options) => githubJson(url, options),
-  packAssetOf: (release) => packAssetOf(release),
-  install: (version) => install(version),
-  runPluginCommand: (version, args, label, opts) => runPluginCommand(version, args, label, opts),
-  runProfileInstall: (version, opts) => runProfileInstall(version, opts),
-  editProfile: (profile, fn) => editProfile(profile, fn),
-  withIdleProfile: (profile, fn) => withIdleProfile(profile, fn),
-  profileBusyReason: (home, profile) => profileBusyReason(home, profile),
-  listProfiles: () => listProfiles(),
-  snapshotProfileConfig: (profile) => snapshotProfileConfig(profile),
-  pickDirectory: () => pickDirectory(),
-  pickPackFile: (opts) => pickPackFile(opts),
-})
+let environmentsOrchestratorInstance = null
+let environmentsOrchestratorPromise = null
+async function ensureEnvironmentsOrchestrator() {
+  if (environmentsOrchestratorInstance) return environmentsOrchestratorInstance
+  if (!environmentsOrchestratorPromise) {
+    environmentsOrchestratorPromise = Promise.all([
+      import('./services/environments-orchestrator.js'),
+      ensurePluginsPacksService(),
+    ]).then(([{ createEnvironmentsOrchestrator, withEnvironmentVersions }]) => {
+      if (!environmentsOrchestratorInstance) {
+        const created = createEnvironmentsOrchestrator({
+          getRoot: () => ROOT,
+          getLang: () => currentLang(),
+          getProfileName: () => PROFILE_NAME,
+          getPluginBusy: () => pluginBusy,
+          setPluginBusy: (value) => { pluginBusy = value },
+          getSyncRunning: () => syncRunning,
+          maintainingProfiles,
+          getPackInboxTtl: () => PACK_INBOX_TTL,
+          getPackMarketTtl: () => PACK_MARKET_TTL,
+          getStopTimeoutMs: () => STOP_EXIT_TIMEOUT_MS + STOP_KILL_GRACE_MS,
+          setPackProgressName: (name) => { packProgressName = name },
+          emitPackProgress: (state) => emitPackProgress(state),
+          emitPluginProgress: (state) => emitPluginProgress(state),
+          resetPluginUpdateCache: () => { pluginUpdateCache.at = 0 },
+          setLastExportPath: (file) => { lastExportPath = file },
+          getPluginMarketClient: () => pluginMarketClientInstance,
+          createWriteQueue,
+          withLaunchPresetWrite,
+          defaultHome: (...args) => defaultHome(...args),
+          homeDir: (...args) => homeDir(...args),
+          instanceList: (...args) => instanceList(...args),
+          launchScope,
+          launchIsRemote: (...args) => launchIsRemote(...args),
+          binPath: (...args) => binPath(...args),
+          profileDirOf: (...args) => profileDirOf(...args),
+          profileKey: (...args) => profileKey(...args),
+          packDataDir: (...args) => packDataDir(...args),
+          packDataDirFor: (...args) => packDataDirFor(...args),
+          profileBootsWeb: (home, profile) => profile.toLowerCase() !== 'desktop' && profileBootsWebIn(home, profile),
+          nudgeHotReload: () => nudgeDshHotReload(),
+          loadConfig: (...args) => loadConfig(...args),
+          listedVersions: (...args) => listedVersions(...args),
+          resolvePresetVersion: (...args) => resolvePresetVersion(...args),
+          unmatchedInstances: (...args) => unmatchedInstances(...args),
+          assertEntriesApart: (...args) => assertEntriesApart(...args),
+          stopInstancesOrphanedBy: (...args) => stopInstancesOrphanedBy(...args),
+          waitExit: (...args) => waitExit(...args),
+          fetchRemote: (...args) => fetchRemote(...args),
+          emitState: (...args) => emitState(...args),
+          pushLog: (...args) => pushLog(...args),
+          loadSettings,
+          loadSettingsSync,
+          saveSettings,
+          openPackSource: (source, options) => openPackSource(source, options),
+          prunePackInbox: () => prunePackInbox(),
+          marketEntries: (options) => marketEntries(options),
+          githubJson: (url, options) => githubJson(url, options),
+          packAssetOf: (release) => packAssetOf(release),
+          install: (version) => install(version),
+          runPluginCommand: (version, args, label, opts) => runPluginCommand(version, args, label, opts),
+          runProfileInstall: (version, opts) => runProfileInstall(version, opts),
+          editProfile: (profile, fn) => editProfile(profile, fn),
+          withIdleProfile: (profile, fn) => withIdleProfile(profile, fn),
+          profileBusyReason: (home, profile) => profileBusyReason(home, profile),
+          listProfiles: () => listProfiles(),
+          snapshotProfileConfig: (profile) => snapshotProfileConfig(profile),
+          pickDirectory: () => pickDirectory(),
+          pickPackFile: (opts) => pickPackFile(opts),
+        })
+        environmentsOrchestratorInstance = { ...created, withEnvironmentVersions }
+      }
+      return environmentsOrchestratorInstance
+    }).catch((error) => {
+      environmentsOrchestratorPromise = null
+      throw error
+    })
+  }
+  return environmentsOrchestratorPromise
+}
+async function migrateLegacyData(...args) { return (await ensureEnvironmentsOrchestrator()).migrateLegacyData(...args) }
+async function applyLaunchEnvironment(...args) { return (await ensureEnvironmentsOrchestrator()).applyLaunchEnvironment(...args) }
+async function recordBaseline(...args) { return (await ensureEnvironmentsOrchestrator()).recordBaseline(...args) }
+async function restoreRecordedOrder(...args) { return (await ensureEnvironmentsOrchestrator()).restoreRecordedOrder(...args) }
+async function environmentsPayload(...args) { return (await ensureEnvironmentsOrchestrator()).environmentsPayload(...args) }
+async function renameProfileInEnvironments(...args) { return (await ensureEnvironmentsOrchestrator()).renameProfileInEnvironments(...args) }
+async function forgetProfileInEnvironments(...args) { return (await ensureEnvironmentsOrchestrator()).forgetProfileInEnvironments(...args) }
+async function forgetLaunchLinks(...args) { return (await ensureEnvironmentsOrchestrator()).forgetLaunchLinks(...args) }
 
 /** 去掉一个键的副本（不原地改，省得把 map 的引用语义搞混）。 */
 function mapWithout(map, key) {
@@ -4490,9 +4967,10 @@ async function dropInstancePorts(version) {
 }
 
 async function saveManagerSettings(body) {
-  if (diagnosticRepairs.busy.size) {
+  if (diagnosticRepairs?.busy?.size) {
     throw new Error('正在确认修复或回退，结束后再修改启动设置。')
   }
+  invalidateHotCaches()
   let systemPathResult
   // 系统 node 是路径/命令，保存前先确认真的找得到、而且跑得起来 —— 否则要等下次启动 dsh 才发现选了个空
   if ('systemNodePath' in body) {
@@ -4567,7 +5045,7 @@ async function saveManagerSettings(body) {
   })
   if ('multiDeviceSync' in body) {
     try {
-      if (stored.multiDeviceSync === true) ensureFederation().start()
+      if (stored.multiDeviceSync === true) (await ensureFederation()).start()
       else federation?.stop()
     } catch (error) {
       pushLog(`[多端互通] 切换失败：${error instanceof Error ? error.message : error}`)
@@ -4770,6 +5248,7 @@ const emitStateCoalesced = createStateEmitter(async () => {
 })
 
 async function emitState() {
+  invalidateHotCaches()
   return emitStateCoalesced()
 }
 
@@ -4864,32 +5343,49 @@ function profileDir() {
   return profileDirOf(PROFILE_NAME)
 }
 
-// ---- profile 配置层备份（实现收拢在 profile-backups.js） ----
-const {
-  listProfileBackups,
-  rotateProfileBackups,
-  snapshotProfileConfig,
-  restoreProfileConfig,
-  deleteProfileBackup,
-  reinstallAfterRollback,
-} = createProfileBackups({
-  isWindows: IS_WINDOWS,
-  getDataDir: () => DATA,
-  homeDir,
-  defaultHome,
-  getDefaultProfile: () => PROFILE_NAME,
-  safeProfile,
-  profileDirOf,
-  profileKey,
-  startingProfiles,
-  instanceList,
-  samePath: (a, b) => fileManager.samePath(a, b),
-  pushLog,
-  isPluginBusy: () => pluginBusy,
-  setPluginBusy: (v) => { pluginBusy = v },
-  pluginCommandVersion: (...args) => pluginCommandVersion(...args),
-  runProfileInstall: (...args) => runProfileInstall(...args),
-})
+// ---- profile 配置层备份（实现收拢在 profile-backups.js，按需动态加载） ----
+let profileBackupsInstance = null
+let profileBackupsPromise = null
+async function ensureProfileBackups() {
+  if (profileBackupsInstance) return profileBackupsInstance
+  if (!profileBackupsPromise) {
+    profileBackupsPromise = import('./profile-backups.js')
+      .then(({ createProfileBackups }) => {
+        if (!profileBackupsInstance) {
+          profileBackupsInstance = createProfileBackups({
+            isWindows: IS_WINDOWS,
+            getDataDir: () => DATA,
+            homeDir,
+            defaultHome,
+            getDefaultProfile: () => PROFILE_NAME,
+            safeProfile,
+            profileDirOf,
+            profileKey,
+            startingProfiles,
+            instanceList,
+            samePath: (a, b) => fileManager.samePath(a, b),
+            pushLog,
+            isPluginBusy: () => pluginBusy,
+            setPluginBusy: (v) => { pluginBusy = v },
+            pluginCommandVersion: (...args) => pluginCommandVersion(...args),
+            runProfileInstall: (...args) => runProfileInstall(...args),
+          })
+        }
+        return profileBackupsInstance
+      })
+      .catch((error) => {
+        profileBackupsPromise = null
+        throw error
+      })
+  }
+  return profileBackupsPromise
+}
+function listProfileBackups(...args) { return profileBackupsInstance ? profileBackupsInstance.listProfileBackups(...args) : [] }
+async function rotateProfileBackups(...args) { return (await ensureProfileBackups()).rotateProfileBackups(...args) }
+async function snapshotProfileConfig(...args) { return (await ensureProfileBackups()).snapshotProfileConfig(...args) }
+async function restoreProfileConfig(...args) { return (await ensureProfileBackups()).restoreProfileConfig(...args) }
+async function deleteProfileBackup(...args) { return (await ensureProfileBackups()).deleteProfileBackup(...args) }
+async function reinstallAfterRollback(...args) { return (await ensureProfileBackups()).reinstallAfterRollback(...args) }
 
 /**
  * 这次启动要不要开局域网代理：只看设置里的 Web 绑定。
@@ -4933,7 +5429,17 @@ function syncActiveProfileSkills(profile) {
     }
   }
 }
-function skillsPayload(profile = '') {
+async function skillsPayload(profile = '') {
+  const { skillRoots, listSkills, localSkillsEnabled } = await loadSkillsModule()
+  const roots = skillRoots(homeDir(), profile)
+  return {
+    skills: listSkills(roots),
+    roots,
+    localSkills: localSkillsEnabled(profileDirOf(profile || PROFILE_NAME)),
+  }
+}
+function skillsPayloadSync(profile = '') {
+  const { skillRoots, listSkills, localSkillsEnabled } = skillsModule
   const roots = skillRoots(homeDir(), profile)
   return {
     skills: listSkills(roots),
@@ -4945,7 +5451,8 @@ function skillsPayload(profile = '') {
 // ---- 同步：会话记录、附件与插件配置传到远端（S3 兼容对象存储 / WebDAV） ----
 
 /** 同步接口的统一载荷：配置（含密钥，页面要回显）+ 可选项 + 正在跑的进度。 */
-function syncPayload() {
+async function syncPayload() {
+  const { skillRoots } = await loadSkillsModule()
   const store = storeConfig()
   return {
     store: store.store,
@@ -5013,6 +5520,7 @@ async function runSyncJob(mode, options = {}) {
   emitSync({ phase: 'start', mode, done: 0, total: 0, at: startedAt })
   pushLog(`[同步] 开始${label}：${scopes.scopes.map(scopeLabel).join('、')} → ${storeDisplayUrl(store)}`)
   try {
+    const [{ runSync }, { skillRoots }] = await Promise.all([loadSyncModule(), loadSkillsModule()])
     const summary = await runSync({
       mode,
       scopes: scopes.scopes,
@@ -5078,6 +5586,7 @@ function scopeLabel(id) {
  */
 async function testSyncConnection() {
   const store = storeConfig()
+  const { storeClient } = await loadSyncModule()
   const client = storeClient(store)
   const info = await client.test()
   pushLog(`[同步] 连接正常：${info.host}（${info.detail}），${info.namespace}/ ${info.empty ? '还没有内容' : '已有内容'}`)
@@ -5637,54 +6146,67 @@ async function ensureProfileNpmrc(profile = PROFILE_NAME) {
   await writeFile(file, `${head}${missing.join('\n')}\n`)
 }
 
-// ---- 远程版本、自更新、核心增量更新、快捷方式与 Atom 更新日志（收拢在 services/self-update.js） ----
-const {
-  cleanStaleUpdates,
-  fetchRemote,
-  checkSelfUpdate,
-  checkManualShellUpdate,
-  resolveSelfUpdate,
-  downloadSelfUpdate,
-  installSelfUpdate,
-  checkAppUpdate,
-  downloadAppUpdateDedup,
-  applyAppUpdateOnce,
-  refreshShortcuts,
-  checkVersionUpdates,
-  pendingUpdate,
-  skipPendingUpdate,
-  releaseNotes,
-  releaseTimeline,
-  statusSummary: selfUpdateStatusSummary,
-} = createSelfUpdateService({
-  root: ROOT,
-  appDir: APP_DIR,
-  pkg: PKG,
-  appRepo: APP_REPO,
-  appVersion: APP_VERSION,
-  shellVersion: SHELL_VERSION,
-  activeCoreDir: join(APP_DIR, 'core', 'current'),
-  isActiveCoreDir: (activeCore) => fileManager.samePath(ROOT, activeCore),
-  writePendingCoreMarker: (pending, data) => writeFileSync(pending, JSON.stringify(data)),
-  fetchInstaller: async (url) => await netFetch(url, { redirect: 'follow', signal: AbortSignal.timeout(10 * 60 * 1000) }),
-  fetchFeed: async (url) => await netFetch(url, { headers: { 'user-agent': 'dsh-launcher' } }),
-  getRemoteCache: () => remoteCache,
-  setRemoteCache: (value) => { remoteCache = value },
-  getSelfCache: () => selfCache,
-  setSelfCache: (value) => { selfCache = value },
-  loadConfig,
-  listedVersions,
-  channelPlans,
-  installerUrl,
-  getUpdateSource: () => UPDATE_SOURCE,
-  describeFetchError,
-  proxyHint,
-  emit,
-  emitState,
-  pushLog,
-  shutdown,
-  getHost: () => host,
-})
+// ---- 远程版本、自更新、核心增量更新、快捷方式与 Atom 更新日志（收拢在 services/self-update.js，按需动态加载） ----
+let selfUpdateServiceInstance = null
+let selfUpdateServicePromise = null
+async function ensureSelfUpdateService() {
+  if (selfUpdateServiceInstance) return selfUpdateServiceInstance
+  if (!selfUpdateServicePromise) {
+    selfUpdateServicePromise = import('./services/self-update.js')
+      .then(({ createSelfUpdateService }) => {
+        if (!selfUpdateServiceInstance) {
+          selfUpdateServiceInstance = createSelfUpdateService({
+            root: ROOT,
+            appDir: APP_DIR,
+            pkg: PKG,
+            appRepo: APP_REPO,
+            appVersion: APP_VERSION,
+            shellVersion: SHELL_VERSION,
+            activeCoreDir: join(APP_DIR, 'core', 'current'),
+            isActiveCoreDir: (activeCore) => fileManager.samePath(ROOT, activeCore),
+            writePendingCoreMarker: (pending, data) => writeFileSync(pending, JSON.stringify(data)),
+            fetchInstaller: async (url) => await netFetch(url, { redirect: 'follow', signal: AbortSignal.timeout(10 * 60 * 1000) }),
+            fetchFeed: async (url) => await netFetch(url, { headers: { 'user-agent': 'dsh-launcher' } }),
+            getRemoteCache: () => remoteCache,
+            setRemoteCache: (value) => { remoteCache = value },
+            getSelfCache: () => selfCache,
+            setSelfCache: (value) => { selfCache = value },
+            loadConfig,
+            listedVersions,
+            channelPlans,
+            installerUrl,
+            getUpdateSource: () => UPDATE_SOURCE,
+            describeFetchError,
+            proxyHint,
+            emit,
+            emitState,
+            pushLog,
+            shutdown,
+            getHost: () => host,
+          })
+        }
+        return selfUpdateServiceInstance
+      })
+      .catch((error) => {
+        selfUpdateServicePromise = null
+        throw error
+      })
+  }
+  return selfUpdateServicePromise
+}
+async function cleanStaleUpdates(...args) { return (await ensureSelfUpdateService()).cleanStaleUpdates(...args) }
+async function fetchRemote(...args) { return (await ensureSelfUpdateService()).fetchRemote(...args) }
+async function resolveSelfUpdate(...args) { return (await ensureSelfUpdateService()).resolveSelfUpdate(...args) }
+async function downloadSelfUpdate(...args) { return (await ensureSelfUpdateService()).downloadSelfUpdate(...args) }
+async function installSelfUpdate(...args) { return (await ensureSelfUpdateService()).installSelfUpdate(...args) }
+async function downloadAppUpdateDedup(...args) { return (await ensureSelfUpdateService()).downloadAppUpdateDedup(...args) }
+async function applyAppUpdateOnce(...args) { return (await ensureSelfUpdateService()).applyAppUpdateOnce(...args) }
+async function refreshShortcuts(...args) { return (await ensureSelfUpdateService()).refreshShortcuts(...args) }
+async function checkVersionUpdates(...args) { return (await ensureSelfUpdateService()).checkVersionUpdates(...args) }
+async function pendingUpdate(...args) { return (await ensureSelfUpdateService()).pendingUpdate(...args) }
+async function skipPendingUpdate(...args) { return (await ensureSelfUpdateService()).skipPendingUpdate(...args) }
+async function releaseNotes(...args) { return (await ensureSelfUpdateService()).releaseNotes(...args) }
+async function releaseTimeline(...args) { return (await ensureSelfUpdateService()).releaseTimeline(...args) }
 export { pendingUpdate, refreshShortcuts, setShortcutIcon }
 
 export { decodeProcessOutput, describePluginFailure }
@@ -5734,121 +6256,137 @@ async function testNetwork() {
   }
 }
 
-// ---- 插件 CLI、整合包来源与版本安装（实现收拢在 services/plugins-packs.js）----
-const {
-  runPluginCommand,
-  resolveGithubPlugin,
-  resolvePluginInput,
-  addPlugin,
-  removePlugin,
-  desktopEnhanceMissing,
-  desktopEnhanceSummary,
-  pluginCommandVersion,
-  runProfileInstall,
-  repairProfileDeps,
-  packsDir,
-  packInboxDir,
-  emitPackProgress,
-  packsPayload,
-  packPluginSelection,
-  githubJson,
-  readMarketStats,
-  marketEntries,
-  openPackSource,
-  prunePackInbox,
-  install: installDshVersion,
-} = createPluginsPacksService({
-  root: ROOT,
-  pkg: PKG,
-  getDataDir: () => DATA,
-  getLang: () => currentLang(),
-  getProfileName: () => PROFILE_NAME,
-  getUpdateSource: () => UPDATE_SOURCE,
-  getPluginBusy: () => pluginBusy,
-  setPluginBusy: (value) => { pluginBusy = value },
-  getPluginProgressName: () => pluginProgressName,
-  setPluginProgressName: (value) => { pluginProgressName = value },
-  getPluginProgressProfile: () => pluginProgressProfile,
-  setPluginProgressProfile: (value) => { pluginProgressProfile = value },
-  beginPluginProgress: (pkg, profile) => {
-    pluginProgressName = pkg
-    pluginProgressProfile = profile
-    emitPluginProgress({ phase: 'resolve' })
-  },
-  endPluginProgress: () => {
-    pluginProgressName = ''
-    pluginProgressProfile = ''
-    emitPluginProgress(null)
-  },
-  emitPluginProgress,
-  getPackProgress: () => packProgress,
-  setPackProgress: (value) => { packProgress = value },
-  getPackProgressName: () => packProgressName,
-  getInstalling: () => installing,
-  setInstalling: (value) => { installing = value },
-  setInstallProgress: (value) => { installProgress = value },
-  getOptimizingVersion: () => optimizingVersion,
-  getLastFailure: () => lastFailure,
-  cliBlockedProfiles: CLI_BLOCKED_PROFILES,
-  noisyLogRe: NOISY_LOG_RE,
-  getSecretValues: () => secretValues,
-  launchScope,
-  homeDir: (...args) => homeDir(...args),
-  defaultHome: (...args) => defaultHome(...args),
-  profileDirOf: (...args) => profileDirOf(...args),
-  profileDependencies: (...args) => profileDependencies(...args),
-  ensureProfileNpmrc: (...args) => ensureProfileNpmrc(...args),
-  ensureProfileAlias: (...args) => ensureProfileAlias(...args),
-  preferredPnpmDir: (...args) => preferredPnpmDir(...args),
-  binPath: (...args) => binPath(...args),
-  versionDir: (...args) => versionDir(...args),
-  dshEnv: (...args) => dshEnv(...args),
-  spawnDsh: (...args) => spawnDsh(...args),
-  redact,
-  safeVersion,
-  safeSpec,
-  loadConfig: (...args) => loadConfig(...args),
-  saveConfig: (...args) => saveConfig(...args),
-  listedVersions: (...args) => listedVersions(...args),
-  resolvePresetVersion: (...args) => resolvePresetVersion(...args),
-  liveInstanceList: (...args) => liveInstanceList(...args),
-  listProfiles: (...args) => listProfiles(...args),
-  packDataDir: (...args) => packDataDir(...args),
-  pruneVersions: (...args) => pruneVersions(...args),
-  emit: (...args) => emit(...args),
-  emitState: (...args) => emitState(...args),
-  pushLog: (...args) => pushLog(...args),
-  loadSettingsSync,
-  proxyHint,
-  formatFetchError: describeFetchError,
-  parsePnpmProgress: (text, progressState) => {
-    const progress = parsePnpmProgress(text, progressState)
-    return progress
-  },
-  unmountPluginBundle: (dir, name) => removeBundleMounted(dir, [name]),
-  dropStaleRowDisables: (dir, stale) => dropRowDisables(dir, stale),
-  desktopEnhanceRecord: () => ({
-    name: DESKTOP_ENHANCE_ID,
-    displayName: DESKTOP_ENHANCE_NAME,
-    version: '',
-    bundles: DESKTOP_PLUGINS.map((plugin) => plugin.name),
-    dependencies: Object.fromEntries(DESKTOP_PLUGINS.map((plugin) => [plugin.name, plugin.spec])),
-    synthetic: true,
-  }),
-  isDesktopEnhanceSelector: (selector) => selector?.pack === DESKTOP_ENHANCE_ID,
-  netFetch,
-  fetchPackCandidate: async (candidate) => await netFetch(candidate, { redirect: 'follow' }),
-  fetchGithubApi: async (candidate) => await netFetch(candidate, { headers: { accept: 'application/vnd.github+json', 'user-agent': 'dsh-x' } }),
-  throwMarketLoadError: (detail) => { throw new Error(`读实例市场失败：${detail}`) },
-  onPnpmStoreOrphaned: () => {
-    storePrunePending = true
-    forgetStoreStats()
-  },
-  forgetVersionStats: (dir) => {
-    if (dir) forgetNodeModulesStats(dir)
-    forgetStoreStats()
-  },
-})
+// ---- 插件 CLI、整合包来源与版本安装（实现收拢在 services/plugins-packs.js，按需动态加载）----
+let pluginsPacksServiceInstance = null
+let pluginsPacksServicePromise = null
+async function ensurePluginsPacksService() {
+  if (pluginsPacksServiceInstance) return pluginsPacksServiceInstance
+  if (!pluginsPacksServicePromise) {
+    pluginsPacksServicePromise = Promise.all([
+      import('./services/plugins-packs.js'),
+      loadPluginsModule(),
+      loadRegistryModule(),
+    ])
+      .then(([{ createPluginsPacksService }, { removeBundleMounted, dropRowDisables }, { parsePnpmProgress }]) => {
+        if (!pluginsPacksServiceInstance) {
+          pluginsPacksServiceInstance = createPluginsPacksService({
+            root: ROOT,
+            pkg: PKG,
+            getDataDir: () => DATA,
+            getLang: () => currentLang(),
+            getProfileName: () => PROFILE_NAME,
+            getUpdateSource: () => UPDATE_SOURCE,
+            getPluginBusy: () => pluginBusy,
+            setPluginBusy: (value) => { pluginBusy = value },
+            getPluginProgressName: () => pluginProgressName,
+            setPluginProgressName: (value) => { pluginProgressName = value },
+            getPluginProgressProfile: () => pluginProgressProfile,
+            setPluginProgressProfile: (value) => { pluginProgressProfile = value },
+            beginPluginProgress: (pkg, profile) => {
+              pluginProgressName = pkg
+              pluginProgressProfile = profile
+              emitPluginProgress({ phase: 'resolve' })
+            },
+            endPluginProgress: () => {
+              pluginProgressName = ''
+              pluginProgressProfile = ''
+              emitPluginProgress(null)
+            },
+            emitPluginProgress,
+            getPackProgress: () => packProgress,
+            setPackProgress: (value) => { packProgress = value },
+            getPackProgressName: () => packProgressName,
+            getInstalling: () => installing,
+            setInstalling: (value) => { installing = value },
+            setInstallProgress: (value) => { installProgress = value },
+            getOptimizingVersion: () => optimizingVersion,
+            getLastFailure: () => lastFailure,
+            cliBlockedProfiles: CLI_BLOCKED_PROFILES,
+            noisyLogRe: NOISY_LOG_RE,
+            getSecretValues: () => secretValues,
+            launchScope,
+            homeDir: (...args) => homeDir(...args),
+            defaultHome: (...args) => defaultHome(...args),
+            profileDirOf: (...args) => profileDirOf(...args),
+            profileDependencies: (...args) => profileDependencies(...args),
+            ensureProfileNpmrc: (...args) => ensureProfileNpmrc(...args),
+            ensureProfileAlias: (...args) => ensureProfileAlias(...args),
+            preferredPnpmDir: (...args) => preferredPnpmDir(...args),
+            binPath: (...args) => binPath(...args),
+            versionDir: (...args) => versionDir(...args),
+            dshEnv: (...args) => dshEnv(...args),
+            spawnDsh: (...args) => spawnDsh(...args),
+            redact,
+            safeVersion,
+            safeSpec,
+            loadConfig: (...args) => loadConfig(...args),
+            saveConfig: (...args) => saveConfig(...args),
+            listedVersions: (...args) => listedVersions(...args),
+            resolvePresetVersion: (...args) => resolvePresetVersion(...args),
+            liveInstanceList: (...args) => liveInstanceList(...args),
+            listProfiles: (...args) => listProfiles(...args),
+            packDataDir: (...args) => packDataDir(...args),
+            pruneVersions: (...args) => pruneVersions(...args),
+            emit: (...args) => emit(...args),
+            emitState: (...args) => emitState(...args),
+            pushLog: (...args) => pushLog(...args),
+            loadSettingsSync,
+            proxyHint,
+            formatFetchError: describeFetchError,
+            parsePnpmProgress: (text, progressState) => {
+              const progress = parsePnpmProgress(text, progressState)
+              return progress
+            },
+            unmountPluginBundle: (dir, name) => removeBundleMounted(dir, [name]),
+            dropStaleRowDisables: (dir, stale) => dropRowDisables(dir, stale),
+            desktopEnhanceRecord: () => ({
+              name: DESKTOP_ENHANCE_ID,
+              displayName: DESKTOP_ENHANCE_NAME,
+              version: '',
+              bundles: DESKTOP_PLUGINS.map((plugin) => plugin.name),
+              dependencies: Object.fromEntries(DESKTOP_PLUGINS.map((plugin) => [plugin.name, plugin.spec])),
+              synthetic: true,
+            }),
+            isDesktopEnhanceSelector: (selector) => selector?.pack === DESKTOP_ENHANCE_ID,
+            netFetch,
+            fetchPackCandidate: async (candidate) => await netFetch(candidate, { redirect: 'follow' }),
+            fetchGithubApi: async (candidate) => await netFetch(candidate, { headers: { accept: 'application/vnd.github+json', 'user-agent': 'dsh-x' } }),
+            throwMarketLoadError: (detail) => { throw new Error(`读实例市场失败：${detail}`) },
+            onPnpmStoreOrphaned: () => {
+              storePrunePending = true
+              forgetStoreStats()
+            },
+            forgetVersionStats: (dir) => {
+              if (dir) forgetNodeModulesStats(dir)
+              forgetStoreStats()
+            },
+          })
+        }
+        return pluginsPacksServiceInstance
+      })
+      .catch((error) => {
+        pluginsPacksServicePromise = null
+        throw error
+      })
+  }
+  return pluginsPacksServicePromise
+}
+async function runPluginCommand(...args) { return (await ensurePluginsPacksService()).runPluginCommand(...args) }
+async function resolveGithubPlugin(...args) { return (await ensurePluginsPacksService()).resolveGithubPlugin(...args) }
+async function resolvePluginInput(...args) { return (await ensurePluginsPacksService()).resolvePluginInput(...args) }
+async function addPlugin(...args) { return (await ensurePluginsPacksService()).addPlugin(...args) }
+async function removePlugin(...args) { return (await ensurePluginsPacksService()).removePlugin(...args) }
+async function pluginCommandVersion(...args) { return (await ensurePluginsPacksService()).pluginCommandVersion(...args) }
+async function runProfileInstall(...args) { return (await ensurePluginsPacksService()).runProfileInstall(...args) }
+async function repairProfileDeps(...args) { return (await ensurePluginsPacksService()).repairProfileDeps(...args) }
+async function packsPayload(...args) { return (await ensurePluginsPacksService()).packsPayload(...args) }
+async function packPluginSelection(...args) { return (await ensurePluginsPacksService()).packPluginSelection(...args) }
+async function githubJson(...args) { return (await ensurePluginsPacksService()).githubJson(...args) }
+async function readMarketStats(...args) { return (await ensurePluginsPacksService()).readMarketStats(...args) }
+async function marketEntries(...args) { return (await ensurePluginsPacksService()).marketEntries(...args) }
+async function openPackSource(...args) { return (await ensurePluginsPacksService()).openPackSource(...args) }
+async function prunePackInbox(...args) { return (await ensurePluginsPacksService()).prunePackInbox(...args) }
+async function installDshVersion(...args) { return (await ensurePluginsPacksService()).install(...args) }
 
 /**
  * 安装 dsh 版本的唯一入口（HTTP /api/install 与远程 core 回调都走这里；inner 仅供单测注入）。
@@ -5918,6 +6456,7 @@ async function checkPluginUpdates({ force = false, profile = PROFILE_NAME } = {}
   const now = Date.now()
   const cacheKey = profileKey(profile)
   if (!force && pluginUpdateCache.profile === cacheKey && pluginUpdateCache.data && now - pluginUpdateCache.at < PLUGIN_UPDATE_TTL) return pluginUpdateCache.data
+  const [{ listPlugins }, { listPackage }] = await Promise.all([loadPluginsModule(), loadRegistryModule()])
   const queue = listPlugins(profileDirOf(profile), { includeIcons: false }).plugins.filter((plugin) => !plugin.official)
   const result = {}
   await Promise.all(Array.from({ length: Math.min(PLUGIN_UPDATE_CONCURRENCY, queue.length) }, async () => {
@@ -5947,6 +6486,7 @@ async function checkPluginUpdates({ force = false, profile = PROFILE_NAME } = {}
 
 /** 升一个插件到指定版本（缺省用最新版），升完回读磁盘确认版本真的换了。 */
 async function updatePlugin(name, { latest = '', profile = PROFILE_NAME } = {}) {
+  const { listPlugins } = await loadPluginsModule()
   profile = safeProfile(profile)
   const plugin = listPlugins(profileDirOf(profile), { includeIcons: false }).plugins.find((item) => item.name === name)
   if (!plugin) throw new Error(`这个配置里没有 ${name}`)
@@ -6009,7 +6549,8 @@ async function optimizeVersion(version) {
     await emitState()
     emit('progress', installProgress)
     pushLog(`优化 ${ver} 的重复依赖`)
-    await optimizeDependencies(versionDir(ver), line => { if (line) pushLog(line) })
+    const optimizeFn = typeof optimizeDependencies === 'function' ? optimizeDependencies : (await loadRegistryModule()).optimizeDependencies
+    await optimizeFn(versionDir(ver), line => { if (line) pushLog(line) })
     if (!existsSync(binPath(ver))) throw new Error('整理后找不到官方入口 lib/bin.js')
     pushLog(`${ver} 依赖优化完成`)
     return { ok: true }
@@ -6033,14 +6574,15 @@ async function optimizeVersion(version) {
  * 所以必须把原目录先挪到备份，直接在最终版本目录里安装；失败时清掉装了一半的新目录，
  * 再把原 npm 目录原样搬回来，保证任何网络 / 构建脚本 / pnpm 错误都不让已有版本消失。
  */
-async function defaultShareVersionInstall(ver, install = installVersionSpec) {
+async function defaultShareVersionInstall(ver, install = null) {
+  const installFn = typeof install === 'function' ? install : (await loadRegistryModule()).installVersionSpec
   const dir = versionDir(ver)
   const backup = join(DATA, 'tmp', `npm-backup-${ver}-${process.pid}-${Date.now()}`)
   await mkdir(dirname(backup), { recursive: true })
   await rename(dir, backup)
   try {
     await mkdir(dir, { recursive: true })
-    await install(dir, PKG, ver, (line, progress) => {
+    await installFn(dir, PKG, ver, (line, progress) => {
       if (line && !NOISY_LOG_RE.test(line)) pushLog(line)
       if (progress) {
         installProgress = progress
@@ -6095,6 +6637,7 @@ async function convertVersionToPnpm(version, inner = defaultShareVersionInstall)
   if (instanceList().some(proc => proc.version === ver && proc.backend !== 'ssh' && proc.backend !== 'wsl' && !proc.remoteCore)) throw new Error('请先停止此版本的所有实例再转为共享存储')
   revokeIdleInstanceLinks(link => link.version === ver)
   if (!isManaged(ver) || !existsSync(binPath(ver))) throw new Error('只能将启动器管理的已安装版本转为共享存储')
+  const { checkPnpmInstallSupport } = await loadRegistryModule()
   const support = checkPnpmInstallSupport(ver, { dataDir: DATA })
   if (!support.ok) throw new Error(`不能转为共享存储：${support.reason.replace(/，改用 npm 安装$|，暂不走 pnpm，改用 npm 安装$/, '')}`)
   installing = optimizingVersion = ver
@@ -6721,11 +7264,12 @@ async function bootOnce(ver, prof, onStarted) {
   await mkdir(homeDir(), { recursive: true })
   if (typeof launchIsRemote === 'function' && !launchIsRemote()
     && typeof existsSync === 'function'
-    && typeof profileSkillsDir === 'function' && typeof syncProfileSkills === 'function'
+    && typeof profileSkillsDir === 'function'
     && existsSync(profileSkillsDir(homeDir(), prof))) {
     // 技能根登记失败不阻断启动。此处原先没有捕获，无法删除的只读文件（git 的
     // objects/pack/*）会把异常抛到 startWithRepair 的 catch，使启动在 spawn 之前失败。
     // 现在同步只写 profile 补丁层的 customSkillDirs，失败时沿用上一份继续启动。
+    await loadSkillsModule().catch(() => {})
     try {
       syncProfileSkills(homeDir(), prof)
     } catch (error) {
@@ -6753,6 +7297,7 @@ async function bootOnce(ver, prof, onStarted) {
           : `复用自动端口：${remembered.key} → ${reused}（沿用换版本前的端口，页面里的本地状态才留得住）`)
       }
       assertStartupActive()
+      if (typeof loadDiagnosisModules === 'function') await loadDiagnosisModules()
       const diagnosticContext = {
         attemptId: randomBytes(16).toString('hex'),
         version: ver,
@@ -6764,7 +7309,10 @@ async function bootOnce(ver, prof, onStarted) {
       if (instanceLinks.get(key)?.pending().length) throw new Error('仍有重启中的实例，请先停止这个配置的实例')
       instanceLinks.get(key)?.revoke()
       const home = homeDir()
-      const instanceLink = await createInstanceLink({
+      const makeInstanceLink = typeof createInstanceLink === 'function'
+        ? createInstanceLink
+        : (await import('./instance-link.js')).createInstanceLink
+      const instanceLink = await makeInstanceLink({
         entry: bootEntry(ver, prof), profile: prof, profileArgIndex: bootEntry(ver, prof) === RESERVED_BOOT ? 1 : 0, timeoutMs: START_TIMEOUT_MS,
         onDispose: () => { if (instanceLinks.get(key) === instanceLink) instanceLinks.delete(key) },
         onSuccessor: child => launchScope.run({ home }, () => {
@@ -6826,8 +7374,11 @@ async function bootOnce(ver, prof, onStarted) {
           pushLog(`固定端口 ${pinned} 没拿到，这次落在 ${String(result.url).replace(/([?&]token=)[^\s&]+/g, '$1***')}`)
         }
         lastHealth = null
-        if (typeof clearFailureFor === 'function') clearFailureFor(ver, prof, homeDir())
-        else if (failureIsFor(ver, prof)) lastFailure = null
+        // 若子进程在 rememberAutoPort 写盘期间已发生运行期崩溃，不能清掉刚刚落盘的崩溃记录
+        if (!proc.exit) {
+          if (typeof clearFailureFor === 'function') clearFailureFor(ver, prof, homeDir())
+          else if (failureIsFor(ver, prof)) lastFailure = null
+        }
         await emitState()
         if (typeof scheduleSelfCheckPage === 'function') scheduleSelfCheckPage(result.url, ver, proc)
         else void selfCheckPage(result.url, ver)
@@ -6930,6 +7481,7 @@ async function bootWslOnce(ver, prof, context, onStarted) {
     if (remembered.port && port !== remembered.port) pushLog(`WSL 自动端口 ${remembered.port} 已不可用，这次改用 ${port}`)
     pushLog(`启动 ${ver} · 配置 ${prof} · WSL ${distro}${wslUser ? ` · 用户 ${wslUser}` : ''}${workdir ? ` · 项目目录 ${workdir}` : ''}${pinned ? ` · 固定端口 ${pinned}` : ''}`)
     assertStartupActive()
+    await Promise.all([loadDiagnosisModules(), loadWslModule()])
     const diagnosticContext = {
       attemptId: randomBytes(16).toString('hex'),
       version: ver,
@@ -7109,6 +7661,7 @@ function resolveRemoteHome(value, userHome) {
  */
 async function remoteCoreForTarget({ distro, user = '', home = '' }) {
   const proxy = resolveProxy()
+  const [{ getWslRemoteCore }, { createWslBackend: makeWslBackend }] = await Promise.all([loadRemoteCoreModule(), loadWslModule()])
   const core = getWslRemoteCore({
     distro,
     user,
@@ -7119,7 +7672,7 @@ async function remoteCoreForTarget({ distro, user = '', home = '' }) {
   await core.start({ proxy })
   const identity = await (typeof core.backend?.resolveIdentity === 'function'
     ? core.backend.resolveIdentity()
-    : createWslBackend({ distro, user }).resolveIdentity())
+    : makeWslBackend({ distro, user }).resolveIdentity())
   const targetHome = resolveRemoteHome(home || '~/.dsh', identity.home)
   if (core.appliedHome !== targetHome) {
     await core.json('/api/settings', {
@@ -7341,7 +7894,7 @@ async function startRemoteViaCore({ requested, profile, channel = DEFAULT_UPDATE
   }
   const launchId = launchScope.getStore()?.launchId || ''
   const launchPreset = launchId ? safeLaunchPresets(loadSettingsSync().launchPresets).find((item) => item.id === launchId) : null
-  const remoteEnvId = launchPreset?.environmentId && ENVIRONMENT.ID_RE.test(launchPreset.environmentId)
+  const remoteEnvId = launchPreset?.environmentId && ENVIRONMENT_LITE.ID_RE.test(launchPreset.environmentId)
     ? launchPreset.environmentId
     : ''
   // 远端启动项绑定了远端实例且版本为 auto 时，尝试优先采用该远端实例钉住的版本（旧版远端 core 读不到则静默退回默认解析）。
@@ -7693,15 +8246,9 @@ let lastRecovery = null
  * 以磁盘上的侧车为准（重启后照样能推回来，见 #88）；内存记录只在没有侧车时兜底
  * （补丁层本来就不存在、只摘了 bundle 的安全启动没有备份文件，也就没有侧车）。
  */
-function recoveryPayload(profile = PROFILE_NAME) {
-  const dir = profileDirOf(profile)
-  const backups = listPatchBackups(dir)
+const PATCH_BACKUP_NAME_RE = /^cordis\.patch\.yml\.bak-\d+(?:-\d+)?$/
+function buildRecoveryPayload(profile, backups, durable) {
   const remembered = lastRecovery?.profile === profile && lastRecovery.home === homeDir() ? lastRecovery : null
-  // 磁盘上的侧车比内存记录更权威：连着安全启动两次时，latestRecovery 指向最早那份
-  // （用户真正的配置），内存里的 lastRecovery 只是最近一次。以前优先用内存记录，
-  // 页面会把第二份（dsh 重建后的空补丁）当还原目标，还原后整串被标 settled，
-  // 最早那份就再也回不去了。
-  const durable = latestRecovery(dir, backups)
   const last = durable
     ? {
       at: durable.at,
@@ -7715,6 +8262,25 @@ function recoveryPayload(profile = PROFILE_NAME) {
     // 没有侧车的安全启动（补丁层本来就不存在，只摘了 bundle）只能靠内存记录
     : remembered
   return { profile, home: homeDir(), last, backups }
+}
+async function recoveryPayload(profile = PROFILE_NAME) {
+  const dir = profileDirOf(profile)
+  let hasBackupFile = false
+  try {
+    hasBackupFile = readdirSync(dir).some((name) => PATCH_BACKUP_NAME_RE.test(name))
+  } catch { /* 目录还不存在 */ }
+  if (!hasBackupFile) {
+    return buildRecoveryPayload(profile, [], null)
+  }
+  const { listPatchBackups, latestRecovery } = await loadRecoveryModule()
+  const backups = listPatchBackups(dir)
+  return buildRecoveryPayload(profile, backups, latestRecovery(dir, backups))
+}
+function recoveryPayloadSync(profile = PROFILE_NAME) {
+  const dir = profileDirOf(profile)
+  if (!recoveryModule) return buildRecoveryPayload(profile, [], null)
+  const backups = recoveryModule.listPatchBackups(dir)
+  return buildRecoveryPayload(profile, backups, recoveryModule.latestRecovery(dir, backups))
 }
 
 /**
@@ -7747,6 +8313,7 @@ async function autoDisableFailedPlugins(error, already, profile = PROFILE_NAME) 
     return false
   }
   const text = `${failure?.message || ''}\n${(failure?.tail || []).join('\n')}`
+  const { disableRowId, parseFailedRows, ownerOfRow, pluginsNamedInFailure } = await loadPluginsModule()
 
   // 禁掉一个加载行并记账；返回是否真的动手了（没改动就别重试，免得打转）
   const tryDisable = async (id, name, note) => {
@@ -7812,12 +8379,15 @@ async function startWithRepair(version, profile = PROFILE_NAME) {
   let lastError
   // 启动前先扫一眼 `$DSH_HOME/.credentials.yaml.lock`：上游 dsh-atomic-write 对 0 字节空锁不会自动接管，
   // 若之前某次强杀/异常退出留下超龄空锁，提前清掉以免 connection 插件卡满 2 秒启动失败。
-  try {
-    const cleaned = recoverStaleCredentialsLock(homeDir())
-    if (cleaned.recovered) {
-      pushLog(`[恢复] 启动前清理了残留的 0 字节凭据锁（${Math.round(cleaned.ageMs / 1000)} 秒前遗留）：${cleaned.lockPath}`)
-    }
-  } catch { /* 清理失败不拦正常启动 */ }
+  if (existsSync(join(homeDir(), '.credentials.yaml.lock'))) {
+    try {
+      const { recoverStaleCredentialsLock } = await loadRecoveryModule()
+      const cleaned = recoverStaleCredentialsLock(homeDir())
+      if (cleaned.recovered) {
+        pushLog(`[恢复] 启动前清理了残留的 0 字节凭据锁（${Math.round(cleaned.ageMs / 1000)} 秒前遗留）：${cleaned.lockPath}`)
+      }
+    } catch { /* 清理失败不拦正常启动 */ }
+  }
   // 每次启动都补齐 profile 的 .npmrc：插件市场的安装也会走这个文件，
   // 早于任何一次 add 就有这行，市场里点安装才不会撞上 peer 求交那个坑。
   // 只对当前 profile 做——起别的 profile 不动它的文件，人家可能就是故意留空的
@@ -7839,19 +8409,22 @@ async function startWithRepair(version, profile = PROFILE_NAME) {
       lastError = error
       pushLog(`启动失败：${error instanceof Error ? error.message : error}`)
       const failText = `${error?.failure?.message || error?.message || ''}\n${(error?.failure?.tail || []).join('\n')}`
-      if (!credLockRecovered && isCredentialsLockTimeout(failText)) {
-        // dsh 已等满 2 秒仍超时：若此时仍是 0 字节空锁（>= 2.5s）或死 PID 锁，安全清理后重试一次。
-        const recovered = recoverStaleCredentialsLock(homeDir(), { emptyGraceMs: 2_500, includeDeadPid: true })
-        if (recovered.recovered) {
-          credLockRecovered = true
-          const desc = recovered.state === 'stale-empty'
-            ? '0 字节空锁'
-            : `失效进程锁（PID ${recovered.pid}）`
-          pushLog(`[恢复] 检测到凭据写锁超时，已清理残留的${desc}（${recovered.lockPath}），重试启动…`)
-          assertStartupActive()
-          continue
+      if (!credLockRecovered && /credentials\.yaml\.lock/i.test(failText)) {
+        const { isCredentialsLockTimeout, recoverStaleCredentialsLock } = await loadRecoveryModule()
+        if (isCredentialsLockTimeout(failText)) {
+          // dsh 已等满 2 秒仍超时：若此时仍是 0 字节空锁（>= 2.5s）或死 PID 锁，安全清理后重试一次。
+          const recovered = recoverStaleCredentialsLock(homeDir(), { emptyGraceMs: 2_500, includeDeadPid: true })
+          if (recovered.recovered) {
+            credLockRecovered = true
+            const desc = recovered.state === 'stale-empty'
+              ? '0 字节空锁'
+              : `失效进程锁（PID ${recovered.pid}）`
+            pushLog(`[恢复] 检测到凭据写锁超时，已清理残留的${desc}（${recovered.lockPath}），重试启动…`)
+            assertStartupActive()
+            continue
+          }
+          pushLog(`[诊断] 凭据写锁超时（${recovered.lockPath}，状态：${recovered.state}）；若确认无其他 dsh 实例在运行，可移走该 .lock 文件后重试`)
         }
-        pushLog(`[诊断] 凭据写锁超时（${recovered.lockPath}，状态：${recovered.state}）；若确认无其他 dsh 实例在运行，可移走该 .lock 文件后重试`)
       }
       if (autoDisabled.size < MAX_AUTO_DISABLE && await autoDisableFailedPlugins(error, autoDisabled, profile)) {
         assertStartupActive()
@@ -8003,40 +8576,98 @@ export function setHost(next) {
  * 这些名字首次使用时 dsh 会自动初始化。其余名字必须先在磁盘上存在（目录里有
  * package.json），否则 dsh 会直接拒绝启动——所以设置页只让人从可用列表里挑。
  */
-// ---- Profile 列举、创建/复制与原子重命名服务（收拢在 services/profiles.js） ----
-const { listProfiles, renameProfile, createProfile } = createProfilesService({
-  getProfileName: () => PROFILE_NAME,
-  setProfileName: (value) => { PROFILE_NAME = value },
-  homeDir,
-  defaultHome,
-  profileDirOf,
-  profileKey,
-  packDataDir,
-  packsPayload,
-  startingProfiles,
-  maintainingProfiles,
-  instanceList,
-  withIdleProfile,
-  withIdleProfileIn,
-  ensureProfileSkillsDir,
-  profileSkeleton,
-  runProfileInstall,
-  pluginCommandVersion,
-  onPortsUpdated: (saved) => {
-    INSTANCE_PORTS = safeInstancePorts(saved.instancePorts)
-    ENVIRONMENT_PORTS = liveEnvironmentPorts(saved)
-  },
-  onPluginCacheReset: () => { pluginUpdateCache.at = 0 },
-  onRenameAutoFix: (home, from, name) => {
-    if (lastAutoFix?.home === home && lastAutoFix.profile === from) lastAutoFix.profile = name
-  },
-  renameProfileInEnvironments,
-  profileBootsWebIn,
-  snapshot,
-  emitState,
-  pushLog,
-  cliBlockedProfiles: CLI_BLOCKED_PROFILES,
-})
+// ---- Profile 轻量列举 + 重操作（创建/复制/原子重命名）按需加载 services/profiles.js ----
+const TEMPLATE_PROFILES = ['web', 'headless', 'acp', 'sdk', 'sdk-minimal']
+
+function initializedProfilesLite(root) {
+  try {
+    return readdirSync(root, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && entry.name !== 'node_modules' && !entry.name.startsWith('.') && existsSync(join(root, entry.name, 'package.json')))
+      .map((entry) => entry.name)
+      .sort()
+  } catch {
+    return []
+  }
+}
+
+function listProfiles(root = join(homeDir(), 'profiles')) {
+  const names = new Set(initializedProfilesLite(root))
+  const current = PROFILE_NAME
+  if (current) names.add(current)
+  return [...names].sort()
+}
+
+function rebaseLocalDeps(manifest, fromDir, toDir) {
+  let changed = false
+  for (const key of ['dependencies', 'devDependencies', 'optionalDependencies']) {
+    for (const [pkg, spec] of Object.entries(manifest?.[key] || {})) {
+      const local = typeof spec === 'string' ? /^(file|link|portal):(.+)$/.exec(spec) : null
+      if (!local) continue
+      const target = isAbsolute(local[2]) ? local[2] : resolve(fromDir, local[2])
+      const inside = target.startsWith(`${fromDir}${sep}`)
+      const nextPath = (inside ? join(toDir, relative(fromDir, target)) : target).replaceAll('\\', '/')
+      const value = `${local[1]}:${nextPath}`
+      if (value === spec) continue
+      manifest[key][pkg] = value
+      changed = true
+    }
+  }
+  return changed
+}
+
+let profilesServiceInstance = null
+let profilesServicePromise = null
+async function ensureProfilesService() {
+  if (profilesServiceInstance) return profilesServiceInstance
+  if (!profilesServicePromise) {
+    profilesServicePromise = import('./services/profiles.js')
+      .then(({ createProfilesService }) => {
+        if (!profilesServiceInstance) {
+          profilesServiceInstance = createProfilesService({
+            getProfileName: () => PROFILE_NAME,
+            setProfileName: (value) => { PROFILE_NAME = value },
+            homeDir,
+            defaultHome,
+            profileDirOf,
+            profileKey,
+            packDataDir,
+            packsPayload,
+            startingProfiles,
+            maintainingProfiles,
+            instanceList,
+            withIdleProfile,
+            withIdleProfileIn,
+            ensureProfileSkillsDir,
+            profileSkeleton: async (name) => (await loadPacksModule()).profileSkeleton(name),
+            runProfileInstall,
+            pluginCommandVersion,
+            onPortsUpdated: (saved) => {
+              INSTANCE_PORTS = safeInstancePorts(saved.instancePorts)
+              ENVIRONMENT_PORTS = liveEnvironmentPorts(saved)
+            },
+            onPluginCacheReset: () => { pluginUpdateCache.at = 0 },
+            onRenameAutoFix: (home, from, name) => {
+              if (lastAutoFix?.home === home && lastAutoFix.profile === from) lastAutoFix.profile = name
+            },
+            renameProfileInEnvironments,
+            profileBootsWebIn,
+            snapshot,
+            emitState,
+            pushLog,
+            cliBlockedProfiles: CLI_BLOCKED_PROFILES,
+          })
+        }
+        return profilesServiceInstance
+      })
+      .catch((error) => {
+        profilesServicePromise = null
+        throw error
+      })
+  }
+  return profilesServicePromise
+}
+async function renameProfile(...args) { return (await ensureProfilesService()).renameProfile(...args) }
+async function createProfile(...args) { return (await ensureProfilesService()).createProfile(...args) }
 export { listProfiles, rebaseLocalDeps }
 
 /** 整合包对话框的筛选器（只有 Windows 的对话框用得上）。 */
@@ -8450,6 +9081,7 @@ async function uninstall(version) {
     if (!versions.includes(ver)) throw new Error(`${ver} 未安装`)
     // 卸载保护与概述 / 清理同源：越过「保留名额」可以显式卸载，但被启动项钉住、留作回退、
     // 环境固定或系统安装被引用时不能删——删了启动项下次启动得重装，回退也会断。原因里点名具体启动项 / 环境。
+    await ensureRetentionEnvironments()
     const protection = explainVersionsToKeep(versions, { ...versionRetentionSignals(settings), quota: false })
     const blocking = protection.reasons.get(ver) || []
     if (blocking.length) {
@@ -8656,150 +9288,234 @@ async function readLaunchLog(id) {
   return { found, text: chunks.join(''), at }
 }
 
-// 会话批量路由辅助与 `/api/sessions/*` 路由器（收拢在 routes/sessions.js）
+// 会话批量路由辅助与 `/api/sessions/*` 路由器（收拢在 routes/sessions.js，按需动态加载）
 export { executeSessionBatch, partitionSessionItemsByTarget }
 
-const sessionsRouter = createSessionsRouter({
-  send,
-  fileManager,
-  loadSettings,
-  loadConfig,
-  knownHomes,
-  defaultHome,
-  getProfileName: () => PROFILE_NAME,
-  getWslSettings: () => WSL_SETTINGS,
-  getConnectionRuntime: () => CONNECTION_RUNTIME,
-  environmentStore,
-  instanceList,
-  listProfiles,
-  remoteCoreForSsh,
-  remoteCoreForTarget,
-  presetScope,
-  resolvePresetVersion,
-  launchScope,
-  start,
-  stop,
-  openLocalUrl,
-  pushLog,
-  getFederationController: () => federation,
-})
+let sessionsRouterInstance = null
+let sessionsRouterPromise = null
+async function ensureSessionsRouter() {
+  if (sessionsRouterInstance) return sessionsRouterInstance
+  if (!sessionsRouterPromise) {
+    sessionsRouterPromise = Promise.all([
+      import('./routes/sessions.js'),
+      ensureEnvironmentsOrchestrator(),
+    ]).then(([{ createSessionsRouter }, envOrch]) => {
+      if (!sessionsRouterInstance) {
+        sessionsRouterInstance = createSessionsRouter({
+          send,
+          fileManager,
+          loadSettings,
+          loadConfig,
+          knownHomes: envOrch.knownHomes,
+          defaultHome,
+          getProfileName: () => PROFILE_NAME,
+          getWslSettings: () => WSL_SETTINGS,
+          getConnectionRuntime: () => CONNECTION_RUNTIME,
+          environmentStore: envOrch.environmentStore,
+            instanceList,
+            listProfiles,
+            remoteCoreForSsh,
+            remoteCoreForTarget,
+            presetScope,
+            resolvePresetVersion,
+            launchScope,
+            start,
+            stop,
+            openLocalUrl,
+            pushLog,
+            getFederationController: () => federation,
+          })
+        }
+        return sessionsRouterInstance
+      })
+      .catch((error) => {
+        sessionsRouterPromise = null
+        throw error
+      })
+  }
+  return sessionsRouterPromise
+}
 
-const mcpSkillsRouter = createMcpSkillsRouter({
-  send,
-  loadMcpModule,
-  targetMcpProfile,
-  patchFileFor,
-  getMcpProbeResults,
-  lookupMcpProbeResult,
-  forgetMcpProbeResult,
-  recordMcpProbeResults,
-  probeMcpServers,
-  probeTimeout,
-  loadSettingsSync,
-  ensureMcpMarketClient,
-  editProfile,
-  pushLog,
-  targetSkillsProfile,
-  skillsPayload,
-  getProfileName: () => PROFILE_NAME,
-  ensureCuratedSkillsClient,
-  getCuratedSkillsClient: () => curatedSkillsClientInstance,
-  ensureSkillMarketClient,
-  builtinSkillSource: BUILTIN_SKILL_SOURCE,
-  resolveBuiltinSkillDir,
-  listBuiltinSkillMarketItems,
-  prepareBuiltinSkillImport,
-  prepareSkillImport,
-  installSkillPackages,
-  rootDirOf,
-  skillRoots,
-  readSkill,
-  createSkill,
-  removeSkill,
-  setSkillEnabled,
-  setLocalSkillsEnabled,
-  rootDir: ROOT,
-  getUpdateSource: () => UPDATE_SOURCE,
-  homeDir,
-  profileDirOf,
-  syncActiveProfileSkills,
-  loadToolMarketsModule,
-  isRemoteDesktopAppRequest,
-  remoteHostOnlyError: REMOTE_HOST_ONLY_ERROR,
-  openDirectory,
-})
+let mcpSkillsRouterInstance = null
+let mcpSkillsRouterPromise = null
+async function ensureMcpSkillsRouter() {
+  if (mcpSkillsRouterInstance) return mcpSkillsRouterInstance
+  if (!mcpSkillsRouterPromise) {
+    mcpSkillsRouterPromise = Promise.all([
+      import('./routes/mcp-skills.js'),
+      loadSkillsModule(),
+    ]).then(([{ createMcpSkillsRouter }, skillsMod]) => {
+      if (!mcpSkillsRouterInstance) {
+        mcpSkillsRouterInstance = createMcpSkillsRouter({
+          send,
+          loadMcpModule,
+          targetMcpProfile,
+          patchFileFor,
+          getMcpProbeResults,
+          lookupMcpProbeResult,
+          forgetMcpProbeResult,
+          recordMcpProbeResults,
+          probeMcpServers,
+          probeTimeout,
+          loadSettingsSync,
+          ensureMcpMarketClient,
+          editProfile,
+          pushLog,
+          targetSkillsProfile,
+          skillsPayload: skillsPayloadSync,
+          getProfileName: () => PROFILE_NAME,
+          ensureCuratedSkillsClient,
+          getCuratedSkillsClient: () => curatedSkillsClientInstance,
+          ensureSkillMarketClient,
+          builtinSkillSource: skillsMod.BUILTIN_SKILL_SOURCE,
+          resolveBuiltinSkillDir: skillsMod.resolveBuiltinSkillDir,
+          listBuiltinSkillMarketItems: skillsMod.listBuiltinSkillMarketItems,
+          prepareBuiltinSkillImport: skillsMod.prepareBuiltinSkillImport,
+          prepareSkillImport: skillsMod.prepareSkillImport,
+          installSkillPackages: skillsMod.installSkillPackages,
+          rootDirOf: skillsMod.rootDirOf,
+          skillRoots: skillsMod.skillRoots,
+          readSkill: skillsMod.readSkill,
+          createSkill: skillsMod.createSkill,
+          removeSkill: skillsMod.removeSkill,
+          setSkillEnabled: skillsMod.setSkillEnabled,
+          setLocalSkillsEnabled: skillsMod.setLocalSkillsEnabled,
+          rootDir: ROOT,
+          getUpdateSource: () => UPDATE_SOURCE,
+          homeDir,
+          profileDirOf,
+          syncActiveProfileSkills,
+          loadToolMarketsModule,
+          isRemoteDesktopAppRequest,
+          remoteHostOnlyError: REMOTE_HOST_ONLY_ERROR,
+          openDirectory,
+        })
+      }
+      return mcpSkillsRouterInstance
+    })
+      .catch((error) => {
+        mcpSkillsRouterPromise = null
+        throw error
+      })
+  }
+  return mcpSkillsRouterPromise
+}
 
-const onboardingRouter = createOnboardingRouter({
-  send,
-  getProfileName: () => PROFILE_NAME,
-  homeDir,
-  skillRoots,
-  hasSkillNamed,
-  rootDirOf,
-  resolveBuiltinSkillDir,
-  prepareBuiltinSkillImport,
-  installSkillPackages,
-  syncActiveProfileSkills,
-  rootDir: ROOT,
-  loadSettings,
-  saveSettings,
-  pushLog,
-  emitState,
-})
+let onboardingRouterInstance = null
+let onboardingRouterPromise = null
+async function ensureOnboardingRouter() {
+  if (onboardingRouterInstance) return onboardingRouterInstance
+  if (!onboardingRouterPromise) {
+    onboardingRouterPromise = Promise.all([
+      import('./routes/onboarding.js'),
+      loadSkillsModule(),
+    ]).then(([{ createOnboardingRouter }, skillsMod]) => {
+      if (!onboardingRouterInstance) {
+        onboardingRouterInstance = createOnboardingRouter({
+          send,
+          getProfileName: () => PROFILE_NAME,
+          homeDir,
+          skillRoots: skillsMod.skillRoots,
+          hasSkillNamed: skillsMod.hasSkillNamed,
+          rootDirOf: skillsMod.rootDirOf,
+          resolveBuiltinSkillDir: skillsMod.resolveBuiltinSkillDir,
+          prepareBuiltinSkillImport: skillsMod.prepareBuiltinSkillImport,
+          installSkillPackages: skillsMod.installSkillPackages,
+          syncActiveProfileSkills,
+          rootDir: ROOT,
+          loadSettings,
+          saveSettings,
+          pushLog,
+          emitState,
+        })
+      }
+      return onboardingRouterInstance
+    })
+      .catch((error) => {
+        onboardingRouterPromise = null
+        throw error
+      })
+  }
+  return onboardingRouterPromise
+}
 
-const pluginsRouter = createPluginsRouter({
-  send,
-  readJson,
-  safeVersion,
-  safeProfile,
-  safeEnvironmentId,
-  safePluginMarketSources,
-  getProfileName: () => PROFILE_NAME,
-  getUpdateSource: () => UPDATE_SOURCE,
-  getPluginBusy: () => pluginBusy,
-  setPluginBusy: (value) => { pluginBusy = value },
-  invalidatePluginUpdateCache: () => { pluginUpdateCache.at = 0 },
-  pluginProfileReport,
-  requestPluginProfileRefresh,
-  scanInstalled,
-  binPath,
-  loadPreUpdateModule,
-  profileDirOf,
-  loadSettingsSync,
-  environmentStore,
-  effectivePlugins,
-  getCuratedPluginsClient: () => curatedPluginsClientInstance,
-  ensureCuratedPluginsClient,
-  getPluginMarketClient: () => pluginMarketClientInstance,
-  ensurePluginMarketClient,
-  pluginMarketEntryCache,
-  rememberPluginMarketEntries,
-  desktopPlugins: DESKTOP_PLUGINS,
-  readPluginDetail,
-  homeDir,
-  currentRegistry,
-  packsPayload,
-  listPlugins,
-  autoFixForHome,
-  recoveryPayload,
-  checkPluginUpdates,
-  resolvePluginInput,
-  normalizePluginSpec,
-  bundleNameOf,
-  resolveGithubPlugin,
-  profileDependencies,
-  pluginCommandVersion,
-  addPlugin,
-  removePlugin,
-  editProfile,
-  setPluginEnabled,
-  updateAllPlugins,
-  updatePlugin,
-  versionRe: VERSION_RE,
-  incompatibleDirectDeps,
-  runPluginCommand,
-  pushLog,
-})
+let pluginsRouterInstance = null
+let pluginsRouterPromise = null
+async function ensurePluginsRouter() {
+  if (pluginsRouterInstance) return pluginsRouterInstance
+  if (!pluginsRouterPromise) {
+    pluginsRouterPromise = Promise.all([
+      import('./routes/plugins.js'),
+      loadPluginsModule(),
+      loadRecoveryModule(),
+      loadEnvironmentsModule(),
+      ensureEnvironmentsOrchestrator(),
+      ensurePluginsPacksService(),
+    ]).then(([{ createPluginsRouter }, pluginsMod, _recoveryMod, envMod, envOrch, ppSvc]) => {
+      if (!pluginsRouterInstance) {
+        pluginsRouterInstance = createPluginsRouter({
+          send,
+          readJson,
+          safeVersion,
+          safeProfile,
+          safeEnvironmentId: safeEnvironmentIdLite,
+          safePluginMarketSources,
+          getProfileName: () => PROFILE_NAME,
+          getUpdateSource: () => UPDATE_SOURCE,
+          getPluginBusy: () => pluginBusy,
+          setPluginBusy: (value) => { pluginBusy = value },
+          invalidatePluginUpdateCache: () => { pluginUpdateCache.at = 0 },
+          pluginProfileReport,
+          requestPluginProfileRefresh,
+          scanInstalled,
+          binPath,
+          loadPreUpdateModule,
+          profileDirOf,
+          loadSettingsSync,
+          environmentStore: envOrch.environmentStore,
+          effectivePlugins: envMod.effectivePlugins,
+          getCuratedPluginsClient: () => curatedPluginsClientInstance,
+          ensureCuratedPluginsClient,
+          getPluginMarketClient: () => pluginMarketClientInstance,
+          ensurePluginMarketClient,
+          pluginMarketEntryCache,
+          rememberPluginMarketEntries,
+          desktopPlugins: DESKTOP_PLUGINS,
+          readPluginDetail: pluginsMod.readPluginDetail,
+          homeDir,
+          currentRegistry,
+          packsPayload: ppSvc.packsPayload,
+          listPlugins: pluginsMod.listPlugins,
+          autoFixForHome,
+          recoveryPayload: recoveryPayloadSync,
+          checkPluginUpdates,
+          resolvePluginInput,
+          normalizePluginSpec,
+          bundleNameOf: pluginsMod.bundleNameOf,
+          resolveGithubPlugin,
+          profileDependencies,
+          pluginCommandVersion,
+          addPlugin,
+          removePlugin,
+          editProfile,
+          setPluginEnabled: pluginsMod.setPluginEnabled,
+          updateAllPlugins,
+          updatePlugin,
+          versionRe: VERSION_RE,
+          incompatibleDirectDeps,
+          runPluginCommand,
+          pushLog,
+        })
+      }
+      return pluginsRouterInstance
+    })
+      .catch((error) => {
+        pluginsRouterPromise = null
+        throw error
+      })
+  }
+  return pluginsRouterPromise
+}
 
 function findLiveRemoteCore(connection) {
   if (!connection) return null
@@ -8832,7 +9548,7 @@ async function ensureRemoteCoreForConnection(connection, remoteHome = '~/.dsh') 
     }
     const stored = loadSettingsSync()
     const candidate = connection.kind === 'wsl'
-      ? getWslRemoteCore({
+      ? (await loadRemoteCoreModule()).getWslRemoteCore({
         distro: connection.wslDistro,
         user: connection.wslUser || '',
         version: APP_VERSION,
@@ -8857,30 +9573,48 @@ async function ensureRemoteCoreForConnection(connection, remoteHome = '~/.dsh') 
       candidate._installed = true
     }
   }
-  return remoteNodes.openConnectionCore(connection, remoteHome || '~/.dsh')
+  return (await ensureRemoteNodes()).openConnectionCore(connection, remoteHome || '~/.dsh')
 }
 
-/** 统一出站远程节点注册表：将 WSL / SSH / 多端互通（Federation）收口到同一套节点传输接口。 */
-const remoteNodes = createRemoteNodeRegistry({
-  getConnections: () => CONNECTIONS,
-  getFederationDevice: (deviceId) => {
-    const ctrl = ensureFederation()
-    const peer = ctrl.listPeers().find((item) => item.deviceId === deviceId) || null
-    if (!peer) return null
-    return {
-      id: peer.deviceId,
-      name: peer.name || peer.deviceId,
-      online: Boolean(peer.online),
-      dshHome: peer.dshHome || '',
-      requestPayload: (path, opts) => ctrl.peerRequestPayload(peer.deviceId, path, opts),
-    }
-  },
-  openWslCore: (opts) => remoteCoreForTarget(opts),
-  openSshCore: (connection, home) => remoteCoreForSsh(connection, home),
-  ensurePreparedCore: ensureRemoteCoreForConnection,
-  stopWslCore: ({ distro, user }) => stopWslRemoteCore({ distro, user, version: APP_VERSION }),
-  stopSshCore: (connectionId) => stopSshRemoteCoreIfLoaded(connectionId),
-})
+/** 统一出站远程节点注册表（按需懒加载）：将 WSL / SSH / 多端互通（Federation）收口到同一套节点传输接口。 */
+let remoteNodesInstance = null
+let remoteNodesPromise = null
+async function ensureRemoteNodes() {
+  if (remoteNodesInstance) return remoteNodesInstance
+  if (!remoteNodesPromise) {
+    remoteNodesPromise = import('./services/remote-nodes.js')
+      .then(({ createRemoteNodeRegistry }) => {
+        if (!remoteNodesInstance) {
+          remoteNodesInstance = createRemoteNodeRegistry({
+            getConnections: () => CONNECTIONS,
+            getFederationDevice: (deviceId) => {
+              if (!federation) return null
+              const peer = federation.listPeers().find((item) => item.deviceId === deviceId) || null
+              if (!peer) return null
+              return {
+                id: peer.deviceId,
+                name: peer.name || peer.deviceId,
+                online: Boolean(peer.online),
+                dshHome: peer.dshHome || '',
+                requestPayload: (path, opts) => federation.peerRequestPayload(peer.deviceId, path, opts),
+              }
+            },
+            openWslCore: (opts) => remoteCoreForTarget(opts),
+            openSshCore: (connection, home) => remoteCoreForSsh(connection, home),
+            ensurePreparedCore: ensureRemoteCoreForConnection,
+            stopWslCore: ({ distro, user }) => stopWslRemoteCore({ distro, user, version: APP_VERSION }),
+            stopSshCore: (connectionId) => stopSshRemoteCoreIfLoaded(connectionId),
+          })
+        }
+        return remoteNodesInstance
+      })
+      .catch((error) => {
+        remoteNodesPromise = null
+        throw error
+      })
+  }
+  return remoteNodesPromise
+}
 
 let taskRpcHandlerInstance = null
 let taskRpcHandlerPromise = null
@@ -8911,31 +9645,34 @@ let remoteProxyRouterPromise = null
 async function ensureRemoteProxyRouter() {
   if (remoteProxyRouterInstance) return remoteProxyRouterInstance
   if (!remoteProxyRouterPromise) {
-    remoteProxyRouterPromise = loadRemoteProxyModule()
-      .then(({ createRemoteProxyRouter }) => {
-        if (remoteProxyRouterInstance) return remoteProxyRouterInstance
-        remoteProxyRouterInstance = createRemoteProxyRouter({
-          send,
-          readJson: readHttpJson,
-          getConnections: () => CONNECTIONS,
-          getAppVersion: () => APP_VERSION,
-          getConnectionRuntime: () => CONNECTION_RUNTIME,
-          getConnectionPrepares: () => CONNECTION_PREPARES,
-          getConnectionTests: () => CONNECTION_TESTS,
-          instanceList,
-          findLiveCore: findLiveRemoteCore,
-          ensureRemoteCore: ensureRemoteCoreForConnection,
-          remoteNodes,
-          exportLocalEnvironment: (body) => ENVIRONMENT_ROUTES['/api/environments/export'](body),
-          inspectLocalEnvironmentImport: (body) => ENVIRONMENT_ROUTES['/api/environments/import/inspect'](body),
-          importLocalEnvironment: (body) => ENVIRONMENT_ROUTES['/api/environments/import'](body),
-          packInboxDir,
-          redact: (text) => redact(text, secretValues),
-          pushLog,
-          emitState,
-        })
-        return remoteProxyRouterInstance
+    remoteProxyRouterPromise = Promise.all([
+      loadRemoteProxyModule(),
+      ensureEnvironmentsOrchestrator(),
+      ensureRemoteNodes(),
+    ]).then(([{ createRemoteProxyRouter }, envOrch, remoteNodes]) => {
+      if (remoteProxyRouterInstance) return remoteProxyRouterInstance
+      remoteProxyRouterInstance = createRemoteProxyRouter({
+        send,
+        readJson: readHttpJson,
+        getConnections: () => CONNECTIONS,
+        getAppVersion: () => APP_VERSION,
+        getConnectionRuntime: () => CONNECTION_RUNTIME,
+        getConnectionPrepares: () => CONNECTION_PREPARES,
+        getConnectionTests: () => CONNECTION_TESTS,
+        instanceList,
+        findLiveCore: findLiveRemoteCore,
+        ensureRemoteCore: ensureRemoteCoreForConnection,
+        remoteNodes,
+        exportLocalEnvironment: (body) => envOrch.ENVIRONMENT_ROUTES['/api/environments/export'](body),
+        inspectLocalEnvironmentImport: (body) => envOrch.ENVIRONMENT_ROUTES['/api/environments/import/inspect'](body),
+        importLocalEnvironment: (body) => envOrch.ENVIRONMENT_ROUTES['/api/environments/import'](body),
+        packInboxDir,
+        redact: (text) => redact(text, secretValues),
+        pushLog,
+        emitState,
       })
+      return remoteProxyRouterInstance
+    })
       .catch((error) => {
         remoteProxyRouterPromise = null
         throw error
@@ -8975,54 +9712,93 @@ function desktopPayload() {
   }
 }
 
-const {
-  saveConnectionFromBody,
-  removeConnectionById,
-  publicPrepare,
-  publicConnectionRuntime,
-  setConnectionRuntime,
-  appendConnectionLog,
-  startConnectionPrepare,
-  confirmConnectionPrepare,
-  cancelConnectionPrepare,
-  testConnectionConfig,
-  connectionDraftFromBody,
-  connectionSecretsFromBody,
-  markConnectionTest,
-} = createConnectionsPrepareService({
-  getDataDir: () => DATA,
-  getAppVersion: () => APP_VERSION,
-  getConnections: () => CONNECTIONS,
-  setConnections: (list) => { CONNECTIONS = list },
-  setSshPorts: (ports) => { SSH_PORTS = ports },
-  getWslSettings: () => WSL_SETTINGS,
-  connectionTests: CONNECTION_TESTS,
-  connectionRuntime: CONNECTION_RUNTIME,
-  connectionPrepares: CONNECTION_PREPARES,
-  connectionLogs: CONNECTION_LOGS,
-  connectionSecretsStore,
-  connectionSecretsForAsync,
-  loadSettings,
-  loadSettingsSync,
-  saveSettings,
-  dropRemoteShadowInstances,
-  stopSshRemoteCore: stopSshRemoteCoreIfLoaded,
-  liveInstanceList,
-  resolveProxy,
-  getWslRemoteCore,
-  getSshRemoteCore: (opts) => {
-    if (!sshModules) throw new Error('SSH 模块尚未初始化')
-    return sshModules.getSshRemoteCore(opts)
-  },
-  rememberSshHostKey,
-  listWslDistros,
-  pickDistro,
-  createWslBackend,
-  testSshConnection: async (connection, secrets) => (await loadSshModules()).testSshConnection(connection, secrets),
-  resolveRemoteHome,
-  emit,
-  emitState,
-})
+// ---- 远端连接准备与运行态管理（按需加载 services/connections-prepare.js） ----
+let connectionsPrepareInstance = null
+let connectionsPreparePromise = null
+async function ensureConnectionsPrepare() {
+  if (connectionsPrepareInstance) return connectionsPrepareInstance
+  if (!connectionsPreparePromise) {
+    connectionsPreparePromise = import('./services/connections-prepare.js')
+      .then(async ({ createConnectionsPrepareService }) => {
+        if (!connectionsPrepareInstance) {
+          const [rcMod, wMod] = await Promise.all([
+            loadRemoteCoreModule().catch(() => null),
+            loadWslModule().catch(() => null),
+          ])
+          connectionsPrepareInstance = createConnectionsPrepareService({
+            getDataDir: () => DATA,
+            getAppVersion: () => APP_VERSION,
+            getConnections: () => CONNECTIONS,
+            setConnections: (list) => { CONNECTIONS = list },
+            setSshPorts: (ports) => { SSH_PORTS = ports },
+            getWslSettings: () => WSL_SETTINGS,
+            connectionTests: CONNECTION_TESTS,
+            connectionRuntime: CONNECTION_RUNTIME,
+            connectionPrepares: CONNECTION_PREPARES,
+            connectionLogs: CONNECTION_LOGS,
+            connectionSecretsStore,
+            connectionSecretsForAsync,
+            loadSettings,
+            loadSettingsSync,
+            saveSettings,
+            dropRemoteShadowInstances,
+            stopSshRemoteCore: stopSshRemoteCoreIfLoaded,
+            liveInstanceList,
+            resolveProxy,
+            getWslRemoteCore: (...args) => rcMod.getWslRemoteCore(...args),
+            getSshRemoteCore: (opts) => {
+              if (!sshModules) throw new Error('SSH 模块尚未初始化')
+              return sshModules.getSshRemoteCore(opts)
+            },
+            rememberSshHostKey,
+            listWslDistros,
+            pickDistro,
+            createWslBackend: (...args) => wMod.createWslBackend(...args),
+            testSshConnection: async (connection, secrets) => (await loadSshModules()).testSshConnection(connection, secrets),
+            resolveRemoteHome,
+            emit,
+            emitState,
+          })
+        }
+        return connectionsPrepareInstance
+      })
+      .catch((error) => {
+        connectionsPreparePromise = null
+        throw error
+      })
+  }
+  return connectionsPreparePromise
+}
+function publicPrepare(session) {
+  if (connectionsPrepareInstance) return connectionsPrepareInstance.publicPrepare(session)
+  return session || null
+}
+function publicConnectionRuntime() {
+  if (connectionsPrepareInstance) return connectionsPrepareInstance.publicConnectionRuntime()
+  if (!CONNECTIONS.length && !CONNECTION_RUNTIME.size) return {}
+  return Object.fromEntries(CONNECTION_RUNTIME)
+}
+function setConnectionRuntime(id, patch) {
+  if (connectionsPrepareInstance) return connectionsPrepareInstance.setConnectionRuntime(id, patch)
+  const prev = CONNECTION_RUNTIME.get(id) || {}
+  CONNECTION_RUNTIME.set(id, { ...prev, ...patch, updatedAt: Date.now() })
+}
+function appendConnectionLog(id, level, message) {
+  if (connectionsPrepareInstance) return connectionsPrepareInstance.appendConnectionLog(id, level, message)
+  let list = CONNECTION_LOGS.get(id)
+  if (!list) { list = []; CONNECTION_LOGS.set(id, list) }
+  list.push({ at: Date.now(), level, message })
+  if (list.length > 200) list.splice(0, list.length - 200)
+}
+async function saveConnectionFromBody(body) { return (await ensureConnectionsPrepare()).saveConnectionFromBody(body) }
+async function removeConnectionById(id) { return (await ensureConnectionsPrepare()).removeConnectionById(id) }
+async function startConnectionPrepare(connection) { return (await ensureConnectionsPrepare()).startConnectionPrepare(connection) }
+async function confirmConnectionPrepare(id) { return (await ensureConnectionsPrepare()).confirmConnectionPrepare(id) }
+async function cancelConnectionPrepare(id) { return (await ensureConnectionsPrepare()).cancelConnectionPrepare(id) }
+async function testConnectionConfig(...args) { return (await ensureConnectionsPrepare()).testConnectionConfig(...args) }
+async function connectionDraftFromBody(body) { return (await ensureConnectionsPrepare()).connectionDraftFromBody(body) }
+async function connectionSecretsFromBody(...args) { return (await ensureConnectionsPrepare()).connectionSecretsFromBody(...args) }
+async function markConnectionTest(...args) { return (await ensureConnectionsPrepare()).markConnectionTest(...args) }
 
 async function handleApi(req, res, url) {
   // 身份标记：端口被占用时我们要能分辨那是自己的另一个实例还是别人的程序
@@ -9069,9 +9845,21 @@ async function handleApi(req, res, url) {
     send(res, result.status, result.body)
     return
   }
-  // 多端互通：身份、加入/撤销、设备列表与对端代理（本机页面用，走管理页鉴权）
+  // 多端互通：身份、加入/撤销、设备列表与对端代理（未开启 multiDeviceSync 且未加载时快速返回关闭态，不导入 169 KB 联邦模块）
   if (url.pathname === '/api/federation' || url.pathname.startsWith('/api/federation/')) {
-    const router = ensureFederationRouter()
+    if (
+      req.method === 'GET'
+      && !federation
+      && (url.pathname === '/api/federation/overview' || url.pathname === '/api/federation/state')
+      && loadSettingsSync().multiDeviceSync !== true
+      && !existsSync(join(APP_DIR, 'federation.json'))
+    ) {
+      send(res, 200, url.pathname === '/api/federation/overview'
+        ? { enabled: false, devices: [] }
+        : { enabled: false, identity: null, devices: [], relay: null })
+      return
+    }
+    const router = await ensureFederationRouter()
     if (await router.handle({ req, res, url })) {
       return
     }
@@ -9172,7 +9960,8 @@ async function handleApi(req, res, url) {
     return
   }
   if (req.method === 'GET' && url.pathname === '/api/settings') {
-    send(res, 200, await publicSettings())
+    const boot = url.searchParams.get('boot') === '1'
+    send(res, 200, await publicSettings({ boot }))
     return
   }
   if (req.method === 'GET' && url.pathname === '/api/connections') {
@@ -9200,7 +9989,7 @@ async function handleApi(req, res, url) {
       const payload = await readJson(req)
       const connection = remoteConnectionById(payload.id)
       if (connection.kind === 'ssh') await loadSshModules()
-      const session = startConnectionPrepare(connection)
+      const session = await startConnectionPrepare(connection)
       send(res, 202, { ok: true, prepare: publicPrepare(session) })
     } catch (error) {
       send(res, 400, { error: error instanceof Error ? error.message : String(error) })
@@ -9210,7 +9999,7 @@ async function handleApi(req, res, url) {
   if (req.method === 'POST' && url.pathname === '/api/connections/prepare/confirm') {
     try {
       const payload = await readJson(req)
-      const session = confirmConnectionPrepare(safeConnectionId(payload.id || ''))
+      const session = await confirmConnectionPrepare(safeConnectionId(payload.id || ''))
       send(res, 200, { ok: true, prepare: publicPrepare(session) })
     } catch (error) {
       send(res, 400, { error: error instanceof Error ? error.message : String(error) })
@@ -9220,7 +10009,7 @@ async function handleApi(req, res, url) {
   if (req.method === 'POST' && url.pathname === '/api/connections/prepare/cancel') {
     try {
       const payload = await readJson(req)
-      const session = cancelConnectionPrepare(safeConnectionId(payload.id || ''))
+      const session = await cancelConnectionPrepare(safeConnectionId(payload.id || ''))
       send(res, 200, { ok: true, prepare: publicPrepare(session) })
     } catch (error) {
       send(res, 400, { error: error instanceof Error ? error.message : String(error) })
@@ -9262,11 +10051,11 @@ async function handleApi(req, res, url) {
       if (action !== 'disconnect') {
         const dropped = dropRemoteShadowInstances(connection)
         if (dropped) pushLog(`停止远端服务前撤掉本机 ${dropped} 个影子实例（${connection.name || connection.id}）`)
-        await remoteNodes.stopConnectionCore(connection)
+        await (await ensureRemoteNodes()).stopConnectionCore(connection)
       }
       setConnectionRuntime(connection.id, { status: action === 'restart' ? 'preparing' : 'offline', error: '' })
       if (action === 'restart') {
-        await remoteNodes.openConnectionCore(connection, '~/.dsh')
+        await (await ensureRemoteNodes()).openConnectionCore(connection, '~/.dsh')
       }
       appendConnectionLog(connection.id, 'info', action === 'restart' ? '重启远端服务' : action === 'disconnect' ? '断开连接' : '停止远端服务')
       await emitState()
@@ -9280,7 +10069,7 @@ async function handleApi(req, res, url) {
     try {
       const connection = remoteConnectionById(url.searchParams.get('connectionId'))
       const home = safeWslPath(url.searchParams.get('home') || '', '远端用户目录') || '~/.dsh'
-      const resolved = await (await remoteNodes.openConnectionCore(connection, home)).core.json('/api/state')
+      const resolved = await (await (await ensureRemoteNodes()).openConnectionCore(connection, home)).core.json('/api/state')
       const installed = (Array.isArray(resolved.installed) ? resolved.installed : []).filter(Boolean)
         .sort((a, b) => cmpVer(parseVer(b) ?? parseVer('0'), parseVer(a) ?? parseVer('0')))
       send(res, 200, {
@@ -9361,7 +10150,7 @@ async function handleApi(req, res, url) {
     try {
       const body = await readJson(req)
       id = safeConnectionId(body.id)
-      const connection = body.kind ? connectionDraftFromBody(body) : CONNECTIONS.find((item) => item.id === id) || null
+      const connection = body.kind ? await connectionDraftFromBody(body) : CONNECTIONS.find((item) => item.id === id) || null
       if (!connection) throw new Error('这个连接已不存在')
       const detail = await testConnectionConfig(connection, await connectionSecretsFromBody(body, connection), { remember: Boolean(connection.id) })
       if (connection.id) await markConnectionTest(connection.id, { status: 'ok', at: Date.now(), detail })
@@ -9470,7 +10259,34 @@ async function handleApi(req, res, url) {
     return
   }
   if (req.method === 'GET' && url.pathname === '/api/state') {
-    send(res, 200, await snapshot())
+    const cached = await snapshotCached()
+    const enc = res._dshxEncoding
+    if ((enc === 'br' || enc === 'gzip') && cached.json.length >= COMPRESS_MIN_BYTES) {
+      let compressed = cached[enc]
+      if (!compressed) {
+        compressed = await compressBuffer(cached.json, enc, { staticAsset: false }).catch(() => null)
+        if (compressed) cached[enc] = compressed
+      }
+      if (compressed && compressed.length < cached.json.length) {
+        res.writeHead(200, {
+          'content-type': 'application/json; charset=utf-8',
+          'cache-control': 'no-store',
+          'content-encoding': enc,
+          'content-length': compressed.length,
+          vary: 'Accept-Encoding',
+          ...(shuttingDown ? { connection: 'close' } : {}),
+        })
+        res.end(compressed)
+        return
+      }
+    }
+    res.writeHead(200, {
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': 'no-store',
+      'content-length': cached.json.length,
+      ...(shuttingDown ? { connection: 'close' } : {}),
+    })
+    res.end(cached.json)
     return
   }
   if (
@@ -9480,7 +10296,7 @@ async function handleApi(req, res, url) {
     || url.pathname === '/api/plugins'
     || url.pathname.startsWith('/api/plugins/')
   ) {
-    if (await pluginsRouter.handle({ req, res, url })) return
+    if (await (await ensurePluginsRouter()).handle({ req, res, url })) return
   }
   if (url.pathname === '/api/app-market' || url.pathname.startsWith('/api/app-market/')) {
     const appMarketRouter = await ensureAppMarketRouter()
@@ -9525,7 +10341,7 @@ async function handleApi(req, res, url) {
   }
   if (req.method === 'GET' && url.pathname === '/api/recover') {
     const profile = safeProfile(url.searchParams.get('profile') || PROFILE_NAME)
-    send(res, 200, recoveryPayload(profile))
+    send(res, 200, await recoveryPayload(profile))
     return
   }
   if (req.method === 'GET' && url.pathname === '/api/profile-backups') {
@@ -9542,7 +10358,7 @@ async function handleApi(req, res, url) {
     return
   }
   if (req.method === 'GET' && url.pathname === '/api/packs') {
-    send(res, 200, packsPayload())
+    send(res, 200, await packsPayload())
     return
   }
   if (req.method === 'GET' && url.pathname === '/api/packs/market') {
@@ -9571,10 +10387,14 @@ async function handleApi(req, res, url) {
   }
   if (req.method === 'GET' && url.pathname === '/api/events') {
     let closed = false
-    req.on('close', () => {
+    const onClose = () => {
+      if (closed) return
       closed = true
       clients.delete(res)
-    })
+    }
+    req.on('close', onClose)
+    res.on('close', onClose)
+    res.on('error', onClose)
     res.writeHead(200, {
       'content-type': 'text/event-stream',
       'cache-control': 'no-cache',
@@ -9584,10 +10404,10 @@ async function handleApi(req, res, url) {
     if (typeof res.flushHeaders === 'function') res.flushHeaders()
     // 先把旧批次交给既有连接，避免新连接先收回放、随后又收到同一批待发送日志。
     flushLogEvents()
-    const snap = await snapshot()
+    const cached = await snapshotCached()
     if (closed || res.destroyed || res.writableEnded) return
     res.write(`event: log\ndata: ${JSON.stringify({ lines: logs.slice(-120) })}\n\n`)
-    res.write(`event: state\ndata: ${JSON.stringify(snap)}\n\n`)
+    res.write(`event: state\ndata: ${cached.json.toString('utf8')}\n\n`)
     if (installProgress) res.write(`event: progress\ndata: ${JSON.stringify(installProgress)}\n\n`)
     if (pluginProgress) res.write(`event: progress\ndata: ${JSON.stringify({ ...pluginProgress, kind: 'plugin', name: pluginProgressName, profile: pluginProgressProfile })}\n\n`)
     // 整合包：检查和安装都可能几十秒（下载 + 解包 + pnpm），刷新页面要能接着显示
@@ -9600,7 +10420,7 @@ async function handleApi(req, res, url) {
 
   const body = req.method === 'POST' ? await readJson(req) : {}
   if (url.pathname === '/api/onboarding' || url.pathname.startsWith('/api/onboarding/')) {
-    if (await onboardingRouter.handle({ req, res, url, body })) return
+    if (await (await ensureOnboardingRouter()).handle({ req, res, url, body })) return
   }
   if (req.method === 'POST' && url.pathname === '/api/wsl/hide') {
     // 从选择窗里移除一个 WSL 发行版：只记忽略名单，不碰发行版和文件。
@@ -9823,6 +10643,7 @@ async function handleApi(req, res, url) {
     return
   }
   if (req.method === 'POST' && ['/api/diagnosis/plan', '/api/diagnosis/plan/check'].includes(url.pathname)) {
+    const { checkedRepairPlan } = await loadDiagnosisModules()
     const result = checkedRepairPlan(body.binding, diagnosticForAttempt, LANG, url.pathname.endsWith('/check'))
     const exposed = publicFailure({ message: '', diagnosis: result.body.plan, binding: result.body.binding })
     send(res, result.status, {
@@ -9965,7 +10786,7 @@ async function handleApi(req, res, url) {
   }
   if (req.method === 'GET' && url.pathname === '/api/versions/peripheral-cache') {
     try {
-      send(res, 200, await peripheralCache.inspect())
+      send(res, 200, await (await ensurePeripheralCache()).inspect())
     } catch (error) {
       send(res, 500, { error: error instanceof Error ? error.message : String(error) })
     }
@@ -9973,7 +10794,7 @@ async function handleApi(req, res, url) {
   }
   if (req.method === 'POST' && url.pathname === '/api/versions/peripheral-cache/cleanup') {
     try {
-      send(res, 200, await peripheralCache.cleanup({ keys: body?.keys }))
+      send(res, 200, await (await ensurePeripheralCache()).cleanup({ keys: body?.keys }))
     } catch (error) {
       const status = Number.isInteger(error?.statusCode) && error.statusCode >= 400 && error.statusCode < 600 ? error.statusCode : 500
       if (status >= 500) pushLog(`清理外围缓存失败：${error instanceof Error ? error.message : String(error)}`)
@@ -9991,13 +10812,13 @@ async function handleApi(req, res, url) {
     // 远端启动项可附带目标环境 id：如果本端恰好有绑定该环境+配置的启动项，借用其 launchId 触发套用环境。
     const currentStore = launchScope.getStore() || {}
     let extraScope = null
-    if (!currentStore.launchId && typeof body.environmentId === 'string' && ENVIRONMENT.ID_RE.test(body.environmentId.trim())) {
+    if (!currentStore.launchId && typeof body.environmentId === 'string' && ENVIRONMENT_LITE.ID_RE.test(body.environmentId.trim())) {
       const targetEnvId = body.environmentId.trim()
       const targetProf = body.profile ? safeProfile(body.profile) : PROFILE_NAME
       const matchedPreset = safeLaunchPresets(loadSettingsSync().launchPresets)
         .find((item) => (item.backend || 'local') === 'local' && item.environment === targetEnvId && item.profile === targetProf)
       if (matchedPreset) extraScope = { launchId: matchedPreset.id }
-      else if (environmentStore().get(targetEnvId)) pushLog(`[实例] 启动请求附带实例 ${targetEnvId}`)
+      else if ((await ensureEnvironmentsOrchestrator()).environmentStore().get(targetEnvId)) pushLog(`[实例] 启动请求附带实例 ${targetEnvId}`)
     }
     const run = () => start(body.version, body.profile)
     const started = (oneShotPort || extraScope)
@@ -10020,7 +10841,7 @@ async function handleApi(req, res, url) {
     const dir = safeDshHome(body.home) || defaultHome()
     const stored = await loadSettings()
     const same = (home) => fileManager.samePath(home, dir)
-    if (!knownHomes(stored).some(same)) throw new Error('只支持打开已登记的用户目录')
+    if (!knownHomesLite(stored).some(same)) throw new Error('只支持打开已登记的用户目录')
     await openDirectory(dir)
     pushLog(`已打开用户目录 ${dir}`)
     send(res, 200, { ok: true, dir })
@@ -10103,7 +10924,7 @@ async function handleApi(req, res, url) {
     if (removing && same(home, defaultHome())) throw new Error('全局目录不能移除')
     if (removing && instanceList().some((proc) => same(proc.home, home) && ['starting', 'running', 'stopping'].includes(proc.status))) throw new Error('请先停止使用此目录的实例')
     const stored = await saveSettings((current) => {
-      if (!removing && knownHomes(current).some((item) => same(item, home))) return duplicateHome()
+      if (!removing && knownHomesLite(current).some((item) => same(item, home))) return duplicateHome()
       // 启动项仍在用的目录不能悄悄消失，也不能为了移除列表而删掉启动项。
       if (removing && safeLaunchPresets(current.launchPresets).some((entry) => entry.dshHome && same(entry.dshHome, home))) throw new Error('启动项正在使用此目录，请先修改或删除对应启动项')
       const homes = safeDshHomes(current.dshHomes).filter((item) => !same(item, home))
@@ -10165,7 +10986,7 @@ async function handleApi(req, res, url) {
     const home = safeDshHome(rawHome)
     const same = (dir) => fileManager.samePath(dir, home)
     const saved = await saveSettings((current) => {
-      const canonical = knownHomes(current).find(same)
+      const canonical = knownHomesLite(current).find(same)
       if (!canonical) throw new Error('只支持重命名已登记的用户目录')
       const names = Object.fromEntries(Object.entries(safeDshHomeNames(current.dshHomeNames)).filter(([dir]) => !same(dir)))
       return { dshHomeNames: { ...names, [canonical]: name } }
@@ -10194,7 +11015,7 @@ async function handleApi(req, res, url) {
     if (target) {
       const stored = await loadSettings()
       const same = (home) => fileManager.samePath(home, target)
-      canonical = knownHomes(stored).find(same) || ''
+      canonical = knownHomesLite(stored).find(same) || ''
       if (!canonical) throw new Error('只支持将已登记的用户目录设为 DSH_HOME')
     }
     const result = applyUserDshHome(canonical)
@@ -10204,7 +11025,7 @@ async function handleApi(req, res, url) {
     return
   }
   if (url.pathname === '/api/sessions' || url.pathname.startsWith('/api/sessions/')) {
-    if (await sessionsRouter.handle({ req, res, url, body })) return
+    if (await (await ensureSessionsRouter()).handle({ req, res, url, body })) return
   }
   if (req.method === 'POST' && url.pathname === '/api/tray/action') {
     send(res, 200, await trayAction(body))
@@ -10234,18 +11055,19 @@ async function handleApi(req, res, url) {
     send(res, 200, await environmentsPayload({ includeIcons }))
     return
   }
-  if (req.method === 'POST' && Object.hasOwn(ENVIRONMENT_ROUTES, url.pathname)) {
+  if (req.method === 'POST' && ENVIRONMENT_ROUTE_PATHS.has(url.pathname)) {
     try {
+      const envOrch = await ensureEnvironmentsOrchestrator()
       let payload = body
       let resolved = null
       if (url.pathname === '/api/environments/plugins/add') {
         // 先校验实例存在再解析远端仓库，避免给不存在的实例白发网络请求
-        const envId = safeEnvironmentId(body?.id)
-        if (!environmentStore().get(envId)) throw new Error('这个实例已不存在，请刷新后重试')
+        const envId = safeEnvironmentIdLite(body?.id)
+        if (!envOrch.environmentStore().get(envId)) throw new Error('这个实例已不存在，请刷新后重试')
         resolved = await resolvePluginInput(body?.spec)
         if (resolved) payload = { ...body, spec: resolved.envSpec }
       }
-      const result = await ENVIRONMENT_ROUTES[url.pathname](payload)
+      const result = await envOrch.ENVIRONMENT_ROUTES[url.pathname](payload)
       send(res, 200, resolved ? { ...result, resolved } : result)
     } catch (error) {
       send(res, 400, { error: errorText(error) })
@@ -10308,10 +11130,11 @@ async function handleApi(req, res, url) {
       await snapshotProfileConfig(profile, { force: true }).catch((error) => {
         pushLog(`[恢复] 安全启动前的配置快照没成：${error instanceof Error ? error.message : error}`)
       })
+      const [{ sanitizeProfile }, { listPlugins }] = await Promise.all([loadRecoveryModule(), loadPluginsModule()])
       const result = await sanitizeProfile(dir)
       lastRecovery = { at: Date.now(), home: homeDir(), profile, backup: result.backup, dropped: result.dropped, warning: result.warning || null }
       pushLog(`[恢复] 安全启动（${profile}）：补丁层${result.backup ? `已备份到 ${basename(result.backup)}` : '本来就没有'}，摘掉第三方 bundle ${result.dropped.length} 个${result.dropped.length ? `（${result.dropped.join('、')}）` : ''}${result.warning ? `；${result.warning}` : ''}`)
-      send(res, 200, { ok: true, ...packsPayload(), ...result, ...listPlugins(dir), profile, autoFix: autoFixForHome(), recovery: recoveryPayload(profile) })
+      send(res, 200, { ok: true, ...(await packsPayload()), ...result, ...listPlugins(dir), profile, autoFix: autoFixForHome(), recovery: await recoveryPayload(profile) })
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       pushLog(`[恢复] 安全启动失败：${message}`)
@@ -10324,11 +11147,12 @@ async function handleApi(req, res, url) {
       const profile = body.profile ? safeProfile(String(body.profile)) : PROFILE_NAME
       const dir = profileDirOf(profile)
       if (maintainingProfiles.has(profileKey(profile))) throw new Error(`配置「${profile}」正在修改，稍后再试`)
+      const [{ restoreProfileBackup }, { listPlugins }] = await Promise.all([loadRecoveryModule(), loadPluginsModule()])
       const result = await restoreProfileBackup(dir, body.backup)
       if (result.restoredBundles.length) await restoreRecordedOrder(homeDir(), profile)
       if (lastRecovery?.home === homeDir()) lastRecovery = null
       pushLog(`[恢复] 已还原补丁层 ${result.restored}${result.movedAside ? `（还原前的补丁挪到了 ${basename(result.movedAside)}）` : ''}${result.restoredBundles.length ? `，放回 bundle ${result.restoredBundles.length} 个` : ''}${result.skippedBundles?.length ? `；${result.skippedBundles.join('、')} 已不在依赖里，没放回` : ''}`)
-      send(res, 200, { ok: true, ...packsPayload(), ...result, ...listPlugins(dir), profile, autoFix: autoFixForHome(), recovery: recoveryPayload(profile) })
+      send(res, 200, { ok: true, ...(await packsPayload()), ...result, ...listPlugins(dir), profile, autoFix: autoFixForHome(), recovery: await recoveryPayload(profile) })
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       pushLog(`[恢复] 还原失败：${message}`)
@@ -10376,6 +11200,7 @@ async function handleApi(req, res, url) {
     // 装桌面增强：把缺的首方插件按顺序装进指定 profile（默认当前）。
     // 装法复用插件页那条 addPlugin（pnpm add + 写 dsh.profile.bundles）；
     // 已经装过的不动（link: / file: 也不会被换成 npm 版）。
+    const { listPlugins } = await loadPluginsModule()
     const profile = safeProfile(String(body.profile || '') || PROFILE_NAME)
     if (!desktopEnhanceMissing(profile).length) {
       send(res, 200, { ok: true, installed: [], failed: [], desktopEnhance: desktopEnhanceSummary(profile), ...listPlugins(profileDirOf(profile)), profile })
@@ -10403,6 +11228,7 @@ async function handleApi(req, res, url) {
   }
   if (req.method === 'POST' && url.pathname === '/api/desktop-enhance/uninstall') {
     // 「一键卸载」：只卸桌面增强这几个包（pnpm remove + 从层栈摘掉），会话、记忆和别的插件不动。
+    const { listPlugins, removeBundleMounted } = await loadPluginsModule()
     const profile = safeProfile(String(body.profile || '') || PROFILE_NAME)
     let manifest = null
     try {
@@ -10461,6 +11287,7 @@ async function handleApi(req, res, url) {
       send(res, 400, { error: '要说清是哪个配置' })
       return
     }
+    const { listPlugins, setPluginEnabled } = await loadPluginsModule()
     const target = join(homeDir(), 'profiles', safeProfile(profile))
     const plugins = listPlugins(target, { includeIcons: false }).plugins
     if (!plugins.length) {
@@ -10469,7 +11296,7 @@ async function handleApi(req, res, url) {
     }
     let selection
     try {
-      selection = packPluginSelection(profile, plugins, body)
+      selection = await packPluginSelection(profile, plugins, body)
     } catch (error) {
       send(res, 404, { error: error instanceof Error ? error.message : String(error) })
       return
@@ -10491,7 +11318,7 @@ async function handleApi(req, res, url) {
       }
     })
     pushLog(`配置 ${profile} 的插件 → ${enabled ? '启用' : '禁用'}（${changed} 个有变化${failed.length ? `，${failed.length} 个不支持：${failed.join('；')}` : ''}）`)
-    send(res, 200, { ok: true, changed, failed, selected: packages, pack: selection.pack || '', group: selection.group, profile, ...listPlugins(profileDirOf(profile)), ...packsPayload(), autoFix: autoFixForHome(), recovery: recoveryPayload(profile) })
+    send(res, 200, { ok: true, changed, failed, selected: packages, pack: selection.pack || '', group: selection.group, profile, ...listPlugins(profileDirOf(profile)), ...(await packsPayload()), autoFix: autoFixForHome(), recovery: await recoveryPayload(profile) })
     return
   }
   if (req.method === 'POST' && ['/api/packs/remove-profile', '/api/profiles/delete'].includes(url.pathname)) {
@@ -10514,6 +11341,7 @@ async function handleApi(req, res, url) {
       return
     }
     try {
+      const [{ readPackState, forgetPack }, { listPlugins }] = await Promise.all([loadPacksModule(), loadPluginsModule()])
       await withIdleProfile(profile, async () => {
         await rm(target, { recursive: true, force: true })
         // 整个环境删除后，安装记录和快捷入口不能继续指向不存在的目录。
@@ -10535,7 +11363,7 @@ async function handleApi(req, res, url) {
       })
       pushLog(`已删掉整个配置「${profile}」`)
       await emitState()
-      send(res, 200, { ok: true, ...listPlugins(profileDir()), ...packsPayload(), autoFix: autoFixForHome(), recovery: recoveryPayload() })
+      send(res, 200, { ok: true, ...listPlugins(profileDir()), ...(await packsPayload()), autoFix: autoFixForHome(), recovery: await recoveryPayload() })
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       pushLog(`删配置「${profile}」失败：${message}`)
@@ -10544,6 +11372,7 @@ async function handleApi(req, res, url) {
     return
   }
   if (req.method === 'POST' && url.pathname === '/api/packs/uninstall') {
+    const { readPackState, sameInstall, uninstallPack, forgetPack } = await loadPacksModule()
     const name = String(body.name || '')
     const profile = String(body.profile || '')
     const records = readPackState(packDataDir()).packs.filter((item) => item.profile === profile)
@@ -10596,7 +11425,7 @@ async function handleApi(req, res, url) {
         }
         return { restored: result.restored, lines, removedProfile }
       })
-      send(res, 200, { ok: true, ...completed, ...packsPayload() })
+      send(res, 200, { ok: true, ...completed, ...(await packsPayload()) })
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       pushLog(`整合包卸载失败：${message}`)
@@ -10639,10 +11468,10 @@ async function handleApi(req, res, url) {
     || url.pathname.startsWith('/api/skills/')
     || url.pathname === '/api/skill-market'
   ) {
-    if (await mcpSkillsRouter.handle({ req, res, url, body })) return
+    if (await (await ensureMcpSkillsRouter()).handle({ req, res, url, body })) return
   }
   if (req.method === 'GET' && url.pathname === '/api/sync') {
-    send(res, 200, syncPayload())
+    send(res, 200, await syncPayload())
     return
   }
   if (req.method === 'POST' && url.pathname === '/api/sync/save') {
@@ -10667,13 +11496,13 @@ async function handleApi(req, res, url) {
     SYNC_OPTIONS = safeSyncSettings(stored.sync)
     // 密钥只留在本机设置文件里，但子进程输出/请求日志里万一带上它就得打码
     secretValues = [S3_CONFIG.secretAccessKey, S3_CONFIG.sessionToken, WEBDAV_CONFIG.password].filter(Boolean)
-    send(res, 200, syncPayload())
+    send(res, 200, await syncPayload())
     return
   }
   if (req.method === 'POST' && url.pathname === '/api/sync/test') {
     try {
       const info = await testSyncConnection()
-      send(res, 200, { ok: true, ...info, ...syncPayload() })
+      send(res, 200, { ok: true, ...info, ...(await syncPayload()) })
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       pushLog(`[同步] 连接失败：${message}`)
@@ -10689,7 +11518,7 @@ async function handleApi(req, res, url) {
         policy: body.policy,
         force: body.force === true,
       })
-      send(res, 200, { ok: true, summary, ...syncPayload() })
+      send(res, 200, { ok: true, summary, ...(await syncPayload()) })
     } catch (error) {
       send(res, 400, { error: error instanceof Error ? error.message : String(error) })
     }
@@ -10795,14 +11624,13 @@ export async function startServer() {
   if (server) return Promise.resolve(`http://127.0.0.1:${PORT}`)
   // 同进程内 stopAll() 后再次 startServer()（如单测或重启服务）复位停服标志
   shuttingDown = false
-  await ensureSettings()
-  // 设置页改过端口 / profile 的话，这里拿到的就是新值（PORT 环境变量仍然优先，测试用）
-  if (!process.env.PORT) PORT = resolvePort()
-  PROFILE_NAME = resolveProfile()
-  EXTRA_ARGS = composeExtraArgs((await loadSettings()).args)
-  WEB_BIND = resolveWebBind()
+  // 复用 ensureSettings() 返回的已解析设置对象，消除启动路径上 6 次冗余 loadSettings / loadSettingsSync 调用
+  const stored = await ensureSettings()
+  if (!process.env.PORT) PORT = safePort(stored.port)
+  PROFILE_NAME = safeProfile(stored.profile)
+  EXTRA_ARGS = composeExtraArgs(stored.args)
+  WEB_BIND = safeWebBind(stored.webBind)
   if (CLI_ARGS.length) pushLog(`DSH.exe 传入启动参数：${CLI_ARGS.join(' ')}`)
-  const stored = await loadSettings()
   // 跑 dsh 的 node 记一笔：Electron 自带的那份也写清楚版本。日志里能分辨实际用的是哪个，
   // 也就能解释「安装目录里还有个旧 node.exe」这类疑问（它不参与，见 platform.js runtimeNode）。
   if (IN_ELECTRON) {
@@ -10852,11 +11680,17 @@ export async function startServer() {
   // 启动器就绪前先写出 dshx 控制面 shim，确保子进程与系统 PATH 无需额外安装即可调用 dshx
   writeDshxShims()
   if (SYSTEM_PATH) writeDshxShims({ dir: systemBinDir() })
-  // 旧形态数据（没有环境的启动项、带插件清单的 profile）收养成环境；失败不挡启动，下次再试。
-  await migrateLegacyData().catch((error) => pushLog(`[实例] 迁移旧数据失败，下次启动再试：${error instanceof Error ? error.message : error}`))
-  cleanStaleUpdates()
-  // 检查过但一直没装的整合包会留在 inbox 里，启动时清一次过期的（DATA 可能刚改过）
-  void prunePackInbox()
+  // 旧形态数据（没有环境的启动项、带插件清单的 profile）收养成环境；无待迁移项时跳过重模块加载，失败不挡启动。
+  if (needsLegacyMigration(stored)) {
+    await migrateLegacyData().catch((error) => pushLog(`[实例] 迁移旧数据失败，下次启动再试：${error instanceof Error ? error.message : error}`))
+  }
+  if (existsSync(join(APP_DIR, 'updates'))) {
+    void cleanStaleUpdates().catch(() => {})
+  }
+  // 检查过但一直没装的整合包会留在 inbox 里，仅当 inbox 存在时才拉起 plugins-packs 清理过期缓存
+  if (existsSync(packInboxDir())) {
+    void prunePackInbox().catch(() => {})
+  }
   // 管理页访问令牌：签名密钥跨重启保留（老 cookie 继续有效），launch token 每次启动重新生成。
   await mkdir(APP_DIR, { recursive: true })
   managerAuth = ManagerAuth.load(APP_DIR)
@@ -10950,20 +11784,26 @@ export async function startServer() {
       }
       const path = resolve(PUBLIC, file)
       const publicRoot = resolve(PUBLIC)
-      if (!fileManager.pathKey(path).startsWith(`${fileManager.pathKey(publicRoot)}${sep}`) || !existsSync(path)) {
+      if (!fileManager.pathKey(path).startsWith(`${fileManager.pathKey(publicRoot)}${sep}`)) {
         send(res, 404, 'not found', 'text/plain; charset=utf-8')
         return
       }
-      const info = statSync(path)
+      let info
+      try {
+        info = await stat(path)
+      } catch {
+        send(res, 404, 'not found', 'text/plain; charset=utf-8')
+        return
+      }
       if (!info.isFile()) {
         send(res, 404, 'not found', 'text/plain; charset=utf-8')
         return
       }
       const type = mime(path)
-      // 首页嵌着即时设置，仍不缓存；静态资源允许条件重用，源码修改和升级都能立即生效。
+      // 带 ?v= 资产指纹的静态资源内容不可变，启用强缓存免去二次加载条件往返；无版本参数的静态文件保持 no-cache + ETag。
       const headers = {}
       if (!isIndex) {
-        headers['cache-control'] = 'no-cache'
+        headers['cache-control'] = url.searchParams.has('v') ? 'public, max-age=31536000, immutable' : 'no-cache'
         headers.etag = `W/"${info.size.toString(16)}-${info.mtimeMs.toString(16)}"`
       }
       const matches = String(req.headers['if-none-match'] || '').split(',').map((value) => value.trim())
@@ -10972,14 +11812,32 @@ export async function startServer() {
         res.end()
         return
       }
+      const encoding = res._dshxEncoding
       if (isTextFile(file)) {
+        const assetVersion = isIndex ? getPublicAssetVersion() : ''
+        const contentKey = isIndex
+          ? [info.mtimeMs, info.size, APP_VERSION, assetVersion, LANG, THEME, THEME_PRESET, FONT_PRESET, FONT_SCALE, MASCOT_STYLE, PANEL_TRANSPARENCY, REDUCE_MOTION, HIDE_BACKGROUND, HIDE_BIG_FISH].join('|')
+          : `${info.mtimeMs}:${info.size}`
+        const wantsCompressed = (encoding === 'br' || encoding === 'gzip') && info.size >= COMPRESS_MIN_BYTES && isCompressibleContentType(type)
+        // 先查内存压缩缓存再读盘：避免命中缓存的 449KB CSS / JS 每次请求仍做无意义的磁盘 readFile。
+        if (wantsCompressed) {
+          const cacheKey = `${path}\0${contentKey}\0${encoding}`
+          const hit = staticCompressedCache.get(cacheKey)
+          if (hit) {
+            res.writeHead(200, {
+              'content-type': `${type}; charset=utf-8`,
+              'content-length': hit.length,
+              'content-encoding': encoding,
+              ...headers,
+              vary: appendVaryHeader(headers?.vary, 'Accept-Encoding'),
+            })
+            res.end(hit)
+            return
+          }
+        }
         let body
-        let contentKey = `${info.mtimeMs}:${info.size}`
         if (isIndex) {
-          const assetVersion = getPublicAssetVersion()
-          const indexKey = [info.mtimeMs, info.size, APP_VERSION, assetVersion, LANG, THEME, THEME_PRESET, FONT_PRESET, FONT_SCALE, MASCOT_STYLE, PANEL_TRANSPARENCY, REDUCE_MOTION, HIDE_BACKGROUND, HIDE_BIG_FISH].join('|')
-          contentKey = indexKey
-          if (renderedIndexCache.key === indexKey) {
+          if (renderedIndexCache.key === contentKey) {
             body = renderedIndexCache.html
           } else {
             body = await indexTemplateCache.read(path, info)
@@ -10988,22 +11846,25 @@ export async function startServer() {
               // 中文首屏跳过静态英文词典，切英文时由前端 ensureEnDict() 按需加载。
               body = body.replace(/<script\b[^>]*\bsrc="\/i18n-en\.js[^"]*"[^>]*><\/script>\s*/i, '')
             }
-            renderedIndexCache = { key: indexKey, html: body }
+            renderedIndexCache = { key: contentKey, html: body }
           }
         } else {
-          body = await readFile(path, 'utf8')
+          const rawKey = `${path}\0${contentKey}`
+          let rawBuf = staticRawCache.get(rawKey)
+          if (!rawBuf) {
+            rawBuf = await readFile(path)
+            putStaticRawCache(rawKey, rawBuf)
+          }
+          body = rawBuf
         }
-        const encoding = res._dshxEncoding
-        if ((encoding === 'br' || encoding === 'gzip') && Buffer.byteLength(body) >= COMPRESS_MIN_BYTES && isCompressibleContentType(type)) {
+        const bodyBuf = Buffer.isBuffer(body) ? body : Buffer.from(body, 'utf8')
+        if ((encoding === 'br' || encoding === 'gzip') && bodyBuf.length >= COMPRESS_MIN_BYTES && isCompressibleContentType(type)) {
           const cacheKey = `${path}\0${contentKey}\0${encoding}`
-          let compressed = staticCompressedCache.get(cacheKey)
-          if (!compressed) {
-            compressed = await compressBuffer(Buffer.from(body, 'utf8'), encoding, { staticAsset: true })
-            if (staticCompressedCache.has(cacheKey)) staticCompressedCache.delete(cacheKey)
-            staticCompressedCache.set(cacheKey, compressed)
-            while (staticCompressedCache.size > STATIC_COMPRESSED_CACHE_MAX) {
-              staticCompressedCache.delete(staticCompressedCache.keys().next().value)
-            }
+          const compressed = await compressBuffer(bodyBuf, encoding, { staticAsset: true })
+          if (staticCompressedCache.has(cacheKey)) staticCompressedCache.delete(cacheKey)
+          staticCompressedCache.set(cacheKey, compressed)
+          while (staticCompressedCache.size > STATIC_COMPRESSED_CACHE_MAX) {
+            staticCompressedCache.delete(staticCompressedCache.keys().next().value)
           }
           res.writeHead(200, {
             'content-type': `${type}; charset=utf-8`,
@@ -11015,10 +11876,22 @@ export async function startServer() {
           res.end(compressed)
           return
         }
-        send(res, 200, body, `${type}; charset=utf-8`, headers)
+        res.writeHead(200, {
+          'content-type': `${type}; charset=utf-8`,
+          'content-length': bodyBuf.length,
+          ...headers,
+        })
+        res.end(bodyBuf)
         return
       }
-      send(res, 200, await readFile(path), type, headers)
+      const rawKey = `${path}\0${info.mtimeMs}:${info.size}`
+      let binBuf = staticRawCache.get(rawKey)
+      if (!binBuf) {
+        binBuf = await readFile(path)
+        putStaticRawCache(rawKey, binBuf)
+      }
+      send(res, 200, binBuf, type, headers)
+      return
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       // 用户主动取消启动是正常结果，不是接口错误：前端拿到 cancelled 就不再弹「启动失败」。
@@ -11072,26 +11945,36 @@ export async function startServer() {
     const managerUrl = managerUrlWithToken()
     managerAuth?.writeSession(APP_DIR, { port: PORT, url: managerUrl })
     if (!IN_ELECTRON) console.log(`DSH 管理器 ${managerUrl}`)
-    // 若由旧版更新助手换入了瘦身核心包（不含 node/node_modules/{npm,pnpm}），在写出 update-ok 删备份前先补齐运行时
-    try {
-      const hydrated = hydrateCoreNodeModules(ROOT, { sources: discoverSiblingNodeModules(ROOT) })
-      if (hydrated.hydrated) pushLog(`已从本地复用核心工具链：${hydrated.copied.join('、')}`)
-    } catch { /* 补齐失败不影响管理页启动，registry/runtime-env 仍有回退路径 */ }
+    // 若由旧版更新助手换入了瘦身核心包（不含 node/node_modules/{npm,pnpm}），按需动态加载 core-npm 补齐运行时
+    if (process.env.DSH_CORE === '1' && !existsSync(join(ROOT, 'node', 'node_modules', 'pnpm'))) {
+      try {
+        const { discoverSiblingNodeModules, hydrateCoreNodeModules } = await import('./core-npm.js')
+        const hydrated = hydrateCoreNodeModules(ROOT, { sources: discoverSiblingNodeModules(ROOT) })
+        if (hydrated.hydrated) pushLog(`已从本地复用核心工具链：${hydrated.copied.join('、')}`)
+      } catch { /* 补齐失败不影响管理页启动，registry/runtime-env 仍有回退路径 */ }
+    }
     // 给应用层增量更新的替换助手留一个「新版本启动成功」的标记
     try { writeFileSync(join(APP_DIR, 'update-ok'), String(Date.now())) } catch { /* 标记写不了不影响启动 */ }
-    // 非阻塞巡检：自愈/清理崩溃残留的转换备份（npm-backup-*）与多余的历史核心备份（保留最新 1 份）
-    void reconcileStartupNpmBackups().catch((error) => pushLog(`巡检转换备份失败：${error instanceof Error ? error.message : error}`))
-    void pruneCoreBackups(join(APP_DIR, 'core'), { keep: 1, activeCoreDir: ROOT, pushLog }).catch(() => {})
-    // 版本更新后刷新快捷方式图标（图标文件名带版本号，快捷方式还指着旧文件）。
-    // 拆包后核心在用户目录里，安装根目录的快捷方式由外壳安装包负责，核心不再碰。
-    if (process.env.DSH_CORE !== '1') void refreshShortcuts().catch(() => {})
     pushLog(`版本目录 ${DATA}`)
     pushLog(`DSH_HOME ${homeDir()}`)
-    const system = detectSystemDsh()
-    if (system) pushLog(`发现系统已安装 ${system.version}`)
     console.log(`dsh-versions: http://127.0.0.1:${PORT}`)
     console.log(`dsh-versions data: ${DATA}`)
     console.log(`dsh-versions home: ${homeDir()}`)
+    // 非关键启动巡检延迟到 HTTP 监听返回后的下个 tick，缩短冷启就绪时间
+    setImmediate(() => {
+      if (shuttingDown) return
+      void reconcileStartupNpmBackups().catch((error) => pushLog(`巡检转换备份失败：${error instanceof Error ? error.message : error}`))
+      const coreDir = join(APP_DIR, 'core')
+      if (existsSync(coreDir)) {
+        void loadPeripheralCacheModule()
+          .then(({ pruneCoreBackups }) => pruneCoreBackups(coreDir, { keep: 1, activeCoreDir: ROOT, pushLog }))
+          .catch(() => {})
+      }
+      if (IS_WINDOWS && PACKAGED && process.env.DSH_CORE !== '1') void refreshShortcuts().catch(() => {})
+      const system = detectSystemDsh()
+      if (system) pushLog(`发现系统已安装 ${system.version}`)
+      void currentUserDshHomeAsync().catch(() => {})
+    })
     void launchStartupPresets(stored.launchPresets).catch((error) => pushLog(`读取自动启动项失败：${error instanceof Error ? error.message : error}`))
     if (stored.remoteAccess?.enabled) {
       await ensureRemoteAccess()
@@ -11100,7 +11983,7 @@ export async function startServer() {
     }
     // 多端互通：只有在常规里打开「多端同步」且身份已启用时才启动发现与中转连接
     try {
-      if (stored.multiDeviceSync === true) ensureFederation().start()
+      if (stored.multiDeviceSync === true) (await ensureFederation()).start()
     } catch (error) {
       pushLog(`[多端互通] 启动失败：${error instanceof Error ? error.message : error}`)
     }

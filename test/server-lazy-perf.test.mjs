@@ -151,10 +151,33 @@ const deferredAtBoot = [
   '/src/routes/remote-proxy.js',
   '/src/lan-proxy.js',
   '/src/pre-update.js',
+  // 重构后新增延迟加载的低频重模块（冷启 + 常规本地页面零加载）
+  '/src/sync.js',
+  '/src/registry.js',
+  '/src/plugins.js',
+  '/src/packs.js',
+  '/src/recovery.js',
+  '/src/skills.js',
+  '/src/environments.js',
+  '/src/services/environments-orchestrator.js',
+  '/src/services/plugins-packs.js',
+  '/src/services/profiles.js',
+  '/src/services/remote-nodes.js',
+  '/src/instance-link.js',
+  '/src/remote-core.js',
+  '/src/sessions.js',
+  '/src/routes/sessions.js',
+  '/src/routes/plugins.js',
+  '/src/routes/mcp-skills.js',
+  '/src/routes/onboarding.js',
+  '/src/services/federation.js',
+  '/src/services/self-update.js',
+  '/src/storage-stats.js',
+  '/src/profile-backups.js',
 ]
 
-// 2. 仅 import server.js 后，低频重模块与 ssh2 均未进入模块缓存
-for (const mod of deferredAtBoot) {
+// 2. 仅 import server.js 后，低频重模块、wsl 与 ssh2 均未进入模块缓存
+for (const mod of [...deferredAtBoot, '/src/wsl.js']) {
   assert.equal(hasLoaded(mod), false, \`import server.js 不应加载 \${mod}\`)
 }
 
@@ -167,6 +190,9 @@ try {
   assert.equal(stateRes.status, 200)
   const connRes = await fetch(\`\${origin}/api/connections\`)
   assert.equal(connRes.status, 200)
+  const bootSetRes = await fetch(\`\${origin}/api/settings?boot=1\`)
+  assert.equal(bootSetRes.status, 200)
+  assert.equal(hasLoaded('/src/wsl.js'), false, '冷启动首页与 ?boot=1 设置通道不应加载 /src/wsl.js')
 
   const exchange = await fetch(server.managerUrlWithToken(), { redirect: 'manual' })
   const cookie = String(exchange.headers.get('set-cookie') || '').split(';')[0]

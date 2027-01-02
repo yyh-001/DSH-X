@@ -23,7 +23,6 @@ import {
 import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileManager as defaultFileManager } from '../filemanager.js'
-import { readPackState, writePackState } from '../packs.js'
 import {
   saveSettings as defaultSaveSettings,
   safeDshHome,
@@ -633,7 +632,7 @@ export function createProfilesService(deps = {}) {
     if (!existsSync(join(original, 'package.json')) || lstatSync(original).isSymbolicLink()) {
       throw new Error('只能重命名已初始化的配置目录')
     }
-    if (from === name) return { ok: true, renamedProfile: name, ...packsPayload() }
+    if (from === name) return { ok: true, renamedProfile: name, ...(await packsPayload()) }
     const root = dirname(original)
     const home = homeDir()
     const sameHome = (left) => fileManager.samePath(left, home)
@@ -710,6 +709,7 @@ export function createProfilesService(deps = {}) {
             const after = pathText(before)
             if (after !== before) rewrite(file, after)
           }
+          const { readPackState, writePackState } = await import('../packs.js')
           const installed = readPackState(packDataDir())
           const prefix = `profiles/${from}/`
           const renamedPacks = installed.packs.map((record) => {
@@ -761,7 +761,7 @@ export function createProfilesService(deps = {}) {
     await renameProfileInEnvironments(home, from, name).catch((error) => pushLog(`[实例] 改名后更新实例记录失败：${error instanceof Error ? error.message : error}`))
     pushLog(`已重命名配置「${from}」为「${name}」`)
     await emitState()
-    return { ok: true, ...packsPayload(), renamedProfile: name, profile: name, state: await snapshot(), webProfiles: listProfiles().filter((p) => profileBootsWebIn(home, p)) }
+    return { ok: true, ...(await packsPayload()), renamedProfile: name, profile: name, state: await snapshot(), webProfiles: listProfiles().filter((p) => profileBootsWebIn(home, p)) }
   }
 
   /**
@@ -796,7 +796,7 @@ export function createProfilesService(deps = {}) {
             filter: (path) => !['node_modules', '.git', 'lock'].includes(basename(path)) && !lstatSync(path).isSymbolicLink(),
           })
         }
-        const manifest = from ? JSON.parse(await readFile(join(staging, 'package.json'), 'utf8')) : profileSkeleton(name)
+        const manifest = from ? JSON.parse(await readFile(join(staging, 'package.json'), 'utf8')) : await profileSkeleton(name)
         manifest.name = `dsh-profile-${name}`
         manifest.private = true
         if (from) rebaseLocalDeps(manifest, original, target)
@@ -835,7 +835,7 @@ export function createProfilesService(deps = {}) {
       }
     })
     await emitState()
-    return { ok: true, createdProfile: name, ...packsPayload() }
+    return { ok: true, createdProfile: name, ...(await packsPayload()) }
   }
 
   return {

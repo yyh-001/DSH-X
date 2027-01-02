@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { existsSync, lstatSync, readFileSync, statSync } from 'node:fs'
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { isIP, isIPv4 } from 'node:net'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
@@ -8,8 +8,9 @@ import { fileURLToPath } from 'node:url'
 import { isValidWslUser } from './remote.js'
 import { APP_DIR, fileManager } from './filemanager.js'
 import { IS_MAC } from './platform.js'
-import { safeFolderConfig, safePolicy, safeS3Config, safeScopeIds, safeStoreType, safeWebdavConfig, safeZipConfig } from './sync.js'
-import { ENVIRONMENT } from './environments.js'
+import { safeFolderConfig, safePolicy, safeS3Config, safeScopeIds, safeStoreType, safeWebdavConfig, safeZipConfig } from './services/sync-config.js'
+// 仅需实例 ID 正则校验，内联常量避免冷启动拉入 47 KB environments.js + packs.js + plugins.js 依赖树
+const ENVIRONMENT_ID_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/
 import { VERSION_CHANNEL, VERSION_CHANNELS, VERSION_RE } from './version.js'
 
 const ROOT = dirname(fileURLToPath(import.meta.url))
@@ -1241,7 +1242,7 @@ export function safeLaunchPresets(value) {
     try { updateChannel = safeUpdateChannel(item.updateChannel) } catch { /* 保留默认 */ }
     // 启动项用的环境（见 environments.js）。坏值只丢这个字段：启动时的收养会按目录、profile
     // 和版本把它接回原来的环境，不值得为它丢掉整条启动项。
-    const environment = typeof item.environment === 'string' && ENVIRONMENT.ID_RE.test(item.environment) ? item.environment : ''
+    const environment = typeof item.environment === 'string' && ENVIRONMENT_ID_RE.test(item.environment) ? item.environment : ''
     // 启动项级代理：只有本机启动项有意义（远端实例的网络出口在远端机器上）。
     // 坏的模式/地址只丢这两个字段、退回继承全局，不值得为它让整个启动项消失。
     let proxyMode = ''
@@ -1258,7 +1259,7 @@ export function safeLaunchPresets(value) {
       }
     }
     // 远端启动项可额外绑定远端设备上的环境 ID（与本机 environment 分开存放，避免本机环境收养误碰远端项）。
-    const environmentId = remote && typeof item.environmentId === 'string' && ENVIRONMENT.ID_RE.test(item.environmentId) ? item.environmentId : ''
+    const environmentId = remote && typeof item.environmentId === 'string' && ENVIRONMENT_ID_RE.test(item.environmentId) ? item.environmentId : ''
     // 应用市场来源溯源字段：用于检测配方更新与展示来源徽标；脏值只丢该字段不丢整条启动项。
     const sourceAppId = typeof item.sourceAppId === 'string' && SOURCE_APP_ID_RE.test(item.sourceAppId.trim())
       ? item.sourceAppId.trim() : ''
@@ -1601,7 +1602,28 @@ export function loadSettingsSync() {
 export async function loadSettings() {
   for (let attempt = 0; ; attempt += 1) {
     try {
-      return mergeStoredSettings(JSON.parse(await readFile(SETTINGS_FILE, 'utf8')))
+      // 复用与 loadSettingsSync 同一份高精度文件指纹缓存，避免高频 /api/state 与 /api/settings 重复读盘和 JSON.parse
+      const info = await stat(SETTINGS_FILE, { bigint: true })
+      if (
+        settingsSyncCache
+        && settingsSyncCache.file === SETTINGS_FILE
+        && settingsSyncCache.mtimeNs === info.mtimeNs
+        && settingsSyncCache.ctimeNs === info.ctimeNs
+        && settingsSyncCache.size === info.size
+        && settingsSyncCache.ino === info.ino
+      ) {
+        return structuredClone(settingsSyncCache.value)
+      }
+      const parsed = mergeStoredSettings(JSON.parse(await readFile(SETTINGS_FILE, 'utf8')))
+      settingsSyncCache = {
+        file: SETTINGS_FILE,
+        mtimeNs: info.mtimeNs,
+        ctimeNs: info.ctimeNs,
+        size: info.size,
+        ino: info.ino,
+        value: parsed,
+      }
+      return structuredClone(parsed)
     } catch (error) {
       if (!settingsReadContention(error) || attempt >= 10) return { ...DEFAULTS }
       await new Promise((resolve) => setTimeout(resolve, 10 * Math.min(attempt + 1, 5)))
