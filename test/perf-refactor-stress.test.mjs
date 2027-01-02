@@ -120,7 +120,14 @@ test('并发 /api/state 单飞与压缩缓存、外部 saveSettings 即时失效
     const afterSet = await rawReq(actualPort, { path: '/api/settings?boot=1', headers: { cookie } })
     assert.equal(JSON.parse(afterSet.body.toString('utf8')).theme, 'dark', 'POST /api/settings 后 boot 缓存必须立即更新')
 
-    // 5. 静态资源缓存策略：带 ?v= 为 immutable，不带 ?v= 为 no-cache
+    // 5. 静态资源缓存策略：首页始终 no-store（含压缩暖命中），带 ?v= 为 immutable，不带 ?v= 为 no-cache
+    const indexCold = await rawReq(actualPort, { path: '/', headers: { cookie, 'accept-encoding': 'br' } })
+    assert.equal(indexCold.status, 200)
+    assert.equal(indexCold.headers['cache-control'], 'no-store')
+    const indexWarm = await rawReq(actualPort, { path: '/', headers: { cookie, 'accept-encoding': 'br' } })
+    assert.equal(indexWarm.status, 200)
+    assert.equal(indexWarm.headers['cache-control'], 'no-store')
+
     const versionedCss = await rawReq(actualPort, { path: '/launcher.css?v=test-1', headers: { cookie, 'accept-encoding': 'br' } })
     assert.equal(versionedCss.status, 200)
     assert.match(String(versionedCss.headers['cache-control'] || ''), /immutable/)

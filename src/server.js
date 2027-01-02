@@ -11800,12 +11800,13 @@ export async function startServer() {
         return
       }
       const type = mime(path)
-      // 带 ?v= 资产指纹的静态资源内容不可变，启用强缓存免去二次加载条件往返；无版本参数的静态文件保持 no-cache + ETag。
-      const headers = {}
-      if (!isIndex) {
-        headers['cache-control'] = url.searchParams.has('v') ? 'public, max-age=31536000, immutable' : 'no-cache'
-        headers.etag = `W/"${info.size.toString(16)}-${info.mtimeMs.toString(16)}"`
-      }
+      // 首页本身带实时模板占位（版本/语言/主题）且不可缓存；带 ?v= 资产指纹的静态资源内容不可变启用强缓存；其余保持 no-cache + ETag。
+      const headers = isIndex
+        ? { 'cache-control': 'no-store' }
+        : {
+          'cache-control': url.searchParams.has('v') ? 'public, max-age=31536000, immutable' : 'no-cache',
+          etag: `W/"${info.size.toString(16)}-${info.mtimeMs.toString(16)}"`,
+        }
       const matches = String(req.headers['if-none-match'] || '').split(',').map((value) => value.trim())
       if (headers.etag && ['GET', 'HEAD'].includes(req.method) && (matches.includes(headers.etag) || matches.includes('*'))) {
         res.writeHead(304, headers)
