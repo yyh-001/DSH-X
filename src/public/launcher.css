@@ -556,11 +556,19 @@ html.internal-tabs.has-tabs header {
 .internal-tab.dragging { z-index: 3; background: var(--card); will-change: transform; }
 /* 内容层接管前仍保留主页画面；交互和辅助阅读由 inert / aria-hidden 禁用，避免切换中露出空白。 */
 .internal-dsh-active main { pointer-events: none; }
-/* 内部标签页盖住内容区时装饰动画没有意义：rAF 循环由 mascot/water 自己停，这里管三条 CSS 动画。
-   标签页关闭（internal-dsh-active 摘掉）后动画从暂停处继续，不需要重排。 */
+/* 内部标签页盖住内容区或窗口进入空闲（launcher-idle）时，装饰动画没有意义：
+   rAF 循环由 mascot/water 自己停，这里一并暂停 CSS 背景与主区无限动画，
+   盖住时同时撤掉主卡片毛玻璃合成，避免 gpu-process 与渲染进程在后台白烧 CPU。 */
 .internal-dsh-active .backdrop-character,
 .internal-dsh-active .backdrop::before,
-.internal-dsh-active .backdrop::after { animation-play-state: paused; }
+.internal-dsh-active .backdrop::after,
+.internal-dsh-active main *,
+.internal-dsh-active main *::before,
+.internal-dsh-active main *::after,
+.launcher-idle .backdrop-character,
+.launcher-idle .backdrop::before,
+.launcher-idle .backdrop::after { animation-play-state: paused; }
+.internal-dsh-active #pane-control .card.home { backdrop-filter: none; }
 @media (prefers-reduced-motion: reduce) {
   .internal-tab, .internal-tab-close, .internal-tab-menu { transition: none; }
   .internal-tab-hint { animation: none; }

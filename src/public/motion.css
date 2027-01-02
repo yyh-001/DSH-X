@@ -418,10 +418,13 @@ html[data-color-scheme="dark"] .env-device-bar.has-motion-indicator .motion-indi
   background: var(--status-running);
 }
 
-/* 内部标签页盖住主页时暂停装饰呼吸光环，节省 GPU */
+/* 内部标签页盖住主页或窗口进入空闲态时暂停装饰呼吸光环，节省 GPU */
 .internal-dsh-active .launch-preset[data-status="running"] .launch-status-dot::after,
 .internal-dsh-active .ra-pill.is-running .ra-dot::after,
-.internal-dsh-active [data-status-pulse="running"]::after {
+.internal-dsh-active [data-status-pulse="running"]::after,
+.launcher-idle .launch-preset[data-status="running"] .launch-status-dot::after,
+.launcher-idle .ra-pill.is-running .ra-dot::after,
+.launcher-idle [data-status-pulse="running"]::after {
   animation-play-state: paused;
 }
 

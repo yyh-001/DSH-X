@@ -998,3 +998,12 @@ test('mascot.js：IntersectionObserver 触发水合、无观察器环境兜底�
   assert.equal(failEarly.mutationObservers.every((obs) => obs.disconnected), true, '降级卸载必须断开所有 MutationObserver')
   assert.equal(failEarly.intersectionObservers.every((obs) => obs.disconnected), true, '降级卸载必须断开 IntersectionObserver')
 })
+
+test('CSS 后台节流：launcher-idle 与 internal-dsh-active 一并暂停背景和状态光环无限动画，盖住时关闭主卡毛玻璃', () => {
+  const launcherCss = readFileSync(join(ROOT, 'src/public/launcher.css'), 'utf8')
+  const motionCss = readFileSync(join(ROOT, 'src/public/motion.css'), 'utf8')
+  assert.match(launcherCss, /\.launcher-idle\s+\.backdrop-character[\s\S]*?animation-play-state:\s*paused/, '窗口失焦/空闲态应暂停背景 CSS 动画')
+  assert.match(launcherCss, /\.internal-dsh-active\s+main\s+\*[\s\S]*?animation-play-state:\s*paused/, '被 DSH 标签盖住时暂停主区全部无限动画')
+  assert.match(launcherCss, /\.internal-dsh-active\s+#pane-control\s+\.card\.home\s*\{\s*backdrop-filter:\s*none;\s*\}/, '被 DSH 标签盖住时关闭主卡毛玻璃合成')
+  assert.match(motionCss, /\.launcher-idle\s+\.launch-preset\[data-status="running"\]\s+\.launch-status-dot::after[\s\S]*?animation-play-state:\s*paused/, '窗口失焦/空闲态应暂停运行态呼吸光环')
+})
