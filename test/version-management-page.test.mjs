@@ -155,8 +155,45 @@ test('旧 versionManageDialog 保留为编辑弹窗快捷入口；实例页 mana
   assert.match(html, /<div class="ask" id="versionManageDialog" hidden>/, '旧弹窗 DOM 仍在')
   assert.match(html, /id="launchManageVersions"[^>]*title="管理版本"/, '启动项编辑框里的快捷按钮还在')
   assert.match(versionManagerJs, /manageVersionsEl\.onclick = openVersionManager/, '启动项编辑框仍就地打开旧弹窗')
-  assert.match(environmentsJs, /el\.manageVersions\.onclick = \(\) => \{\n\s+if \(typeof showPane === 'function'\) void showPane\('versions'\)\n\s+\}/, '实例页改为切到版本页')
+  assert.match(environmentsJs, /el\.manageVersions\.onclick = async \(\) => \{[\s\S]{0,400}closeLaunchPlugins[\s\S]{0,200}showPane\('versions'\)/, '实例页切到版本页前先关闭弹窗')
   assert.doesNotMatch(environmentsJs, /el\.manageVersions\.onclick = \(\) => openVersionManager\(\)/, '实例页不再弹旧版本弹窗')
+})
+
+test('实例详情在弹窗中打开时，点击管理版本会先关弹窗再切到版本页', async () => {
+  const match = environmentsJs.match(/el\.manageVersions\.onclick = ([\s\S]*?)\n  el\.checkCompatibility\.onclick/)
+  assert.ok(match, '应能提取 el.manageVersions.onclick 处理函数')
+  const buildHandler = ({ dialogHidden, closeCloses = true }) => {
+    const events = []
+    const dialog = { hidden: dialogHidden }
+    const sandbox = {
+      byId: (id) => (id === 'launchPluginsDialog' ? dialog : null),
+      globalThis: {
+        closeLaunchPlugins: async () => {
+          events.push('close')
+          if (closeCloses) dialog.hidden = true
+        },
+      },
+      showPane: (name) => { events.push(`show:${name}`) },
+    }
+    const handler = vm.runInNewContext(`(${match[1].trim()})`, sandbox)
+    return { handler, events, dialog }
+  }
+
+  // 场景 1：弹窗打开时，先关闭弹窗再切版本页
+  const opened = buildHandler({ dialogHidden: false, closeCloses: true })
+  await opened.handler()
+  assert.deepEqual(opened.events, ['close', 'show:versions'])
+  assert.equal(opened.dialog.hidden, true)
+
+  // 场景 2：弹窗因忙碌未能关闭时，不在背后偷偷切页
+  const blocked = buildHandler({ dialogHidden: false, closeCloses: false })
+  await blocked.handler()
+  assert.deepEqual(blocked.events, ['close'])
+
+  // 场景 3：未在弹窗中（直接位于实例页）时，直接切版本页
+  const inline = buildHandler({ dialogHidden: true })
+  await inline.handler()
+  assert.deepEqual(inline.events, ['show:versions'])
 })
 
 test('版本页与共享动作对接：只重画自己、注释说明单一事实来源', () => {

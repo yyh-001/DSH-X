@@ -1375,9 +1375,14 @@
     if (typeof paintEnvSaveStatus === 'function') paintEnvSaveStatus('idle')
     renderView()
   }
-  // 实例页不是编辑弹窗，没有「编辑到一半」的草稿要保；版本管理的主入口是独立版本页，
-  // 这里直接切到该面板（就地弹窗只留给启动项/实例编辑框里的快捷入口）。
-  el.manageVersions.onclick = () => {
+  // 版本管理的主入口是独立版本页，这里直接切过去（就地弹窗只留给启动项编辑框里的快捷入口）。
+  // 实例详情可能是从主页弹窗（launchPluginsDialog）打开的，切页前要先关掉弹窗，不然版本页会被遮在后面。
+  el.manageVersions.onclick = async () => {
+    const dialog = byId('launchPluginsDialog')
+    if (dialog && !dialog.hidden && typeof globalThis.closeLaunchPlugins === 'function') {
+      await globalThis.closeLaunchPlugins()
+      if (!dialog.hidden) return
+    }
     if (typeof showPane === 'function') void showPane('versions')
   }
   el.checkCompatibility.onclick = () => { void checkCompatibility() }
