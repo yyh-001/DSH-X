@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updatedAt": "2026-12-28",
+  "updatedAt": "2027-01-02",
   "categories": [
     {
       "id": "manage",
@@ -778,6 +778,17 @@
       "stars": 4,
       "installSpec": "dsh-library",
       "icon": "lucide-book-open"
+    },
+    {
+      "name": "dsh-start-up",
+      "title": "Start-Up 启动闸门",
+      "titleEn": "Start-Up Gate",
+      "description": "实测启动各阶段耗时，更新先列清单且默认全不勾选，由你决定何时进入工作区。",
+      "descriptionEn": "A configurable start-up gate for DSH Desktop with measured stage timings and review-first maintenance checks.",
+      "category": "perf",
+      "stars": 3,
+      "installSpec": "dsh-start-up",
+      "icon": "lucide-timer"
     }
   ]
 }
