@@ -50,8 +50,15 @@ test('不跨版本目录或条件，裸包名、Profile 文件、带属性/查�
 })
 
 test('失败不缓存，容量有界，嵌套启动和禁用开关不留下旧结果', () => {
-  const resolver = createStartupResolver({ roots: [root], limit: 1 })
+  const events = []
+  const resolver = createStartupResolver({
+    roots: [root],
+    limit: 1,
+    onBegin: () => events.push('begin'),
+    onEnd: () => events.push('end'),
+  })
   resolver.begin(); resolver.begin()
+  assert.deepEqual(events, ['begin'], '嵌套 begin 只在最外层触发一次 onBegin')
   let calls = 0
   const failed = () => { calls++; throw new Error('missing') }
   for (let i = 0; i < 2; i++) assert.throws(() => resolver.resolve('./missing.mjs', context(), failed), /missing/)
@@ -62,8 +69,10 @@ test('失败不缓存，容量有界，嵌套启动和禁用开关不留下旧�
   assert.equal(resolver.stats().size, 1)
   resolver.end()
   assert.equal(resolver.stats().active, true)
+  assert.deepEqual(events, ['begin'], '内层 end 不触发 onEnd')
   resolver.end()
   assert.equal(resolver.stats().size, 0)
+  assert.deepEqual(events, ['begin', 'end'])
   const disabled = createStartupResolver({ roots: [root], enabled: false })
   disabled.begin()
   disabled.resolve('./first.mjs', context(), next)

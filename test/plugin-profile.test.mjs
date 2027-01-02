@@ -177,3 +177,9 @@ test('报告文件名：ASCII 名字不变，中文按 UTF-8 转义，不再互�
   const server = (await import('node:fs')).readFileSync(new URL('../src/server.js', import.meta.url), 'utf8')
   assert.match(server, /function pluginProfileFile[\s\S]*?\[\^0-9A-Za-z@\._-\]/, '管理页读报告用同一套规则')
 })
+
+test('plugin-profile：兼容 Cordis 4.3+ fiber.settle() 并提供 ready() 兜底收尾', async () => {
+  const source = (await import('node:fs')).readFileSync(new URL('../src/perf/plugin-profile.mjs', import.meta.url), 'utf8')
+  assert.match(source, /typeof fiber\?\.await === 'function'[\s\S]*?typeof fiber\?\.settle === 'function'/, '同时支持 fiber.await() 与 fiber.settle()')
+  assert.match(source, /ready\(\)\s*\{[\s\S]*?schedule\(\)/, '提供 ready() 在 loader 未命中时及时收尾')
+})

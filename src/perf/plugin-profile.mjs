@@ -378,10 +378,22 @@ export function installPluginProfile() {
       const row = pending.get(entry)
       if (!row) return
       const fiber = entry?.fiber
-      if (fiber && typeof fiber.await === 'function') {
+      // Cordis <= 4.2 用 fiber.await()，Cordis 4.3+（dsh 0.4.x）改为 fiber.settle()。
+      const settled = typeof fiber?.await === 'function'
+        ? fiber.await()
+        : typeof fiber?.settle === 'function'
+          ? fiber.settle()
+          : null
+      if (settled && typeof settled.then === 'function') {
         // fiber 进入 active（或失败）才算这个插件启动完；apply 里的异步初始化都在里面。
-        fiber.await().then(() => settle(entry, false), () => settle(entry, true))
+        settled.then(() => settle(entry, false), () => settle(entry, true))
       } else settle(entry, false)
+    },
+    ready() {
+      // 上游改写 loader 锚点导致没有收到任何 entry 时，在 runProfile 结算后及时收尾，
+      // 避免 V8 CPU Profiler 一直开满 120s 兜底窗口。
+      if (stopped || pending.size > 0 || entries.length > 0) return
+      schedule()
     },
   }
   void start()

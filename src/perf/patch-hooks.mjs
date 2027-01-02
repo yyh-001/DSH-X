@@ -16,9 +16,13 @@ const PROFILE_BOOT = /\/dsh\/lib\/profile-boot(?:-[^/]+)?\.js(?:\?.*)?$/
 /** Cordis loader：启动账本靠它知道每个 entry 什么时候结算完（只观测，不改行为）。 */
 const LOADER = 'cordis-plugin-loader/lib/index.js'
 const LOADER_ENTRY = 'async _init() {'
-/** `registry.plugin()` 的返回值形状换过一次：1.0.x 是 entry（fiber 在 .ctx.fiber），1.1.0 起直接是 fiber。 */
+/** `registry.plugin()` 换过三次写法：1.0.x 是 entry（.ctx.fiber），1.1.0 直接返回 fiber，Cordis 4.3+ 改为 `ctx[Context.components].use()`。 */
 const LOADER_FIBER_ASSIGN = 'this.fiber = this.ctx.registry.plugin(plugin, this.options.config, this.getOuterStack)'
-const LOADER_FIBER_ANCHORS = [`${LOADER_FIBER_ASSIGN}.ctx.fiber;`, `${LOADER_FIBER_ASSIGN};`]
+const LOADER_FIBER_ANCHORS = [
+  `${LOADER_FIBER_ASSIGN}.ctx.fiber;`,
+  `${LOADER_FIBER_ASSIGN};`,
+  'this.fiber = this.ctx[Context.components].use(plugin, this.options.config, this.getOuterStack);',
+]
 const LOADER_ENTRY_HOOK = 'async _init() {\n\t\tglobalThis[Symbol.for("dsh-x/plugin-profile")]?.enter(this);'
 const LOADER_FIBER_HOOK = '\n\t\tglobalThis[Symbol.for("dsh-x/plugin-profile")]?.imported(this);'
 

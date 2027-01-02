@@ -38,7 +38,7 @@ test('上游改写补丁目标或模块不是 ESM 时保持原样', () => {
   }
 })
 
-test('启动账本钩子同时认 cordis-plugin-loader 1.0.x 与 1.1.0 的 fiber 写法', () => {
+test('启动账本钩子同时认 cordis-plugin-loader 1.0.x、1.1.0 与 Cordis 4.3+ 的 fiber 写法', () => {
   const url = 'file:///node_modules/@deepseek-ai/cordis-plugin-loader/lib/index.js'
   const init = 'async _init() {\n\t\tlet moduleNamespace;'
   const shapes = [
@@ -46,6 +46,8 @@ test('启动账本钩子同时认 cordis-plugin-loader 1.0.x 与 1.1.0 的 fiber
     'this.fiber = this.ctx.registry.plugin(plugin, this.options.config, this.getOuterStack).ctx.fiber;',
     // 1.1.0 起：registry.plugin() 直接返回 fiber
     'this.fiber = this.ctx.registry.plugin(plugin, this.options.config, this.getOuterStack);',
+    // Cordis 4.3+（dsh 0.4.x）：改由 Context.components.use() 创建 fiber
+    'this.fiber = this.ctx[Context.components].use(plugin, this.options.config, this.getOuterStack);',
   ]
   for (const line of shapes) {
     const result = perfLoad(url, {}, () => ({ format: 'module', source: `${init}\n\t\t${line}\n\t}` }))

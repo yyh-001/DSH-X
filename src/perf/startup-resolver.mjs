@@ -24,12 +24,17 @@ export function installationRoots(anchor) {
  * 缓存仅在一次 runProfile 内生效，结束或失败立即清空，避免影响插件更新与热重载。
  * 不缓存裸包名：它们的 Profile 路由、条件导出和本地覆盖全部交还 dsh。
  */
-export function createStartupResolver({ roots = [], enabled = true, limit = 8192, onEnd } = {}) {
+export function createStartupResolver({ roots = [], enabled = true, limit = 8192, onBegin, onEnd } = {}) {
   const cache = new Map()
   let depth = 0, hits = 0, misses = 0
   return {
     begin() {
-      if (depth++ === 0) { cache.clear(); hits = 0; misses = 0 }
+      if (depth++ === 0) {
+        cache.clear()
+        hits = 0
+        misses = 0
+        onBegin?.()
+      }
     },
     end() {
       if (!depth || --depth) return

@@ -216,3 +216,14 @@ test('copyAppFiles：核心打包产物包含 perf/compile-cache.mjs', async () 
     rmSync(out, { recursive: true, force: true })
   }
 })
+
+test('perf/register.mjs：启动期间取消兜底刷盘，避免同步 flushCompileCache 卡住冷启动', async () => {
+  const { readFileSync } = await import('node:fs')
+  const source = readFileSync(join(ROOT, 'src', 'perf', 'register.mjs'), 'utf8')
+  const fallbackMatch = source.match(/compileCache\.scheduleFlush\((\d[\d_]*)\)/)
+  assert.ok(fallbackMatch, '应保留兜底定时刷盘')
+  const fallbackMs = Number(fallbackMatch[1].replaceAll('_', ''))
+  assert.ok(fallbackMs >= 60_000, `兜底刷盘时间应 >= 60s 以免打断冷启，实际为 ${fallbackMs}`)
+  assert.match(source, /onBegin:\s*\(\)\s*=>\s*\{[\s\S]*?compileCache\.cancelFlush\(\)/, '进入 runProfile 后应取消兜底定时器')
+  assert.match(source, /onEnd:[\s\S]*?plugin-profile['"]\)\]\?\.ready\?\.\(\)/, 'runProfile 结束后通知启动账本收尾')
+})
