@@ -4,7 +4,6 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <title>DSH-X</title>
-  <link rel="icon" href="/favicon.ico?v=dsh" sizes="any" />
   <link rel="icon" type="image/png" href="/favicon.png?v=dsh" />
   <script>
     (() => {
@@ -74,7 +73,12 @@
         root.classList.toggle(className, enabled)
       }
       window.setLauncherReducedMotion = (value) => setVisualFlag('reduceMotion', 'reduce-motion', value)
-      window.setLauncherBackgroundHidden = (value) => setVisualFlag('hideBackground', 'background-hidden', value)
+      window.setLauncherBackgroundHidden = (value) => {
+        setVisualFlag('hideBackground', 'background-hidden', value)
+        if (root.dataset.hideBackground === 'false' && !window.syncWaterBackdrop) {
+          window.loadWaterBackdrop?.()
+        }
+      }
       window.setLauncherBigFishHidden = (value) => setVisualFlag('hideBigFish', 'big-fish-hidden', value)
       window.setLauncherReducedMotion(root.dataset.reduceMotion)
       window.setLauncherBackgroundHidden(root.dataset.hideBackground)
@@ -188,7 +192,7 @@
           <!-- 版本管理是独立面板（不是 settings 分类）：nav 项必须紧跟「实例」，文案与其它导航项一样短。
                data-i18n-en 覆盖复数：i18n-en.js 里「版本」还用在单数标签上，不能整条改词典。 -->
           <button type="button" class="nav-item" data-pane="versions" aria-label="版本" data-i18n-aria-label="版本" data-i18n-aria-label-en="Versions">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-package"/></svg>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#lucide-history"/></svg>
             <span data-i18n="版本" data-i18n-en="Versions">版本</span>
           </button>
           <button type="button" class="nav-item" data-pane="sessions">
@@ -3300,17 +3304,32 @@
       return text
     }
 
+    let langDomAppliedOnce = false
     function applyLang() {
       document.documentElement.lang = lang === 'en' ? 'en' : 'zh-CN'
-      for (const el of document.querySelectorAll('[data-i18n]')) {
-        el.textContent = (lang === 'en' && el.dataset.i18nEn) || t(el.dataset.i18n) || el.dataset.i18n
+      // 静态 HTML 默认即为中文；首屏默认中文启动时跳过重写 ~900 个相同文本节点，切英文或二次切换时完整遍历。
+      if (lang === 'en' || langDomAppliedOnce) {
+        langDomAppliedOnce = true
+        for (const el of document.querySelectorAll('[data-i18n]')) {
+          const next = (lang === 'en' && el.dataset.i18nEn) || t(el.dataset.i18n) || el.dataset.i18n
+          if (el.textContent !== next) el.textContent = next
+        }
+        for (const el of document.querySelectorAll('[data-placeholder-i18n]')) {
+          const next = t(el.dataset.placeholderI18n)
+          if (el.placeholder !== next) el.placeholder = next
+        }
+        // 只有图标的按钮、只有 aria 名字的控件：标记早就写在静态结构里，这里才真正翻
+        for (const el of document.querySelectorAll('[data-i18n-title]')) {
+          const next = t(el.dataset.i18nTitle)
+          if (el.title !== next) el.title = next
+        }
+        // aria-label 也允许像 data-i18n-en 那样单独覆盖：导航「版本」在英文界面写 Versions（复数），
+        // 而词典里的「版本」还要给其它单数标签用，不能为导航整条改掉。
+        for (const el of document.querySelectorAll('[data-i18n-aria-label]')) {
+          const next = (lang === 'en' && el.dataset.i18nAriaLabelEn) || t(el.dataset.i18nAriaLabel)
+          if (el.getAttribute('aria-label') !== next) el.setAttribute('aria-label', next)
+        }
       }
-      for (const el of document.querySelectorAll('[data-placeholder-i18n]')) el.placeholder = t(el.dataset.placeholderI18n)
-      // 只有图标的按钮、只有 aria 名字的控件：标记早就写在静态结构里，这里才真正翻
-      for (const el of document.querySelectorAll('[data-i18n-title]')) el.title = t(el.dataset.i18nTitle)
-      // aria-label 也允许像 data-i18n-en 那样单独覆盖：导航「版本」在英文界面写 Versions（复数），
-      // 而词典里的「版本」还要给其它单数标签用，不能为导航整条改掉。
-      for (const el of document.querySelectorAll('[data-i18n-aria-label]')) el.setAttribute('aria-label', (lang === 'en' && el.dataset.i18nAriaLabelEn) || t(el.dataset.i18nAriaLabel))
       for (const id of ['launchManageVersions', 'update', 'remove', 'launchRecover', 'mcpAdd', 'mcpProbe', 'mcpRefresh', 'versionManageCheck']) {
         const el = document.getElementById(id)
         if (!el.dataset.titleI18n) el.dataset.titleI18n = el.title
@@ -3879,7 +3898,14 @@
       })
       syncUiSelect(select)
     }
-    for (const select of document.querySelectorAll('#launchDshHome, #launchHomeCustom, #launchProfile, #launchCopyHome, #launchCopyProfile, #pluginHome, #uiLang, #webBind, #downloadSource, #proxyMode, #launchProxyMode, #envLaunchProxyMode, #nodeRuntime, #versionInstallSelect, #versionsInstallSelect, #versionsInstallMethod, #openMode, #launchViewMode, #mcpTransport, #skillRoot, #skillInstallRoot, #pickHomeWslDistro, #connectionWslDistro')) createUiSelect(select)
+    // 23 个原生 select 全在隐藏设置页或弹窗内，推迟到首次打开子页/弹窗时再包装为自定义 .ui-select，避免首屏创建 ~200 个隐藏 DOM 与 SVG 影子副本。
+    let uiSelectsInitialized = false
+    function ensureUiSelects() {
+      if (uiSelectsInitialized) return
+      uiSelectsInitialized = true
+      for (const select of document.querySelectorAll('#launchDshHome, #launchHomeCustom, #launchProfile, #launchCopyHome, #launchCopyProfile, #pluginHome, #uiLang, #webBind, #downloadSource, #proxyMode, #launchProxyMode, #envLaunchProxyMode, #nodeRuntime, #versionInstallSelect, #versionsInstallSelect, #versionsInstallMethod, #openMode, #launchViewMode, #mcpTransport, #skillRoot, #skillInstallRoot, #pickHomeWslDistro, #connectionWslDistro')) createUiSelect(select)
+    }
+    globalThis.ensureUiSelects = ensureUiSelects
     document.addEventListener('pointerdown', (event) => {
       if (openUiSelect && !openUiSelect.root.contains(event.target) && !openUiSelect.panel.contains(event.target)) closeUiSelect()
       // 环境详情的「更多操作」下拉同理：点外面就合上
@@ -4097,6 +4123,7 @@
     const dialogMotions = new WeakMap()
     // 所有弹窗走同一套过渡；关闭完成后再隐藏，重新打开会取消旧动画，避免晚到的关闭回调误关新窗口。
     function transitionDialog(dialog, opening) {
+      if (opening) ensureUiSelects()
       const previous = dialogMotions.get(dialog)
       if (!opening && (dialog.hidden || previous?.opening === false)) return previous?.finished || Promise.resolve(true)
       const card = dialog.querySelector('.ask-card')
@@ -4293,17 +4320,31 @@
       return data
     })
 
-    // ---- 子页面重型脚本按需懒加载：首屏主页不拉取 / 解析仅在对应设置子页才用到的脚本 ----
+    // ---- 子页面重型脚本按需懒加载：首屏主页不拉取 / 解析仅在对应设置子页与弹窗才用到的脚本 ----
     const LAZY_SUBPAGE_SCRIPTS = {
       mcpSkills: '/mcp-skills-page.js?v=__APP_ASSET_VERSION__',
       environments: '/environments-page.js?v=__APP_ASSET_VERSION__',
+      versions: '/versions-page.js?v=__APP_ASSET_VERSION__',
       appMarket: '/app-market-page.js?v=__APP_ASSET_VERSION__',
       remoteAccess: '/remote-access.js?v=__APP_ASSET_VERSION__',
       federation: '/federation.js?v=__APP_ASSET_VERSION__',
+      federationLaunch: '/federation-launch.js?v=__APP_ASSET_VERSION__',
+      aboutUpdates: '/about-updates.js?v=__APP_ASSET_VERSION__',
       sessions: '/sessions-page.js?v=__APP_ASSET_VERSION__',
+      water: '/water.js?v=__APP_ASSET_VERSION__',
     }
+    // 7 个共享弹窗/交互模块（~405 KB）：按需并行下载并严格保序执行，首屏空闲零解析开销
+    const LAZY_CORE_MODAL_SCRIPTS = [
+      '/diagnostics-repair.js?v=__APP_ASSET_VERSION__',
+      '/version-manager.js?v=__APP_ASSET_VERSION__',
+      '/launch-log-modal.js?v=__APP_ASSET_VERSION__',
+      '/connections-remote.js?v=__APP_ASSET_VERSION__',
+      '/guided-launch.js?v=__APP_ASSET_VERSION__',
+      '/profile-picker.js?v=__APP_ASSET_VERSION__',
+      '/env-launch-config.js?v=__APP_ASSET_VERSION__',
+    ]
     const lazyScriptPromises = new Map()
-    function loadScriptOnce(src) {
+    function loadScriptOnce(src, { ordered = false } = {}) {
       if (!src) return Promise.reject(new Error('missing script src'))
       const existing = lazyScriptPromises.get(src)
       if (existing) return existing
@@ -4313,7 +4354,7 @@
       const promise = new Promise((resolve, reject) => {
         const script = document.createElement('script')
         script.src = src
-        script.async = true
+        script.async = !ordered
         script.onload = () => resolve(src)
         script.onerror = () => {
           lazyScriptPromises.delete(src)
@@ -4326,6 +4367,29 @@
       return promise
     }
     globalThis.loadScriptOnce = loadScriptOnce
+
+    let deferredCoreScriptsPromise = null
+    let deferredCoreScriptsLoaded = false
+    function ensureDeferredCoreScripts() {
+      if (deferredCoreScriptsLoaded) return Promise.resolve()
+      if (!deferredCoreScriptsPromise) {
+        globalThis.ensureUiSelects?.()
+        // async=false 让浏览器并行拉取全部 7 个文件且严格按插入顺序执行，保留跨模块依赖顺序
+        deferredCoreScriptsPromise = Promise.all(
+          LAZY_CORE_MODAL_SCRIPTS.map((src) => loadScriptOnce(src, { ordered: true })),
+        ).then(() => {
+          deferredCoreScriptsLoaded = true
+          globalThis.flushDeferredCoreReplay?.()
+        }).catch((error) => {
+          deferredCoreScriptsPromise = null
+          throw error
+        })
+      }
+      return deferredCoreScriptsPromise
+    }
+    globalThis.ensureDeferredCoreScripts = ensureDeferredCoreScripts
+
+    globalThis.loadWaterBackdrop = () => loadScriptOnce(LAZY_SUBPAGE_SCRIPTS.water).catch(() => {})
 
     function waitForDeferredScripts() {
       if (typeof document === 'undefined' || document.readyState !== 'loading') return Promise.resolve()
@@ -4347,7 +4411,73 @@
       mcp: 'mcpSkills',
       skills: 'mcpSkills',
       environments: 'environments',
+      versions: 'versions',
       sessions: 'sessions',
+    }
+    // 面板与弹窗首次点击前的轻量懒加载代理：真正模块载入后直接覆盖为真实函数
+    const lazyVersionsPageStub = {
+      load: () => globalThis.loadLazyPane?.('versions'),
+    }
+    if (!globalThis.versionsPage) globalThis.versionsPage = lazyVersionsPageStub
+    const lazyPaintRemoteSettings = () => {
+      void ensureDeferredCoreScripts().then(() => {
+        if (typeof globalThis.paintRemoteSettings === 'function' && globalThis.paintRemoteSettings !== lazyPaintRemoteSettings) {
+          globalThis.paintRemoteSettings()
+        }
+      }).catch((error) => console.error('[lazy] failed to load remote scripts:', error))
+    }
+    if (typeof globalThis.paintRemoteSettings !== 'function') globalThis.paintRemoteSettings = lazyPaintRemoteSettings
+
+    function makeLazyModalProxy(name) {
+      const proxy = (...args) => ensureDeferredCoreScripts().then(() => {
+        const real = globalThis[name]
+        if (typeof real === 'function' && real !== proxy) return real(...args)
+        return undefined
+      })
+      if (typeof globalThis[name] !== 'function') globalThis[name] = proxy
+      return proxy
+    }
+    for (const fnName of [
+      'openLaunchEditor',
+      'openEnvLaunchConfig',
+      'openLaunchLog',
+      'openVersionManager',
+      'openConnectionDialog',
+      'openRemoteSettingsPage',
+      'openProjectDialog',
+      'openProfilePicker',
+      'showFailure',
+      'showRepairHistory',
+      'uninstallVersion',
+      'loadVersionScopeState',
+      'applyHomes',
+    ]) {
+      makeLazyModalProxy(fnName)
+    }
+    if (typeof globalThis.resetRepairPlan !== 'function') globalThis.resetRepairPlan = () => {}
+    if (typeof globalThis.paintVersionManager !== 'function') globalThis.paintVersionManager = () => {}
+    if (typeof globalThis.closeLaunchEditor !== 'function') globalThis.closeLaunchEditor = () => {}
+    if (typeof globalThis.closeVersionManager !== 'function') globalThis.closeVersionManager = () => {}
+    if (typeof globalThis.paintLaunchLogTabs !== 'function') globalThis.paintLaunchLogTabs = () => {}
+    if (typeof globalThis.closeLaunchLog !== 'function') globalThis.closeLaunchLog = () => {}
+    if (typeof globalThis.copyLaunchLog !== 'function') globalThis.copyLaunchLog = () => {}
+    if (typeof globalThis.exportLaunchLog !== 'function') globalThis.exportLaunchLog = () => {}
+    if (typeof globalThis.clearLaunchLog !== 'function') globalThis.clearLaunchLog = () => {}
+    if (typeof globalThis.paintPickerHomes !== 'function') globalThis.paintPickerHomes = () => {}
+    if (typeof globalThis.paintLaunchHomeCustom !== 'function') globalThis.paintLaunchHomeCustom = () => {}
+    if (typeof globalThis.paintGuideTarget !== 'function') globalThis.paintGuideTarget = () => {}
+    if (typeof globalThis.paintLaunchEnvironmentPick !== 'function') globalThis.paintLaunchEnvironmentPick = () => {}
+    if (typeof globalThis.folderBaseName !== 'function') globalThis.folderBaseName = (p) => String(p || '').replace(/[\\/]+$/, '').split(/[\\/]/).pop() || String(p || '')
+    if (typeof launchAddEl !== 'undefined' && launchAddEl && !launchAddEl.onclick) {
+      launchAddEl.onclick = () => { void globalThis.openLaunchEditor?.() }
+    }
+    if (typeof document !== 'undefined') {
+      document.getElementById('remoteDeviceAdd')?.addEventListener('click', () => {
+        if (!deferredCoreScriptsLoaded) void globalThis.openConnectionDialog?.()
+      })
+      document.getElementById('launchManageVersions')?.addEventListener('click', () => {
+        if (!deferredCoreScriptsLoaded) void globalThis.openVersionManager?.()
+      })
     }
     let pendingEnvironmentToolTab = null
     function syncEnvironmentPluginActionBar(tab = 'plugins', env = null, pluginSubTab = 'installed') {
@@ -4428,11 +4558,18 @@
       if (name === 'sessions' && globalThis.sessionsUi?.load) {
         return globalThis.sessionsUi.load()
       }
+      if (name === 'versions' && globalThis.versionsPage && globalThis.versionsPage !== lazyVersionsPageStub) {
+        return globalThis.versionsPage.load?.()
+      }
       const scriptKey = lazyPaneScriptKeys[name]
       if (!scriptKey) return undefined
       const startedPane = currentPane
       const beforeLoader = paneLoaders[name]
-      return ensureSubpageScript(scriptKey).then(() => {
+      // 版本管理页强依赖 version-manager.js，先确保共享弹窗脚本就位再载入 versions-page.js
+      const loadStep = name === 'versions'
+        ? ensureDeferredCoreScripts().then(() => ensureSubpageScript(scriptKey))
+        : ensureSubpageScript(scriptKey)
+      return loadStep.then(() => {
         if (startedPane === name && currentPane !== name) return undefined
         if ((name === 'mcp' || name === 'skills')
           && typeof globalThis.syncEnvironmentToolTab === 'function'
@@ -4440,6 +4577,7 @@
           globalThis.syncEnvironmentToolTab('plugins', null)
         }
         if (name === 'sessions') return globalThis.sessionsUi?.load?.()
+        if (name === 'versions') return globalThis.versionsPage !== lazyVersionsPageStub ? globalThis.versionsPage?.load?.() : undefined
         if (paneLoaders[name] && paneLoaders[name] !== beforeLoader) {
           return paneLoaders[name]()
         }
@@ -4613,6 +4751,7 @@
           activePaneAnimation = null
         }
       }
+      if (name !== 'control') globalThis.ensureUiSelects?.()
       if (name === 'settings') {
         currentSettingsCategory = nextCategory
         settingsSections.forEach((section) => {
@@ -7054,14 +7193,45 @@
       }
     }
     globalThis.flushPendingRemoteAccessStatus = flushPendingRemoteAccessStatus
-    const deferPrepareStub = (payload) => { pendingPrepareUpdates.push(payload) }
+    const deferPrepareStub = (payload) => {
+      pendingPrepareUpdates.push(payload)
+      void globalThis.ensureDeferredCoreScripts?.()
+    }
+    const lazyNotifyStub = (message, ...rest) => {
+      void globalThis.ensureDeferredCoreScripts?.().then(() => {
+        if (typeof globalThis.notify === 'function' && globalThis.notify !== lazyNotifyStub) {
+          globalThis.notify(message, ...rest)
+        }
+      })
+    }
     if (typeof globalThis.versionTargetIsWsl !== 'function') globalThis.versionTargetIsWsl = () => false
     if (typeof globalThis.paintLaunchEnvTrigger !== 'function') globalThis.paintLaunchEnvTrigger = () => {}
     if (typeof globalThis.diagnosisIssueRows !== 'function') globalThis.diagnosisIssueRows = () => []
     if (typeof globalThis.diagnosisSeenKey !== 'function') globalThis.diagnosisSeenKey = () => ''
     if (typeof globalThis.failureText !== 'function') globalThis.failureText = (f) => String(f?.summary || f?.message || '')
-    if (typeof globalThis.notify !== 'function') globalThis.notify = () => {}
+    if (typeof globalThis.notify !== 'function') globalThis.notify = lazyNotifyStub
     if (typeof globalThis.handlePrepareUpdate !== 'function') globalThis.handlePrepareUpdate = deferPrepareStub
+
+    function flushDeferredCoreReplay() {
+      deferredScriptsReady = true
+      if (pendingPrepareUpdates.length && typeof globalThis.handlePrepareUpdate === 'function' && globalThis.handlePrepareUpdate !== deferPrepareStub) {
+        const queued = pendingPrepareUpdates.splice(0)
+        for (const item of queued) globalThis.handlePrepareUpdate(item)
+      }
+      flushPendingRemoteAccessStatus()
+      if (needsPostDeferStateSync) {
+        needsPostDeferStateSync = false
+        if (latestState) {
+          if (isStateRenderHidden()) {
+            pendingHiddenStateRender = true
+            pendingHiddenStateSnapshot = true
+          } else {
+            applyState(latestState)
+          }
+        }
+      }
+    }
+    globalThis.flushDeferredCoreReplay = flushDeferredCoreReplay
 
     // 窗口不可见或被内置 dsh 标签盖住时，SSE state / 安装进度推送只更新内存快照并合并延后重绘；
     // 回到可见状态或切回管理页时立即一次性 flush 状态与挂起日志，避免后台空转 DOM 重绘。
@@ -7108,23 +7278,7 @@
       }
       if (!deferredScriptsReady && typeof document.addEventListener === 'function') {
         document.addEventListener('DOMContentLoaded', () => {
-          deferredScriptsReady = true
-          if (pendingPrepareUpdates.length && typeof globalThis.handlePrepareUpdate === 'function' && globalThis.handlePrepareUpdate !== deferPrepareStub) {
-            const queued = pendingPrepareUpdates.splice(0)
-            for (const item of queued) globalThis.handlePrepareUpdate(item)
-          }
-          flushPendingRemoteAccessStatus()
-          if (needsPostDeferStateSync) {
-            needsPostDeferStateSync = false
-            if (latestState) {
-              if (isStateRenderHidden()) {
-                pendingHiddenStateRender = true
-                pendingHiddenStateSnapshot = true
-              } else {
-                applyState(latestState)
-              }
-            }
-          }
+          flushDeferredCoreReplay()
         }, { once: true })
       }
     }
@@ -8444,8 +8598,34 @@
         if (typeof hidePackDialog === 'function') hidePackDialog(fedAccountDialogEl)
         else fedAccountDialogEl.hidden = true
       }
+      if (on && typeof globalThis.refreshFederationOverview !== 'function') {
+        void ensureSubpageScript('federationLaunch').then(() => {
+          globalThis.refreshFederationOverview?.({ silent: true })
+        }).catch((error) => {
+          console.error('[lazy] failed to load federation-launch.js:', error)
+        })
+      }
       globalThis.federationUi?.onEntryToggle?.(on)
     }
+    const lazyOnFederationStateSignal = () => {
+      if (window.__fedEntryEnabled !== true) return
+      void ensureSubpageScript('federationLaunch').then(() => {
+        if (typeof globalThis.onFederationStateSignal === 'function' && globalThis.onFederationStateSignal !== lazyOnFederationStateSignal) {
+          globalThis.onFederationStateSignal()
+        }
+      }).catch(() => {})
+    }
+    if (typeof globalThis.onFederationStateSignal !== 'function') {
+      globalThis.onFederationStateSignal = lazyOnFederationStateSignal
+    }
+    document.getElementById('aboutChangelogBtn')?.addEventListener('click', () => {
+      if (typeof globalThis.openAboutChangelog === 'function') return
+      void ensureSubpageScript('aboutUpdates').then(() => {
+        globalThis.openAboutChangelog?.()
+      }).catch((error) => {
+        console.error('[lazy] failed to load about-updates.js:', error)
+      })
+    })
     // 桌面端系统开关。外壳直接读 settings.json（shell/prefs.mjs），这里的勾选只是回显与保存；
     // 没跑在认识这些键的外壳里时整组禁用（见 showSystemPrefsAvailability）。
     const systemPrefRows = [
@@ -9025,14 +9205,16 @@
       showBrowserPrefs(data)
     }
 
-    function loadSettings() {
+    function loadSettings({ boot = false } = {}) {
       if (isRemoteAwaitingAuth()) {
         globalThis.launcherBoot?.markReady('settings')
         return Promise.resolve()
       }
       if (settingsLoadPromise) return settingsLoadPromise
       if (settingSaveRunning || (settingsLoaded && (pendingSettings.size || argsSaveTimer))) return Promise.resolve()
-      settingsLoadPromise = getJson('/api/settings').then((data) => {
+      // 首屏启动走 ?boot=1 快速通道跳过阻塞式 wsl.exe/reg.exe 探测；打开设置页时再拉完整系统探测结果
+      const endpoint = boot ? '/api/settings?boot=1' : '/api/settings'
+      settingsLoadPromise = getJson(endpoint).then((data) => {
         lastSettingsSnapshot = data
         if (!settingSaveRunning) fillSettings(data)
         settingsLoaded = true
@@ -11349,28 +11531,18 @@
 
     applyLang()
     if (lang === 'en' && !currentEnDict()) void ensureEnDict()
-    loadSettings()
+    if (document.documentElement.dataset.hideBackground === 'false') window.loadWaterBackdrop?.()
+    loadSettings({ boot: true })
     if (isRemoteAwaitingAuth()) {
       state.loaded = true
       render()
       globalThis.launcherBoot?.markReady('state')
     }
   </script>
-  <!-- 延后脚本：首屏主页共享逻辑保留 defer 并严格保序；重型设置子页（mcp-skills / environments / remote-access / sessions）改为进入对应页面时由 loadScriptOnce 按需加载 -->
-  <script src="/diagnostics-repair.js?v=__APP_ASSET_VERSION__" defer></script>
-  <script src="/version-manager.js?v=__APP_ASSET_VERSION__" defer></script>
-  <script src="/versions-page.js?v=__APP_ASSET_VERSION__" defer></script>
-  <script src="/launch-log-modal.js?v=__APP_ASSET_VERSION__" defer></script>
-  <script src="/connections-remote.js?v=__APP_ASSET_VERSION__" defer></script>
-<script src="/federation-launch.js?v=__APP_ASSET_VERSION__" defer></script>
-  <script src="/about-updates.js?v=__APP_ASSET_VERSION__" defer></script>
-  <script src="/guided-launch.js?v=__APP_ASSET_VERSION__" defer></script>
-  <script src="/profile-picker.js?v=__APP_ASSET_VERSION__" defer></script>
-  <script src="/env-launch-config.js?v=__APP_ASSET_VERSION__" defer></script>
+  <!-- 延后脚本：首屏仅加载交互必备的极轻量运行时（tooltip / idle / mascot / internal-tabs），全部弹窗与子页脚本（~500 KB）及默认关闭的 water.js 均改为按需懒加载 -->
   <script src="/tooltip.js?v=__APP_ASSET_VERSION__" defer></script>
-  <script src="/idle.js" defer></script>
-  <script src="/mascot.js" defer></script>
-  <script src="/water.js" defer></script>
-  <script src="/internal-tabs.js" defer></script>
+  <script src="/idle.js?v=__APP_ASSET_VERSION__" defer></script>
+  <script src="/mascot.js?v=__APP_ASSET_VERSION__" defer></script>
+  <script src="/internal-tabs.js?v=__APP_ASSET_VERSION__" defer></script>
 </body>
 </html>

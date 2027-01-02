@@ -173,9 +173,9 @@ test('pack-common.mjs：SKIP_PUBLIC 排除 background-character.png，打包产�
   }
 })
 
-test('index.html：首屏 7 个共享功能脚本启用 defer 并保持原有顺序，4 个重型子页脚本改为按需懒加载且延后钩子安全运行', () => {
+test('index.html：首屏 7 个共享弹窗脚本与重型子页/水面脚本全部按需懒加载，共享脚本保持严格依赖顺序且延后钩子安全运行', () => {
   const html = readText('src/public/index.html')
-  const expectedDeferred = [
+  const expectedOrderedCoreLazy = [
     'diagnostics-repair.js',
     'version-manager.js',
     'launch-log-modal.js',
@@ -187,25 +187,30 @@ test('index.html：首屏 7 个共享功能脚本启用 defer 并保持原有顺
   const expectedLazy = [
     'mcp-skills-page.js',
     'environments-page.js',
+    'versions-page.js',
     'remote-access.js',
     'sessions-page.js',
+    'water.js',
   ]
 
-  const inlineEnd = html.lastIndexOf('</script>', html.indexOf('diagnostics-repair.js'))
-  assert.ok(inlineEnd > 0, '主内联脚本应排在延后外链功能脚本之前')
-  const tail = html.slice(inlineEnd)
+  const coreListStart = html.indexOf('const LAZY_CORE_MODAL_SCRIPTS = [')
+  assert.ok(coreListStart > 0, 'index.html 应声明按需有序加载列表 LAZY_CORE_MODAL_SCRIPTS')
+  const coreListEnd = html.indexOf(']', coreListStart)
+  const coreBlock = html.slice(coreListStart, coreListEnd)
 
   let lastPos = -1
-  for (const file of expectedDeferred) {
+  for (const file of expectedOrderedCoreLazy) {
     const escaped = file.replaceAll('.', '\\.')
-    const m = tail.match(new RegExp(`<script\\s+src="/${escaped}(?:\\?[^"]*)?"([^>]*)></script>`))
-    assert.ok(m, `未找到脚本标签：/${file}`)
-    assert.match(m[1], /\bdefer\b/, `/${file} 应启用 defer 以避免阻塞首屏解析与首次绘制`)
-    assert.ok(m.index > lastPos, `/${file} 应严格保持原有加载顺序`)
-    lastPos = m.index
+    assert.doesNotMatch(
+      html,
+      new RegExp(`<script\\b[^>]*\\bsrc="/${escaped}(?:\\?[^"]*)?"`, 'i'),
+      `/${file} 不应作为静态 <script> 阻塞首屏解析，应走按需保序懒加载`,
+    )
+    const idx = coreBlock.indexOf(`/${file}`)
+    assert.ok(idx > lastPos, `/${file} 应在 LAZY_CORE_MODAL_SCRIPTS 中严格保持原有加载顺序`)
+    lastPos = idx
   }
-  const idlePos = tail.indexOf('src="/idle.js"')
-  assert.ok(idlePos > lastPos, '7 个延后共享功能脚本应仍排在 idle.js 等背景脚本之前')
+  assert.match(html, /src="\/idle\.js(?:\?[^"]*)?"\s+defer/, '轻量空闲监控脚本仍随首屏 defer 加载')
 
   for (const file of expectedLazy) {
     const escaped = file.replaceAll('.', '\\.')

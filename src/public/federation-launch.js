@@ -435,11 +435,16 @@
   }
 
   document.addEventListener('visibilitychange', () => {
+    if (window.__fedEntryEnabled === false) return
     if (document.visibilityState === 'visible') void refresh({ silent: true })
   })
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', () => void refresh({ silent: true }), { once: true })
-  } else {
-    void refresh({ silent: true })
+  if (window.__fedEntryEnabled !== false) {
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', () => {
+        if (window.__fedEntryEnabled !== false) void refresh({ silent: true })
+      }, { once: true })
+    } else {
+      void refresh({ silent: true })
+    }
   }
 })()

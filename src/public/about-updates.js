@@ -199,6 +199,7 @@
     if (previousFocus && typeof previousFocus.focus === 'function') previousFocus.focus()
   }
 
+  globalThis.openAboutChangelog = open
   openBtn.addEventListener('click', open)
   closeBtn?.addEventListener('click', close)
   dialog.addEventListener('click', (event) => {

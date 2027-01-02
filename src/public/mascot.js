@@ -10,10 +10,9 @@
   const STYLE_IDS = Object.freeze(['classic', 'big-fish', 'whale', 'sakura-cat', 'kitsune', 'cyber-fish', 'amber-daisy', 'star-cat', 'snow-dragon']);
   const DEFAULT_STYLE = 'classic';
   const VIEWBOX = 1254;
-  const CLASSIC_FILES = Object.freeze([
-    'head-v8.webp', 'tuft-v8.webp', 'bow-v8.webp', 'ear-v8.webp',
-    'head-v9.webp', 'tuft-v9.webp', 'bow-v9.webp', 'ear-v9.webp',
-  ]);
+  const CLASSIC_LIGHT_FILES = Object.freeze(['head-v8.webp', 'tuft-v8.webp', 'bow-v8.webp', 'ear-v8.webp']);
+  const CLASSIC_DARK_FILES = Object.freeze(['head-v9.webp', 'tuft-v9.webp', 'bow-v9.webp', 'ear-v9.webp']);
+  const CLASSIC_FILES = Object.freeze([...CLASSIC_LIGHT_FILES, ...CLASSIC_DARK_FILES]);
 
   // 三款 SVG 按茶狐的眼位绘制，共用同一套定位和缩略图裁框。
   const KITSUNE_GEOMETRY = {
@@ -235,29 +234,33 @@
   /** 构造 GPU 合成层位图节点（HTML <img>，脱离 SVG 光栅重绘），classic 保持双耳分层骨骼，Krea 样式为单层。 */
   function buildGpuArtMarkup(style) {
     if (style.kind === 'layered') {
+      // 只急切加载当前明暗主题的 4 张图层，另一套配色挂 loading="lazy"，切主题时再按需拉取解码
+      const isDark = readColorScheme() === 'dark';
+      const lightAttr = isDark ? ' loading="lazy" decoding="async"' : ' decoding="async"';
+      const darkAttr = isDark ? ' decoding="async"' : ' loading="lazy" decoding="async"';
       return `
         <div class="mascot-layer" data-part="ear" style="transform-origin:${pct(990)} ${pct(920)}">
-          <img class="mascot-art mascot-light-layer" src="${assetRoot}ear-v8.webp" style="${boxStyle(871, 843, 413, 368)}" alt="" draggable="false"/>
-          <img class="mascot-art mascot-dark-layer" src="${assetRoot}ear-v9.webp" style="${boxStyle(871, 843, 413, 368)}" alt="" draggable="false"/>
+          <img class="mascot-art mascot-light-layer" src="${assetRoot}ear-v8.webp" style="${boxStyle(871, 843, 413, 368)}" alt="" draggable="false"${lightAttr}/>
+          <img class="mascot-art mascot-dark-layer" src="${assetRoot}ear-v9.webp" style="${boxStyle(871, 843, 413, 368)}" alt="" draggable="false"${darkAttr}/>
         </div>
         <div class="mascot-layer" data-part="ear-left" style="transform-origin:${pct(-135)} ${pct(560)}">
-          <img class="mascot-art mascot-light-layer" src="${assetRoot}ear-v8.webp" style="${boxStyle(-441.5, 451, 413, 368)};transform:rotate(20deg) scaleX(-1)" alt="" draggable="false"/>
-          <img class="mascot-art mascot-dark-layer" src="${assetRoot}ear-v9.webp" style="${boxStyle(-441.5, 451, 413, 368)};transform:rotate(20deg) scaleX(-1)" alt="" draggable="false"/>
+          <img class="mascot-art mascot-light-layer" src="${assetRoot}ear-v8.webp" style="${boxStyle(-441.5, 451, 413, 368)};transform:rotate(20deg) scaleX(-1)" alt="" draggable="false"${lightAttr}/>
+          <img class="mascot-art mascot-dark-layer" src="${assetRoot}ear-v9.webp" style="${boxStyle(-441.5, 451, 413, 368)};transform:rotate(20deg) scaleX(-1)" alt="" draggable="false"${darkAttr}/>
         </div>
-        <img class="mascot-art mascot-light-layer" src="${assetRoot}head-v8.webp" style="${boxStyle(-325, 198, 1398.6, 1225.8)}" alt="" draggable="false"/>
-        <img class="mascot-art mascot-dark-layer" src="${assetRoot}head-v9.webp" style="${boxStyle(-325, 198, 1398.6, 1225.8)}" alt="" draggable="false"/>
+        <img class="mascot-art mascot-light-layer" src="${assetRoot}head-v8.webp" style="${boxStyle(-325, 198, 1398.6, 1225.8)}" alt="" draggable="false"${lightAttr}/>
+        <img class="mascot-art mascot-dark-layer" src="${assetRoot}head-v9.webp" style="${boxStyle(-325, 198, 1398.6, 1225.8)}" alt="" draggable="false"${darkAttr}/>
         <div class="mascot-layer" data-part="tuft" style="transform-origin:${pct(505)} ${pct(350)}">
-          <img class="mascot-art mascot-light-layer" src="${assetRoot}tuft-v8.webp" style="${boxStyle(250, 70, 410, 293.894)}" alt="" draggable="false"/>
-          <img class="mascot-art mascot-dark-layer" src="${assetRoot}tuft-v9.webp" style="${boxStyle(250, 70, 410, 293.894)}" alt="" draggable="false"/>
+          <img class="mascot-art mascot-light-layer" src="${assetRoot}tuft-v8.webp" style="${boxStyle(250, 70, 410, 293.894)}" alt="" draggable="false"${lightAttr}/>
+          <img class="mascot-art mascot-dark-layer" src="${assetRoot}tuft-v9.webp" style="${boxStyle(250, 70, 410, 293.894)}" alt="" draggable="false"${darkAttr}/>
         </div>
         <div class="mascot-layer" data-part="bow" style="transform-origin:${pct(1018)} ${pct(920)}">
-          <img class="mascot-art mascot-light-layer" src="${assetRoot}bow-v8.webp" style="${boxStyle(896, 827, 230, 175)}" alt="" draggable="false"/>
-          <img class="mascot-art mascot-dark-layer" src="${assetRoot}bow-v9.webp" style="${boxStyle(896, 827, 230, 175)}" alt="" draggable="false"/>
+          <img class="mascot-art mascot-light-layer" src="${assetRoot}bow-v8.webp" style="${boxStyle(896, 827, 230, 175)}" alt="" draggable="false"${lightAttr}/>
+          <img class="mascot-art mascot-dark-layer" src="${assetRoot}bow-v9.webp" style="${boxStyle(896, 827, 230, 175)}" alt="" draggable="false"${darkAttr}/>
         </div>`;
     }
     const box = style.imageBox;
     return `
-      <img class="mascot-art" data-part="art" src="${assetRoot}${style.file}" style="${boxStyle(box.x, box.y, box.width, box.height)}" alt="" draggable="false"/>`;
+      <img class="mascot-art" data-part="art" src="${assetRoot}${style.file}" style="${boxStyle(box.x, box.y, box.width, box.height)}" alt="" draggable="false" decoding="async"/>`;
   }
 
   /** 构造单只 GPU 零布局胶囊眼：纯圆角胶囊（柔和压扁+微倾）+ 柔和上眼睑圆头细弧（犯困/思考）+ 静态轻量矢量笑眼/睡眼弧。 */
@@ -659,6 +662,13 @@ ${gradient(palette)}${right ? '\n' + gradient(right, '-right') : ''}
       thumbnailsHydrated = true;
       pendingThumbGrid = null;
       disconnectThumbnailObservers();
+      // 仅在用户实际打开外观设置看到样式网格后，再空闲预解码其余款式立绘（避免首屏下载 8 套未用立绘与十几 MB GPU 位图）
+      if (!warmTimer && typeof setTimeout === 'function') {
+        warmTimer = setTimeout(() => {
+          warmTimer = 0;
+          warmOtherStyleAssets();
+        }, 180);
+      }
     }
     return hydrated > 0;
   }
@@ -740,6 +750,7 @@ ${gradient(palette)}${right ? '\n' + gradient(right, '-right') : ''}
     failed = true;
     if (warmTimer && typeof clearTimeout === 'function') clearTimeout(warmTimer);
     warmTimer = 0;
+    warmedImages.clear();
     clearLeavingStage();
     sync();
     host.remove?.();
@@ -762,11 +773,16 @@ ${gradient(palette)}${right ? '\n' + gradient(right, '-right') : ''}
 
   /** 探测当前样式图片：Krea 样式缺失时优雅降级到 classic；仅 classic 自身缺图时才退回静态插画。 */
   function probeStyleAssets(styleId) {
-    if (failed || probedStyles.has(styleId) || typeof Image !== 'function') return;
-    probedStyles.add(styleId);
+    if (failed || typeof Image !== 'function') return;
     const style = STYLES[styleId];
     if (!style) return;
-    const files = style.kind === 'layered' ? style.files : [style.file];
+    const scheme = readColorScheme();
+    const probeKey = style.kind === 'layered' ? `${styleId}:${scheme}` : styleId;
+    if (probedStyles.has(probeKey)) return;
+    probedStyles.add(probeKey);
+    const files = style.kind === 'layered'
+      ? (scheme === 'dark' ? CLASSIC_DARK_FILES : CLASSIC_LIGHT_FILES)
+      : [style.file];
     for (const file of files) {
       const probe = new Image();
       probe.onerror = () => {
@@ -1035,6 +1051,7 @@ ${gradient(palette)}${right ? '\n' + gradient(right, '-right') : ''}
       if (nextScheme !== lastColorScheme) {
         lastColorScheme = nextScheme;
         applyPalette(renderedStyle);
+        if (renderedStyle === DEFAULT_STYLE) probeStyleAssets(DEFAULT_STYLE);
       }
     }
     const nowActive = active();
@@ -1475,14 +1492,11 @@ ${gradient(palette)}${right ? '\n' + gradient(right, '-right') : ''}
     }
   }
 
-  // 初始挂载当前样式、按需延迟增强外观页静态缩略图、同步动画状态并在空闲时静默预解码其余款式 WebP（零切换白帧）
+  // 初始挂载当前样式、按需延迟增强外观页静态缩略图并同步动画状态；其余款式立绘仅在外观页可见后再预解码
   setAttr(host, 'data-state', state);
   renderStyle(requestedStyle, { animate: false });
   setupLazyStyleThumbnails();
   sync();
-  if (typeof setTimeout === 'function') {
-    warmTimer = setTimeout(warmOtherStyleAssets, 550);
-  }
 
   // 对外暴露只读样式清单与即时热切换辅助（零重载、与 html[data-mascot-style] 双向兼容且不回写 html 属性）
   globalThis.launcherMascot = Object.freeze({
